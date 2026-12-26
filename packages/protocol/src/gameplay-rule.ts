@@ -2,14 +2,14 @@ import { canonicalJson } from "./codec.js";
 import { ExperienceProbeSchema, MAX_REGRESSION_PROBES, type DesignConstraints, type ExperienceProbe, type GameplayRule } from "./creative.js";
 import type { PlaytestEvidence } from "./playtest.js";
 
-type RuleDesign = Pick<DesignConstraints, "creatorRequest" | "gameplayRule" | "experienceProbe" | "regressionProbes">;
+type RuleDesign = Pick<DesignConstraints, "creatorRequest" | "gameplayRule" | "gameplayRuleRevision" | "experienceProbe" | "regressionProbes">;
 type Sequence = ExperienceProbe["desktop"];
 
 /** Preserve actual controls and timing, including a separate landscape path.
  * Never truncate waits or inputs to fit the replay budget. */
-export function gameplayContrastProbe(rule?: GameplayRule, primary?: ExperienceProbe): ExperienceProbe | undefined {
+export function gameplayContrastProbe(rule?: GameplayRule, primary?: ExperienceProbe, allowSameOutcome = false): ExperienceProbe | undefined {
   if (rule?.kind !== "contrast" || !primary?.metric || !rule.metric ||
-      canonicalJson(primary.metric) === canonicalJson(rule.metric) ||
+      (!allowSameOutcome && canonicalJson(primary.metric) === canonicalJson(rule.metric)) ||
       Boolean(rule.alternative) !== (rule.path === "alternative")) return;
   const paths: Record<string, Sequence> = {};
   for (const view of ["desktop", "mobile", "mobile-landscape"] as const) {
@@ -28,10 +28,14 @@ export function gameplayContrastProbe(rule?: GameplayRule, primary?: ExperienceP
   }).data;
 }
 
-export function boundGameplayContrast(design: RuleDesign) {
+/** Only a host that checks the revision against its own authorizations can
+ * accept a later quote. The portable/cloud default never trusts draft metadata. */
+export function boundGameplayContrast(design: RuleDesign, options?: { acceptRevision: true }) {
   const rule = design.gameplayRule;
-  if (rule?.kind !== "contrast" || !design.creatorRequest?.includes(rule.quote)) return;
-  const probe = gameplayContrastProbe(rule, design.experienceProbe);
+  if (rule?.kind !== "contrast") return;
+  const revised = !!options?.acceptRevision && design.gameplayRuleRevision?.quote === rule.quote;
+  if (!revised && !design.creatorRequest?.includes(rule.quote)) return;
+  const probe = gameplayContrastProbe(rule, design.experienceProbe, revised);
   if (!probe) return;
   const previous = design.regressionProbes ?? [];
   if (previous.length < MAX_REGRESSION_PROBES || previous.some(p => canonicalJson(p) === canonicalJson(probe))) return probe;
@@ -45,6 +49,7 @@ export type GameplayRuleSummary = {
 
 export interface RuleEvidenceBinding {
   design: RuleDesign;
+  acceptRevision?: true;
   sourceRev: string;
   artifactDigestHex: string;
   viewports: readonly string[];
@@ -68,7 +73,7 @@ export function summarizeGameplayRule(ev: PlaytestEvidence, binding?: RuleEviden
     return pending("Evidence belongs to a different revision.");
   if (rule?.kind === "open") return { status: "open", detail: "No exclusive outcome requested." };
   if (!rule) return pending("No rule selected. Check whether the brief requires a different outcome.");
-  const probe = boundGameplayContrast(design);
+  const probe = boundGameplayContrast(design, binding.acceptRevision ? { acceptRevision: true } : undefined);
   if (!probe) return pending("Need an exact creator quote, distinct playable paths and measurable state transitions.");
   const index = ev.regressionProbes?.findIndex(p => canonicalJson(p) === canonicalJson(probe)) ?? -1;
   if (index < 0 || !ev.experienceProbe || canonicalJson(ev.experienceProbe) !== canonicalJson(design.experienceProbe) ||
@@ -100,6 +105,6 @@ export function summarizeGameplayRule(ev: PlaytestEvidence, binding?: RuleEviden
 export const GAMEPLAY_RULE_GUIDANCE = [
   "Before the full playtest, select one decisive creator rule by meaning in design-constraints.json. Test the normal choice with experienceProbe.metric and real inputs on both devices.",
   'For a required different outcome set gameplayRule={kind:"contrast",quote:<exact words from creatorRequest>,path:"omit-first"|"repeat"|"alternative",expected:<visible consequence>,metric:{name,equals}}. The host derives the controls. Only alternative needs alternative:{desktop,mobile}.',
-  "Choose a real game state changing only on the contrasting path. Add finalState:{name,equals} to check a protected resource or outcome too. Never infer success from motion. Preserve the verified rule across edits.",
+  "Choose a real game state changing only on the contrasting path. Add finalState:{name,equals} to check a protected resource or outcome too. Never infer success from motion. Preserve the rule unless the creator explicitly changes it.",
   'If unclear use {kind:"pending",quote}. For allowed shortcuts, multiple valid solutions without an exclusive constraint or purely visual work use {kind:"open"}. Never invent a restriction or claim unexecuted checks passed.',
 ].join(" ");

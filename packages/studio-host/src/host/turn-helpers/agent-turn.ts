@@ -464,6 +464,9 @@ export async function submitAgentTurnOp(
     if (req.resumeFromCandidateSourceRev && req.resumeCandidateBaseline && req.authorizedRuleChangeIds?.length) {
       const kind = req.expectedRevision === 0 ? "create" : "edit";
       const now = Date.now();
+      const request = req.originalPrompt ?? req.prompt;
+      const currentEdit = kind === "edit" && !req.approvedPlanId && !req.resumeFailureContext &&
+        !req.titlePosterCandidateId && ctx.ledger.isCurrentRuleRequest(req.projectId, req.resumeCandidateBaseline.attemptId, request);
       return host.runOrchestratedTurn({
         ctx,
         kind,
@@ -471,7 +474,8 @@ export async function submitAgentTurnOp(
         abortController,
         toolSurface,
         recordVisibleChat: true,
-        visibleUserPrompt: req.originalPrompt ?? req.prompt,
+        visibleUserPrompt: request,
+        ...(currentEdit ? { gameplayRuleEdit: request, verificationTrack: "full_gate" as const } : {}),
         resumeFromCandidateSourceRev: req.resumeFromCandidateSourceRev,
         resumeCandidateBaseline: req.resumeCandidateBaseline,
         authorizedRuleChangeIds: req.authorizedRuleChangeIds,
@@ -499,6 +503,10 @@ export async function submitAgentTurnOp(
     const currentBase = host.resolveCurrentSourceRev(ctx);
     const sealedConstraints = await readDesignConstraintsFromSourceRev(ctx.store, currentBase.sourceRev);
     const gameplayGuard = createGameplayGuard(sealedConstraints);
+    const canProposeRule = req.expectedRevision > 0 && !req.approvedPlanId && !req.resumeFromCandidateSourceRev &&
+      !req.resumeCandidateBaseline && !req.resumeFailureContext && !req.gameplayRepairSourceRev &&
+      !req.titlePosterCandidateId && !req.authorizedRuleChangeIds?.length &&
+      sealedConstraints && boundGameplayContrast(sealedConstraints, { acceptRevision: true });
     let chosenRepair: string | undefined;
     if (req.gameplayRepairSourceRev) {
       const saved = (await CreationJobManager.load(ctx.canonicalWorkspaceDir))?.getReceipt();
@@ -1210,6 +1218,9 @@ export async function submitAgentTurnOp(
               stageInput.userPrompt += "\n" + GAMEPLAY_RULE_GUIDANCE +
                 "\nOn playtest_candidate you can supply gameplayCheck as a JSON string containing {experienceProbe,gameplayRule}. It records both in the current draft and runs the check.";
             }
+            if (canProposeRule && !input.repairFeedback) {
+              stageInput.userPrompt += "\nKeep the active gameplay rule on unrelated edits. Only if this creator edit explicitly changes it, implement the change and propose updated controls and expectations via playtest_candidate gameplayCheck JSON {replaceRule:true,experienceProbe,gameplayRule}. Use kind contrast with a new exact quote from this edit. Distinct paths may now have the same result. Finish for creator confirmation and automatic replay. Never claim approval. Ask if unclear.";
+            }
             const iteration = stageState.current?.manager.getReceipt().iterationPlan;
             if (iteration && isBlankOriginalCreate && !input.repairFeedback) {
               stageInput.userPrompt += "\n" + iterationBrief(iteration);
@@ -1352,6 +1363,7 @@ export async function submitAgentTurnOp(
         abortController,
         sessionOverride: wrappedSession,
         gameplayGuard,
+        ...(canProposeRule ? { gameplayRuleEdit: originalCreateRequest } : {}),
         recordVisibleChat: true,
         ...(originalCreateRequest !== turnPrompt ? { visibleUserPrompt: originalCreateRequest } : {}),
         ...(req.effortMode ? { effortMode: req.effortMode } : {}),

@@ -3991,7 +3991,7 @@ const CANONICAL_CORE_OPERATIONS: readonly CanonicalOperationSpecInput[] = [
         sceneId: { type: "string", description: "Optional target scene ID." },
         gameplayCheck: {
           type: "string",
-          description: "Optional JSON string {experienceProbe?,gameplayRule} to save in the draft before replay. Use kind contrast with an exact creator quote, path omit-first/repeat/alternative, expected and a changing metric, or pending/open.",
+          description: "Optional JSON string {experienceProbe?,gameplayRule} to save before replay. Use contrast with exact creator quote, path omit-first/repeat/alternative, expected and metric, or pending/open. Only to propose an explicit creator change to a locked rule, add replaceRule:true with the new quote and both checks. This stages a proposal without replay until confirmed.",
         },
         viewports: {
           type: "array",

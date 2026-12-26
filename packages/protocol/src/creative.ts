@@ -1113,6 +1113,12 @@ export const DesignConstraintsSchema = z
     directorSpec: DirectorSpecSchema.optional(),
     experienceProbe: ExperienceProbeSchema.optional(),
     gameplayRule: GameplayRuleSchema.optional(),
+    /** Provenance only. A draft can propose this record but cannot authorize it. */
+    gameplayRuleRevision: z.object({
+      baseSourceRev: z.string().refine(isValidSha256Hex),
+      baseRevision: z.number().int().positive().safe(),
+      quote: ruleQuote,
+    }).strict().optional(),
     actionProbes: ActionProbesSchema.optional(),
     /** Optional terminal reachability contract (`finite` requires real outcome + single dialog + clean restart; `endless` skips terminal probe). */
     terminalPlaytest: TerminalPlaytestSchema.optional(),

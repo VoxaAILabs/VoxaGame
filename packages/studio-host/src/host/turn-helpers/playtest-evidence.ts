@@ -1120,6 +1120,7 @@ export async function playtestCandidateWorkspaceOp(
         : `Candidate playtest found issues (${passedCount}/${evidence.assertions.length}): ${issueDetails.join("; ") || "Promotion gate rejected candidate"}`;
     const modelViews = ctx.project.engineId === "three-3d" ? surfaceFeedback(evidence) : [];
     const rule = summarizeGameplayRule(evidence, { design: candidate.design,
+      ...(coveredAllBaseViewports && params.gameplayGuard ? { acceptRevision: true as const } : {}),
       sourceRev: candidate.preparedSourceDigest, artifactDigestHex: built.artifactDigestHex, viewports: requiredViewportIds });
     const ruleNotes = rule.status === "open" ? [] : [
       ...(candidate.design.gameplayRule || params.probeRequired ? [
