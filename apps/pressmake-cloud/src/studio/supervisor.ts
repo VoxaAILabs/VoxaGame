@@ -42,7 +42,7 @@ import {
   restoreInputs,
   type StudioLease,
 } from "./leases.js";
-import { beginSubmission, operation, pendingReconciliation, reconcile, reserve } from "./ledger.js";
+import { beginSubmission, commitSettlement, operation, pendingReconciliation, reconcile, reserve } from "./ledger.js";
 import {
   insertRevision,
   loadSource,
@@ -265,14 +265,6 @@ async function author(ctx: StudioContext, lease: StudioLease, j: StudioJob, body
     const { estimate, ...binding } = route;
     await reserve(ctx, lease, { ...binding, accountId, reserved: estimate });
   }
-  if (update.settle) {
-    const settlement = object(update.settle);
-    const op = await operation(ctx, id(object(object(settlement.operation).route).operationId));
-    requireStudio(
-      op.jobId === j.jobId && typeof settlement.usage === "number" && typeof settlement.receiptDigest === "string",
-    );
-    await reconcile(ctx, op.operationId, { actual: settlement.usage, receiptDigest: settlement.receiptDigest });
-  }
   if (stage === "pending_reconciliation") {
     const op = await operation(ctx, id(object(object(object(phase.submission).operation).route).operationId));
     requireStudio(op.jobId === j.jobId);
@@ -280,9 +272,7 @@ async function author(ctx: StudioContext, lease: StudioLease, j: StudioJob, body
   }
   const waiting = update.status === "waiting";
   const waitStatus = stage === "waiting_media" ? "queued" : "waiting";
-  await atomic(
-    ctx,
-    "STALE_LEASE",
+  const checkpoint = [
     sql(
       ctx,
       `UPDATE studio_jobs SET checkpoint_digest=?,stage=?
@@ -295,7 +285,17 @@ async function author(ctx: StudioContext, lease: StudioLease, j: StudioJob, body
       j.checkpointDigest,
     ),
     event(ctx, j.jobId, "checkpoint"),
-  );
+  ];
+  if (update.settle) {
+    const settlement = object(update.settle);
+    const op = await operation(ctx, id(object(object(settlement.operation).route).operationId));
+    requireStudio(
+      op.jobId === j.jobId && typeof settlement.usage === "number" && typeof settlement.receiptDigest === "string",
+    );
+    await commitSettlement(ctx, op, { actual: settlement.usage, receiptDigest: settlement.receiptDigest }, checkpoint);
+  } else {
+    await atomic(ctx, "STALE_LEASE", ...checkpoint);
+  }
   if (update.reserve) await beginSubmission(ctx, lease, id(object(object(update.reserve).route).operationId));
   return true;
 }
@@ -657,7 +657,7 @@ async function reconcileProvider(req: FeatureRequest, body: Body) {
   const operationId = id(body.operationId);
   const row = await req.repository
     .prepare(
-      `SELECT j.user_id,j.job_id,j.checkpoint_digest,j.status,j.stage
+      `SELECT j.user_id,j.job_id,j.checkpoint_digest,j.status,j.stage,j.kind,j.lease_expires_at,j.generation
     FROM studio_operations o JOIN studio_jobs j USING(job_id)
     WHERE o.operation_id=? AND o.request_digest=? AND o.status IN ('submitted','reconciling','settled','refunded')`,
     )
@@ -668,55 +668,49 @@ async function reconcileProvider(req: FeatureRequest, body: Body) {
   const result = object(body.outcome);
   const receiptDigest = String(result.receiptDigest);
   requireStudio(isValidSha256Hex(receiptDigest) && (result.refund === true || typeof result.actual === "number"));
-  const op = await reconcile(
-    ctx,
-    operationId,
-    result.refund === true ? { refund: true, receiptDigest } : { actual: Number(result.actual), receiptDigest },
-  );
-  if (row.status === "waiting" && row.stage === "pending_reconciliation") {
+  const outcome = result.refund === true ? { refund: true as const, receiptDigest } : { actual: Number(result.actual), receiptDigest };
+  const independent = () => reconcile(ctx, operationId, outcome);
+  // A verified reply may arrive before the expired worker is reclaimed.
+  // Only resume the matching submission. A previous receipt can be replayed
+  // even when another call in the same job is now awaiting reconciliation.
+  const expired = row.status === "running" && typeof row.lease_expires_at === "string" &&
+    row.lease_expires_at <= ctx.now().toISOString();
+  if (row.kind === "author" && row.checkpoint_digest &&
+      ((row.status === "waiting" && row.stage === "pending_reconciliation") || expired ||
+        (row.status === "running" && body.reply))) {
     const checkpoint = id(row.checkpoint_digest);
     const jobId = id(row.job_id);
     const cp = object(await readJson(ctx, cas(ctx, checkpoint), checkpoint));
-    const submission = object(object(cp.phase).submission);
-    requireStudio(
-      object(object(submission.operation).route).operationId === operationId,
-      "OPERATION_CONFLICT",
-      409,
-    );
-    if (op.status === "settled" && body.reply) {
+    const phase = object(cp.phase);
+    if (phase.stage !== "submitted" && phase.stage !== "pending_reconciliation") return independent();
+    const submission = object(phase.submission);
+    if (object(object(submission.operation).route).operationId !== operationId) return independent();
+    const op = await operation(ctx, operationId);
+    const current = `job_id=? AND user_id=? AND status=? AND generation=? AND checkpoint_digest=?
+      AND EXISTS (SELECT 1 FROM studio_projects p WHERE p.writer_job_id=studio_jobs.job_id AND p.archived_at IS NULL)`;
+    const args = [jobId, ctx.ownerId, row.status, row.generation, checkpoint];
+    if ("actual" in outcome && body.reply) {
       const reply = object(body.reply);
       requireStudio(
-        submission.kind === "text" && reply.usage === op.actual && (await digest(reply)) === receiptDigest,
+        submission.kind === "text" && reply.usage === outcome.actual && (await digest(reply)) === receiptDigest,
       );
       const hash = await storeJson(ctx, { ...cp, phase: { stage: "reply", reply } });
-      await atomic(
-        ctx,
-        "STALE_LEASE",
+      return commitSettlement(ctx, op, outcome, [
         sql(
           ctx,
-          `UPDATE studio_jobs SET checkpoint_digest=?,status='queued',stage='reply',claimable_at=?
-          WHERE job_id=? AND user_id=? AND status='waiting' AND checkpoint_digest=?
-            AND EXISTS (SELECT 1 FROM studio_projects p WHERE p.writer_job_id=studio_jobs.job_id AND p.archived_at IS NULL)`,
-          hash,
-          ctx.now().toISOString(),
-          jobId,
-          ctx.ownerId,
-          checkpoint,
+          `UPDATE studio_jobs SET checkpoint_digest=?,status='queued',stage='reply',claimable_at=?,
+            lease_owner=NULL,lease_expires_at=NULL WHERE ` + current,
+          hash, ctx.now().toISOString(), ...args,
         ),
         event(ctx, jobId, "checkpoint"),
-      );
+      ]);
     } else {
-      await atomic(
-        ctx,
-        "STALE_LEASE",
+      return commitSettlement(ctx, op, outcome, [
         sql(
           ctx,
-          `UPDATE studio_jobs SET status='failed',stage='reconciled',checkpoint_digest=NULL
-          WHERE job_id=? AND user_id=? AND status='waiting' AND checkpoint_digest=?
-            AND EXISTS (SELECT 1 FROM studio_projects p WHERE p.writer_job_id=studio_jobs.job_id AND p.archived_at IS NULL)`,
-          jobId,
-          ctx.ownerId,
-          checkpoint,
+          `UPDATE studio_jobs SET status='failed',stage='reconciled',checkpoint_digest=NULL,
+            lease_owner=NULL,lease_expires_at=NULL WHERE ` + current,
+          ...args,
         ),
         sql(
           ctx,
@@ -725,8 +719,8 @@ async function reconcileProvider(req: FeatureRequest, body: Body) {
           jobId,
         ),
         event(ctx, jobId, "terminal", { errorCode: "RECONCILIATION_REQUIRED" }),
-      );
+      ]);
     }
   }
-  return op;
+  return independent();
 }

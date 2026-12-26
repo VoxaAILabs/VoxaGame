@@ -1149,6 +1149,38 @@ it("keeps a single job heartbeat in flight while a slow renewal is pending", asy
   } finally { release(); vi.useRealTimers(); h.close(); }
 }, 30000);
 
+it.each([true, false])("rolls back settlement with a failed reply checkpoint (reclaimed first: %s)", async reclaimed => {
+  const { h, runtime, transport, initial, queue } = await setup();
+  const db = h.db.sqlite;
+  const t = transport(owner);
+  try {
+    await openAccount(context(h), "tokens", 1000);
+    const job = await t.edit({ projectId: initial.build.projectId, commandId: "fault", baseRevision: 1,
+      change: {kind: "prompt", prompt: "Speed up", modelChoice: pin} }, signal);
+    const reply = { tool: queue[0], usage: 57 };
+    db.exec(`CREATE TRIGGER fail_reply BEFORE UPDATE OF checkpoint_digest ON studio_jobs
+      WHEN NEW.stage='reply' BEGIN SELECT RAISE(ABORT,'injected checkpoint failure'); END`);
+    await expect(runNext(runtime, signal)).rejects.toThrow();
+    db.exec("DROP TRIGGER fail_reply");
+    const op = db.prepare("SELECT * FROM studio_operations").get()!;
+    expect(op.status).toBe("submitted");
+    expect(db.prepare("SELECT kind FROM studio_ledger").all()).toEqual([{kind: "reserve"}]);
+    h.clock.advanceSeconds(61);
+    if (reclaimed) await runNext(runtime, signal);
+    expect(queue).toEqual([play]);
+    const service = "accounting-service-token".repeat(2);
+    Object.assign(h.env, { STUDIO_RECONCILE_TOKEN: service });
+    const body = { operationId: op.operation_id, requestDigest: op.request_digest, reply,
+      outcome: {actual: 57, receiptDigest: digest(reply)} };
+    for (let i = 0; i < 2; i++) await data(api(h, "/supervisor/reconcile", body, service));
+    await runNext(runtime, signal);
+    expect((await t.fetchProgressSnapshot(job.jobId, signal)).data).toMatchObject({status: "succeeded", revision: 2});
+    expect(db.prepare("SELECT available,reserved FROM studio_accounts").get()).toMatchObject({available: 886, reserved: 0});
+    expect(db.prepare("SELECT count(*) AS n FROM studio_ledger WHERE kind='settle' AND operation_id=?")
+      .get(op.operation_id)!.n).toBe(1);
+  } finally { h.close(); }
+}, 30000);
+
 it("fences expired workers and reconciles a lost provider reply without a second charge", async () => {
   const { h, runtime, transport, releaseId } = await setup();
   try {

@@ -3,6 +3,7 @@ import {
   type StudioAccount, type StudioLedgerEntry, type StudioOperation,
 } from "@pressmake/cloud-contract";
 import { generateOpaqueId } from "../auth/pkce.js";
+import type { D1PreparedStatement } from "../cf-types.js";
 import { atomic, event, id, parse, record, requireStudio, sql, StudioError, type StudioContext } from "./core.js";
 import { activeLease, leasedJob, leaseArgs, type StudioLease } from "./leases.js";
 
@@ -132,27 +133,39 @@ type Outcome = {actual: number; receiptDigest: string} | {refund: true; receiptD
 // transaction independent of lease ownership and all revision pointers.
 export async function reconcile(ctx: StudioContext, operationId: string, outcome: Outcome) {
   const o = await operation(ctx, operationId);
+  return commitSettlement(ctx, o, outcome, []);
+}
+
+// The runner must persist the reply and the charge in the same transaction.
+// Without the checkpoint a reclaimed lease would only see the submission,
+// but the already settled operation could never enter reconciliation.
+export async function commitSettlement(ctx: StudioContext, o: StudioOperation, outcome: Outcome,
+  checkpoint: D1PreparedStatement[]) {
+  const {operationId} = o;
   const refund = "refund" in outcome;
   const actual = refund ? 0 : outcome.actual;
   const status = refund ? "refunded" : "settled";
   requireStudio(Number.isSafeInteger(actual) && actual >= 0 && isValidSha256Hex(outcome.receiptDigest));
-  const replay = (prior: StudioOperation) => {
+  const replay = async (prior: StudioOperation) => {
     requireStudio(prior.status === status && prior.actual === actual && prior.receiptDigest === outcome.receiptDigest,
       "OPERATION_CONFLICT", 409);
+    if (checkpoint.length) await atomic(ctx, "STALE_LEASE", ...checkpoint);
     return prior;
   };
   if (o.status === "settled" || o.status === "refunded") return replay(o);
   const a = await account(ctx, o.accountId);
   try {
-    await atomic(ctx, "BUDGET_EXCEEDED",
+    await atomic(ctx, checkpoint.length ? "STALE_LEASE" : "BUDGET_EXCEEDED",
       sql(ctx, `UPDATE studio_operations SET actual=?,receipt_digest=?,status=?
         WHERE operation_id=? AND status IN ('reserved','submitted','reconciling')
         AND account_id IN (SELECT account_id FROM studio_accounts WHERE tenant_id=?)`,
         actual, outcome.receiptDigest, status, operationId, ctx.ownerId),
-      ...entries(ctx, a, o, refund ? "refund" : "settle", actual));
+      ...entries(ctx, a, o, refund ? "refund" : "settle", actual), ...checkpoint);
   } catch (error) {
     const previous = await operation(ctx, operationId);
     if (previous.status === "settled" || previous.status === "refunded") return replay(previous);
+    if (checkpoint.length && error instanceof StudioError && actual > o.reserved + (await account(ctx, o.accountId)).available)
+      throw new StudioError("BUDGET_EXCEEDED");
     throw error;
   }
   return operation(ctx, operationId);
