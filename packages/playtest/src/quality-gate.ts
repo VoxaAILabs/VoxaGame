@@ -1833,9 +1833,10 @@ export async function collectViewportQuality(options: {
     // image only if there was no second reset, scene change or intervening tick.
     // Still exercise the declared controls and capture their result separately.
     const prior = options.restartFrame?.snapshot;
-    const reuseRestart = profile.engineId === "three-3d" && representative && playing?.phase === "playing" &&
-      prior?.phase === "playing" && prior.seed === playing.seed && prior.sceneId === playing.sceneId &&
-      prior.tick === playing.tick && (!isCustom3D || await evaluate("typeof " + hook + "?.restart !== 'function'") === true);
+    const matchesRestart = (state?: GameSnapshot) => prior?.phase === "playing" && state?.phase === "playing" &&
+      prior.seed === state.seed && prior.sceneId === state.sceneId && prior.tick === state.tick;
+    const reuseRestart = profile.engineId === "three-3d" && representative && matchesRestart(playing) &&
+      (!isCustom3D || await evaluate("typeof " + hook + "?.restart !== 'function'") === true);
     if (!reuseRestart && isCustom3D && (representative || !playing || playing.phase !== "playing" || playing.tick >= 16)) {
       await evaluate(hook + "?.restart?.(" + seed + ",true)");
       playing = await read();
@@ -1890,7 +1891,9 @@ export async function collectViewportQuality(options: {
     }
     const canvasCapture = canvasStart?.seed === playing.seed && canvasStart?.sceneId === playing.sceneId &&
       canvasStart.tick >= playing.tick ? canvasStart : undefined;
-    const cached = reuseRestart && !hasAuditCapturer ? options.restartFrame : undefined;
+    // The host installs its audit hook even on canvases without a scene
+    // probe. Prefer a successful audit, then recheck the tick after readback.
+    const cached = reuseRestart && !canvasCapture && matchesRestart(await read()) ? options.restartFrame : undefined;
     const first = canvasCapture?.png ?? cached?.png ?? await capture("playing");
     const afterFirst = cached?.snapshot ?? (!canvasCapture && first ? await read() : undefined);
     const playingFrameTick = canvasCapture?.tick ?? (

@@ -2518,7 +2518,7 @@ describe("Wave 1B — visual-review-v2 Honest Gate (No Fake-100 Visual Ship, No 
     }
   });
 
-  it.each(["same", "built-in", "advanced", "scene", "new reset", "seed"] as const)(
+  it.each(["same", "built-in", "no scene", "during audit", "advanced", "scene", "new reset", "seed"] as const)(
     "reuses only a matching host restart frame before a fresh action (%s)", async condition => {
       const before = makeFlatGrayboxPng(), after = makeRichScenePng(12);
       let tick = 22;
@@ -2541,12 +2541,16 @@ describe("Wave 1B — visual-review-v2 Honest Gate (No Fake-100 Visual Ship, No 
         evaluate: async script => {
           if (script === "window.__PRESSMAKE__?.getSnapshot?.()") return snapshot();
           if (script.includes("?.restart !==")) return condition !== "new reset";
+          if (script.includes("typeof window.__pmCaptureGameplayAuditFrame")) {
+            return condition === "no scene" || condition === "during audit";
+          }
+          if (script.includes("__pmCaptureGameplayAuditFrame?.(") && condition === "during audit" && tick === 22) tick = 23;
           return null;
         },
         capture: async label => { captures.push(label); return label === "playing" ? before : after; },
         replayRepresentativeAction: async () => { tick = 55; },
       });
-      expect(captures).toEqual(condition === "same" || condition === "built-in" ? ["action"] : ["playing", "action"]);
+      expect(captures).toEqual(["same", "built-in", "no scene"].includes(condition) ? ["action"] : ["playing", "action"]);
       expect(run.frames.playingPng).toBe(before);
       expect(run.frames.actionPng).toBe(after);
       expect(run.frames.actionTick).toBe(55);
