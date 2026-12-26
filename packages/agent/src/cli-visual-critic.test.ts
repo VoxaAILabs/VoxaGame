@@ -199,7 +199,9 @@ it.runIf(process.platform === "darwin")("keeps personal prompts out of an isolat
       "    activePermissionProfile:{id:p.permissions},sandbox:{type:'readOnly',networkAccess:!!read('network')},",
       "    thread:{id:'review',environments:[],ephemeral:true}}});",
       "  if (method==='turn/start') {",
-      "    send({id,result:{turn:{id:'t'}}});",
+      "    const acknowledge = () => send({id,result:{turn:{id:'t'}}});",
+      "    if (!read('early')) acknowledge();",
+      "    send({method:'thread/tokenUsage/updated',params:{threadId:'other',tokenUsage:{last:{inputTokens:999}}}});",
       "    if (read('late')) fs.writeFileSync(base+'/AGENTS.md','LATE');",
       "    send({method:'turn/started',params:{threadId:'review',turn:{id:'t'}}});",
       "    send({method:'item/reasoning/summaryTextDelta',params:{threadId:'review',turnId:'t',delta:'thinking'}});",
@@ -209,7 +211,9 @@ it.runIf(process.platform === "darwin")("keeps personal prompts out of an isolat
       "    send({method:'thread/tokenUsage/updated',params:{threadId:'review',tokenUsage:{last:{inputTokens:321,outputTokens:65}}}});",
       "    const delta=JSON.stringify({files:files(),policy:read('requirements.toml'),effort:p.effort});",
       "    send({method:'item/agentMessage/delta',params:{threadId:'review',turnId:'t',delta}});",
-      "    return send({method:'turn/completed',params:{threadId:'review',turn:{id:'t',status:'completed'}}});",
+      "    send({method:'turn/completed',params:{threadId:'review',turn:{id:'t',status:'completed'}}});",
+      "    if (read('early')) acknowledge();",
+      "    return;",
       "  } send({id,result:{}});",
       "});",
     ].join("\n"), { mode: 0o700 });
@@ -227,6 +231,14 @@ it.runIf(process.platform === "darwin")("keeps personal prompts out of an isolat
     expect(activities.length).toBeGreaterThanOrEqual(4);
     expect(activities.length).toBeLessThanOrEqual(7);
     expect(usages[0]).toMatchObject({ providerId: "codex-cli", inputTokens: 321, outputTokens: 65, costUsd: 0 });
+    // Force the entire notification batch ahead of the turn/start response.
+    activities.length = usages.length = 0;
+    await writeFile(path.join(home, "early"), "1");
+    expect(JSON.parse(await review())).toEqual({ files: [], policy: "REQUIRED_POLICY", effort: "xhigh" });
+    expect(activities).toHaveLength(7);
+    expect(usages).toHaveLength(1);
+    expect(usages[0]).toMatchObject({ inputTokens: 321, outputTokens: 65, costUsd: 0 });
+    await rm(path.join(home, "early"));
     expect(await readFile(primary, "utf8")).toBe("PRIVATE_USER");
     expect(await readFile(override, "utf8")).toBe("PRIVATE_OVERRIDE");
     for (const marker of ["managed", "network", "unsupported"]) {

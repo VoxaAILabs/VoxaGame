@@ -1139,7 +1139,7 @@ export class CodexCodingSession implements CodingSession {
           // Reject unexpected out-of-workspace approval prompts safely
           return { decision: "decline" };
         },
-        onNotification: (method: string, params: Record<string, unknown>) => {
+        onNotification: (method: string, params: Record<string, unknown>, replay = false) => {
           if (!turnFinished && isCodexDelegation(method, params)) {
             rejectTool();
             return;
@@ -1150,6 +1150,13 @@ export class CodexCodingSession implements CodingSession {
             ? (asRecord(params.turn)?.id ?? params.turnId)
             : params.turnId;
           if (typeof eventTurnId !== "string" || !eventTurnId) {
+            // An isolated review's first turn can report thread-only usage before
+            // the start response. Keep its order and count it only after the ID arrives.
+            if (this.options.blindReview && previousTurnId === null && attempt.turnId === null &&
+                method === "thread/tokenUsage/updated") {
+              earlyNotifications.push([method, params]);
+              return;
+            }
             if (blind && previousTurnId === null && attempt.turnId !== null) {
               reviewProgress(method, params);
               if (method !== "thread/tokenUsage/updated") return;
@@ -1164,7 +1171,8 @@ export class CodexCodingSession implements CodingSession {
               return;
             }
             if (eventTurnId !== attempt.turnId) return;
-            reviewProgress(method, params);
+            // Buffered deltas already signalled live progress during dispatch.
+            if (!replay) reviewProgress(method, params);
             touchActivity();
           }
           const ts = new Date().toISOString();
@@ -1979,7 +1987,7 @@ export class CodexCodingSession implements CodingSession {
       attempt.turnId = turnStart?.turn?.id ?? null;
       if (!attempt.turnId) throw new Error("Codex app-server did not return a turn ID");
       this.options.onReviewActivity?.();
-      for (const [method, params] of earlyNotifications) handlers.onNotification(method, params);
+      for (const [method, params] of earlyNotifications) handlers.onNotification(method, params, true);
       earlyNotifications.length = 0;
 
       idleWatchdogArmed = true;
