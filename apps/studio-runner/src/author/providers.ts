@@ -161,6 +161,9 @@ const deepseek = z.object({
     }) })).nullish(),
   }).optional() })).max(1),
 });
+const geminiEnvelope = z.object({
+  candidates: z.array(z.object({ finishReason: z.string().optional() })).max(1).optional(),
+});
 const gemini = z.object({
   candidates: z.array(z.object({ finishReason: z.string().optional(), content: z.object({
     parts: z.array(z.object({ functionCall: z.object({ name: z.string(), args: z.unknown() }).optional() })),
@@ -199,6 +202,7 @@ async function decode({ provider, maxOutputTokens }: TextDeployment, response: R
   let usage: number | undefined;
   let inputTokens: number | undefined;
   let finished = false;
+  let geminiTerminal = false;
   let repair: Repair | undefined;
   let retained = 0;
   function append(index: number, name: string, args: string) {
@@ -276,7 +280,11 @@ async function decode({ provider, maxOutputTokens }: TextDeployment, response: R
         break;
       }
       case "gemini": {
-        usage = metadata.safeParse(raw).data?.usageMetadata.totalTokenCount ?? usage;
+        // A malformed tool payload does not invalidate an independent terminal receipt.
+        const reason = geminiEnvelope.safeParse(raw).data?.candidates?.[0]?.finishReason;
+        if (reason && reason !== "FINISH_REASON_UNSPECIFIED") geminiTerminal = true;
+        // Only the terminal frame or a later usage page can settle this call.
+        if (geminiTerminal) usage = metadata.safeParse(raw).data?.usageMetadata.totalTokenCount ?? usage;
         const candidate = gemini.parse(raw).candidates?.[0];
         for (const { functionCall } of candidate?.content?.parts ?? []) {
           if (functionCall) append(calls.size, functionCall.name, JSON.stringify(functionCall.args));
@@ -296,12 +304,13 @@ async function decode({ provider, maxOutputTokens }: TextDeployment, response: R
       }
     }
   } catch (error) {
-    // Gemini can stream interim token counts before the final candidate.
-    if (usage === undefined || (provider === "gemini" && !finished && repair !== "MAX_TOKENS")) {
+    if (usage === undefined) {
       throw new AmbiguousSubmission(error instanceof Error && error.message === "RESPONSE_LIMIT" ? "RESPONSE_LIMIT" : "TRANSPORT");
     }
     repair = "INVALID_STREAM";
   }
+  // Even a clean HTTP EOF can arrive between candidates. Interim usage
+  // cannot authorize a settlement and a new paid request.
   if (usage === undefined) throw new AmbiguousSubmission("MISSING_USAGE");
   if (repair || !finished || !calls.size) return { repair: repair ?? "NO_TOOL", usage };
   try {

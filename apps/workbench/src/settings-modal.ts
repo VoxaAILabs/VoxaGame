@@ -502,7 +502,7 @@ export function createSettingsModal(context: SettingsModalContext) {
       setNavBadge(dom.navBadgeGodot, tr("未安装", "Not installed"), "default");
     }
     setNavBadge(dom.navBadgeMcp, tr("13 工具", "13 tools"), "ready");
-    const appVer = `v${shellState.desktopInfo?.appVersion ?? "0.3.3"}`;
+    const appVer = `v${shellState.desktopInfo?.appVersion ?? "0.3.4"}`;
     setNavBadge(dom.navBadgeDiagnostics, appVer, "default");
     dom.appUpdateVersionBadge.textContent = appVer;
     setNavBadge(dom.navBadgeStudio, i18n.getLocale(), "default");

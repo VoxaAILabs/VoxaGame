@@ -18,11 +18,7 @@ import {
   type PlayableAdMode,
   type Prop3DPresetId,
 } from "@pressmake/protocol";
-import {
-  StudioHost,
-  type StudioHostOptions,
-  type StudioProjectSnapshot,
-} from "@pressmake/studio-host";
+import type { StudioHost, StudioHostOptions, StudioProjectSnapshot } from "@pressmake/studio-host";
 
 type McpInputSchema =
   | { type: "object"; properties: Record<string, McpInputSchema>; required?: string[]; additionalProperties: false }
@@ -134,7 +130,7 @@ export const PRESSMAKE_MCP_TOOLS: McpToolSpec[] = [
     inputSchema: {
       type: "object",
       properties: {
-        seed: { type: "number" },
+        seed: { type: "integer", minimum: Number.MIN_SAFE_INTEGER, maximum: Number.MAX_SAFE_INTEGER },
         sceneId: { ...NON_BLANK, maxLength: 128 },
       },
       additionalProperties: false,
@@ -369,7 +365,7 @@ export async function createMcpStudioSession(
   const hasSimulateRunner = hasCustomHost || Boolean(opts?.simulateRunner);
   const host =
     opts?.host ??
-    new StudioHost({
+    new (await import("@pressmake/studio-host")).StudioHost({
       playtest: opts?.playtestRunner ?? createUnavailablePlaytestRunner(),
       ...(opts?.studioSkillsDir ? { studioSkillsDir: opts.studioSkillsDir } : {}),
       ...(opts?.enginesOptions ? { enginesOptions: opts.enginesOptions } : {}),
@@ -393,6 +389,22 @@ export interface DispatchMcpStudioToolOptions {
 }
 
 export async function dispatchMcpStudioTool(
+  session: McpStudioSession,
+  name: string,
+  args: Record<string, unknown>,
+  signalOrOpts?: AbortSignal | DispatchMcpStudioToolOptions,
+): Promise<McpToolCallResult> {
+  const tool = PRESSMAKE_MCP_TOOLS.find(candidate => candidate.name === name);
+  if (!tool || !isRecord(args) || !matchesToolSchema(args, tool.inputSchema)) {
+    const error = tool ? "Invalid tool arguments" : `Unknown Press Make MCP tool: ${name}`;
+    return { content: [{ type: "text", text: JSON.stringify({ error }) }], isError: true };
+  }
+  // Direct callers may reuse edit objects and seed arrays for the next
+  // request while this one waits for a snapshot. Stdio already owns its JSON.
+  return dispatchValidatedTool(session, name, structuredClone(args), signalOrOpts);
+}
+
+async function dispatchValidatedTool(
   session: McpStudioSession,
   name: string,
   args: Record<string, unknown>,
@@ -777,7 +789,7 @@ export function servePressMakeMcpStdio(params: {
         }
         let result: McpToolCallResult;
         try {
-          result = await dispatchMcpStudioTool(params.session, tool.name, args, {
+          result = await dispatchValidatedTool(params.session, tool.name, args, {
             signal: stop.signal,
             ...(params.playtestRunner ? { playtestRunner: params.playtestRunner } : {}),
             ...(params.simulateRunner ? { simulateRunner: params.simulateRunner } : {}),

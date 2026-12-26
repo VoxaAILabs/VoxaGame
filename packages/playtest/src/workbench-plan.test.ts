@@ -525,7 +525,10 @@ async function withM6Workbench(revisionCount: number, test: (page: Page) => Prom
             }
             return {
               revision: revisionRecord(req.revision),
-              evidence: { promotable: true, assertions: [{ mandatory: true, passed: true }, { mandatory: false, passed: false }] },
+              evidence: {
+                promotable: true, ...(req.revision === 1 ? {} : { verificationLevel: "gameplay_verified" }),
+                assertions: [{ mandatory: true, passed: true }, { mandatory: false, passed: false }],
+              },
               frames,
             };
           },
@@ -624,13 +627,14 @@ it("caps cached diffs, requests lightweight A/B metadata, and binds opening a hi
     const target = page.locator("#diff-to-select");
     const diffMeta = page.locator("#diff-meta");
     await diffTab.click();
-    await diffMeta.filter({ hasText: "初始版本 v15" }).waitFor();
+    const showsRevision = (n: number) => expect.poll(() => diffMeta.textContent()).toBe(`v${n} · Verified revision ${n}`);
+    await showsRevision(15);
     for (let revision = 1; revision <= 12; revision++) {
       await target.selectOption(String(revision));
-      await diffMeta.filter({ hasText: `初始版本 v${revision} ·` }).waitFor();
+      await showsRevision(revision);
     }
     await target.selectOption("15");
-    await diffMeta.filter({ hasText: "初始版本 v15" }).waitFor();
+    await showsRevision(15);
     expect(await page.evaluate(() => (window as unknown as M6Window).m6.diffReads.filter((r) => r.revision === 15))).toHaveLength(2);
     await page.getByRole("button", { name: "在代码页打开" }).click();
     await page.waitForFunction(() => (window as unknown as M6Window).m6.codeReads.length === 1);
@@ -727,8 +731,10 @@ it("keeps the Diff filmstrip in sync and closes an evicted proof drawer", async 
       .toEqual(["桌面 · 重开", "桌面 · 游戏中", "桌面 · 动作", "模拟触屏 · 菜单"]);
     const pill = targetColumn.locator(".diff-filmstrip-pill");
     expect(await pill.getAttribute("class")).toBe("diff-filmstrip-pill ok");
-    expect(await pill.textContent()).toBe("验收通过 1/2");
+    expect(await pill.textContent()).toBe("试玩检查通过 1/2");
     expect(await pill.getAttribute("title")).toContain("可选检查");
+    const unknown = filmstrip.locator(".diff-filmstrip-pill").filter({ hasText: "暂无检查结果 1/2" });
+    expect(await unknown.getAttribute("class")).toBe("diff-filmstrip-pill");
 
     await page.evaluate(() => {
       (window as unknown as M6Window).m6.holdDiffComparison = { revision: 3, compareToRevision: 1 };

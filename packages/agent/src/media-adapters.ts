@@ -40,6 +40,8 @@ import {
 } from "./gemini-media.js";
 import { isLoopbackBaseUrl } from "./provider-registry.js";
 import {
+  REFRESHED_UI_IMAGE_MODELS,
+  RETIRED_UI_IMAGE_MODELS,
   DEFAULT_OPENAI_UI_IMAGE_MODEL,
   DEFAULT_OPENROUTER_UI_IMAGE_MODEL,
   buildTransparentAssetPrompt,
@@ -197,13 +199,41 @@ function normalizeReferenceImage(
   if (bytes.byteLength === 0 || bytes.byteLength > MAX_DOWNLOAD_IMAGE_BYTES) {
     throw makeRedactedError("Reference image exceeds allowed 16 MiB byte budget", apiKey);
   }
-  const sniffed = sniffImageMediaType(bytes);
+  const mimeType = sniffImageMediaType(bytes);
   const declared = normalizeDeclaredImageMime(ref.mediaType) ?? normalizeDeclaredImageMime(dataUrlMatch?.[1]);
-  const mimeType = sniffed ?? declared;
-  if (!mimeType) {
+  if (!mimeType || (declared && declared !== mimeType)) {
     throw makeRedactedError("Unsupported reference image format (requires PNG, JPEG, or WebP)", apiKey);
   }
   return { mimeType, data: cleanB64 };
+}
+
+/** Shared by desktop preflight and dispatch. Unknown compatible models inherit
+ * the selected protocol, never the capabilities of an unrelated provider. */
+export function validateImageReferences(
+  protocol: ImageAdapterProtocol, model: string, refs: readonly MediaAdapterReferenceImage[],
+) {
+  if (!refs.length) return [];
+  const limit = protocol === "codex-cli" ? 4 : MAX_REFERENCE_IMAGES;
+  if (refs.length > limit) {
+    throw new Error(`当前模型最多接受 ${limit} 张参考图，未发送请求。`);
+  }
+  const family = protocol === "openai-images" ? "openai" : protocol === "openrouter-chat-image" ? "openrouter"
+    : protocol === "gemini-image" ? "google" : "codex-cli";
+  const declared = [...REFRESHED_UI_IMAGE_MODELS, ...RETIRED_UI_IMAGE_MODELS].find(
+    m => m.providerId === family && m.modelId.toLowerCase() === model.trim().toLowerCase(),
+  );
+  const supportsRefs = protocol === "openai-images" ? declared?.supportsImageEditsRoute : declared?.supportsInlineReferences;
+  if (supportsRefs === false || (supportsRefs === undefined && declared?.status === "retired")) {
+    throw new Error("当前图像模型不支持参考图，请选择支持参考图的模型。未发送请求。");
+  }
+  return refs.map(ref => {
+    const normalized = normalizeReferenceImage(ref);
+    if (protocol === "openai-images" &&
+        normalized.data.length + `data:${normalized.mimeType};base64,`.length > 20 * 1024 * 1024) {
+      throw new Error("参考图编码后超过 20 MiB，请缩小图片后重试。未发送请求。");
+    }
+    return normalized;
+  });
 }
 
 function extractErrorDetail(rawBody: string, parsed: unknown, apiKey: string): string {
@@ -470,7 +500,7 @@ export function isMp3Buffer(buf: Buffer): boolean {
 
 
 /**
- * Standard OpenAI-compatible image generation adapter (`POST ${baseUrl}/images/generations`).
+ * OpenAI-compatible generation or reference-guided editing on the selected endpoint.
  * Works with stock OpenAI image models and OpenAI-compatible remote/localhost gateways
  * (ComfyUI bridge, LiteLLM, New API, Flux/SDXL OpenAI wrapper).
  */
@@ -516,7 +546,15 @@ export async function generateImageWithOpenAiCompat(
   }
 
   const signal = combineSignal(req.signal, req.timeoutMs ?? DEFAULT_MEDIA_TIMEOUT_MS);
-  const url = `${baseUrl}/images/generations`;
+  // The generation route has no source image input. Never silently turn a
+  // reference-guided edit into a text-only generation or switch gateways.
+  const refs = req.referenceImages ?? [];
+  if (refs.length) {
+    body.images = validateImageReferences("openai-images", model, refs).map(({ mimeType, data }) => ({
+      image_url: `data:${mimeType};base64,${data}`,
+    }));
+  }
+  const url = `${baseUrl}/images/${refs.length ? "edits" : "generations"}`;
 
   let response: Response;
   try {
@@ -680,8 +718,7 @@ export async function generateImageWithOpenRouterChat(
     : rawPrompt;
 
   const contentParts: Array<Record<string, unknown>> = [];
-  for (const ref of (req.referenceImages ?? []).slice(0, MAX_REFERENCE_IMAGES)) {
-    const normalized = normalizeReferenceImage(ref, apiKey);
+  for (const normalized of validateImageReferences("openrouter-chat-image", model, req.referenceImages ?? [])) {
     contentParts.push({
       type: "image_url",
       image_url: {
@@ -893,7 +930,7 @@ async function generateImageWithGeminiCompat(
   const model = req.model?.trim() || DEFAULT_GEMINI_IMAGE_MODEL;
 
   const parts: Array<Record<string, unknown>> = [];
-  for (const ref of (req.referenceImages ?? []).slice(0, MAX_REFERENCE_IMAGES)) {
+  for (const ref of req.referenceImages ?? []) {
     const normalized = normalizeReferenceImage(ref, apiKey);
     parts.push({
       inlineData: {
@@ -1152,6 +1189,7 @@ export async function generateImageViaProtocol(
       });
 
     case "gemini-image": {
+      if (req.referenceImages?.length) validateImageReferences(req.protocol, req.model ?? DEFAULT_GEMINI_IMAGE_MODEL, req.referenceImages);
       const normalizedUrl = req.baseUrl?.trim().replace(/\/+$/, "");
       const isCanonicalGoogle =
         req.providerId === "google" &&
@@ -1177,17 +1215,8 @@ export async function generateImageViaProtocol(
 
     case "codex-cli": {
       const codexFn = req.codexImageImpl ?? generateImageWithCodex;
-      const refs = req.referenceImages
-        ?.map((ref) => {
-          const dataBase64 = (ref.bytesBase64 ?? ref.dataBase64 ?? "").trim();
-          return dataBase64
-            ? {
-                dataBase64,
-                ...(ref.mediaType ? { mediaType: ref.mediaType } : {}),
-              }
-            : null;
-        })
-        .filter((r): r is { dataBase64: string; mediaType?: MediaImageMimeType } => r !== null);
+      const refs = validateImageReferences(req.protocol, req.model ?? "codex-image", req.referenceImages ?? [])
+        .map(({ mimeType, data }) => ({ dataBase64: data, mediaType: mimeType }));
       const decoded = await codexFn({
         prompt: req.prompt,
         ...(refs && refs.length ? { referenceImages: refs } : {}),

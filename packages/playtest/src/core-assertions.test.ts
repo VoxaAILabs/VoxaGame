@@ -6,6 +6,7 @@ import {
   actionRecordingEndTick,
   describeMetricsDiff,
   IN_PAGE_INSTALL_CONTACT_OBSERVER,
+  inPageInstallRecorder,
   evaluateSameTickDifferential,
   evaluateRestartCleanliness,
   isNonDeterministicAudioAmplitudeKey,
@@ -49,6 +50,31 @@ function makeSnapshot(metrics: GameSnapshot["metrics"], tick = 8): GameSnapshot 
     objects: [],
   };
 }
+
+it("aligns automatic starts at the trusted gesture and keeps every post-start sample and failure", () => {
+  let tick = 0;
+  const host = Object.assign(new EventTarget(), {
+    __PRESSMAKE__: { getSnapshot: () => makeSnapshot({}, tick) },
+    __pmRecorderErrors: [] as string[],
+    __pmSamples: [] as GameSnapshot[],
+    __pmSampleNow() {},
+    requestAnimationFrame() {},
+  });
+  new Function("window", inPageInstallRecorder("generic-interactive"))(host);
+  host.__pmSampleNow();
+  host.__pmRecorderErrors.push("bad boot frame");
+  host.dispatchEvent(new Event("pointerdown"));
+  expect(host.__pmSamples.map(s => s.tick)).toEqual([0]);
+  const trusted = () => Object.defineProperty(new Event("pointerdown"), "isTrusted", { value: true });
+  host.dispatchEvent(trusted());
+  tick++;
+  host.__pmSampleNow();
+  host.dispatchEvent(trusted());
+  tick++;
+  host.__pmSampleNow();
+  expect(host.__pmSamples.map(s => s.tick)).toEqual([1, 2]);
+  expect(host.__pmRecorderErrors).toEqual(["bad boot frame"]);
+});
 
 it("isolates restart projection jitter from logic, camera, collision and identity regressions", () => {
   const snapshot = (y: number, h: number, metrics = { cameraYaw: 1, collision: false }, id = "subject") => ({
@@ -179,6 +205,9 @@ describe("core-assertions determinism diffing & overflow diagnostics", () => {
     );
 
     expect(compare(beforeInput, inputAfter)).toMatchObject({ ok: false, reason: expect.stringContaining("zero observable") });
+    expect(compare(beforeInput, makeSnapshot({
+      ...inputAfter.metrics, audioUnlocked: true, audioContextState: "running", audioCueCount: 1, audioMuted: false,
+    }, 9)).ok).toBe(false);
     expect(compare(beforeInput, makeSnapshot({ ...inputAfter.metrics, playerX: 6 }, 9)).ok).toBe(true);
     expect(compare(makeSnapshot({ ...beforeInput.metrics, playerX: 6 }), inputAfter)).toMatchObject({
       ok: false,

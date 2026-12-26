@@ -828,8 +828,8 @@ export const IN_PAGE_RUN_SCENE_AUDIT_FN = String.raw`(() => {
   const visibleModelSlots = [];
   let surfaceRegistry;
   try { surfaceRegistry = globalThis[Symbol.for("pressmake.surfaceSourceRegistry")]; } catch {}
-  const getVerifiedModel = (geometry) => {
-    try { return surfaceRegistry?.verifiedModel?.(geometry); } catch { return undefined; }
+  const getVerifiedModel = (geometry, obj) => {
+    try { return surfaceRegistry?.verifiedModel?.(geometry, obj); } catch { return undefined; }
   };
   const getSurfaceSource = (obj) => {
     try {
@@ -975,7 +975,7 @@ export const IN_PAGE_RUN_SCENE_AUDIT_FN = String.raw`(() => {
           contactShadowObserved = true;
         }
         if (submitted && !outline && !vfx && !isSkyOrCloud) {
-          const verified = getVerifiedModel(geom);
+          const verified = getVerifiedModel(geom, obj);
           if (verified && mats.some(m => m.visible !== false && m.colorWrite !== false && m.opacity > 0.05)) {
             observeModel(obj, geom, instances, verified);
           }
@@ -1090,7 +1090,7 @@ export const IN_PAGE_RUN_SCENE_AUDIT_FN = String.raw`(() => {
       const plainBox = !hasDrawnSurfaceDetail(mat) &&
         (/^Box(?:Buffer)?Geometry$/i.test(geom.type || "") || hasBoxTopology(geom, vCount, tris, getLocalBox(geom)));
       const instances = obj.isInstancedMesh ? obj.count : 1;
-      const verified = getVerifiedModel(geom);
+      const verified = getVerifiedModel(geom, obj);
       if (verified && mat.colorWrite !== false) observeModel(obj, geom, instances, verified);
       const projected = (plainBox || focal) ? rect => {
         const left = Math.max(-1, rect[0]), bottom = Math.max(-1, rect[1]);

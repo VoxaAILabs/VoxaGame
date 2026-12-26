@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { globSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -64,6 +64,22 @@ afterEach(() => {
 });
 
 describe("plan-ci-matrix", () => {
+  it("only elides typechecks actually performed by the matching workspace build", () => {
+    const { scripts } = JSON.parse(readFileSync("package.json", "utf8"));
+    const filters = new Set(scripts["typecheck:after-build"].split(" "));
+    const manifests = globSync(["apps/*/package.json", "packages/*/package.json",
+      "packages/engines/*/package.json", "cli/package.json", "evals/package.json"]);
+    for (const file of manifests) {
+      const { name, scripts: commands } = JSON.parse(readFileSync(file, "utf8"));
+      if (!commands?.typecheck || filters.has(name)) continue;
+      // A different tsconfig, esbuild-only bundle or extra validation needs a separate check.
+      const check = commands.typecheck.replace(/ --noEmit$/, "");
+      expect((commands.build ?? "").split(" && "), file).toEqual(
+        expect.arrayContaining(check.split(" && ")),
+      );
+    }
+  });
+
   it("shares builds only across matching platforms with multiple consumers", () => {
     const pr = (file: string) => planCiMatrix({ eventName: "pull_request", changedFiles: [file] });
     expect(sharedBuildPlatforms(pr("README.md"))).toEqual([]);
@@ -115,7 +131,10 @@ describe("plan-ci-matrix", () => {
   it("preserves standalone checks and local packaging while CI restores before packaging", () => {
     const scripts = (file: string) => JSON.parse(readFileSync(file, "utf8")).scripts;
     const root = scripts("package.json");
-    expect(root.typecheck).toBe("pnpm -r --if-present typecheck");
+    expect(root.typecheck).toBe("pnpm -r --if-present typecheck && tsc -p tsconfig.preload.json");
+    expect(root["typecheck:after-build"]).toContain("&& tsc -p tsconfig.preload.json");
+    const preload = JSON.parse(readFileSync("tsconfig.preload.json", "utf8"));
+    expect(preload.compilerOptions.noEmit).toBe(true);
     expect(root["typecheck:after-build"]).toContain("--filter @pressmake/studio-host");
     expect(root["typecheck:after-build"]).toContain("--filter @pressmake/workbench");
     const desktop = scripts("apps/desktop/package.json");

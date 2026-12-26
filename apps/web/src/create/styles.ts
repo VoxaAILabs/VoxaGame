@@ -194,6 +194,10 @@ body{margin:0;background:var(--vs-bg);color:var(--vs-text);font:14px var(--vs-fo
   .vs-workspace[data-home=true] .vs-composer{padding:14px}
   .vs-workspace[data-home=true] textarea{height:94px}
   .vs-composer{margin:12px 14px max(14px,env(safe-area-inset-bottom))}
+  .vs-workspace[data-home=false] .vs-composer textarea{font-size:16px;height:50px}
+  .vs-workspace[data-home=false] .vs-bar{gap:12px}
+  .vs-workspace[data-home=false] .vs-bar .vs-primary{position:relative}
+  .vs-workspace[data-home=false] .vs-bar .vs-primary:after{content:"";position:absolute;inset:-8px}
   .vs-bar{gap:5px}
   .vs-bar .vs-primary{font-size:13px;padding:8px 12px}
   .vs-engines .vs-btn{width:34px;font-size:13px}
@@ -232,8 +236,13 @@ body{margin:0;background:var(--vs-bg);color:var(--vs-text);font:14px var(--vs-fo
   .vs-actions .vs-history-btn{display:none}
   .vs-rail{padding:18px}
   .vs-stage-status:not(:empty){top:14px;left:16px}
-  .vs-stage .vs-compare .vs-btn{padding-inline:8px}
-  .vs-stage .vs-compare .vs-btn[data-keep]{padding-inline:12px}
+  .vs-stage .vs-compare .vs-btn{padding:3px 6px;white-space:normal;line-height:1.15}
+  .vs-stage .vs-compare .vs-btn[data-keep]{padding-inline:9px}
+  .vs-stage .vs-compare .vs-btn[data-preview-revision]{flex-shrink:0}
+}
+@media(max-width:360px){
+  .vs-workspace[data-home=true] .vs-chat{padding-inline:12px}
+  .vs-workspace[data-home=true] .vs-composer{padding-inline:10px}
 }
 @media(prefers-reduced-motion:reduce){.vs-shell *{transition:none!important}}
 `;

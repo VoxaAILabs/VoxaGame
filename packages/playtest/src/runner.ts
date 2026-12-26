@@ -9,6 +9,7 @@ import {
   armRepresentativeCadence, measurePlayingAnimationFrames, type BehaviorSummary,
   summarizeFrameCadence, summarizeRepresentativeCadence,
 } from "./frame-cadence.js";
+import { observeIdlePlayback, readWithin } from "./replay-condition.js";
 import { resolveExperienceProbeSequence, summarizeBehavior, assessExperienceResult, findDeclaredMobileGesture, replayControlDuration, replayExperience, runMobileGestureProbe } from "./experience-replay.js";
 import {
   applyRepresentativeAudioFallback,
@@ -1123,6 +1124,9 @@ export class PlaywrightPlaytestRunner {
     const effectiveBootTimeoutMs = params.softwareWebgl
       ? Math.max(params.profile.bootTimeoutMs, 45_000)
       : params.profile.bootTimeoutMs;
+    const readCheckpoint = async (page: Page) =>
+      await readWithin({ readSnapshot: () => readSnapshotSafe(page), signal: params.signal }, 5000) ??
+      { ok: false as const, error: "Snapshot read timed out" };
     const screenshotTimeoutMs = params.softwareWebgl ? 60_000 : 30_000;
     const screenshotOpts = params.softwareWebgl
       ? { timeout: screenshotTimeoutMs, animations: "disabled" as const }
@@ -1178,6 +1182,7 @@ export class PlaywrightPlaytestRunner {
       ...(params.softwareWebgl ? { softwareWebgl: true } : {}),
     });
     const ctrlPendingAssetChecks: Promise<void>[] = [];
+    const observeStartup = params.softwareWebgl && hasExtendedProbes && gameplayMode === "generic-interactive";
     try {
       const page = await this.openObservedPage({
         context: ctrlContext,
@@ -1199,16 +1204,38 @@ export class PlaywrightPlaytestRunner {
         pageErrors.push(`[${vp.id}] Navigation failed: ${navigationError}`);
       }
 
+      const startup: ReadySnapshotCapture = { signal: params.signal };
       if (!navigationError) {
         try {
-          await waitForPlaytestBootReady(page, params.profile.requiresPressMakeHook, effectiveBootTimeoutMs);
-          await page.waitForTimeout(180);
+          await waitForPlaytestBootReady(page, params.profile.requiresPressMakeHook, effectiveBootTimeoutMs,
+            observeStartup ? startup : undefined);
+          if (startup.snapshot?.phase !== "playing") await page.waitForTimeout(180);
         } catch (err) {
           if (params.signal?.aborted) throw err;
           navigationError = String(err);
           pageErrors.push(`[${vp.id}] ${navigationError}`);
         }
       }
+
+      let startInteractionError: string | undefined;
+      const startControl = async (hasHook: boolean) => {
+        if (navigationError) return null;
+        if (hasHook) await page.evaluate(inPageInstallRecorder(gameplayMode, hasExtendedProbes));
+        try {
+          await triggerRealStart(ctrlContext, page, vp, trace, hasHook);
+        } catch (err) {
+          if (params.signal?.aborted) throw err;
+          startInteractionError = err instanceof Error ? err.message : String(err);
+        }
+        return hasHook ? readCheckpoint(page) : null;
+      };
+      // A software WebGL query and the boot screenshot can consume several
+      // gameplay seconds. For auto-starting games deliver the same real start
+      // gesture as the input arm before those costs shift the audio baseline.
+      const earlySnapshot = startup.snapshot ? { ok: true as const, snapshot: startup.snapshot } :
+        !navigationError && observeStartup ? await readCheckpoint(page) : null;
+      const autoStart = earlySnapshot?.ok && earlySnapshot.snapshot.phase === "playing";
+      const earlyControl = autoStart ? await startControl(true) : null;
 
       const probe = await page
         .evaluate(() => {
@@ -1349,8 +1376,8 @@ export class PlaywrightPlaytestRunner {
             }),
       });
 
-      const menuSnapRes = !navigationError && probe.hasHook
-        ? await readSnapshotSafe(page)
+      const menuSnapRes = autoStart ? earlySnapshot : !navigationError && probe.hasHook
+        ? await readCheckpoint(page)
         : { ok: false as const, error: "Hook missing" };
       if (!menuSnapRes.ok && !navigationError && probe.hasHook) {
         pageErrors.push(`[${vp.id}] Malformed __PRESSMAKE__ snapshot on boot: ${menuSnapRes.error}`);
@@ -1361,20 +1388,7 @@ export class PlaywrightPlaytestRunner {
         }
       }
 
-      if (!navigationError && probe.hasHook) {
-        await page.evaluate(inPageInstallRecorder(gameplayMode, hasExtendedProbes));
-      }
-
-      let startInteractionError: string | undefined;
-      if (!navigationError) {
-        try {
-          await triggerRealStart(ctrlContext, page, vp, trace, probe.hasHook);
-        } catch (err) {
-          startInteractionError = err instanceof Error ? err.message : String(err);
-        }
-      }
-
-      const snapCtrlStartRes = !navigationError && probe.hasHook ? await readSnapshotSafe(page) : null;
+      const snapCtrlStartRes = autoStart ? earlyControl : await startControl(probe.hasHook);
       snapCtrlStart = snapCtrlStartRes?.ok ? snapCtrlStartRes.snapshot : null;
       if (snapCtrlStartRes && !snapCtrlStartRes.ok) {
         ctrlDrained.violations.push(`start snapshot malformed: ${snapCtrlStartRes.error}`);
@@ -1411,7 +1425,13 @@ export class PlaywrightPlaytestRunner {
 
       if (startOk && probe.hasHook) {
         if (maxProbeControlMs > 0) {
-          await page.waitForTimeout(maxProbeControlMs);
+          if (env.renderMode === "software" && params.profile.experienceProbe && snapCtrlStart && gameplayMode === "generic-interactive") {
+            await observeIdlePlayback({
+              softwareRendering: true, signal: params.signal,
+              readSnapshot: async () => { const r = await readSnapshotSafe(page); return r.ok ? r.snapshot : null; },
+              pause: ms => page.waitForTimeout(ms),
+            }, snapCtrlStart, maxProbeControlMs);
+          } else await page.waitForTimeout(maxProbeControlMs);
         }
         const controlEnd = params.profile.experienceProbe ? (params.softwareWebgl ? 60 : 36) :
           gameplayMode === "action" ? ACTION_CONTROL_END_TICK :
@@ -1555,8 +1575,9 @@ export class PlaywrightPlaytestRunner {
       if (startOk && hookDetected) {
         try {
           await page.goto(url, { waitUntil: "domcontentloaded", timeout: effectiveBootTimeoutMs });
-          await waitForPlaytestBootReady(page, true, effectiveBootTimeoutMs);
-          await page.waitForTimeout(160);
+          const startup: ReadySnapshotCapture = { signal: params.signal };
+          await waitForPlaytestBootReady(page, true, effectiveBootTimeoutMs, observeStartup ? startup : undefined);
+          if (!startup.snapshot) await page.waitForTimeout(160);
           await page.evaluate(inPageInstallRecorder(gameplayMode, hasExtendedProbes));
 
           // Use the same real start interaction as the control run.
@@ -1606,6 +1627,7 @@ export class PlaywrightPlaytestRunner {
             if (params.measureActionCadence) await page.evaluate(armRepresentativeCadence).catch(() => {});
             try {
               probeResult = await replayExperience(probe, vp, {
+                softwareRendering: env.renderMode === "software",
                 signal: params.signal,
                 send: (method, args) => cdp.send(method, args),
                 evaluate: script => page.evaluate(script),
@@ -1671,8 +1693,11 @@ export class PlaywrightPlaytestRunner {
               await nativeTouchHoldForTicks(inputContext, page, touchForward, 28, 3500);
             }
             if ((await touchBoost.count()) > 0 && (await touchBoost.isVisible())) {
+              // A preceding hold may already have advanced dozens of simulation
+              // ticks. Do not timestamp the second action before the first one.
+              const beforeBoost = sentCanonicalTouch ? await readSnapshotSafe(page) : null;
+              trace.push({ tick: beforeBoost?.ok ? beforeBoost.snapshot.tick : startTick, action: "click_selector", selector: "#touch-boost" });
               sentCanonicalTouch = true;
-              trace.push({ tick: startTick, action: "click_selector", selector: "#touch-boost" });
               await nativeTouchHoldForTicks(inputContext, page, touchBoost.first(), 10, 2200);
             }
             const midSnapRes = await readSnapshotSafe(page);
@@ -1891,12 +1916,35 @@ export class PlaywrightPlaytestRunner {
         await page.evaluate(IN_PAGE_FINISH_ACTION_TIMING_FN);
       }
 
+      const frameRestart = path.join(params.framesDir, `04-${vp.id}-restarted.png`);
+      let restartAttempted = false;
+      let capturedRestart = false;
+      let restartFrame: { png: Buffer; before: GameSnapshot; snapshot: GameSnapshot } | undefined;
+      const captureRestart = async () => {
+        restartAttempted = true;
+        try {
+          const canReuse = env.renderMode === "software" && params.profile.experienceProbe && params.profile.engineId === "three-3d";
+          const before = canReuse ? await readCheckpoint(page) : null;
+          const png = await page.screenshot({ path: frameRestart, ...screenshotOpts });
+          const after = before?.ok ? await readCheckpoint(page) : null;
+          decodeStandardPngRgba(png);
+          if (before?.ok && after?.ok) restartFrame = { png, before: before.snapshot, snapshot: after.snapshot };
+          capturedRestart = true;
+          frames.push(frameRestart);
+        } catch (err) {
+          if (params.signal?.aborted) throw err;
+          pageErrors.push(
+            `[${vp.id}] Failed to capture restarted evidence screenshot: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      };
+
       // Phase C: Trigger REAL restart after non-trivial progress & verify clean reset + post-restart determinism!
       let snapBeforeRestart = snapInputEnd;
       let preResetEnd: GameSnapshot | null = null;
       if (startOk && hookDetected && !inputInteractionError) {
         try {
-          const before = await readSnapshotSafe(page);
+          const before = await readCheckpoint(page);
           if (before.ok) {
             snapBeforeRestart = before.snapshot;
             preResetEnd = before.snapshot;
@@ -1945,7 +1993,7 @@ export class PlaywrightPlaytestRunner {
           await waitForPlaytestBootReady(page, true, effectiveBootTimeoutMs);
           await page.evaluate(IN_PAGE_CLEAR_RECORDER_FN);
           await page.waitForTimeout(80);
-          const snapAfterRes = await readSnapshotSafe(page);
+          const snapAfterRes = await readCheckpoint(page);
           snapAfterRestart = snapAfterRes.ok ? snapAfterRes.snapshot : null;
           if (!snapAfterRes.ok) {
             postRestartDrained.violations.push(`post-restart snapshot malformed: ${snapAfterRes.error}`);
@@ -1954,8 +2002,8 @@ export class PlaywrightPlaytestRunner {
           // dynamics and seed/scene binding are ALWAYS verified (never skipped!)
           const maxCtrlTick = ctrlDrained.points.at(-1)?.tick;
           const postRestartTimeoutMs = params.softwareWebgl ? 5000 : 3000;
-          const recordRestart = async (startTick: number) => {
-            const target = postRestartRecordingEndTick(startTick, maxCtrlTick);
+          const recordRestart = async (restart: GameSnapshot) => {
+            const target = postRestartRecordingEndTick(restart.tick, maxCtrlTick);
             const controlTicks = gameplayMode === "generic-interactive"
               ? ctrlDrained.points.filter(pt => pt.tick >= target).map(pt => pt.tick) : [];
             // Stop at the first observed shared endpoint, even when one rAF
@@ -1966,17 +2014,31 @@ export class PlaywrightPlaytestRunner {
                 recorder.__pmRestartEnds = new Set(ticks);
               }, controlTicks);
             }
-            await waitForRecordedTick(page, target, postRestartTimeoutMs);
+            if (env.renderMode === "software" && controlTicks.length && restart.elapsedSec !== undefined) {
+              // Keep recording through the required restart screenshot. A slow
+              // compositor can spend the first paint at tick zero after reset.
+              // The recorder still stops exactly at the first shared endpoint.
+              await captureRestart();
+              await observeIdlePlayback({
+                softwareRendering: true, signal: params.signal,
+                readSnapshot: async () => {
+                  const point = await page.evaluate("window.__pmSamples?.at(-1) ?? window.__PRESSMAKE__?.getSnapshot?.()");
+                  return GameSnapshotSchema.safeParse(point).data ?? null;
+                },
+                pause: ms => page.waitForTimeout(ms),
+              }, restart, postRestartTimeoutMs, tick => controlTicks.includes(tick));
+            } else await waitForRecordedTick(page, target, postRestartTimeoutMs);
             const drained = await drainRecordedTrajectory(page, gameplayMode);
             postRestartDrained = {
               points: drained.points,
+              ...(controlTicks.length ? { restartTargetTick: controlTicks[0]! } : {}),
               violations: [...postRestartDrained.violations, ...drained.violations],
             };
           };
           if (snapAfterRestart && snapAfterRestart.phase === "menu") {
             await page.evaluate(IN_PAGE_CLEAR_RECORDER_FN);
             await triggerRealStart(inputContext, page, vp, trace);
-            const afterMenuStartRes = await readSnapshotSafe(page);
+            const afterMenuStartRes = await readCheckpoint(page);
             if (!afterMenuStartRes.ok) {
               postRestartDrained.violations.push(
                 `post-restart start snapshot malformed: ${afterMenuStartRes.error}`,
@@ -1994,10 +2056,10 @@ export class PlaywrightPlaytestRunner {
                   `post-restart start changed seed/scene: got (seed=${afterMenuStartRes.snapshot.seed}, scene=${afterMenuStartRes.snapshot.sceneId}), expected (seed=${params.seed}, scene=${params.startSceneId})`,
                 );
               }
-              await recordRestart(afterMenuStartRes.snapshot.tick);
+              await recordRestart(afterMenuStartRes.snapshot);
             }
           } else if (snapAfterRestart && snapAfterRestart.phase === "playing") {
-            await recordRestart(snapAfterRestart.tick);
+            await recordRestart(snapAfterRestart);
           }
         } catch (err) {
           if (params.signal?.aborted) throw err;
@@ -2005,18 +2067,7 @@ export class PlaywrightPlaytestRunner {
         }
       }
 
-      const frameRestart = path.join(params.framesDir, `04-${vp.id}-restarted.png`);
-      let capturedRestart = false;
-      try {
-        decodeStandardPngRgba(await page.screenshot({ path: frameRestart, ...screenshotOpts }));
-        capturedRestart = true;
-        frames.push(frameRestart);
-      } catch (err) {
-        if (params.signal?.aborted) throw err;
-        pageErrors.push(
-          `[${vp.id}] Failed to capture restarted evidence screenshot: ${err instanceof Error ? err.message : String(err)}`,
-        );
-      }
+      if (!restartAttempted) await captureRestart();
 
       // Assertion 6: restart_resets_state_cleanly (state reset + seed/scene preserved + zero telemetry drops + matches cold-start zero-input baseline!)
       const restartCheck = finalRestartError
@@ -2051,6 +2102,7 @@ export class PlaywrightPlaytestRunner {
         ...(gestureEvidence && inputDelivery?.nativeTouch ? { gestureProbeEvidence: { ...gestureEvidence, stateChanged: inputCheck.ok } } : {}),
         verifiedCombatInput: inputCheck.ok && experienceAssertionIndex >= 0 && assertions[experienceAssertionIndex]?.passed === true,
         representativeAudio,
+        ...(restartCheck.ok && restartFrame ? { restartFrame } : {}),
         evaluate: script => page.evaluate(script),
         capture: () => page.screenshot(screenshotOpts),
         ...(params.signal ? { signal: params.signal } : {}),
@@ -2066,6 +2118,7 @@ export class PlaywrightPlaytestRunner {
           const cdp = await inputContext.newCDPSession(page);
           try {
             await replayExperience(probe, vp, {
+              softwareRendering: env.renderMode === "software",
               signal: params.signal,
               send: (method, args) => cdp.send(method, args),
               evaluate: script => page.evaluate(script),
@@ -2806,6 +2859,7 @@ export class PlaywrightPlaytestRunner {
           params.probe,
           vp,
           {
+            softwareRendering: Boolean(params.softwareWebgl),
             signal: params.signal,
             send: (method, args) => cdp.send(method, args),
             evaluate: (script) => page.evaluate(script),
@@ -2824,14 +2878,19 @@ export class PlaywrightPlaytestRunner {
         await cdp.detach().catch(() => {});
       }
 
+      // As in the primary replay, dispatch completion alone does not imply a
+      // simulation step. Wait for a post-delivery tick before draining and capturing.
+      delivery = await page
+        .evaluate<InputDeliveryBoundary | null>(IN_PAGE_READ_INPUT_DELIVERY_FN)
+        .catch(() => null);
+      if (!probeError && delivery) {
+        await waitForRecordedTick(page, delivery.tick + 1, params.softwareWebgl ? 5000 : 3500);
+      }
       const drained = await drainRecordedTrajectory(page, params.gameplayMode);
       activeDrained = {
         points: drained.points,
         violations: [...activeDrained.violations, ...drained.violations],
       };
-      delivery = await page
-        .evaluate<InputDeliveryBoundary | null>(IN_PAGE_READ_INPUT_DELIVERY_FN)
-        .catch(() => null);
 
       try {
         decodeStandardPngRgba(await page.screenshot({ path: afterPath, timeout: screenshotTimeoutMs }));
@@ -3221,41 +3280,61 @@ async function triggerRealStart(
 let bootReadyProbeSeq = 0;
 
 interface BootReadyAsyncProbe {
+  hook: object;
   probeId: number;
   fn: () => unknown;
   pending: boolean;
   ready: boolean;
 }
 
+interface ReadySnapshotCapture {
+  snapshot?: GameSnapshot;
+  signal?: AbortSignal | undefined;
+}
+
 export async function waitForPlaytestBootReady(
   page: Pick<Page, "waitForFunction">,
   requireHook: boolean,
   timeoutMs: number,
+  startup?: ReadySnapshotCapture,
 ): Promise<void> {
   const probeId = ++bootReadyProbeSeq;
   try {
     // Playwright's waitForFunction checks predicate() truthiness synchronously (`if (predicate()) fulfill(...)`):
     // passing an `async` callback returns a truthy Promise on poll #1 and silently bypasses isReady()/awaitAssetsReady.
     const handle = await page.waitForFunction(
-      ({ needsHook, probeId: id }: { needsHook: boolean; probeId: number }) => {
+      ({ needsHook, probeId: id, observe }: { needsHook: boolean; probeId: number; observe: boolean }) => {
         const win = window as unknown as {
           __PRESSMAKE__?: { isReady?: () => boolean | Promise<boolean>; getSnapshot?: unknown };
           __pmBootReadyProbe?: BootReadyAsyncProbe;
         };
         const hook = win.__PRESSMAKE__;
+        // A separate CDP round-trip can sit behind the next WebGL upload
+        // for several seconds. Return a primitive with the ready response,
+        // before an auto-running game can miss its first audio gesture.
+        const ready = () => {
+          if (!observe || typeof hook?.getSnapshot !== "function") return true;
+          try {
+            const sample = hook.getSnapshot();
+            if (sample?.then) void Promise.resolve(sample).catch(() => {});
+            else if (sample?.phase === "playing") return JSON.stringify(sample) || true;
+          } catch { /* Optional. The normal bounded checkpoint still validates the hook. */ }
+          return true;
+        };
         if (hook && typeof hook.isReady === "function") {
           const isReadyFn = hook.isReady;
           const existing = win.__pmBootReadyProbe;
-          if (existing && existing.probeId === id && existing.fn === isReadyFn) {
+          if (existing && existing.probeId === id && existing.hook === hook && existing.fn === isReadyFn) {
             if (existing.pending) return false;
             if (existing.ready) {
               const hookReady = typeof hook.getSnapshot === "function";
               const fallbackReady = !needsHook && Boolean(document.querySelector("canvas"));
               delete win.__pmBootReadyProbe;
-              return hookReady || fallbackReady;
+              return hookReady ? ready() : fallbackReady;
             }
           }
           const result = isReadyFn.call(hook);
+          if (win.__PRESSMAKE__ !== hook) return false;
           if (result === true) {
             if (win.__pmBootReadyProbe) delete win.__pmBootReadyProbe;
           } else if (
@@ -3263,7 +3342,7 @@ export async function waitForPlaytestBootReady(
             (typeof result === "object" || typeof result === "function") &&
             typeof (result as PromiseLike<unknown>).then === "function"
           ) {
-            const probe: BootReadyAsyncProbe = { probeId: id, fn: isReadyFn, pending: true, ready: false };
+            const probe: BootReadyAsyncProbe = { hook, probeId: id, fn: isReadyFn, pending: true, ready: false };
             win.__pmBootReadyProbe = probe;
             Promise.resolve(result).then(
               (resolved) => {
@@ -3285,14 +3364,25 @@ export async function waitForPlaytestBootReady(
             return false;
           }
         }
-        if (hook && typeof hook.getSnapshot === "function") return true;
+        if (hook && typeof hook.getSnapshot === "function") return ready();
         return !needsHook && Boolean(document.querySelector("canvas"));
       },
-      { needsHook: requireHook, probeId },
+      { needsHook: requireHook, probeId, observe: Boolean(startup) },
       { timeout: timeoutMs },
     );
-    await handle.dispose();
+    try {
+      if (startup) {
+        const data = await readWithin({ readSnapshot: () => handle.jsonValue(), signal: startup.signal }, 5000);
+        if (typeof data === "string") {
+          const result = GameSnapshotSchema.safeParse(JSON.parse(data));
+          if (result.success && result.data.phase === "playing") startup.snapshot = result.data;
+        }
+      }
+    } finally {
+      await handle.dispose();
+    }
   } catch (cause) {
+    startup?.signal?.throwIfAborted();
     throw new Error(`Game did not become ready within the ${timeoutMs} ms boot budget`, { cause });
   }
 }

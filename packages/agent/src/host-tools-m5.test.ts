@@ -12,7 +12,7 @@ import {
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { createRestrictedWorkspaceOps, generateProceduralGlbBuffer, type RestrictedWorkspaceOps } from "@pressmake/core";
 import {
-  ArtDirectionSchema, AssetsManifestSchema, RuntimeEventSchema,
+  ArtDirectionSchema, AssetsManifestSchema, RuntimeEventSchema, creatorMediaPolicy,
   type AssetSlotEntry, type RuntimeEvent, type TurnCommand,
 } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
@@ -357,6 +357,29 @@ describe("M5 unified media host tools, userAttachments forwarding & enriched tim
     const changed = await executeUnifiedHostTool(ctx, "pressmake_generate_image", args);
     expect(changed).toMatchObject({ ok: false, text: expect.stringContaining("Selected art reference changed") });
     expect(generateImage).toHaveBeenCalledTimes(1);
+    const denied = { ...ctx, mediaPolicy: creatorMediaPolicy("Do not use reference images.") };
+    const blocked = await executeUnifiedHostTool(denied, "pressmake_generate_image", {
+      ...args, referencePaths: ["assets/set.png"],
+    });
+    expect(blocked).toMatchObject({ ok: false, text: expect.stringContaining("Reference images are disabled") });
+    expect(generateImage).toHaveBeenCalledTimes(1);
+    const noReference = await executeUnifiedHostTool(denied, "pressmake_generate_image", args);
+    expect(noReference.ok, noReference.text).toBe(true);
+    expect(generateImage.mock.calls[1]![0]).not.toHaveProperty("referenceImages");
+    const generateModel3d = vi.fn(async () => ({
+      outcome: "pending" as const, provider: "fixture", model: "fixture", providerJobId: "fixture-id",
+    }));
+    const model = (brief: string) => executeUnifiedHostTool({
+      ...ctx, mediaPolicy: creatorMediaPolicy(brief), callbacks: { generateModel3d },
+    }, "pressmake_generate_3d_model", {
+      prompt: "A stage", outputPath: "assets/stage.glb", referencePath: "assets/set.png",
+    });
+    expect((await model("No reference images")).ok).toBe(false);
+    expect(generateModel3d).not.toHaveBeenCalled();
+    expect((await model("No AI image generation")).ok).toBe(true);
+    expect(generateModel3d).toHaveBeenCalledWith(expect.objectContaining({
+      referenceImage: expect.objectContaining({ mediaType: "image/png" }), skipReferenceImage: true,
+    }));
   });
 
   it("delivers a refinement frame set and both verification tool images through Pi's vision session", async () => {

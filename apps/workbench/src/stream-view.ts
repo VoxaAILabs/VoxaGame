@@ -1,5 +1,4 @@
 import {
-  resolvePlayabilityStatus,
   resolveVisualDeliveryStatus,
   resolveVisualGateMode,
   scrubCredentialPatterns,
@@ -12,6 +11,7 @@ import {
   type UserPromptImageAttachment,
   type WorkspaceEditConflict,
 } from "@pressmake/protocol";
+import { revisionTitle } from "./version-history/presentation.js";
 import type { WorkbenchAppContext } from "./app-context.js";
 import type { I18nKey } from "./i18n.js";
 import { getActiveWorkbenchLocale, tr, tt } from "./i18n/runtime-locale.js";
@@ -26,6 +26,8 @@ import {
   auditedActionEvidenceFrames,
   buildPlaytestPolishPrompt,
   evidenceFrameLabel,
+  isUncheckedTemplate,
+  failedPlaytest,
   selectPlayableEvidenceFrames,
   summarizeRevisionEvidence,
   type SummarizeRevisionEvidenceOptions,
@@ -187,16 +189,8 @@ export function resolveVerifyPillState(
   const ev = evidence?.evidence;
   if (ev) {
     const proof = summarizeRevisionEvidence(ev, options);
-    const hasMandatoryFailure = Array.isArray(ev.assertions) && ev.assertions.some((a) => a.mandatory && !a.passed);
-    const hasRuntimeError = (ev.pageErrors?.length ?? 0) > 0 || (ev.consoleErrors?.length ?? 0) > 0;
-    const playabilityStatus = resolvePlayabilityStatus(ev);
-    if (
-      ev.verificationLevel === "failed" ||
-      ev.promotable === false ||
-      playabilityStatus === "failed" ||
-      hasMandatoryFailure ||
-      hasRuntimeError
-    ) {
+    if (isUncheckedTemplate(ev)) return { label: proof.label, status: "unchecked" };
+    if (failedPlaytest(ev)) {
       return { label: tr("自动检查未通过", "Auto-check failed"), status: "failed" };
     }
     if (ev.verificationLevel === "boot_smoke_only") {
@@ -269,7 +263,7 @@ export function resolveVerifyPillState(
     return { label: tr("自动检查未通过", "Auto-check failed"), status: "failed" };
   }
 
-  if (!rev.evidenceId?.trim()) {
+  if (!rev.evidenceId?.trim() || rev.evidenceId.startsWith("tpl-baseline-")) {
     return { label: tr("未运行自动检查", "Not verified"), status: "unchecked" };
   }
   if (rev.verificationTrack === "full_gate" && !rev.needsFullShipCheck) {
@@ -872,7 +866,7 @@ export function createStreamView(context: StreamViewContext) {
     headline: string;
     metrics: string;
     overallStatus: "running" | "done" | "error" | "cancelled" | "limit_reached";
-    onToggle: () => void;
+    noteId: string;
   }): HTMLDivElement {
     const card = document.createElement("div");
     card.className = `timeline-card pm-craft-step-capsule ${resolveTimelineToneClass(opts.overallStatus)}`;
@@ -911,10 +905,9 @@ export function createStreamView(context: StreamViewContext) {
     right.appendChild(chev);
     head.title = tr("技术详情", "Technical details");
     head.append(left, right);
-    head.addEventListener("click", opts.onToggle);
     card.appendChild(head);
 
-    if (opts.expanded) {
+    const renderBody = () => {
       const body = document.createElement("div");
       body.className = "timeline-body";
       if (!opts.steps.length && !opts.trace) {
@@ -925,7 +918,24 @@ export function createStreamView(context: StreamViewContext) {
       }
       if (opts.trace) body.appendChild(traceBlock(opts.trace));
       card.appendChild(body);
-    }
+    };
+    if (opts.expanded) renderBody();
+    head.addEventListener("click", () => {
+      // A long disclosure should open under its button, even at the end of the chat.
+      const top = head.getBoundingClientRect?.().top;
+      const expanded = !localState.expandedTimelineNoteIds.has(opts.noteId);
+      head.setAttribute("aria-expanded", String(expanded));
+      chev.textContent = expanded ? "▾" : "▸";
+      if (expanded) {
+        localState.expandedTimelineNoteIds.add(opts.noteId);
+        renderBody();
+      } else {
+        localState.expandedTimelineNoteIds.delete(opts.noteId);
+        card.querySelector(".timeline-body")?.remove();
+      }
+      if (top !== undefined) dom.chatScroll.scrollTop += head.getBoundingClientRect().top - top;
+      navigation.update();
+    });
 
     return card;
   }
@@ -946,11 +956,7 @@ export function createStreamView(context: StreamViewContext) {
         steps: note.timeline ?? [],
         trace: note.resumed ? [note.text, note.subtext, note.traceText].filter(Boolean).join("\n") : details,
         expanded, headline, metrics, overallStatus: status,
-        onToggle: () => {
-          if (expanded) localState.expandedTimelineNoteIds.delete(note.id);
-          else localState.expandedTimelineNoteIds.add(note.id);
-          renderStream();
-        },
+        noteId: note.id,
       });
       if (note.resumed) timeline.classList.add("is-resumed");
       wrap.appendChild(timeline);
@@ -1604,7 +1610,8 @@ export function createStreamView(context: StreamViewContext) {
     const displayed = playableFrames.length
       ? playableFrames.map((f) => ({ label: evidenceFrameLabel(f.name), dataUrl: f.dataUrl }))
       : context.revisions.selectFourEvidenceFrames(cached.frames);
-    for (const frame of [...displayed, ...auditedActionEvidenceFrames(cached)]) {
+    const inspectable = [...displayed, ...auditedActionEvidenceFrames(cached)];
+    for (const frame of inspectable) {
       const box = document.createElement("button");
       box.type = "button";
       box.className = "pthumb";
@@ -1645,18 +1652,18 @@ export function createStreamView(context: StreamViewContext) {
       });
       thumbs.appendChild(box);
     }
-    drawer.appendChild(thumbs);
+    if (inspectable.length) drawer.appendChild(thumbs);
 
     const meta = document.createElement("div");
     meta.className = "proof-meta";
     const passed = cached.evidence.assertions.filter((a) => a.passed).length;
     const total = cached.evidence.assertions.length;
     const leftTxt = document.createElement("span");
-    leftTxt.textContent = tr(
-      `自动断言 ${passed}/${total} · ${cached.frames.length} 帧 · 点击看原图`,
-      `Checks ${passed}/${total} · ${cached.frames.length} frames · Click to inspect`,
-    );
-    meta.append(leftTxt);
+    const checks = total ? tr(`自动断言 ${passed}/${total}`, `Checks ${passed}/${total}`) : "";
+    const frames = inspectable.length
+      ? tr(`${inspectable.length} 帧 · 点击看原图`, `${inspectable.length} frames · Click to inspect`) : "";
+    leftTxt.textContent = [checks, frames].filter(Boolean).join(" · ");
+    if (leftTxt.textContent) meta.append(leftTxt);
     const statusLine = document.createElement("p");
     statusLine.className = "proof-visual-status";
     statusLine.textContent = proof.label;
@@ -1746,7 +1753,7 @@ export function createStreamView(context: StreamViewContext) {
       });
       meta.append(polish);
     }
-    drawer.appendChild(meta);
+    if (meta.childElementCount) drawer.appendChild(meta);
   }
 
   function clearSettledProgress(): void {
@@ -1923,6 +1930,9 @@ export function createStreamView(context: StreamViewContext) {
     }).then(async data => {
       if (!data || !current()) return;
       renderStream();
+      if (dom.verPopover?.classList.contains("open") && dom.verList.querySelector(".pm-ver-row-sub")) {
+        context.revisions.renderVersionPopover();
+      }
       // Share eligibility is independent of optional review frames and the critic verdict.
       if (!desktop.getShareSummary) return;
       const result = await desktop.getShareSummary(scope);
@@ -2009,7 +2019,7 @@ export function createStreamView(context: StreamViewContext) {
     const reviewFeedback = progress && !feedback ? visualReviewFeedback(progress) : undefined;
     const statuses = [
       latest && tr("正在编辑", "Editing"),
-      onStage ? tr("正在试玩", "Playing") : verifyState.status !== "failed" && tr("目前可玩", "Playable"),
+      onStage ? tr("正在试玩", "Playing") : verifyState.status !== "failed" && verifyState.status !== "unchecked" && tr("目前可玩", "Playable"),
       verified && !feedback && !reviewFeedback && tr("已独立验证", "Verified"),
       ready && (feedback || reviewFeedback ? tr("可自行发布", "You can publish") : tr("可发布", "Ready to Publish")),
     ];
@@ -2082,6 +2092,7 @@ export function createStreamView(context: StreamViewContext) {
     card.appendChild(actions);
 
     const gap = verifyState.status === "failed" ? tr("自动检查未通过", "Auto-check failed")
+      : verifyState.status === "unchecked" && rev.evidenceId?.startsWith("tpl-baseline-") ? verifyState.label
       : feedback || reviewFeedback?.hint || (verifyState.status === "needs_refinement" || summary?.qualityGaps.length
         ? tr("画面仍待改进", "Visuals need improvement")
         : verifyState.status === "pending_visual" ? tr("画面待评审", "Visual review pending")
@@ -2268,16 +2279,21 @@ export function createStreamView(context: StreamViewContext) {
     const restoredResults = pairReplies(snap.revisions, localState.restoredChatHistory);
     const paired = new Set(restoredResults.values());
     const unpaired = snap.revisions.filter(rev => !completions.has(rev.revision) && !paired.has(rev));
-    const hasRestoredReplies = localState.restoredChatHistory.some(item => item.role === "assistant");
+    // The host uses the first 140 characters of an assistant's first line
+    // or 120 characters of the prompt as the summary. Suppress duplicate
+    // text only. Revision controls still require an unambiguous leaf ID.
+    const displayedSummaries = new Set<string>();
+    for (const item of localState.restoredChatHistory) {
+      if (item.role === "assistant") displayedSummaries.add(item.text.trim().slice(0, 140).split("\n")[0]!.trim());
+      if (item.role === "user") displayedSummaries.add(item.text.slice(0, 120).trim());
+    }
     const appendRevision = (rev: Revision) => {
       const card = document.createElement("div");
       card.className = "msg-agent";
       const id = "revision-" + rev.revision;
       card.dataset.streamKey = id;
-      // Restored chat already shows the full replies. A standalone version
-      // keeps its own trace and controls, outside any unverified reply.
       appendReply(card, revisionReply(rev, {
-        id, role: "agent", text: hasRestoredReplies ? "" : rev.summary,
+        id, role: "agent", text: displayedSummaries.has(rev.summary.trim()) ? "" : revisionTitle(rev),
       }));
       appendResult(card, snap, rev);
       dom.chatScroll.appendChild(card);
@@ -2631,10 +2647,10 @@ export function createStreamView(context: StreamViewContext) {
             if (dom.composerInput.value !== originalText || images.length !== originalImages.length ||
                 images.some((image, index) => image !== originalImages[index]) ||
                 context.turns.isReadingDraftAttachments?.(snap.projectSessionId)) return;
+            if (result.ok && result.attachments?.length &&
+                context.turns.setDraftAttachments?.(snap.projectSessionId, result.attachments) === false) return;
             context.turns.setComposerPromptText(interrupted.prompt);
-            if (result.ok && result.attachments?.length) {
-              context.turns.setDraftAttachments?.(snap.projectSessionId, result.attachments);
-            } else if (!result.ok) {
+            if (!result.ok) {
               shell.showToast(tr("文字已填入。若要沿用上次参考图，请重新添加。", "Prompt filled. Re-attach previous reference images if needed."), 4200);
             }
             dismissInterrupted();
@@ -3084,6 +3100,12 @@ export function createStreamView(context: StreamViewContext) {
   }
 
   return {
+    getCachedEvidence(snap: StudioProjectSnapshot, rev: Revision) {
+      const proof = context.revisions.readRevisionDrawers(snap.projectSessionId, rev.revision).evidence;
+      if (matchesEvidence(rev, proof)) return proof;
+      const data = localState.evidence.get(evidenceKey(snap, rev), rev.revision);
+      return matchesEvidence(rev, data) ? data : undefined;
+    },
     retainFailureNotesAfterRollback,
     markResumed,
     settleRevision,

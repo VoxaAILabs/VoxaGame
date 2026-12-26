@@ -32,6 +32,7 @@ import {
   processActorGlbInWorkspace,
   proceduralGlbProvenance,
   publishCollectedActor,
+  readGlbDocument,
   reconcileWrittenImages,
   resolveActorPipelineBudget,
   resolveWorkspacePath,
@@ -1100,10 +1101,11 @@ async function finishMediaTool(
     const requestedPolycount = persistedOpts?.requestedPolycount ?? intakeInput?.requestedPolycount;
     const assetTier = opts?.isResume && intakeInput?.explicitAssetTier
       ? intakeInput.assetTier : persistedOpts?.assetTier ?? intakeInput?.assetTier;
-    const budgetTier = opts?.isResume && intakeInput?.explicitBudgetTier
-      ? intakeInput.budgetTier
-      : intakeInput?.budgetTier ?? (assetTier === "hero" ? "hero" : undefined);
-    const maxTextureDimension = intakeInput?.maxTextureDimension;
+    const overrideTier = opts?.isResume && (intakeInput?.explicitBudgetTier || intakeInput?.explicitAssetTier);
+    const budgetTier = (overrideTier ? intakeInput?.budgetTier : persistedOpts?.budgetTier ?? intakeInput?.budgetTier)
+      ?? (assetTier === "hero" ? "hero" : undefined);
+    const maxTextureDimension = (opts?.isResume ? intakeInput?.maxTextureDimension : undefined)
+      ?? persistedOpts?.maxTextureDimension ?? intakeInput?.maxTextureDimension;
     const modelIntake =
       result.kind === "model3d"
         ? {
@@ -1572,13 +1574,30 @@ async function finishMediaTool(
       };
       return { ok: false, text: JSON.stringify(summary, null, 2), details: summary };
     }
+    // A completed provider job can still contain a static fallback. Check the
+    // bytes actually written before advertising a usable rig or named clips.
+    const cloudClaim = !localRigged && generated.rigged === true;
+    const cloudRigged = cloudClaim && finalReport.geometryVerified === true &&
+      finalReport.hasSkinningAttributes && finalReport.skinCount > 0 && finalReport.jointCount > 0 &&
+      !finalReport.invalidSkinningAttributes && !finalReport.unsupportedSkinningInfluences &&
+      (modelIntake?.profile !== "animated-humanoid" || finalReadiness.actual.hasUsableHumanoidRig);
+    const claimedClips = cloudClaim ? Object.entries(generated.animationClipMap ?? {}) : [];
+    const names = new Map<string, number>();
+    if (cloudRigged && (claimedClips.length || generated.animationPresetApplied) && finalReport.animationCount > 0 &&
+        finalReport.playableAnimationCount === finalReport.animationCount) {
+      const { animations } = readGlbDocument(finalBytes).doc;
+      if (Array.isArray(animations)) for (const clip of animations) {
+        if (typeof clip?.name === "string" && clip.name) names.set(clip.name, (names.get(clip.name) ?? 0) + 1);
+      }
+    }
+    const clips = claimedClips.filter(([, name]) => names.get(name) === 1);
+    const unverifiedClipSlots = claimedClips.filter(([, name]) => names.get(name) !== 1).map(([slot]) => slot);
     ctx.signal?.throwIfAborted();
     if (persistedOpts?.stageModel) ctx.callbacks?.validateModelIntake?.(operationId, outputPath, sha256Hex(finalBytes));
     if (localRigContract) {
       await publishCollectedActor(ctx.workspaceDir, outputPath, finalBytes, localRigContract, expectedBaseHash, ctx.signal);
     } else await writeMediaBytes(finalBytes, MAX_MODEL3D_FILE_BYTES);
     if (persistedOpts?.stageModel) ctx.callbacks?.onModelIntake?.(operationId, sha256Hex(finalBytes));
-    const cloudRigged = !localRigged && generated.rigged === true;
     const summary = {
       operationId,
       outputPath,
@@ -1600,9 +1619,17 @@ async function finishMediaTool(
         rigged: true,
         rigRoute: "cloud-rig" as const,
         rigOutcome: finalReadiness.status === "eligible-for-scene-review" ? "verified" as const : "source-only" as const,
-        ...(generated.animationClipMap ? { clipMap: generated.animationClipMap } : {}),
-        ...(generated.animationPresetApplied ? { animationPresetApplied: generated.animationPresetApplied } : {}),
+        ...(clips.length ? { clipMap: Object.fromEntries(clips) } : {}),
+        ...(generated.animationPresetApplied && names.get(generated.animationPresetApplied) === 1
+          ? { animationPresetApplied: generated.animationPresetApplied }
+          : generated.animationPresetApplied ? { providerReportedPreset: redactMediaProviderText(generated.animationPresetApplied) } : {}),
+      } : cloudClaim ? {
+        rigged: false,
+        rigRoute: "cloud-rig" as const,
+        rigOutcome: "unverified" as const,
+        rigWarning: "The collected GLB does not verify the provider's rig claim. Inspect the skin and joints before animation.",
       } : {}),
+      ...(unverifiedClipSlots.length ? { unverifiedClipSlots } : {}),
       ...(generated.rigFallbackReason ? {
         cloudRigFallbackReason: redactMediaProviderText(generated.rigFallbackReason),
       } : {}),
@@ -2935,7 +2962,14 @@ async function executeHostOperation(
         if (raw) design = DesignConstraintsSchema.safeParse(JSON.parse(raw)).data;
       }
       const slotId = typeof rawArgs.slotId === "string" ? rawArgs.slotId.trim() : "";
-      const referenceHashes = design?.visualDirection.referenceAssetHashes ?? [];
+      const referencesBlocked = [safeOutputPath, slotId].some(slot => slot && mediaBlocked(ctx.mediaPolicy, "reference", {
+        slot,
+        ...(typeof rawArgs.providerId === "string" ? { provider: rawArgs.providerId } : {}),
+      }));
+      if (referencesBlocked && Array.isArray(rawArgs.referencePaths) && rawArgs.referencePaths.length) {
+        throw new Error("Reference images are disabled for this request.");
+      }
+      const referenceHashes = referencesBlocked ? [] : design?.visualDirection.referenceAssetHashes ?? [];
       const manifest = slotId || (!Array.isArray(rawArgs.referencePaths) && referenceHashes.length)
         ? AssetsManifestSchema.parse(JSON.parse(await ctx.ops.readText("src/assets.manifest.json"))) : undefined;
       const imageKinds = ["sprite", "spritesheet", "background", "poster"];
@@ -3221,6 +3255,13 @@ async function executeHostOperation(
       const requestedPolycount = resolvedBudget.maxTriangles;
       let referenceImage: UnifiedHostGenerateModel3dArgs["referenceImage"];
       if (typeof rawArgs.referencePath === "string" && rawArgs.referencePath.trim()) {
+        // A ban on generating new images still permits authorized local files.
+        // An explicit ban on references applies to image-to-model uploads too.
+        if (ctx.mediaPolicy && mediaBlocked({
+          ...ctx.mediaPolicy, rules: ctx.mediaPolicy.rules.filter(rule => rule.source === "reference"),
+        }, "reference", { slot, provider: typeof rawArgs.providerId === "string" ? rawArgs.providerId : undefined })) {
+          throw new Error("Reference images are disabled for this request.");
+        }
         const safeRef = assertSafeRelativePosixPath(rawArgs.referencePath.trim());
         const refBytes = await ctx.ops.readBytes(safeRef, { maxFileBytes: MAX_MEDIA_FILE_BYTES });
         const mediaType = sniffImageMediaType(refBytes);
@@ -3269,6 +3310,8 @@ async function executeHostOperation(
         assetProfile: intake.profile,
         ...(posePreset ? { posePreset } : {}),
         assetTier: resolvedAssetTier,
+        ...(intake.budgetTier ? { budgetTier: intake.budgetTier } : {}),
+        ...(intake.maxTextureDimension !== undefined ? { maxTextureDimension: intake.maxTextureDimension } : {}),
         assetUsage: intake.usage,
         ...(intake.maxTriangles !== undefined ? { maxGameTriangles: intake.maxTriangles } : {}),
         requestedPolycount,

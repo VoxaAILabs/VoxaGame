@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import {
+  createFixedStepClock,
   createFixedStepPresentation,
   createStageDirectEditBridge,
   lerpPresentationAngle,
@@ -319,7 +320,9 @@ async function boot() {
   let simTime = 0;
   let renderTime = 0;
   let tick = 0;
-  let accumulator = 0;
+  // Bound catch-up to a quarter second. Every step still runs the same
+  // collision, input, event and presentation code, including on slow GPUs.
+  const clock = createFixedStepClock(FIXED_DT, 15);
   let fpsSmooth = 60;
   let lastPerfUpdate = 0;
 
@@ -565,6 +568,7 @@ async function boot() {
   };
 
   const setPlayMode = (nextMode: PlayMode) => {
+    audio.resetRun();
     finishShown = false;
     finishOverlayEl.hidden = true;
     vfx.setWingsVisible(cameraView !== 'hood' && nextMode !== 'showroom' ? true : nextMode === 'showroom');
@@ -575,7 +579,7 @@ async function boot() {
       setShotMode('showroom', false);
     } else {
       raceSim.reset(seed, nextMode);
-      accumulator = 0;
+      clock.reset();
       resetAllPresentations();
       syncAllCarRigs();
       vfx.clearTrails(renderPlayerCar);
@@ -617,7 +621,7 @@ async function boot() {
     syncCameraButtonLabel();
     syncModeUi();
     syncMuteButtonLabel();
-    perfLineEl.innerHTML = copy.perfLineHtml(Math.round(fpsSmooth), cameraView);
+    perfLineEl.innerHTML = copy.perfLineHtml(Number(fpsSmooth.toFixed(fpsSmooth < 10 ? 1 : 0)), cameraView);
     if (raceSim.playMode === 'racing') {
       lapValEl.innerHTML = copy.lapHtml(raceSim.player.lap, tuning.laps);
       bestValEl.textContent = raceSim.player.bestLapTime > 0
@@ -664,7 +668,15 @@ async function boot() {
   });
   window.addEventListener('keyup', (e) => keys.delete(e.key.toLowerCase()));
   window.addEventListener('pointerdown', unlockAudioOnce, { passive: true });
-  window.addEventListener('blur', clearInput);
+  const suspendGame = () => {
+    clearInput();
+    audio.suspend();
+  };
+  window.addEventListener('blur', suspendGame);
+  document.addEventListener('visibilitychange', () => {
+    clock.reset();
+    if (document.hidden) suspendGame();
+  });
 
   btnCamEl.addEventListener('click', cycleCameraView);
   btnModeEl.addEventListener('click', cyclePlayMode);
@@ -991,12 +1003,12 @@ async function boot() {
   };
 
   const restart = (nextSeed = seed) => {
-    audio.suspend();
+    audio.resetRun();
     seed = nextSeed;
     tick = 0;
     simTime = 0;
     renderTime = 0;
-    accumulator = 0;
+    clock.reset();
     lastPerfUpdate = 0;
     finishShown = false;
     goBannerTimer = 0;
@@ -1054,7 +1066,9 @@ async function boot() {
   });
   const disposeBridge = bridge.mountPreviewBridge();
   window.addEventListener('pagehide', (event) => {
+    suspendGame();
     if (!event.persisted) {
+      audio.dispose();
       cleanupLocale();
       disposeBridge();
     }
@@ -1082,6 +1096,8 @@ async function boot() {
           progress: Number((p.totalProgress / (track.totalLength * tuning.laps)).toFixed(4)),
           rivalsCount: raceSim.rivals.length,
           finished: raceSim.phase === 'finished',
+          launchRev: raceSim.launchRev,
+          leftStartingGrid: raceSim.leftStartingGrid,
           countdownRemaining: Number(Math.max(0, raceSim.countdownTimer).toFixed(2)),
           cameraMode: cameraView,
           boostPadHits: raceSim.boostPadHitCount,
@@ -1135,29 +1151,24 @@ async function boot() {
   window.__UNBOUND_READY__ = true;
 
   // Fixed-step simulation + render loop
-  let prevTs = performance.now();
-
-  const animate = (now: number) => {
+  const animate = () => {
     requestAnimationFrame(animate);
-    const frameDt = Math.min((now - prevTs) / 1000, 0.05);
-    prevTs = now;
-
-    if (frameDt > 0.0001) {
-      fpsSmooth = fpsSmooth * 0.92 + (1 / frameDt) * 0.08;
+    if (document.hidden) return;
+    // Sample callback time, since an old compositor timestamp can be queued
+    // for seconds during initial WebGL uploads.
+    const now = performance.now();
+    const { elapsed, steps, remainder } = clock.advance(now);
+    if (elapsed > 0.0001) {
+      fpsSmooth += (1 / elapsed - fpsSmooth) * (1 - Math.exp(-5 * elapsed));
     }
     if (now - lastPerfUpdate > 250) {
       lastPerfUpdate = now;
-      perfLineEl.innerHTML = getNightlineCopy(activeLocale).perfLineHtml(Math.round(fpsSmooth), cameraView);
+      perfLineEl.innerHTML = getNightlineCopy(activeLocale).perfLineHtml(Number(fpsSmooth.toFixed(fpsSmooth < 10 ? 1 : 0)), cameraView);
     }
-
     if (!isDeterministicUrl) {
-      accumulator = Math.min(accumulator + frameDt, FIXED_DT * 4);
-      while (accumulator >= FIXED_DT) {
-        stepFixedTick();
-        accumulator -= FIXED_DT;
-      }
+      for (let i = 0; i < steps; i++) stepFixedTick();
     }
-    renderAndUpdateVisuals(frameDt, isDeterministicUrl, isDeterministicUrl ? FIXED_DT : accumulator);
+    renderAndUpdateVisuals(Math.min(elapsed, 0.05), isDeterministicUrl, isDeterministicUrl ? FIXED_DT : remainder);
   };
 
   requestAnimationFrame(animate);

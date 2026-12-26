@@ -1,4 +1,6 @@
 import * as THREE from "three";
+import { bindVerifiedInstance } from "./model-surfaces.js";
+import { createPlayAssetCache, buildPlayAssetCacheKey, type GlbAssetLease } from "./play-resources/asset-cache.js";
 import { createConfiguredGltfLoader, loadConfiguredGlb } from "./actor-loader.js";
 import { computeVisibleObjectBounds, hasVisibleBoundsAncestry } from "./visible-object-bounds.js";
 
@@ -457,6 +459,9 @@ export interface PreloadManifestModelsOptions {
   readonly slotTimeoutMs?: number;
   /** Overall preload batch timeout in milliseconds (default 10000). */
   readonly timeoutMs?: number;
+  /** Repeated URLs with identical integrity requirements share immutable geometry
+   * and textures within a batch. Set false before mutating either in place. */
+  readonly shareResources?: boolean;
   /** Maximum concurrent loads (default 4). */
   readonly concurrency?: number;
   /** Cancel outstanding loads when a game times out or is disposed. */
@@ -522,8 +527,10 @@ function disposeLoadedObjects(roots: Iterable<THREE.Object3D>): void {
   const materials = new Set<THREE.Material>();
   const textures = new Set<THREE.Texture>();
   const skeletons = new Set<THREE.Skeleton>();
+  const instances = new Set<THREE.InstancedMesh>();
   for (const root of roots) {
     root.traverse((obj) => {
+      if ((obj as THREE.InstancedMesh).isInstancedMesh) instances.add(obj as THREE.InstancedMesh);
       const mesh = obj as THREE.SkinnedMesh;
       if (mesh.isSkinnedMesh && mesh.skeleton) skeletons.add(mesh.skeleton);
       if (mesh.geometry) geometries.add(mesh.geometry);
@@ -539,6 +546,7 @@ function disposeLoadedObjects(roots: Iterable<THREE.Object3D>): void {
       if (val instanceof THREE.Texture) textures.add(val);
     }
   }
+  for (const instance of instances) instance.dispose();
   for (const g of geometries) g.dispose();
   for (const t of textures) t.dispose();
   for (const m of materials) m.dispose();
@@ -587,10 +595,44 @@ export async function preloadManifestModels(
     };
   }
 
-  const effectiveLoader = loader ?? createConfiguredGltfLoader();
-  const load = (url: string, signal: AbortSignal, slotId: string, expectedHash?: string) => loader
-    ? loader.loadWithSignal?.(url, signal) ?? loader.loadAsync(url)
-    : loadConfiguredGlb(effectiveLoader as ReturnType<typeof createConfiguredGltfLoader>, url, signal, expectedHash, slotId);
+  // Keep custom loaders/resolvers opaque and unique loads on their original
+  // path. Only native repeated requests need a template and per-slot leases.
+  const nativeLoader = loader ? null : createConfiguredGltfLoader();
+  const duplicates = new Set<string>();
+  if (nativeLoader && !options.resolveUrl && options.shareResources !== false) {
+    const seen = new Set<string>();
+    for (const slot of targetSlots) {
+      if (slot.adoptedHash !== undefined && typeof slot.adoptedHash !== "string") continue;
+      const key = buildPlayAssetCacheKey({ url: resolveSlotUrl(slot, options),
+        ...(slot.adoptedHash !== undefined ? { expectedSha256: slot.adoptedHash } : {}) });
+      if (seen.has(key)) duplicates.add(key);
+      seen.add(key);
+    }
+  }
+  const cache = duplicates.size ? createPlayAssetCache() : null;
+  const leases = new Map<GltfLikeResult, GlbAssetLease>();
+  const release = (gltf: GltfLikeResult) => {
+    const lease = leases.get(gltf);
+    if (lease) {
+      leases.delete(gltf);
+      lease.release();
+    } else disposeLoadedObjects(gltfScenes(gltf));
+  };
+  const load = async (url: string, signal: AbortSignal, slotId: string, expectedHash?: string): Promise<GltfLikeResult> => {
+    if (loader) return loader.loadWithSignal?.(url, signal) ?? loader.loadAsync(url);
+    const key = { url, ...(expectedHash !== undefined ? { expectedSha256: expectedHash } : {}) };
+    if (!cache || !duplicates.has(buildPlayAssetCacheKey(key))) {
+      return loadConfiguredGlb(nativeLoader!, url, signal, expectedHash, slotId);
+    }
+    const lease = await cache.acquireGlb({
+      ...key, signal, includeScenes: true,
+      load: internal => loadConfiguredGlb(nativeLoader!, url, internal, expectedHash),
+    });
+    const gltf = { scene: lease.scene, scenes: lease.scenes ?? [lease.scene], animations: lease.animations };
+    leases.set(gltf, lease);
+    if (expectedHash) for (const scene of gltf.scenes) bindVerifiedInstance(scene, slotId);
+    return gltf;
+  };
   const slotTimeoutMs =
     typeof options.slotTimeoutMs === "number" && Number.isFinite(options.slotTimeoutMs) && options.slotTimeoutMs > 0
       ? options.slotTimeoutMs
@@ -646,7 +688,7 @@ export async function preloadManifestModels(
           controller.signal.throwIfAborted();
           return load(url, controller.signal, slot.slotId, expectedHash);
         }).then((result) => {
-          if (controller.signal.aborted) disposeLoadedObjects(gltfScenes(result));
+          if (controller.signal.aborted) release(result);
           else resolve(result);
         }).catch(reject);
       });
@@ -689,7 +731,7 @@ export async function preloadManifestModels(
         durationMs: Math.max(0, Date.now() - startMs),
       };
     } catch (err) {
-      if (gltf) disposeLoadedObjects(gltfScenes(gltf));
+      if (gltf) release(gltf);
       const status: PreloadedManifestModelStatus = timedOut ? "timeout" : "error";
       const message = err instanceof Error ? err.message : String(err);
       entry = {
@@ -745,7 +787,14 @@ export async function preloadManifestModels(
     dispose: () => {
       if (disposed) return;
       disposed = true;
-      disposeLoadedObjects([...orderedModels.values()].flatMap((entry) => entry.gltf ? gltfScenes(entry.gltf) : []));
+      const unshared: THREE.Object3D[] = [];
+      for (const { scene, gltf } of orderedModels.values()) {
+        if (!gltf) continue;
+        scene?.removeFromParent();
+        if (leases.has(gltf)) release(gltf);
+        else unshared.push(...gltfScenes(gltf));
+      }
+      disposeLoadedObjects(unshared);
     },
   };
 }

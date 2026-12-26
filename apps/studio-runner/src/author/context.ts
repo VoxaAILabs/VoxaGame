@@ -16,9 +16,10 @@ const host = [
 export function defaultComposeContext(input: Parameters<ComposeContext>[0]) {
   const availableMedia = Object.entries(input.mediaPolicy).flatMap(([kind, route]) =>
     route.choice.mode === "explicit" && input.capabilities.includes(route.choice.provider) ? [kind] : []);
+  const edits = [...(input.priorEdits ?? []), ...(input.edit !== null ? [input.edit] : [])];
   const common: AuthorContextInput = {
     brief: input.brief, engine: input.engine, capabilities,
-    ...(input.edit !== null ? { edit: input.edit } : {}),
+    edit: edits,
     ...(input.skeleton ? { skeleton: input.skeleton } : {}),
     locks: input.locks.flatMap((statement, i) => statement.trim() ? [{
       id: "constraint-" + (i + 1), category: "rule" as const, lockedAtRevision: 1, statement,
@@ -32,7 +33,13 @@ export function defaultComposeContext(input: Parameters<ComposeContext>[0]) {
   // must not let a reclaimed job silently switch its policy or deployed routes.
   const initial = compose(input.edit === null ? "create" : "edit");
   const repair = compose("repair");
-  const current = input.phase === "repair" ? repair : initial;
+  // Decisions are already bound by the checkpoint digest. Reapply the
+  // creator's answers to the shared permission policy, never model questions.
+  // Keep the original deployment fingerprint stable across a decision.
+  const current = input.decisions?.length ? composeAuthorContext({
+    ...common, phase: input.phase, edit: [...edits, ...input.decisions],
+    availableMedia: input.phase === "repair" ? [] : availableMedia,
+  }, "cloud") : input.phase === "repair" ? repair : initial;
   return {
     ...current, includesBrief: true, system: current.system + "\n\n" + host,
     policyDigest: digest({ initial, repair, host, media: input.mediaPolicy, license: input.mediaLicense ?? null }),

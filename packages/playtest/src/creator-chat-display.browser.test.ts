@@ -688,6 +688,7 @@ describe("Lane F — Real Chromium DOM audit for Workbench chat display safety n
         scrollTopAfterDelta: chat.scrollTop,
         distanceToBottom: chat.scrollHeight - chat.clientHeight - chat.scrollTop,
         latestVisible: Boolean(latestBtn && !latestBtn.hidden),
+        latestOutsideChat: latestBtn!.getBoundingClientRect().top >= chat.getBoundingClientRect().bottom - 1,
         focusedId: document.activeElement?.id ?? "",
       };
 
@@ -704,6 +705,7 @@ describe("Lane F — Real Chromium DOM audit for Workbench chat display safety n
     expect(streamCheck.scrollUpCheck.scrollTopAfterDelta).toBeCloseTo(streamCheck.scrollUpCheck.scrolledUpTop, 0);
     expect(streamCheck.scrollUpCheck.distanceToBottom).toBeGreaterThanOrEqual(20);
     expect(streamCheck.scrollUpCheck.latestVisible).toBe(true);
+    expect(streamCheck.scrollUpCheck.latestOutsideChat).toBe(true);
     expect(streamCheck.scrollUpCheck.focusedId).toBe("composer-input");
 
     // Click Jump-to-Latest to resume true-bottom (<= 2px) auto-follow and keep composer keyboard focus across new deltas!

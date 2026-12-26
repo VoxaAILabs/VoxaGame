@@ -546,7 +546,7 @@ export async function hashRegularFileStreamingNoFollow(
     const beforeSize = Number(before.size);
     const hash = createHash("sha256");
     let bytes = 0;
-    const chunk = Buffer.allocUnsafe(1024 * 1024);
+    const chunk = Buffer.allocUnsafe(Math.min(beforeSize + 1, 1024 * 1024));
     while (true) {
       signal?.throwIfAborted();
       const { bytesRead } = await fh.read(chunk, 0, Math.min(chunk.length, beforeSize - bytes + 1), null);
@@ -1822,7 +1822,7 @@ export class LocalCasStore {
     return receipt;
   }
 
-  /** Stages and verifies the full replacement before moving any existing tracked files. */
+  /** Verify the full seal, then stage and verify just the files to install before moving live files. */
   async restoreSource(
     sourceRev: string,
     targetWorkspaceDir: string,
@@ -1906,10 +1906,10 @@ export class LocalCasStore {
           { from: replacement, to: destination },
         ];
       } else {
-        await this.materializeSource(sourceRev, manifest, staged, undefined, undefined, receipts);
-        await this.verifyWorkspaceMatchesSourceRev(staged, sourceRev);
-        witnessed = await readOwnedSlotFiles(staged);
-        // beforeApply validates every reused path, including in small projects.
+        // Keep the live inode for every unchanged path. Materializing those
+        // files only to retire them can require a native move per file when
+        // the project has managed textures. beforeApply still guards the
+        // live input, and the installed workspace must match the full seal.
         let unchanged = new Set<string>();
         if (expectedBackup && !options?.retainBackup) {
           const { manifest: before } = await this.readSourceManifest(expectedBackup);
@@ -1917,9 +1917,22 @@ export class LocalCasStore {
             ? (await this.readSourceManifest(options.publishedSourceRev)).manifest : undefined;
           const plan = planDisplacement(before, manifest, prior);
           unchanged = plan.unchanged;
-          witnessed = witnessed.filter(w => !unchanged.has(w.path));
           expectedBackup = plan.digest;
         }
+        let replacement = manifest;
+        if (unchanged.size) {
+          assertNoCaseEquivalentPaths(manifest.files.map(file => file.path));
+          const owned = manifest.ownedSlotVersions?.filter(file => !unchanged.has(file.path));
+          replacement = {
+            schemaVersion: 1,
+            files: manifest.files.filter(file => !unchanged.has(file.path)),
+            ...(owned?.length ? { ownedSlotVersions: owned } : {}),
+          };
+        }
+        await this.materializeSource(sourceRev, replacement, staged, undefined, verifiedManifestBlobMode.get(manifest), receipts);
+        await this.verifyWorkspaceMatchesSourceRev(staged,
+          replacement === manifest ? sourceRev : sha256Hex(canonicalJson(replacement)));
+        witnessed = await readOwnedSlotFiles(staged);
         ({ moves, displacedBytes } = await prepareRestoreMoves(canonicalTarget, staged, backup, unchanged, manifest));
       }
       const displaces = moves.some(move => move.to.startsWith(backup + path.sep));

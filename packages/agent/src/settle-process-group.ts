@@ -39,7 +39,20 @@ export async function settleProcessGroup(
   };
   if (!signal("SIGTERM")) return;
   const started = Date.now();
-  while (signal(0)) {
+  for (;;) {
+    try {
+      if (!signal(0)) return;
+    } catch (error) {
+      // Darwin can report EPERM for the short interval between the last
+      // member exiting and group removal. After a successful TERM, recheck
+      // existence once. Only ESRCH is success and never signal again here.
+      if (process.platform !== "darwin" || (error as NodeJS.ErrnoException).code !== "EPERM") throw error;
+      const remaining = settleTimeoutMs - (Date.now() - started);
+      if (remaining <= 0) throw error;
+      await delay(Math.min(pollIntervalMs, remaining));
+      if (!signal(0)) return;
+      throw error;
+    }
     const elapsed = Date.now() - started;
     if (elapsed >= sigkillGraceMs) signal("SIGKILL");
     if (elapsed >= settleTimeoutMs) throw new Error("CLI process group did not exit");

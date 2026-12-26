@@ -1075,11 +1075,11 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
       if (action === "restore_input") {
         restoringWelcomeDraft = true;
         try {
+          if (context.turns.setDraftAttachments?.("home", restoredAttachments) === false) return;
           if (dom.inpWelcomeHeroIdea) {
             dom.inpWelcomeHeroIdea.value = draft.rawPrompt;
             autoResizeWelcomeHeroInput();
           }
-          context.turns.setDraftAttachments?.("home", restoredAttachments);
         } finally {
           restoringWelcomeDraft = false;
         }
@@ -1141,11 +1141,11 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
       if (!canApplyRecovery()) return;
       restoringWelcomeDraft = true;
       try {
+        if (context.turns.setDraftAttachments?.("home", restoredAttachments) === false) return;
         if (dom.inpWelcomeHeroIdea) {
           dom.inpWelcomeHeroIdea.value = draft.rawPrompt;
           autoResizeWelcomeHeroInput();
         }
-        context.turns.setDraftAttachments?.("home", restoredAttachments);
       } finally {
         restoringWelcomeDraft = false;
       }
@@ -1699,6 +1699,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
           if (res.closedActive) {
             await resetToNoProjectState();
           }
+          projectState.drafts.forget(curProj.projectId, curProj.workspaceDir);
           await refreshManagedProjects({ mode: "full", includeDiskBytes: true });
           shell.showToast(
             curProj.missing
@@ -2656,7 +2657,8 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
     projectState.snapshot = snap;
     projectState.workspaceSyncPending = Boolean(snap && (snap.syncState.pendingSyncSourceRev ||
       snap.syncState.syncedCasVersion < snap.pointers.casVersion));
-    const sessionChanged = previous?.projectSessionId !== snap?.projectSessionId;
+    const sessionChanged = previous?.projectSessionId !== snap?.projectSessionId ||
+      previous?.project.projectId !== snap?.project.projectId || previous?.workspaceDir !== snap?.workspaceDir;
     const revisionChanged = previous?.pointers.casVersion !== snap?.pointers.casVersion ||
       previous?.pointers.previewRev !== snap?.pointers.previewRev;
     const syncChanged = wasSyncPending !== projectState.workspaceSyncPending;
@@ -2686,8 +2688,9 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
       context.revisions.resetRevisionEvidence();
       context.skills.clearProjectSkillDrafts();
       resetWorkspacePanels();
-      context.turns.setComposerPromptText?.("", false);
-      context.turns.resetComposerAttachments();
+      const text = projectState.drafts.switchProject(previous, snap, dom.composerInput.value);
+      context.turns.setComposerPromptText?.(text, false);
+      context.turns.onProjectDraftChanged();
       if (!projectState.projectSwitching) void context.skills.refreshProjectSkills(snap);
     } else if (revisionChanged || syncChanged) {
       if (snap) invalidateHomeCover(snap.workspaceDir, snap.project.projectId);
@@ -2974,7 +2977,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
       }
       if (announcePilotReady) {
         const pilot = findLocalPlayablePilot(snap.project.skeletonId);
-        context.stream.addNote("agent", `已锁定首个可回退版本 v${revision}（双视口试玩验收全部通过），舞台已就绪。`, {
+        context.stream.addNote("agent", tr(`已保存 v${revision}，舞台已就绪。`, `Saved v${revision}. Ready to play.`), {
           subtext: pilot?.readyHintZh ?? "点击开始即可试玩。",
         });
       }
@@ -3083,12 +3086,12 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
         } else {
           context.stream.addNote(
             "agent",
-            res.needsFullShipCheck
+            useFastTemplateSeal || res.needsFullShipCheck
               ? tr(
                   `已将当前模板保存为初始版本 v${res.revision.revision}。`,
                   `Saved the official template baseline as v${res.revision.revision}.`,
                 )
-              : `已锁定首个可回退版本 v${res.revision.revision}（双视口试玩验收全部通过）。`,
+              : tr(`已保存首个可回退版本 v${res.revision.revision}。`, `Saved v${res.revision.revision}. You can restore it later.`),
             {
               subtext:
                 tuningState.dirtyKeys.size > 0
@@ -3383,6 +3386,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
       projectState.snapshot?.projectSessionId === snap.projectSessionId &&
       projectState.snapshot.project.projectId === snap.project.projectId;
     setProjectSnapshot(snap);
+    const initialDraft = projectState.drafts.workspace;
     const activationEpoch = welcomeOriginal.getEpoch();
     if (shell.enterWorkspace && claimForeground) {
       shell.enterWorkspace({ tab: "game", preserveWelcomePrep: true });
@@ -3501,19 +3505,19 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
         aiFingerprintNow === original.initialAiFingerprint;
 
       const restorePendingDraftInComposer = (opts?: { focus?: boolean; cancelled?: boolean }) => {
-        if (!isCurrent()) return;
+        if (!isCurrent() || projectState.drafts.workspace !== initialDraft) return;
         if (!dom.composerInput.value.trim()) {
           context.turns.setComposerPromptText?.(original.rawPrompt, opts?.focus ?? false);
         } else if (opts?.focus) {
           dom.composerInput.focus?.();
         }
-        if (initialAttachments?.length && (context.turns.getDraftAttachments?.(snap.projectSessionId)?.length ?? 0) === 0) {
-          context.turns.setDraftAttachments?.(snap.projectSessionId, initialAttachments);
-        }
+        const missingImages = initialAttachments?.length && !initialDraft.attachments.length && !initialDraft.reads.pending &&
+          context.turns.setDraftAttachments?.(snap.projectSessionId, initialAttachments) === false;
         context.turns.setPendingInstantFirstDraft?.({
           projectSessionId: snap.projectSessionId,
           rawPrompt: original.rawPrompt,
           creationId: original.creationId,
+          ...(missingImages ? { confirmMissingAttachments: true } : {}),
         });
         welcomeOriginal.updateInstantDraft(original.creationId, (prev) => ({
           ...prev,
@@ -4046,8 +4050,10 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
           projectId: snap.project.projectId,
           workspaceDir: snap.workspaceDir,
         });
-        if (instantDraft && !dom.composerInput.value.trim()) {
-          context.turns.setComposerPromptText?.(instantDraft.rawPrompt, false);
+        const draft = projectState.drafts.workspace;
+        const emptyComposer = !dom.composerInput.value.trim() && !draft.attachments.length && !draft.reads.pending;
+        if (instantDraft && (emptyComposer || dom.composerInput.value.trim() === instantDraft.rawPrompt.trim())) {
+          if (emptyComposer) context.turns.setComposerPromptText?.(instantDraft.rawPrompt, false);
           const pendingDraft = {
             projectSessionId: snap.projectSessionId,
             rawPrompt: instantDraft.rawPrompt,
@@ -4067,17 +4073,23 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
             });
             shell.showToast(msg, 4200);
           };
-          if (instantDraft.attachmentDraftKey && instantDraft.attachmentState !== "failed") {
+          if (draft.attachments.length || draft.reads.pending) {
+            context.turns.setPendingInstantFirstDraft?.(pendingDraft);
+          } else if (emptyComposer && instantDraft.attachmentDraftKey && instantDraft.attachmentState !== "failed") {
             context.turns.setPendingInstantFirstDraft?.({ ...pendingDraft, attachmentsLoading: true });
+            const reads = draft.reads;
             void loadWelcomeDraftAttachments(instantDraft.attachmentDraftKey, {
               ...(instantDraft.attachmentCount ? { expectedCount: instantDraft.attachmentCount } : {}),
             }).then((loaded) => {
-              if (!isCurrentSwitch(snap.projectSessionId)) return;
+              if (!isCurrentSwitch(snap.projectSessionId) || projectState.drafts.workspace !== draft) return;
+              if (draft.reads !== reads || reads.pending || draft.attachments.length || dom.composerInput.value !== instantDraft.rawPrompt) {
+                context.turns.setPendingInstantFirstDraft?.(null);
+                return;
+              }
               if (loaded.ok) {
-                context.turns.setPendingInstantFirstDraft?.(pendingDraft);
-                if ((context.turns.getDraftAttachments?.(snap.projectSessionId)?.length ?? 0) === 0) {
-                  context.turns.setDraftAttachments?.(snap.projectSessionId, loaded.attachments);
-                }
+                if (context.turns.setDraftAttachments?.(snap.projectSessionId, loaded.attachments) === false) {
+                  reportMissingAttachments();
+                } else context.turns.setPendingInstantFirstDraft?.(pendingDraft);
               } else reportMissingAttachments();
             });
           } else if (instantDraft.attachmentCount) {
@@ -4108,7 +4120,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
               }
             })
             .catch(() => {});
-        } else if (snap.project.preparedOriginal && snap.constraints?.creatorRequest && !dom.composerInput.value.trim()) {
+        } else if (snap.project.preparedOriginal && snap.constraints?.creatorRequest && emptyComposer) {
           context.turns.setComposerPromptText?.(snap.constraints.creatorRequest, true);
         }
         if (snap.project.engineId === "godot-4") {

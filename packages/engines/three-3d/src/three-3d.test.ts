@@ -772,6 +772,27 @@ describe("@pressmake/engine-three-3d — Flagship 3D scaffold, constrained Three
     expect(manifestIssues.every((i) => !i.message.includes(secretMarker))).toBe(true);
   });
 
+  it("requires actual forward travel past the grid, independent of countdown or AI motion", async () => {
+    const source = new URL("../templates/unbound-nightline/", import.meta.url);
+    const { values } = JSON.parse(await readFile(new URL("src/config.json", source), "utf8"));
+    const { experienceProbe } = JSON.parse(await readFile(new URL("design-constraints.json", source), "utf8"));
+    expect(experienceProbe.metric).toEqual({ name: "leftStartingGrid", equals: true });
+    const track = getCircuitTrack();
+    const driver = new StreetRaceSimulation(track, values, 42);
+    const idle = new StreetRaceSimulation(track, values, 42);
+    const input = { throttle: false, brake: false, left: false, right: false, drift: false, nitro: false };
+    for (let i = 0; i < 240; i++) {
+      driver.step(1 / 60, { ...input, throttle: true });
+      idle.step(1 / 60, input);
+      expect(idle.leftStartingGrid).toBe(false);
+      if (driver.player.totalProgress < 12) expect(driver.leftStartingGrid).toBe(false);
+    }
+    expect(idle.phase).toBe("racing");
+    expect(driver.leftStartingGrid).toBe(true);
+    driver.reset(42, "racing");
+    expect(driver.leftStartingGrid).toBe(false);
+  });
+
   it("unbound-nightline eliminates 120Hz (8.33ms) fixed-step car/camera sawtooth jitter via createFixedStepPresentation", () => {
     const FIXED_DT = 1 / 60;
     const FRAME_DT_120HZ = 1 / 120;

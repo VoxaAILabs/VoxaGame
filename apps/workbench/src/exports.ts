@@ -71,6 +71,7 @@ type GodotDesktopArch = "x86_64" | "arm64" | "universal" | "x86_32";
 export function createExportPopover(
   context: ExportPopoverContext,
   generateLanShare?: () => Promise<unknown>,
+  cloudBridge = context.desktop,
 ) {
   const { dom, desktop, stage, shell, state } = context;
 
@@ -1326,7 +1327,7 @@ export function createExportPopover(
       legacyHost: document.getElementById("cloud-publish-legacy-host"),
       legacyDetails: document.getElementById("cloud-publish-selfhost-details") as HTMLDetailsElement | null,
       legacyFooterElements: [dom.btnCloudPublishRun, dom.cloudPublishStatus],
-      bridge: desktop,
+      bridge: cloudBridge,
       getTarget: getCloudPublishTargetInfo,
       getDraftContext: getCloudPublishDraftContext,
       getProjectScope: () => {

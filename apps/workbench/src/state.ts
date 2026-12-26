@@ -8,6 +8,7 @@ import type {
   TurnQuestionnaire,
   UserPromptImageAttachment,
 } from "@pressmake/protocol";
+import { ComposerDrafts } from "./composer-drafts.js";
 import { DEFAULT_AI_SETTINGS } from "./ai-config.js";
 import { createAiSettingsState } from "./settings/ai-settings-sync.js";
 import type {
@@ -179,6 +180,7 @@ export function createWorkbenchState() {
       activeTab: "game" as WorkbenchTab,
     },
     project: {
+      drafts: new ComposerDrafts(),
       managedProjects: [] as ManagedProjectSummary[],
       snapshot: null as StudioProjectSnapshot | null,
       workspaceSyncPending: false,

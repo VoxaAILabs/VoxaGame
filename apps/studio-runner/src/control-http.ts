@@ -41,6 +41,7 @@ export interface PulledJob {
     checkTarget?: CheckTarget;
   };
   start: StudioStart;
+  priorEdits?: NonNullable<AuthorLease["priorEdits"]>;
   source: SourceManifest;
   sourceManifestDigest: string;
   checkpoint: Checkpoint | null;
@@ -117,6 +118,10 @@ export class ControlHttp {
 
 export class HttpAuthorControl implements AuthorControl {
   #claimed = false;
+  // Private to one author lease. Keep only immutable bytes from its current
+  // manifest so a matching preview and formal build need one source transfer.
+  readonly #sourceBytes = new Map<string, Uint8Array>();
+  #retainedBytes = 0;
   readonly lease;
   attachment?: { hash: string; bytes: Uint8Array };
   manifest: SourceManifest;
@@ -153,6 +158,7 @@ export class HttpAuthorControl implements AuthorControl {
       job,
       project,
       start,
+      ...(this.work.priorEdits?.length ? { priorEdits: this.work.priorEdits } : {}),
       origin,
       source,
       sourceManifestDigest,
@@ -175,9 +181,19 @@ export class HttpAuthorControl implements AuthorControl {
     return this.rpc<StudioJob>("heartbeat", {}, signal);
   }
   async read(digest: string, signal: AbortSignal) {
+    signal.throwIfAborted();
     if (this.attachment?.hash === digest) return this.attachment.bytes;
+    const cached = this.#sourceBytes.get(digest);
+    if (cached) return cached.slice();
     const bytes = await this.rpc<Uint8Array>("read", { digest }, signal);
+    signal.throwIfAborted();
     if (sha256Hex(bytes) !== digest) throw Error("INVALID_SOURCE");
+    if (this.work.job.kind === "author" && !this.#sourceBytes.has(digest) &&
+        this.#retainedBytes + bytes.byteLength <= this.policy.source.maxBytes &&
+        this.manifest.files.some(file => file.digest === digest)) {
+      this.#sourceBytes.set(digest, new Uint8Array(bytes));
+      this.#retainedBytes += bytes.byteLength;
+    }
     return bytes;
   }
   async put(bytes: Uint8Array, signal: AbortSignal) {
@@ -203,7 +219,14 @@ export class HttpAuthorControl implements AuthorControl {
       { expectedCheckpoint: fence.expectedCheckpoint, update: data },
       signal,
     );
-    if (saved) this.manifest = update.checkpoint.manifest;
+    if (saved) {
+      this.manifest = update.checkpoint.manifest;
+      const previous = update.change?.previous;
+      if (previous && !this.manifest.files.some(file => file.digest === previous)) {
+        this.#retainedBytes -= this.#sourceBytes.get(previous)?.byteLength ?? 0;
+        this.#sourceBytes.delete(previous);
+      }
+    }
     return saved;
   }
 }

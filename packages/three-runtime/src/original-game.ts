@@ -2088,6 +2088,7 @@ export function createOriginalThreeGame<
   // --- Projection, Picking & Snapshot ---
   const collectProjectedEntries = (
     descriptors: readonly OriginalGameObjectDescriptor[] = [],
+    snapshotOnly = false,
   ): Array<{
     readonly desc: OriginalGameObjectDescriptor;
     readonly projected: OriginalGameProjectionObject;
@@ -2103,12 +2104,25 @@ export function createOriginalThreeGame<
       const objectId = desc.objectId.trim() || `object-${i}`;
       const kind = desc.kind.trim() || "prop";
       const label = desc.label.trim() || objectId;
-      const assetSlotId = resolveDescriptorAssetSlotId(desc);
+      const assetSlotId = snapshotOnly ? undefined : resolveDescriptorAssetSlotId(desc);
 
       let screenBounds = sanitizeNormalizedRect(desc.screenBounds);
       let worldPos: { readonly x: number; readonly y: number; readonly z: number } | undefined;
       let depth: number | undefined;
       let visible = desc.visible;
+
+      if (snapshotOnly) {
+        // getSnapshot only consumes bounds and identity. Avoid material and
+        // editor traversal for every object on every recorded simulation tick.
+        if (desc.object3d) {
+          if (visible === false || !isTreeVisible(desc.object3d, shell.scene)) screenBounds = undefined;
+          else screenBounds ??= computeScreenBounds(desc.object3d, shell.camera);
+        }
+        entries.push({ desc, projected: {
+          sceneId, objectId, kind, label, ...(screenBounds ? { screenBounds } : {}),
+        } });
+        continue;
+      }
 
       if (desc.object3d) {
         const proj = projectObject3d(desc.object3d, shell.camera, shell.scene);
@@ -2487,7 +2501,7 @@ export function createOriginalThreeGame<
       ...(gpuProbe ? { deviceLostCount: gpuProbe.deviceLostCount } : {}),
     };
     if (options.runtimeSession) {
-      const rtDiag = options.runtimeSession.getDiagnostics();
+      const rtDiag = options.runtimeSession.getVerificationPolicy();
       metrics.runtimeCapabilityMode = rtDiag.capabilityMode;
       metrics.runtimeVerificationCoverage = rtDiag.verificationCoverage;
     }
@@ -2543,17 +2557,12 @@ export function createOriginalThreeGame<
         ? recentEvents.slice(recentEvents.length - MAX_RECENT_EVENTS)
         : recentEvents;
 
-    const objects: OriginalGameSnapshotObject[] = collectProjectedEntries(state?.objects).map(({ projected }) => ({
-      sceneId: projected.sceneId,
-      objectId: projected.objectId,
-      kind: projected.kind,
-      label: projected.label,
-      ...(projected.screenBounds ? { screenBounds: projected.screenBounds } : {}),
-    }));
+    const objects: OriginalGameSnapshotObject[] = collectProjectedEntries(state?.objects, true)
+      .map(({ projected }) => projected);
 
-    const rtSnap = options.runtimeSession?.snapshot();
+    const rtSnap = options.runtimeSession?.getActiveBindings();
     const assetSlotsMap: Record<string, Record<string, unknown>> | undefined = rtSnap?.assetSlots
-      ? Object.fromEntries(Object.entries(rtSnap.assetSlots).map(([k, v]) => [k, { ...v }]))
+      ? Object.fromEntries(rtSnap.assetSlots.map(slot => [slot.slotId, { ...slot }]))
       : undefined;
 
     return {

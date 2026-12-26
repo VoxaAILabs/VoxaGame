@@ -318,6 +318,34 @@ describe("renderer-backend & render-webgpu", () => {
     expect(getActiveRuntimeGpuCapabilityProbe()).toBeNull();
   });
 
+  it("loses only runtime-owned WebGL contexts after detaching them, including recreation", async () => {
+    const container = makeFakeContainer();
+    const external = makeFakeCanvas(makeFakeGl2());
+    const retired: HTMLCanvasElement[] = [];
+    const handle = await createRendererBackend({
+      requestedBackend: "webgl2", container, canvas: external,
+      canvasFactory: () => makeFakeCanvas(makeFakeGl2()),
+      createWebGlRenderer: ({ canvas, context }) => {
+        const renderer = makeMockWebGlRenderer(canvas, context);
+        renderer.forceContextLoss = () => {
+          if (!canvas.parentElement) retired.push(canvas);
+        };
+        return renderer;
+      },
+    });
+    expect(handle.canvas).toBe(external);
+    await handle.recreate();
+    expect(retired).toEqual([]);
+    const owned = handle.canvas;
+    await handle.recreate();
+    expect(retired).toEqual([owned]);
+    const last = handle.canvas;
+    handle.dispose();
+    handle.dispose();
+    expect(retired).toEqual([owned, last]);
+    expect(handle.probe.deviceLostCount).toBe(0);
+  });
+
   it("independently falls back to native WebGL2 on a FRESH canvas when WebGPU init fails", async () => {
     const container = makeFakeContainer();
     const createdCanvases: FakeCanvas[] = [];

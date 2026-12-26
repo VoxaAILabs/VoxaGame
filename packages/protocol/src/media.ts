@@ -1033,6 +1033,8 @@ export const MediaJobCollectionOptionsSchema = z
     assetProfile: z.enum(GLB_RUNTIME_PROFILES).optional(),
     posePreset: HumanoidPosePresetSchema.optional(),
     assetTier: Model3dAssetTierSchema.optional(),
+    budgetTier: z.enum(ACTOR_BUDGET_TIERS).optional(),
+    maxTextureDimension: z.number().int().min(256).max(4096).optional(),
     slotRole: z.string().trim().min(1).max(160).optional(),
     parentCategory: Model3dAssetCategorySchema.optional(),
     manualOverride: Model3dIntentManualOverrideSchema.optional(),

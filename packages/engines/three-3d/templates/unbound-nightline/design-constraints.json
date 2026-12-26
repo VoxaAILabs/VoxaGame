@@ -49,6 +49,25 @@
       "冲线结算"
     ]
   },
+  "experienceProbe": {
+    "action": "按住油门，从发车格起步",
+    "expected": "倒计时结束后，玩家车辆向前驶过起点至少 12 米，时速表显示正在行驶。",
+    "metric": { "name": "leftStartingGrid", "equals": true },
+    "desktop": [
+      {
+        "type": "key",
+        "code": "KeyW",
+        "until": { "condition": { "operator": "eq", "metric": "leftStartingGrid", "value": true }, "timeoutMs": 5000 }
+      }
+    ],
+    "mobile": [
+      {
+        "type": "multiTap",
+        "points": [{ "target": "move-forward" }],
+        "until": { "condition": { "operator": "eq", "metric": "leftStartingGrid", "value": true }, "timeoutMs": 5000 }
+      }
+    ]
+  },
   "terminalPlaytest": {
     "kind": "endless"
   }

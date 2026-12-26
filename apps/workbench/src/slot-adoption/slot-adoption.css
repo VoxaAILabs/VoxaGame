@@ -182,27 +182,6 @@
   flex-shrink: 0;
 }
 
-/* Status Dots — Restrained Semantic Signals */
-.pm-slot-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  flex-shrink: 0;
-  background: rgba(255, 255, 255, 0.40);
-}
-
-.pm-slot-dot.is-previewing {
-  background: #f59e0b;
-}
-
-.pm-slot-dot.is-saved {
-  background: #34d399;
-}
-
-.pm-slot-dot.is-busy {
-  background: #38bdf8;
-}
-
 /* Floating Apple Craft Frosted Glass Popover */
 .pm-slot-adopt-popover {
   position: fixed;

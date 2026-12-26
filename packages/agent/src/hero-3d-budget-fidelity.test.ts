@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { MediaJobCollectionOptionsSchema, type MediaJobCollectionOptions } from "@pressmake/protocol";
 import {
   ACTOR_ROLE_BUDGETS,
   buildMinimalValidGlb,
@@ -109,6 +110,33 @@ describe("Hero 3D 100k / Standard 50k budget fidelity (root-cause regression for
     expect(procSpec.description).toContain("100k hero");
     expect(procSpec.description).toContain("50k standard");
     expect(String(procSpec.inputSchema.properties.maxTriangles?.description ?? "")).toContain("Omit to preserve full tier fidelity");
+  });
+
+  it.each([false, true])("keeps the chosen role limits through background collection (custom texture cap: %s)", async custom => {
+    const { ctx } = await makeWorkspace();
+    const operationId = "collect-windup";
+    const outputPath = "art-source/windup.glb";
+    const bytes = buildMinimalValidGlb({ triangles: 200 });
+    let saved: MediaJobCollectionOptions | undefined;
+    ctx.callbacks = {
+      generateModel3d: async args => {
+        saved = MediaJobCollectionOptionsSchema.parse(args.collectionOptions);
+        return { outcome: "pending", provider: "fixture", model: "fixture", providerJobId: "task" };
+      },
+      resumeMediaOperation: async () => ({
+        kind: "model3d", operationId, collectionOptions: saved!,
+        result: { outcome: "completed", operationId, provider: "fixture", model: "fixture", mediaType: "model/gltf-binary", bytes },
+      }),
+    };
+    const submit = await executeUnifiedHostTool(ctx, "pressmake_asset", {
+      action: "generate_3d_model", operationId, outputPath, prompt: "Wind-up beetle", budgetTier: "creature_actor",
+      ...(custom ? { maxTextureDimension: 512 } : {}),
+    });
+    expect(submit.ok, submit.text).toBe(true);
+    const resume = await executeUnifiedHostTool(ctx, "pressmake_asset", { action: "resume_media", kind: "model3d", operationId, outputPath });
+    expect(resume.ok, resume.text).toBe(true);
+    expect(resume.details?.readiness).toMatchObject({ budget: { bytes: ACTOR_ROLE_BUDGETS.creature_actor.maxBytes,
+      maxTextureDimension: custom ? 512 : ACTOR_ROLE_BUDGETS.creature_actor.maxTextureDimension } });
   });
 
   it("preserves >18k hero GLB geometry without mis-decimating through generate_3d_model -> resume_media -> process_3d_actor", async () => {

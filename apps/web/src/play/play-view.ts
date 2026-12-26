@@ -5,6 +5,7 @@ import type { PlayFeedControllerState, PlayVirtualizedSlot } from "./types.js";
 export interface PlayFeedViewHandle {
   readonly shellElement: HTMLElement;
   readonly stageElement: HTMLElement;
+  showPosterIssue(status: "empty" | "error", retry: () => void): void;
   showPoster(
     card: PlayVirtualizedSlot["card"],
     url: string,
@@ -170,12 +171,13 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
   // Pause / Game Over / Error / Empty Sheet
   const sheet = doc.createElement("div");
   sheet.className = "voxa-play-sheet";
+  // Keyboard routing checks visibility on the element carrying the dialog role.
+  sheet.setAttribute("role", "dialog");
+  sheet.setAttribute("aria-modal", "false");
   sheet.hidden = true;
 
   const sheetCard = doc.createElement("div");
   sheetCard.className = "voxa-play-sheet-card";
-  sheetCard.setAttribute("role", "dialog");
-  sheetCard.setAttribute("aria-modal", "false");
 
   const sheetTitle = doc.createElement("h2");
   sheetTitle.className = "voxa-play-sheet-title";
@@ -320,30 +322,32 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
       control.button.setAttribute("aria-label", t(hint));
     }
   };
+  let posterIssue: { status: "empty" | "error"; retry: () => void } | undefined;
+  const refresh = () => {
+    if (posterIssue) posterIssue.retry();
+    else void controller.refreshFeed();
+  };
   const renderSheet = (state: PlayFeedControllerState, canAdvance: boolean) => {
     let title = "";
     let desc = "";
     const buttons: Array<{ label: string; primary?: boolean; action: () => void }> = [];
 
-    if (state.status === "error") {
+    const status = posterIssue?.status ?? state.status;
+    if (status === "error") {
       title = t("Feed unavailable");
       desc = (!zh && state.feedErrorMessage) || t("Could not load instant play games.");
       buttons.push({
         label: t("Retry"),
         primary: true,
-        action: () => {
-          void controller.refreshFeed();
-        },
+        action: refresh,
       });
-    } else if (state.status === "empty") {
+    } else if (status === "empty") {
       title = t("No more games right now");
       desc = t("You reached the end of this feed batch.");
       buttons.push({
         label: t("Refresh Feed"),
         primary: true,
-        action: () => {
-          void controller.refreshFeed();
-        },
+        action: refresh,
       });
     } else if (state.phase === "error" || state.phase === "context_lost") {
       title = state.phase === "context_lost" ? t("Graphics context lost") : t("Game could not start");
@@ -523,7 +527,7 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
     shell.dataset.experimental = String(experimental);
     author.hidden = !experimental;
     author.textContent = experimental ? card.author : "";
-    rail.hidden = experimental;
+    rail.hidden = !card || experimental;
     if (experimental) {
       if (showBrowseOverlay && !doc.hidden && observedPoster !== card.candidateId && doc.defaultView?.fetch) {
         observedPoster = card.candidateId;
@@ -735,14 +739,17 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
   const onPageHide = () => {
     controller.handlePageHide();
   };
+  let blurTimer: ReturnType<typeof setTimeout> | undefined;
   const onBlur = () => {
     // Focus entering the sandbox also blurs the top window. Wait until
     // browser focus has settled before freezing a live game.
-    setTimeout(() => {
+    clearTimeout(blurTimer);
+    blurTimer = setTimeout(() => {
       if (!doc.hasFocus()) controller.handleWindowBlur();
     }, 0);
   };
   const onFocus = () => {
+    clearTimeout(blurTimer);
     controller.handleWindowFocus();
   };
   const media = ["(pointer: fine)", "(pointer: coarse)", "(hover: hover)", "(orientation: portrait)"]
@@ -791,6 +798,10 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
   return {
     shellElement: shell,
     stageElement,
+    showPosterIssue(status, retry) {
+      posterIssue = { status, retry };
+      render(latestState);
+    },
     showPoster(card, posterUrl, hasMore, start) {
       posterHasMore = hasMore;
       poster = { card, posterUrl, framing: computeCardFraming(null), index: 0, relativeOffset: 0, isActive: true };
@@ -821,6 +832,7 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
       win.removeEventListener("pagehide", onPageHide);
       win.removeEventListener("blur", onBlur);
       win.removeEventListener("focus", onFocus);
+      clearTimeout(blurTimer);
       clearTimeout(resizeTimer);
       win.removeEventListener("resize", onResize);
       win.removeEventListener("orientationchange", onResize);

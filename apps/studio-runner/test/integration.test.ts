@@ -7,7 +7,8 @@ import { sha256Hex } from "@pressmake/protocol/node";
 import { checkPolicies, type ProbeEvidence } from "@pressmake/playtest/voxa-play";
 import { PlayFeedPageSchema } from "@pressmake/cloud-contract";
 import { api, context, data, harness, owner, portal, viewer } from "../../pressmake-cloud/test/studio/harness.js";
-import { openAccount, sealCatalogSource } from "../../pressmake-cloud/src/studio/index.js";
+import { readJson, storeJson, tenant } from "../../pressmake-cloud/src/studio/sources.js";
+import { openAccount, reclaimExpired, sealCatalogSource } from "../../pressmake-cloud/src/studio/index.js";
 import { verifyReceipt } from "../../pressmake-cloud/src/studio/receipts.js";
 import { buildFileKey } from "../../pressmake-cloud/src/studio/builds.js";
 import { compile } from "../src/build/isolated.js";
@@ -1030,6 +1031,261 @@ it.each([
   } finally {
     h.close();
   }
+}, 30000);
+
+it("restores the full ordered creator instructions of the selected branch across edits and rollback", async () => {
+  const { h, runtime, transport, initial, queue } = await setup(Boolean(process.env.VOXA_WEB_SMOKE));
+  const { projectId } = initial.build;
+  const t = transport(owner);
+  const prompts: string[] = [];
+  try {
+    await openAccount(context(h), "tokens", 2000);
+    const worker: Runtime = { ...runtime, providers(work) {
+      const { policy } = runtime.providers(work);
+      return { policy, router: new CloudRouter([deployment(async (_, init) => {
+        prompts.push(JSON.parse(JSON.parse(String(init!.body)).messages[1].content).context);
+        return stream("deepseek", queue.shift()!);
+      })]) };
+    } };
+    const edit = async (baseRevision: number, prompt: string, value?: number) => {
+      if (value) queue.push({ name: "apply_tuning_patch", key: "forwardSpeed", value,
+        path: "src/config.json", parentRevision: baseRevision }, { ...play, parentRevision: baseRevision });
+      const job = await t.edit({ projectId, commandId: "edit" + baseRevision, baseRevision,
+        change: {kind: "prompt", prompt, modelChoice: pin} }, signal);
+      await runNext(worker, signal);
+      const { data } = await t.fetchProgressSnapshot(job.jobId, signal);
+      expect(data).toMatchObject({status: "succeeded", revision: baseRevision + 1});
+      const revision = await t.revision(projectId, baseRevision + 1, signal);
+      const { build } = await t.preview(data.buildId!, signal);
+      expect(build).toMatchObject({ kind: "formal", projectId, revision: revision.revision,
+        status: "verified", sourceManifestDigest: revision.sourceManifestDigest });
+      expect(h.db.sqlite.prepare(`SELECT purpose,device_profile FROM studio_checks WHERE build_id=?
+        AND artifact_digest=? AND result='passed' ORDER BY purpose,device_profile`).all(build.buildId, build.artifactDigest))
+        .toEqual([{purpose: "boot", device_profile: "desktop_pointer"},
+          {purpose: "play", device_profile: "desktop_pointer"}, {purpose: "play", device_profile: "touch_portrait"}]);
+    };
+    const original = "Keep the orchard. " + "风".repeat(6000) + " No AI music. Preserve 7 gates.";
+    await edit(1, original);
+    await edit(2, "Change the weather to snow.", 280);
+    await t.edit({ projectId, baseRevision: 3, commandId: "restore2", change: {kind: "restore", revision: 2} }, signal);
+    expect((await t.revision(projectId, 4, signal)).sourceManifestDigest)
+      .toBe((await t.revision(projectId, 2, signal)).sourceManifestDigest);
+    await edit(4, "Add a pause key.", 290);
+    for (const request of prompts.slice(2)) {
+      expect(request.includes(original)).toBe(true);
+      expect(request.match(/Keep the orchard/g)).toHaveLength(1);
+    }
+    expect(prompts.at(-1)).toContain("Creator edit 2:\nAdd a pause key.");
+    expect(prompts.at(-1)).not.toContain("snow");
+  } finally { h.close(); }
+}, process.env.VOXA_WEB_SMOKE ? 120000 : 30000);
+
+it("does not download unchanged files twice for a preview and matching formal build", async () => {
+  const { h, runtime, transport, initial } = await setup();
+  try {
+    await openAccount(context(h), "tokens", 1000);
+    const job = await transport(owner).edit({ projectId: initial.build.projectId, commandId: "preview",
+      baseRevision: 1, change: { kind: "prompt", prompt: "Speed up", modelChoice: pin } }, signal);
+    const calls = vi.spyOn(runtime.http, "call");
+    const build = vi.fn(runtime.build);
+    await runNext({ ...runtime, build, fastPreview: true }, signal);
+    const reads = calls.mock.calls.flatMap(([method, data]) => method === "read" ? [(data as {digest: string}).digest] : []);
+    expect(build).toHaveBeenCalledTimes(2);
+    expect((await transport(owner).fetchProgressSnapshot(job.jobId, signal)).data)
+      .toMatchObject({status: "succeeded", revision: 2});
+    expect(reads.length).toBeGreaterThan(0);
+    expect(reads).toHaveLength(new Set(reads).size);
+  } finally { h.close(); }
+}, 30000);
+
+it("carries an answered question across a lease restart and the next edit without replaying it", async () => {
+  const {h, runtime, transport, initial, queue} = await setup();
+  const {projectId} = initial.build;
+  const t = transport(owner);
+  try {
+    await openAccount(context(h), "tokens", 1000);
+    queue.unshift({name: "request_decision", question: "Which control opens the map?"});
+    const j = await t.edit({ projectId, baseRevision: 1, commandId: "map",
+      change: {kind: "prompt", prompt: "Adjust speed and map controls.", modelChoice: pin} }, signal);
+    await runNext(runtime, signal);
+    await data(api(h, "/jobs/" + j.jobId + "/answer", {commandId: "answer", answer: "Key Q."}));
+    const interrupted = await runtime.http.claim(signal);
+    expect(interrupted?.resume).toMatchObject({kind: "decision", answer: "Key Q."});
+    h.clock.advanceSeconds(61);
+    await runNext(runtime, signal);
+    await t.edit({ projectId, baseRevision: 2, commandId: "weather",
+      change: {kind: "prompt", prompt: "Change the weather.", modelChoice: pin} }, signal);
+    const next = await runtime.http.claim(signal);
+    expect(next?.priorEdits).toEqual(["Adjust speed and map controls.",
+      {question: "Which control opens the map?", answer: "Key Q."}]);
+    expect(next?.resume).toBeUndefined();
+    expect(h.db.sqlite.prepare("SELECT status FROM studio_operations").all()).toEqual(Array(3).fill({status: "settled"}));
+  } finally { h.close(); }
+}, 30000);
+
+it("keeps a single job heartbeat in flight while a slow renewal is pending", async () => {
+  const {h, runtime, transport, initial, send} = await setup();
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  let beats = 0;
+  try {
+    await transport(owner).edit({ projectId: initial.build.projectId, commandId: "slow",
+      baseRevision: 1, change: {kind: "build"} }, signal);
+    const http = new ControlHttp(portal, token, async (url, init) => {
+      if (String(url).endsWith("/heartbeat")) {
+        beats++;
+        await pending;
+      }
+      return send(url, init);
+    });
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const build: Runtime["build"] = async (...args) => {
+      await vi.advanceTimersByTimeAsync(31_000);
+      release();
+      expect(beats).toBe(1);
+      return runtime.build(...args);
+    };
+    await runNext({...runtime, http, build}, signal);
+    expect(beats).toBe(1);
+  } finally { release(); vi.useRealTimers(); h.close(); }
+}, 30000);
+
+it.each(["usage-first", "reply-first", "queued", "invalid", "authorization", "legacy-corrupt", "cancelled"])(
+  "binds the exact paid turn across recovery (%s)", async scenario => {
+    const { h, runtime, initial, transport } = await setup();
+    const db = h.db.sqlite;
+    const t = transport(owner);
+    const ctx = context(h);
+    const service = "accounting-service-token".repeat(2);
+    Object.assign(h.env, { STUDIO_RECONCILE_TOKEN: service });
+    try {
+      await openAccount(ctx, "tokens", 1000);
+      const job = await t.edit({ projectId: initial.build.projectId, commandId: "one-turn", baseRevision: 1,
+        change: {kind: "prompt", prompt: "Speed up", modelChoice: pin} }, signal);
+      const tool = { name: "request_decision", question: "Red or green?" } as const;
+      const reply = { tool, usage: 57 };
+      const state = () => db.prepare("SELECT stage,checkpoint_digest FROM studio_jobs WHERE job_id=?").get(job.jobId)!;
+      const balance = () => db.prepare("SELECT available,reserved FROM studio_accounts").get();
+      const receipt = (text?: unknown) => {
+        const op = db.prepare("SELECT * FROM studio_operations").get()!;
+        return { operationId: op.operation_id, requestDigest: op.request_digest,
+          outcome: { actual: 57, receiptDigest: digest(text ?? "usage") }, ...(text ? {reply: text} : {}) };
+      };
+      const deliver = (body: unknown) => api(h, "/supervisor/reconcile", body, service);
+      const send = vi.fn(async () => {
+        if (scenario === "usage-first") await data(deliver(receipt()));
+        if (scenario === "queued" || scenario === "legacy-corrupt") h.clock.advanceSeconds(61);
+        if (scenario === "cancelled") await data(api(h, "/jobs/" + job.jobId + "/cancel", { commandId: "halt" }));
+        if (scenario === "invalid") {
+          expect((await deliver(receipt({ tools: [], usage: 57 }))).status).toBe(400);
+          expect(balance()).toEqual({ available: 920, reserved: 80 });
+          expect(state().stage).toBe("submitted");
+        }
+        return stream("deepseek", tool);
+      });
+      const run = () => runNext({ ...runtime, providers: work => ({ ...runtime.providers(work),
+        router: new CloudRouter([deployment(send)]) }) }, signal);
+      if (scenario === "authorization") {
+        db.exec(`CREATE TRIGGER fail_begin BEFORE UPDATE OF status ON studio_operations
+          WHEN NEW.status='submitted' BEGIN SELECT RAISE(ABORT,'injected authorization failure'); END`);
+        await expect(run()).rejects.toThrow();
+        db.exec("DROP TRIGGER fail_begin");
+        expect(state().checkpoint_digest).toBeNull();
+        expect(balance()).toEqual({ available: 1000, reserved: 0 });
+        expect(send).not.toHaveBeenCalled();
+        h.clock.advanceSeconds(61);
+      }
+      if (["queued", "legacy-corrupt", "cancelled"].includes(scenario)) {
+        await expect(run()).rejects.toThrow("STALE_LEASE");
+        if (scenario === "queued") await reclaimExpired(ctx, job.jobId);
+        await Promise.all([data(deliver(receipt(reply))), data(deliver(receipt(reply)))]);
+        if (scenario === "legacy-corrupt") {
+          const hash = String(state().checkpoint_digest);
+          const cp = await readJson(ctx, tenant(ctx) + "/cas/" + hash, hash) as object;
+          const corrupt = await storeJson(ctx, { ...cp, phase: { stage: "reply", reply: { tools: [], usage: 57 } } });
+          db.prepare("UPDATE studio_jobs SET checkpoint_digest=? WHERE job_id=?").run(corrupt, job.jobId);
+          await expect(run()).rejects.toThrow("MODEL_TOOL_PROTOCOL_ERROR");
+          expect((await t.project(job.projectId, signal)).writerJobId).toBeNull();
+        }
+      }
+      await run();
+      const expected = scenario === "legacy-corrupt" ? "failed" : scenario === "cancelled" ? "cancelled" : "waiting_decision";
+      expect(state().stage).toBe(expected);
+      const before = state();
+      await data(deliver(receipt()));
+      await data(deliver(receipt(reply)));
+      for (const conflict of [
+        { ...receipt(), requestDigest: digest("another turn") },
+        { ...receipt(), operationId: digest("another operation") },
+        { ...receipt(), outcome: { actual: 58, receiptDigest: digest("usage") } },
+        { ...receipt(), outcome: { actual: 57, receiptDigest: digest("different statement") } },
+        { ...receipt(), outcome: { refund: true, receiptDigest: digest("refund") } },
+        receipt({ ...reply, tool: { ...tool, question: "A different reply?" } }),
+      ]) expect((await deliver(conflict)).status).toBe(409);
+      expect(state()).toEqual(before);
+      expect(send).toHaveBeenCalledOnce();
+      expect(balance()).toEqual({ available: 943, reserved: 0 });
+      expect(db.prepare("SELECT kind FROM studio_ledger WHERE kind='settle'").all()).toHaveLength(1);
+    } finally { h.close(); }
+  }, 30000);
+
+it.each([true, false])("rolls back settlement with a failed reply checkpoint (reclaimed first: %s)", async reclaimed => {
+  const { h, runtime, transport, initial, queue } = await setup();
+  const db = h.db.sqlite;
+  const t = transport(owner);
+  try {
+    await openAccount(context(h), "tokens", 1000);
+    const job = await t.edit({ projectId: initial.build.projectId, commandId: "fault", baseRevision: 1,
+      change: {kind: "prompt", prompt: "Speed up", modelChoice: pin} }, signal);
+    const reply = { tool: queue[0], usage: 57 };
+    db.exec(`CREATE TRIGGER fail_reply BEFORE UPDATE OF checkpoint_digest ON studio_jobs
+      WHEN NEW.stage='reply' BEGIN SELECT RAISE(ABORT,'injected checkpoint failure'); END`);
+    await expect(runNext(runtime, signal)).rejects.toThrow();
+    db.exec("DROP TRIGGER fail_reply");
+    const op = db.prepare("SELECT * FROM studio_operations").get()!;
+    expect(op.status).toBe("submitted");
+    expect(db.prepare("SELECT kind FROM studio_ledger").all()).toEqual([{kind: "reserve"}]);
+    h.clock.advanceSeconds(61);
+    if (reclaimed) await runNext(runtime, signal);
+    expect(queue).toEqual([play]);
+    const service = "accounting-service-token".repeat(2);
+    Object.assign(h.env, { STUDIO_RECONCILE_TOKEN: service });
+    const body = { operationId: op.operation_id, requestDigest: op.request_digest, reply,
+      outcome: {actual: 57, receiptDigest: digest(reply)} };
+    await Promise.all([1, 2].map(() => data(api(h, "/supervisor/reconcile", body, service))));
+    await data(api(h, "/supervisor/reconcile", body, service));
+    await runNext(runtime, signal);
+    expect((await t.fetchProgressSnapshot(job.jobId, signal)).data).toMatchObject({status: "succeeded", revision: 2});
+    expect(db.prepare("SELECT available,reserved FROM studio_accounts").get()).toMatchObject({available: 886, reserved: 0});
+    expect(db.prepare("SELECT count(*) AS n FROM studio_ledger WHERE kind='settle' AND operation_id=?")
+      .get(op.operation_id)!.n).toBe(1);
+  } finally { h.close(); }
+}, 30000);
+
+it("releases the writer when accounting confirms usage before a provider disconnect", async () => {
+  const { h, runtime, transport, initial } = await setup();
+  const t = transport(owner);
+  const service = "accounting-service-token".repeat(2);
+  Object.assign(h.env, { STUDIO_RECONCILE_TOKEN: service });
+  try {
+    await openAccount(context(h), "tokens", 1000);
+    const job = await t.edit({ projectId: initial.build.projectId, commandId: "early", baseRevision: 1,
+      change: {kind: "prompt", prompt: "Speed up", modelChoice: pin} }, signal);
+    const send = vi.fn(async () => {
+      const op = h.db.sqlite.prepare("SELECT * FROM studio_operations").get()!;
+      await data(api(h, "/supervisor/reconcile", {
+        operationId: op.operation_id, requestDigest: op.request_digest,
+        outcome: { actual: 18, receiptDigest: digest("usage") },
+      }, service));
+      throw Error("Disconnected before reply");
+    });
+    await runNext({ ...runtime, providers: work => ({ ...runtime.providers(work),
+      router: new CloudRouter([deployment(send)]) }) }, signal);
+    expect(send).toHaveBeenCalledOnce();
+    expect((await t.fetchProgressSnapshot(job.jobId, signal)).data.status).toBe("failed");
+    expect((await t.project(job.projectId, signal)).writerJobId).toBeNull();
+    expect(h.db.sqlite.prepare("SELECT available,reserved FROM studio_accounts").get()).toMatchObject({available: 982, reserved: 0});
+  } finally { h.close(); }
 }, 30000);
 
 it("fences expired workers and reconciles a lost provider reply without a second charge", async () => {

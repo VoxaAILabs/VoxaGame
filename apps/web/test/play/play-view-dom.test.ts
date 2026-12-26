@@ -226,6 +226,37 @@ function createFakeDom() {
 }
 
 describe("DOM virtualization, external control rail separation, and openPlay routing", () => {
+  it("restores keyboard navigation after retrying a failed game and closes the old mount", async () => {
+    const { win, doc, root } = createFakeDom();
+    const clock = new FakePlayClock();
+    const client = new FakePlayFeedClient({
+      pages: [{ batchId: "batch", catalogRevision: 1, nextCursor: null, cards: [makeFixtureCard(0), makeFixtureCard(1)] }],
+    });
+    const mountFactory = new FakePlayMountFactory(clock, { autoHandshake: true, autoReveal: true });
+    const controller = new PlayFeedController({ client, mountFactory, clock });
+    // Mirror the document's [role=dialog]:not([hidden]) keyboard guard.
+    Object.assign(doc, { querySelector: () => root.findOne(el => el.getAttribute("role") === "dialog" && !el.hidden) });
+    const view = mountPlayFeedView({ root, win, doc, controller });
+    await controller.start();
+    await flushMicrotasks();
+    const first = mountFactory.createdMounts[0]!;
+    first.emitTransportError({ code: "RESOURCE_ERROR", cause: "resource_error", recoverable: true });
+    await flushMicrotasks(20);
+    win.dispatchEvent("keydown", { key: "ArrowDown" });
+    expect(controller.getState().currentIndex).toBe(0);
+    root.findOne(el => el.tagName === "BUTTON" && el.textContent === "Retry")!.click();
+    await flushMicrotasks(30);
+    expect(first.closed).toBe(true);
+    expect(controller.getState().iframeRevealed).toBe(true);
+    win.dispatchEvent("keydown", { key: "ArrowDown" });
+    await flushMicrotasks(30);
+    expect(controller.getState().currentIndex).toBe(1);
+    expect(controller.getState().iframeRevealed).toBe(true);
+    expect(mountFactory.liveMounts.size).toBe(1);
+    view.destroy();
+    controller.destroy();
+  });
+
   it("offers a fresh feed when a blocked single-card feed has no next game", async () => {
     const { win, doc, root } = createFakeDom();
     const clock = new FakePlayClock();
@@ -432,6 +463,31 @@ describe("DOM virtualization, external control rail separation, and openPlay rou
         teardownPreviousSession(root);
       }
     } finally { vi.useRealTimers(); }
+  });
+
+  it("retries an anonymous feed failure without starting a game or reviving stale controls", async () => {
+    const { root } = createFakeDom();
+    root.dataset.anonymous = "1";
+    const client = new FakePlayFeedClient({
+      pages: [{ batchId: "batch_retry", catalogRevision: 1, nextCursor: null, cards: [makeFixtureCard(0), makeFixtureCard(1)] }],
+    });
+    const fetch = vi.spyOn(client, "fetchFeed").mockRejectedValueOnce(new Error("offline"));
+    const mountFactory = new FakePlayMountFactory(new FakePlayClock(), { autoHandshake: true, autoReveal: true });
+    const options = { client, mountFactory, storage: createMemoryStorageAdapter() };
+    const url = new URL("https://play.bigsmart.cc/play");
+    expect(await openPlay(root, url, options)).toBe(503);
+    const retry = root.findOne(el => el.tagName === "BUTTON" && el.textContent === "Retry")!;
+    retry.click();
+    await flushMicrotasks(30);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(mountFactory.createdMounts).toHaveLength(0);
+    root.findOne(el => el.dataset.action === "play")!.click();
+    await flushMicrotasks(30);
+    expect(mountFactory.liveMounts.size).toBe(1);
+    retry.click();
+    await flushMicrotasks(10);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    teardownPreviousSession(root);
   });
 
   it("keeps an anonymous first page inert until the visitor explicitly plays", async () => {

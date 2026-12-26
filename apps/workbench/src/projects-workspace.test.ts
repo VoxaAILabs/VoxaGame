@@ -418,8 +418,8 @@ describe("projects-workspace — Cut #1 First-Frame Parallelism & Cut #2 Progres
       turns: {
         restoreCreationJobProgress: async () => { restoreDuringSwitch.push(state.project.projectSwitching); },
         clearPromptQueueAndRetry: vi.fn(),
-        setComposerPromptText: vi.fn(),
-        resetComposerAttachments: vi.fn(),
+        setComposerPromptText: (text: string) => { dom.composerInput.value = text; },
+        onProjectDraftChanged: vi.fn(),
         drainPromptQueueIfIdle: vi.fn(),
       } as never,
     });
@@ -434,9 +434,12 @@ describe("projects-workspace — Cut #1 First-Frame Parallelism & Cut #2 Progres
     expect(clearHistoryCalls[0]).toBeUndefined();
 
     // 2. Rapidly switch to Project B while chatA1 is STILL in flight!
+    dom.composerInput.value = "Unsent A\nsecond line ";
     const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
     await workspace.openProjectByPath("/tmp/proj-b");
     expect(state.project.snapshot?.projectSessionId).toBe("sess-b-1");
+    expect(dom.composerInput.value).toBe("");
+    dom.composerInput.value = "Unsent B";
     chatBDeferred.resolve();
     await flush();
 
@@ -449,13 +452,28 @@ describe("projects-workspace — Cut #1 First-Frame Parallelism & Cut #2 Progres
 
     expect(renderStreamCalls.length).toBe(streamCallsBeforeStaleA1);
     expect(state.project.snapshot?.projectSessionId).toBe("sess-b-1");
+    expect(dom.composerInput.value).toBe("Unsent B");
 
     // 4. Switch B -> A again (fresh session sess-a-2): active session is sess-a-2 cleanly
     await workspace.openProjectByPath("/tmp/proj-a");
     expect(state.project.snapshot?.projectSessionId).toBe("sess-a-2");
+    expect(dom.composerInput.value).toBe("Unsent A\nsecond line ");
     chatA2Deferred.resolve();
     await flush();
     expect(openCalls).toEqual(["/tmp/proj-a", "/tmp/proj-b", "/tmp/proj-a"]);
+
+    // A new session of the same project restores the entire draft atomically.
+    dom.composerInput.value = "Use the attached reference";
+    const image = { id: "old-image", mediaType: "image/png" as const, dataUrl: "data:image/png;base64,AA==" };
+    state.project.drafts.workspace.attachments = [image];
+    openQueue.push({ ...snapB, projectSessionId: "sess-b-2" }, { ...snapA2, projectSessionId: "sess-a-3" });
+    await workspace.openProjectByPath("/tmp/proj-b");
+    expect(dom.composerInput.value).toBe("Unsent B");
+    expect(state.project.drafts.workspace.attachments).toEqual([]);
+    dom.composerInput.value = "";
+    await workspace.openProjectByPath("/tmp/proj-a");
+    expect(dom.composerInput.value).toBe("Use the attached reference");
+    expect(state.project.drafts.workspace.attachments).toEqual([image]);
   });
 
   it("Cut #2B: opens Projects Hub instantly, keeps background rail refreshes lightweight, and updates cards incrementally without rebuilding the grid DOM", async () => {
@@ -1026,7 +1044,7 @@ function createWelcomeHarness(opts?: {
     turns: {
       clearPromptQueueAndRetry: vi.fn(),
       setComposerPromptText: setComposerPromptTextSpy,
-      resetComposerAttachments: vi.fn(),
+      onProjectDraftChanged: vi.fn(),
       drainPromptQueueIfIdle: vi.fn(),
       handleComposerSubmit: composerSubmitSpy,
       submitWelcomeOriginalFirstTurn: composerSubmitSpy,
@@ -1824,7 +1842,7 @@ function makeR5AHarness(opts?: {
       setComposerPromptText: vi.fn((text: string) => {
         dom.composerInput.value = text;
       }),
-      resetComposerAttachments: vi.fn(),
+      onProjectDraftChanged: vi.fn(),
       drainPromptQueueIfIdle: vi.fn(),
       handleComposerSubmit: composerSubmitSpy,
       submitWelcomeOriginalFirstTurn: composerSubmitSpy,
@@ -3352,7 +3370,7 @@ describe("Lane R6-A: Shared Offline Playable Pilots & Harbor Post Welcome Channe
         turns: {
           clearPromptQueueAndRetry: vi.fn(),
           setComposerPromptText: vi.fn(),
-          resetComposerAttachments: vi.fn(),
+          onProjectDraftChanged: vi.fn(),
           drainPromptQueueIfIdle,
           restoreCreationJobProgress,
         } as never,

@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -17,7 +17,7 @@ afterEach(async () => {
 
 // The fixture records RPC order and checks the actual grants. It never invokes a model.
 const script = String.raw`
-import { appendFileSync, readFileSync, writeSync, writeFileSync, linkSync, symlinkSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeSync, writeFileSync, linkSync, symlinkSync } from "node:fs";
 import { createInterface } from "node:readline";
 const reply = data => process.stdout.write(JSON.stringify(data) + "\n");
 import { startup, probe } from ${JSON.stringify(new URL("../../test-fixtures/codex-policy.mjs", import.meta.url).href)};
@@ -82,7 +82,9 @@ createInterface({ input: process.stdin }).on("line", line => {
       const item = { id: "first", type: "commandExecution" };
       notify("item/started", { item });
       for(let i=0;i<6;i++) writeFileSync(cwd + "/part" + i + ".ts", "part " + i);
-      return setTimeout(() => {
+      const finish = setInterval(() => {
+        if (!existsSync(process.env.MODE + ".finish")) return;
+        clearInterval(finish);
         notify("item/completed", { item: { ...item, status:"completed", exitCode:0 } });
         const tick = setInterval(() => {
           const next = readFileSync(process.env.MODE,"utf8");
@@ -105,7 +107,8 @@ createInterface({ input: process.stdin }).on("line", line => {
           if (next === "linked") linkSync(process.env.LOG,cwd+"/bad.ts");
           notify("item/completed", { item: { ...second, status: "completed" } });
         }, 20);
-      }, 600);
+      }, 20);
+      return;
     }
     if (mode === "lifecycle") {
       notify("error", { willRetry: true, error: { message: "stream disconnected" } });
@@ -332,15 +335,24 @@ it.each(["writing", "declined", "interrupted", "mixed", ...(process.platform ===
       env: { HOME: root, CODEX_HOME: root, LOG, MODE },
     });
     const controller = new AbortController();
-    const job = session.run({ ...request, workspaceDir, privateTmpDir, signal: controller.signal },
-      event => draft.observe(event));
+    const started = new Set<string>();
+    const job = session.run({ ...request, workspaceDir, privateTmpDir, signal: controller.signal }, event => {
+      if (event.type === "tool_started") started.add(event.callId);
+      draft.observe(event);
+    });
     try {
+      await vi.waitFor(() => expect(started.has("first")).toBe(true), { timeout: 4000 });
       await new Promise(resolve => setTimeout(resolve, 400));
       expect(recordPrivateDraft).not.toHaveBeenCalled();
+      await writeFile(MODE + ".finish", "");
       await vi.waitFor(() => expect(recordPrivateDraft).toHaveBeenCalledTimes(1), { timeout: 4000 });
       const rev = recordPrivateDraft.mock.calls[0]![2];
       expect((await store.verifySealedSource(rev)).files).toHaveLength(6);
-      await writeFile(MODE, next);
+      // The fixture polls this file. A truncate/write gap would be read as
+      // an empty mode and fall through to the successful tool branch.
+      await writeFile(MODE + ".next", next);
+      await rename(MODE + ".next", MODE);
+      await vi.waitFor(() => expect(started.has("more")).toBe(true), { timeout: 4000 });
       await new Promise(resolve => setTimeout(resolve, 950));
       expect(recordPrivateDraft).toHaveBeenCalledTimes(1);
     } finally {

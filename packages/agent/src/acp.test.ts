@@ -334,7 +334,16 @@ async function handleMessage(msg) {
     }
     const sid = "sess-" + Math.random().toString(36).slice(2, 8);
     sessions.set(sid, { cwd: params.cwd, mcpServers: params.mcpServers || [], meta: params._meta });
-    send({ jsonrpc: "2.0", id, result: { sessionId: sid, ...buildSessionMeta() } });
+    const meta = buildSessionMeta();
+    if (scenario === "dropped-effort" || scenario.startsWith("choice-"))
+      meta.configOptions.find(option => option.id === "mode").type = "select";
+    if (scenario === "choice-undeclared" || scenario.startsWith("choice-legacy")) {
+      meta.configOptions = meta.configOptions.filter(option => option.id !== "mode");
+    }
+    if (scenario.startsWith("choice-legacy")) {
+      meta.modes = { currentModeId: "auto", availableModes: [{ id: "auto" }, { id: "plan" }] };
+    }
+    send({ jsonrpc: "2.0", id, result: { sessionId: sid, ...meta } });
     return;
   }
 
@@ -354,6 +363,46 @@ async function handleMessage(msg) {
   }
 
   if (method === "session/set_config_option" || method === "session/set_mode") {
+    if (scenario.startsWith("choice-legacy") && method === "session/set_mode") {
+      if (scenario !== "choice-legacy-empty") {
+        const currentModeId = scenario === "choice-legacy-refuse" ? "auto" : params.modeId;
+        send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: params.sessionId,
+          update: { sessionUpdate: "current_mode_update", currentModeId } } });
+      }
+      send({ jsonrpc: "2.0", id, result: {} });
+      return;
+    }
+    if (scenario.startsWith("choice-") && params.configId === "mode") {
+      const configOptions = buildSessionMeta().configOptions;
+      const mode = configOptions.find(option => option.id === "mode");
+      mode.type = "select";
+      if (scenario !== "choice-refused") mode.currentValue = params.value;
+      const response = JSON.stringify({ jsonrpc: "2.0", id, result: { configOptions } }) + "\\n";
+      const sessionId = scenario === "choice-foreign" ? "other" : params.sessionId;
+      configOptions.find(option => option.id === "thought_level").currentValue = "low";
+      const update = scenario === "choice-reset-mode"
+        ? { sessionUpdate: "current_mode_update", currentModeId: "auto" }
+        : { sessionUpdate: "config_option_update", configOptions };
+      const notification = JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update } }) + "\\n";
+      if (scenario === "choice-split") {
+        process.stdout.write(response + notification.slice(0, 18));
+        setTimeout(() => process.stdout.write(notification.slice(18)), 65);
+      } else if (scenario === "choice-late" || scenario === "choice-refused") {
+        process.stdout.write(response);
+      } else {
+        process.stdout.write(response + notification);
+      }
+      return;
+    }
+    if (scenario === "dropped-effort" && params.configId === "mode") {
+      const mode = buildSessionMeta().configOptions.find(option => option.id === "mode");
+      send({ jsonrpc: "2.0", id, result: { configOptions: [{ ...mode, type: "select", currentValue: params.value }] } });
+      return;
+    }
+    if (scenario === "ignored-effort" && params.configId === "thought_level") {
+      send({ jsonrpc: "2.0", id, result: { configOptions: buildSessionMeta().configOptions } });
+      return;
+    }
     send({ jsonrpc: "2.0", id, result: {} });
     return;
   }
@@ -375,6 +424,15 @@ async function handleMessage(msg) {
   if (method === "session/prompt") {
     const sess = sessions.get(params.sessionId);
     const mcp = sess?.mcpServers?.[0];
+
+    if (scenario.startsWith("choice-")) {
+      if (scenario === "choice-late") send({ jsonrpc: "2.0", method: "session/update",
+        params: { sessionId: params.sessionId, update: { sessionUpdate: "current_mode_update", currentModeId: "auto" } } });
+      send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: params.sessionId,
+        update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "OK" } } } });
+      send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
+      return;
+    }
 
     if (scenario === "hang-after-tool" && mcp && mcp.type === "http") {
       await callHttpMcp(mcp, "initialize", { protocolVersion: "2025-03-26", clientInfo: { name: "fake-acp", version: "1.0" }, capabilities: {} });
@@ -1166,6 +1224,49 @@ describe("ACP capabilities, tool correlation & discovery", () => {
 });
 
 describe("AcpCodingSession end-to-end lifecycle (execute, stdio relay, fork/fallback, plan, text, cancel, handoff)", () => {
+  it.each([
+    ["missing-model", "unknown-model", "high", "model"],
+    ["missing-effort", "gemini-4-neon", "unknown-tier", "effort"],
+    ["ignored-effort", "gemini-4-neon", "xhigh", "effort"],
+    ["dropped-effort", "gemini-4-neon", "high", "effort"],
+    ["choice-notify", "gemini-4-neon", "high", "effort"],
+    ["choice-split", "gemini-4-neon", "high", "effort"],
+    ["choice-refused", "gemini-4-neon", "high", "mode"],
+    ["choice-legacy-refuse", "gemini-4-neon", "high", "mode"],
+    ["choice-reset-mode", "gemini-4-neon", "high", "mode"],
+  ] as const)("refuses %s before prompting on an unintended model or effort", async (scenario, modelId, effort, reason) => {
+    const dir = await makeTempDir("pressmake-acp-choice-");
+    const { scriptPath } = await createFakeAcpExecutable(dir);
+    const log = path.join(dir, "log.json");
+    const session = new AcpCodingSession({
+      agentId: "antigravity", modelId, effort, permissionMode: "accept-edits", sandbox: true,
+      runtimeStateDir: path.join(dir, "runtime"), projectId: "project",
+      spawnSpec: { command: process.execPath, argsPrefix: [scriptPath] },
+      env: { ...buildAcpChildEnv(ANTIGRAVITY_ACP_PROFILE), FAKE_ACP_SCENARIO: scenario, FAKE_ACP_LOG: log },
+    });
+    const result = await session.run(makeRunRequest(dir, { effortMode: "fast", mode: scenario.startsWith("choice-") ? "text" : "execute" }));
+    expect(result.disposition).toBe("failed");
+    expect(result.errorMessage).toContain(reason);
+    expect(await readFile(log, "utf8")).not.toContain("session/prompt");
+  });
+
+  it.each(["choice-foreign", "choice-late", "choice-undeclared", "choice-legacy-empty", "choice-legacy-confirm"])(
+    "scopes configuration updates to the active prompt (%s)", async scenario => {
+      const dir = await makeTempDir("pressmake-acp-update-");
+      const { scriptPath } = await createFakeAcpExecutable(dir);
+      const log = path.join(dir, "log.json");
+      const session = new AcpCodingSession({
+        agentId: "antigravity", modelId: "gemini-4-neon", effort: "high", permissionMode: "accept-edits", sandbox: true,
+        spawnSpec: { command: process.execPath, argsPrefix: [scriptPath] },
+        env: { ...buildAcpChildEnv(ANTIGRAVITY_ACP_PROFILE), FAKE_ACP_SCENARIO: scenario, FAKE_ACP_LOG: log },
+      });
+      const result = await session.run(makeRunRequest(dir, { mode: "text" }));
+      expect(await readFile(log, "utf8")).toContain("session/prompt");
+      expect(result.disposition, result.errorMessage).toBe(scenario === "choice-late" ? "failed" : "settled");
+      if (scenario === "choice-late") expect(result.errorMessage).toContain("mode");
+    },
+  );
+
   it("runs execute mode over native HTTP MCP, deduplicates bridged cards while keeping 2 identical calls, separates context vs turn usage, and forks across cwds", async () => {
     const dir = await makeTempDir("pressmake-acp-exec-");
     const ws1 = path.join(dir, "ws1");

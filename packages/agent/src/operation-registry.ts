@@ -3677,6 +3677,7 @@ const CANONICAL_CORE_OPERATIONS: readonly CanonicalOperationSpecInput[] = [
         },
         assetProfile: assetProfileProperty,
         ...modelTierProperties,
+        maxTextureDimension: maxTextureDimensionProperty,
         posePreset: { type: "string", enum: ["a-pose", "t-pose"], description: "Humanoid pose preset (defaults to symmetric frontal T-pose for Voxa3D reference-image-first and text-to-3D humanoid generation; supports T-pose/A-pose for cloud and local auto-rigging)." },
         maxGameTriangles: {
           type: "integer",
@@ -3761,6 +3762,7 @@ const CANONICAL_CORE_OPERATIONS: readonly CanonicalOperationSpecInput[] = [
         waitSeconds: mediaWaitSecondsProperty,
         assetProfile: assetProfileProperty,
         ...modelTierProperties,
+        maxTextureDimension: maxTextureDimensionProperty,
         assetUsage: { type: "string", enum: ["realtime", "source"] },
         maxGameTriangles: { type: "integer", minimum: 100, maximum: 300000 },
         outputPath: { type: "string", description: "Workspace-relative path matching the media format." },

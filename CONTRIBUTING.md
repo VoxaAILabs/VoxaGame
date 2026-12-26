@@ -5,17 +5,18 @@ Thank you for helping build VoxaGame! This guide explains the workspace layout, 
 ## Development Setup
 
 - **Node.js**: `>= 22.19.0` (built-in `node:sqlite` is required)
-- **pnpm**: `10.x`
+- **pnpm**: `10.33.0` (pinned in `package.json`)
 
 ```bash
-pnpm install
+pnpm install --frozen-lockfile
 pnpm --filter @pressmake/playtest exec playwright-core install chromium
-pnpm build
-pnpm typecheck
+pnpm build && pnpm typecheck:after-build
 pnpm test
 ```
 
 MCP playtests, verified MCP edits, and browser-backed tests need a local Chromium browser. The install command above adds the Playwright-managed build.
+
+For Workbench UI changes, run `pnpm check:workbench` after installing dependencies and Chromium. It builds the renderer and its workspace dependencies, checks official covers and exercises the built app in headless Chromium. See [fast feedback](docs/development/fast-feedback.md) for a short gallery check and the wider CLI and browser suites.
 
 ## Architectural & Security Invariants
 
@@ -36,8 +37,8 @@ Please preserve these core invariants in every contribution:
 ## Verification Checklist Before Opening a PR
 
 1. `pnpm build` — all workspace packages compile cleanly.
-2. `pnpm typecheck` — zero TypeScript errors (`exactOptionalPropertyTypes` enabled).
-3. `pnpm test` — all Vitest suites pass with zero regressions.
+2. Run `pnpm typecheck:after-build` immediately after the successful build, or `pnpm typecheck` for standalone checking against current dependencies. Both include the Electron preload.
+3. `pnpm test` — run the Vitest and Node test suites.
 4. For Electron desktop/preload/IPC/workbench changes, also run:
    ```bash
    pnpm build

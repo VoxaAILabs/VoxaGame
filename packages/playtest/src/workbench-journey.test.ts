@@ -1,4 +1,4 @@
-import { STUDIO_ENGINE_CATALOG } from "@pressmake/protocol";
+import { FEATURED_WEB_TEMPLATES, STUDIO_ENGINE_CATALOG } from "@pressmake/protocol";
 import type {
   AiSettings,
   FailedCandidateBaseline,
@@ -273,10 +273,12 @@ async function installFixtureHost(page: Page, activity: Activity[], waitForBoots
       };
     }
 
-    function commit(summary: string) {
+    function commit(summary: string, templateBaseline = false) {
       const revision = revisions.length + 1;
       const entry = {
-        projectId: scope.projectId, artifactDigestHex: revision.toString(16).padStart(64, "a"), evidenceId: "proof-" + revision,
+        projectId: scope.projectId, artifactDigestHex: revision.toString(16).padStart(64, "a"),
+        evidenceId: templateBaseline ? "tpl-baseline-1" : "proof-" + revision,
+        ...(templateBaseline ? { needsFullShipCheck: true } : {}),
         revision, parentRevision: revision === 1 ? null : revision - 1,
         sourceRev: String(revision).padStart(64, "0"), summary, createdAt: new Date().toISOString(),
       };
@@ -324,14 +326,19 @@ async function installFixtureHost(page: Page, activity: Activity[], waitForBoots
       getRevisionEvidence: async ({ revision }: { revision: number }) => ({
         revision: revisions[revision - 1],
         evidence: { assertions: [], evidenceId: revisions[revision - 1]!.evidenceId,
-          artifactDigestHex: revisions[revision - 1]!.artifactDigestHex },
-        frames: ["01-desktop-menu", "02-desktop-before-input", "03-desktop-action", "04-mobile-restart",
+          artifactDigestHex: revisions[revision - 1]!.artifactDigestHex,
+          ...(revisions[revision - 1]!.evidenceId === "tpl-baseline-1"
+            ? { verificationLevel: "boot_smoke_only", needsFullShipCheck: true, promotable: false,
+                environments: [{ browserName: "template-baseline" }] }
+            : { verificationLevel: "gameplay_verified", promotable: true }) },
+        frames: revisions[revision - 1]!.evidenceId === "tpl-baseline-1" ? [] :
+          ["01-desktop-menu", "02-desktop-before-input", "03-desktop-action", "04-mobile-restart",
           "02-mobile-before-input", "03-mobile-action"].map(name => ({ name: name + ".png", dataUrl: fixture.png })),
       }),
       ensureV1Bootstrapped: async () => {
         await record({ kind: "bootstrap" });
         await (window as unknown as { waitForFixtureBootstrap(): Promise<void> }).waitForFixtureBootstrap();
-        return commit("Template ready");
+        return commit("Template ready", true);
       },
       startPreview: async (req: { revision?: number; seed?: number; sceneId?: string }) => {
         const revision = req.revision ?? (revisions.length || null);
@@ -475,8 +482,10 @@ it("completes a creator journey through the built Workbench using Chromium UI an
     const firstQuickCard = welcome.locator("#welcome-quick-templates .welcome-quick-card").first();
     await heading.waitFor();
     await firstQuickCard.waitFor();
-    expect(await firstQuickCard.getAttribute("data-quick-skeleton")).toBe("breakwater-ops");
-    expect(await welcome.locator('article[data-quick-skeleton="reedlight-post"]').count()).toBe(1);
+    const featured = FEATURED_WEB_TEMPLATES.filter(t => t.engine === "three-3d").slice(0, 4);
+    expect(await welcome.locator("#welcome-quick-templates article[data-quick-skeleton]")
+      .evaluateAll(cards => cards.map(card => card.getAttribute("data-quick-skeleton"))))
+      .toEqual(featured.map(t => t.templateId));
     expect(await welcome.locator('article[data-quick-skeleton="harbor-post-pilot"]').count()).toBe(0);
     expect(await welcome.locator("#welcome-quick-templates .welcome-quick-card").count()).toBe(4);
     const [welcomeBounds, titleBounds, quickBounds] = await Promise.all(
@@ -490,7 +499,7 @@ it("completes a creator journey through the built Workbench using Chromium UI an
     const templateCount = (id?: string) => STUDIO_ENGINE_CATALOG
       .filter(engine => !id || engine.engineId === id)
       .reduce((n, engine) => n + engine.templates.length, 0);
-    // In Creator Mode (default), Godot 4 is hidden as an optional plugin; Web 2D + 3D templates (with Operation Breakwater first) are shown.
+    // In Creator Mode (default), Godot 4 is hidden as an optional plugin.
     await welcome.getByRole("button", { name: `全部 ${webTemplateCount()} 套 ›` }).waitFor();
     // Enable Godot 4 optional plugin + switch to Developer Mode via real Settings to exercise the full journey (incl. Godot & Code Explorer).
     await page.locator("#btn-rail-ai-settings").click();
@@ -503,6 +512,7 @@ it("completes a creator journey through the built Workbench using Chromium UI an
     await gallery.click();
     const templates = page.locator("#new-proj-template-grid .template-card");
     await expect.poll(() => templates.count()).toBe(templateCount());
+    expect(await templates.and(page.locator('[data-skeleton-id="reedlight-post"]')).count()).toBe(1);
     await page.getByRole("button", { name: `Godot 4 (${templateCount("godot-4")})`, exact: true }).click();
     await expect.poll(() => templates.count()).toBe(templateCount("godot-4"));
     await templates.filter({ hasText: "符文密室 3D" }).waitFor();
@@ -529,6 +539,8 @@ it("completes a creator journey through the built Workbench using Chromium UI an
     });
     expect(await welcome.isVisible()).toBe(false);
     expect(await revisionLabel.textContent()).toBe("v1");
+    await page.locator('.stream-result[data-revision="1"] [data-verify-status="unchecked"]').waitFor();
+    expect(await page.locator("#chat-scroll").innerText()).not.toMatch(/自动检查未通过|双视口试玩验收全部通过/);
 
     const dragged = await dragSlider(page, turnRate, 0.8);
     await expect.poll(() => stage.locator("#game-tuning").textContent()).toBe(`Turn ${dragged} / boost 1.65`);

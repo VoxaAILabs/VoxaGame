@@ -99,6 +99,12 @@ describe("creative-job protocol contracts", () => {
       webgl2Available: true, viewportId: viewport.id, viewportWidth: viewport.width, viewportHeight: viewport.height,
     }));
     const proof = { artifactDigestHex: DIGEST, seed: 42, visualReviewManifests: captures, environments };
+    const single = { artifactDigestHex: DIGEST, seed: 42, visualReviewEvidence: manifest, environments };
+    expect(reviewManifestForEvidence(single)).toEqual(manifest);
+    for (const changed of [{ seed: 43 }, { artifactDigestHex: "b".repeat(64) }]) {
+      expect(reviewManifestForEvidence({ ...single, ...changed })).toBeUndefined();
+      expect(reviewManifestForEvidence({ ...proof, visualReviewEvidence: { ...manifest, ...changed } })).toBeUndefined();
+    }
     expect(reviewManifestForEvidence(proof, true)?.frames[1]?.id).toMatch(/^mobile-landscape-844-390-/);
     environments.push({ ...environments[1]!, viewportId: "mobile", viewportWidth: 390, viewportHeight: 844 });
     expect(reviewManifestForEvidence(proof, true)).toBeUndefined();

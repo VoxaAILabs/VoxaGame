@@ -16,8 +16,14 @@ const lanes = new Map([
   ["evals/generation/run-measurement.test.mjs", "generation-run"],
   ["evals/generation/compare.mjs", "generation-compare"],
   ["evals/generation/compare.test.ts", "generation-compare"],
+  ["evals/generation/phase2-eval-harness.test.mjs", "generation-compare"],
   ["scripts/dev-check.mjs", "dev-check"],
   ["scripts/dev-check.test.mjs", "dev-check"],
+  ["apps/workbench/src/welcome-remix.ts", "workbench"],
+  ["apps/workbench/src/welcome-remix.test.ts", "workbench"],
+  ["packages/playtest/src/workbench-dist-fixture.ts", "workbench"],
+  ["packages/playtest/src/workbench-journey.test.ts", "workbench"],
+  ["packages/playtest/src/workbench-studio-ux.test.ts", "workbench"],
   ["packages/studio-host/src/deploy/cloudflare-pages.ts", "cloudflare-adapter"],
   ["packages/studio-host/src/deploy/deploy.test.ts", "cloudflare-adapter"],
 ]);
@@ -26,7 +32,11 @@ const focused = new Map([
     ["node", "--check", "evals/generation/run.mjs"],
     ["node", "--test", "evals/generation/run-measurement.test.mjs"],
   ]],
-  ["generation-compare", [["pnpm", "exec", "vitest", "run", "evals/generation/compare.test.ts"]]],
+  ["generation-compare", [
+    ["pnpm", "exec", "vitest", "run", "evals/generation/compare.test.ts"],
+    ["node", "--test", "evals/generation/phase2-eval-harness.test.mjs"],
+  ]],
+  ["workbench", [["pnpm", "check:workbench"]]],
   ["dev-check", [["node", "--test", "scripts/dev-check.test.mjs"]]],
   ["cloudflare-adapter", [[
     "pnpm", "exec", "vitest", "run", "packages/studio-host/src/deploy/deploy.test.ts",

@@ -1,8 +1,9 @@
 import type { I18nKey, I18nParams, WorkbenchLocale } from "../i18n.js";
-import type { PressMakeDesktopBridge, StudioProjectSnapshot, TurnRestoreConflict } from "../types.js";
+import type { PressMakeDesktopBridge, RevisionEvidenceResponse, StudioProjectSnapshot, TurnRestoreConflict } from "../types.js";
 import { isSafeImageDataUrl } from "../live-growth/types.js";
 import { tr } from "../i18n/runtime-locale.js";
 import { createTurnRedo, readTurnChanges, sameWorkspace, type ReviewedInverse, type TurnChanges, type TurnRestore } from "./turn-changes.js";
+import { revisionCheckLabel, revisionTitle } from "./presentation.js";
 import { describeRestoreConflict, renderChangeList } from "./turn-review.js";
 
 export interface RectLike {
@@ -47,7 +48,7 @@ export function computeVersionPopoverPosition(
 export interface VersionPillStateInput {
   hasProject: boolean;
   mountedRev: number | null;
-  latestRev?: number | null;
+  editingRev?: number | null;
   hasDirty: boolean;
   isBlankPreV1: boolean;
   revisionCount: number;
@@ -61,8 +62,7 @@ export interface VersionPillDisplay {
   label: string;
   disabled: boolean;
   tone: "empty" | "clean" | "history" | "unsaved" | "repair";
-  showDot: boolean;
-  dotClass: string;
+  indicator: string;
   title: string;
 }
 
@@ -70,7 +70,7 @@ export function deriveVersionPillState(input: VersionPillStateInput): VersionPil
   const {
     hasProject,
     mountedRev,
-    latestRev = null,
+    editingRev = null,
     hasDirty,
     isBlankPreV1,
     syncPending,
@@ -83,8 +83,7 @@ export function deriveVersionPillState(input: VersionPillStateInput): VersionPil
       label: t("ver.pill.history"),
       disabled: true,
       tone: "empty",
-      showDot: false,
-      dotClass: "status-dot is-clean hidden",
+      indicator: "",
       title: t("titlebar.versionHistoryTitle"),
     };
   }
@@ -115,9 +114,8 @@ export function deriveVersionPillState(input: VersionPillStateInput): VersionPil
       label,
       disabled: false,
       tone: "repair",
-      showDot: true,
-      dotClass: "status-dot rose",
-      title: t("titlebar.versionHistoryTitle"),
+      indicator: "!",
+      title: t(needsRepair ? "ver.pill.repair" : "ver.pill.syncPending"),
     };
   }
 
@@ -126,20 +124,18 @@ export function deriveVersionPillState(input: VersionPillStateInput): VersionPil
       label,
       disabled: false,
       tone: "unsaved",
-      showDot: true,
-      dotClass: "status-dot amber",
+      indicator: "",
       title: t("ver.pill.unsavedTitle"),
     };
   }
 
-  if (mountedRev !== null && latestRev !== null && mountedRev < latestRev) {
+  if (mountedRev !== null && editingRev !== null && mountedRev !== editingRev) {
     return {
       label,
       disabled: false,
       tone: "history",
-      showDot: true,
-      dotClass: "status-dot sky",
-      title: t("ver.pill.historyTitle", { version: mountedRev, latest: latestRev }),
+      indicator: t("ver.pill.preview"),
+      title: t("ver.pill.historyTitle", { version: mountedRev, editing: editingRev }),
     };
   }
 
@@ -147,8 +143,7 @@ export function deriveVersionPillState(input: VersionPillStateInput): VersionPil
     label,
     disabled: false,
     tone: "clean",
-    showDot: false,
-    dotClass: "status-dot is-clean hidden",
+    indicator: "",
     title: t("titlebar.versionHistoryTitle"),
   };
 }
@@ -190,6 +185,7 @@ export interface VersionHistoryControllerDeps {
     blockedReason(): string | null;
     restore(target: number, turn: TurnRestore): Promise<void>;
   };
+  getCachedEvidence?(snap: StudioProjectSnapshot, rev: StudioProjectSnapshot["revisions"][number]): RevisionEvidenceResponse | undefined;
   getRevisionThumbnail?(revision: number, artifactDigestHex: string | undefined): string | undefined;
   hasUnsavedDraft(): boolean;
   isBlankPreV1(): boolean;
@@ -248,15 +244,13 @@ export function createVersionHistoryController(
   function syncPill(): void {
     const snap = deps.getSnapshot();
     const hasProject = Boolean(snap);
-    const latestRev = snap && snap.revisions.length > 0
-      ? snap.revisions.reduce((max, rev) => Math.max(max, rev.revision), 0)
-      : null;
+    // After a rollback the current editing revision can precede the largest saved number.
     const mounted = deps.getMountedRevision();
     const unmounted = mounted === null && snap?.pointers.previewRev && !deps.isDraftPreview?.();
     const display = deriveVersionPillState({
       hasProject,
       mountedRev: unmounted ? snap.pointers.previewRev : mounted,
-      latestRev: unmounted ? null : latestRev,
+      editingRev: snap?.pointers.previewRev ?? null,
       hasDirty: deps.hasUnsavedDraft(),
       isBlankPreV1: deps.isBlankPreV1(),
       revisionCount: snap?.revisions.length ?? 0,
@@ -269,7 +263,10 @@ export function createVersionHistoryController(
     const switching = deps.isProjectSwitching();
     deps.verBtn.disabled = display.disabled || switching;
     deps.verBtnLabel.textContent = display.label;
-    deps.verBtnDot.className = display.dotClass;
+    deps.verBtnDot.textContent = display.indicator;
+    deps.verBtnDot.classList.toggle("hidden", !display.indicator);
+    deps.verBtn.setAttribute("aria-label", display.tone === "history"
+      ? display.title : [display.label, display.title].join(" · "));
     deps.verBtn.title = display.title;
     deps.verBtn.classList.toggle("is-unsaved", display.tone === "unsaved");
     deps.verBtn.classList.toggle("is-history", display.tone === "history");
@@ -695,7 +692,8 @@ export function createVersionHistoryController(
       const titleLine = document.createElement("div");
       titleLine.className = "pm-ver-row-title-line";
       const strong = document.createElement("strong");
-      strong.textContent = `v${rev.revision} · ${rev.summary}`;
+      strong.textContent = `v${rev.revision} · ${revisionTitle(rev, deps.getLocale())}`;
+      strong.title = strong.textContent;
       titleLine.appendChild(strong);
 
       if (isMounted || (mountedRev === null && isCurrentPointer)) {
@@ -707,12 +705,9 @@ export function createVersionHistoryController(
 
       const sub = document.createElement("span");
       sub.className = "pm-ver-row-sub";
-      const digest = rev.artifactDigestLabel ? ` · ${rev.artifactDigestLabel}` : "";
-      sub.textContent = isCurrentPointer
-        ? mountedRev === null && deps.isDraftPreview?.()
-          ? `${t("ver.pop.readyWhileDraft")}${digest}`
-          : `${t("ver.pop.liveRevision")}${digest}`
-        : `${t("ver.pop.verifiedRevision")}${digest}`;
+      const check = revisionCheckLabel(rev, deps.getCachedEvidence?.(snap, rev), deps.getLocale());
+      sub.textContent = isCurrentPointer && mountedRev === null && deps.isDraftPreview?.()
+        ? `${check} · ${t("ver.pop.readyWhileDraft")}` : check;
       main.append(titleLine, sub);
       if (deps.changes) {
         const inspect = document.createElement("button");

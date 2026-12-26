@@ -55,7 +55,12 @@ function relative(date: string, tr: CreateTranslator) {
   return value.replace(/^[a-z]/, first => first.toUpperCase());
 }
 
+// SPA navigation replaces the shell, but keeps the same root. Only restore
+// unsent text after this tab has verified both the owner and project again.
+const drafts = new WeakMap<HTMLElement, { userId: string; text: Map<string, string> }>();
+
 export function workspaceView(options: {
+  root: HTMLElement;
   shell: HTMLElement;
   workspace: HTMLElement;
   left: HTMLElement;
@@ -66,6 +71,7 @@ export function workspaceView(options: {
   compose: HTMLTextAreaElement;
   navigate: (href: string) => void;
   start: (tpl: OfficialStudioTemplate) => void;
+  preview: (revision: number) => void;
   loginTo: string;
   projectId?: string;
   onAccessLost: () => void;
@@ -88,16 +94,15 @@ export function workspaceView(options: {
   let historyOpen = false;
   const history = node(doc, "div", "vs-popover vs-history");
   visible(history, false);
-  const historyBtn = button(
-    doc,
-    "",
-    () => {
-      historyOpen = !historyOpen;
-      renderHistory();
-    },
-    "vs-history-btn",
-  );
-  const mobileHistory = button(doc, "", () => historyBtn.click());
+  let historyTrigger: HTMLButtonElement;
+  function toggleHistory(trigger: HTMLButtonElement) {
+    historyTrigger = trigger;
+    historyOpen = !historyOpen;
+    renderHistory();
+    if (historyOpen) history.querySelector<HTMLButtonElement>("button:enabled")?.focus();
+  }
+  const historyBtn = button(doc, "", () => toggleHistory(historyBtn), "vs-history-btn");
+  const mobileHistory = button(doc, "", () => toggleHistory(mobileHistory));
   const chat = button(doc, "", () => setTab("chat")),
     play = button(doc, "", () => setTab("play"));
   const mobileProjects = button(doc, "", () => setRail(true));
@@ -116,9 +121,16 @@ export function workspaceView(options: {
     disposed = false,
     serial = 0;
   let active = options.projectId;
+  let edited = false;
+  compose.addEventListener("input", () => { edited = true; });
+  function forgetProject(projectId: string) {
+    drafts.get(options.root)?.text.delete(projectId);
+    if (projectId === active) edited = false;
+  }
   const bus = win && typeof BroadcastChannel !== "undefined" ? new BroadcastChannel("vg-workspace") : null;
   if (bus)
     bus.onmessage = (ev) => {
+      if (ev.data?.archived) forgetProject(ev.data.archived);
       if (ev.data?.archived === active && active) navigate("/create");
       else if (ev.data?.archived) void refresh();
       if (ev.data?.logout) options.onAccessLost();
@@ -174,6 +186,7 @@ export function workspaceView(options: {
         return;
       }
       me = user;
+      if (!me.authenticated || drafts.get(options.root)?.userId !== me.user.id) drafts.delete(options.root);
       if (!me.authenticated) {
         const signIn = doc.querySelector?.<HTMLAnchorElement>(".vg-login");
         if (signIn) signIn.href = me.loginUrl;
@@ -185,7 +198,7 @@ export function workspaceView(options: {
       }
       if (active && !runtime.getSnapshot().projectId) {
         await runtime.hydrate(active);
-        if (disposed) return;
+        if (disposed || serial !== own || runtime.getSnapshot().projectId !== active) return;
         void session.transport.markOpened(active, session.signal).catch(() => {});
       }
       const next = await session.transport.listProjects(session.signal, cursor);
@@ -214,6 +227,7 @@ export function workspaceView(options: {
         try {
           await session.transport.archiveProject(p.projectId, session.signal);
           if (disposed) return;
+          forgetProject(p.projectId);
           bus?.postMessage({ archived: p.projectId });
           closeDialog(modal);
           if (p.projectId === active) navigate("/create");
@@ -283,17 +297,15 @@ export function workspaceView(options: {
     const snap = runtime.getSnapshot();
     visible(history, historyOpen);
     historyBtn.setAttribute("aria-expanded", String(historyOpen));
+    mobileHistory.setAttribute("aria-expanded", String(historyOpen));
     if (!historyOpen) return;
     history.textContent = "";
     for (const r of Object.values(snap.revisions).reverse()) {
       const item = button(doc, "v" + r.revision + " · " + relative(r.createdAt, tr()), () => {
         historyOpen = false;
-        visible(history, false);
-        if (r.buildId)
-          void runtime
-            .mountOrQueuePreview(r.buildId!, r.revision, session?.signal, { forceSwap: true })
-            .catch(options.report);
-        setTab("play");
+        renderHistory();
+        historyTrigger?.focus?.();
+        if (r.buildId) options.preview(r.revision);
       });
       item.disabled = !r.buildId;
       history.appendChild(item);
@@ -309,17 +321,17 @@ export function workspaceView(options: {
   }
   const close = (e: Event) => {
     if (e.type === "keydown" && (e as KeyboardEvent).key !== "Escape") return;
-    if (
-      historyOpen &&
-      !history.contains(e.target as Node) &&
-      e.target !== historyBtn &&
-      e.target !== mobileHistory
-    ) {
+    if (historyOpen && (e.type === "keydown" ||
+        (!history.contains(e.target as Node) && e.target !== historyBtn && e.target !== mobileHistory))) {
       historyOpen = false;
-      visible(history, false);
-      historyBtn.setAttribute("aria-expanded", "false");
+      renderHistory();
+      if (e.type === "keydown") historyTrigger?.focus?.();
+      return;
     }
-    if (e.type === "keydown" && active && !modal.open) setRail(false);
+    if (e.type === "keydown" && !modal.open && shell.getAttribute("data-rail") === "open") {
+      setRail(false);
+      (toggle.offsetWidth ? toggle : mobileProjects).focus?.();
+    }
   };
   doc.addEventListener("click", close);
   doc.addEventListener("keydown", close);
@@ -361,6 +373,17 @@ export function workspaceView(options: {
   function sync() {
     const snap = runtime.getSnapshot();
     const next = snap.projectId ?? options.projectId;
+    if (me?.authenticated && next && next === active && snap.workspace && !edited && !compose.value) {
+      const owner = drafts.get(options.root);
+      if (owner?.userId === me.user.id) {
+        const prior = owner.text.get(next);
+        if (prior) {
+          owner.text.delete(next);
+          compose.value = prior;
+          edited = true;
+        }
+      }
+    }
     if (next !== active) {
       active = next;
       setRail(false);
@@ -395,8 +418,17 @@ export function workspaceView(options: {
     refresh,
     gallery,
     play: () => setTab("play"),
-    dispose() {
+    dispose(discard = false) {
       disposed = true;
+      if (discard) drafts.delete(options.root);
+      else if (edited && me?.authenticated && active && runtime.getSnapshot().projectId === active) {
+        const owner = drafts.get(options.root) ?? { userId: me.user.id, text: new Map<string, string>() };
+        if (owner.userId === me.user.id) {
+          if (compose.value.trim()) owner.text.set(active, compose.value);
+          else owner.text.delete(active);
+          drafts.set(options.root, owner);
+        }
+      }
       bus?.close();
       win?.removeEventListener("vg-logout", logout);
       signInLink?.removeEventListener("click", saveDraft);

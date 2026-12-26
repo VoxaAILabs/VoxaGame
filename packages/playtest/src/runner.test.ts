@@ -3,7 +3,7 @@ import { evaluateCreatorBoot } from "@pressmake/core";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PlaytestEvidenceSchema, type PlaytestProfile } from "@pressmake/protocol";
 import { chromium } from "playwright-core";
 import { resolveChromiumBinary } from "./browser.js";
@@ -184,10 +184,10 @@ it("item339 probes a custom menu without scripted input or strict category repla
     const profile = {
       engineId: "phaser-2d", defaultSeed: 0, defaultSceneId: "dock", requiresWebGL: false,
       requiresPressMakeHook: true, requiresFourWheelRotation: true, uiCraftProfile: "fighting-ui-v1",
-      mandatoryAssertions: ["boot_no_errors"], bootTimeoutMs: 1000,
+      mandatoryAssertions: ["boot_no_errors"], bootTimeoutMs: 10_000,
       viewports: [{ id: "desktop", width: 640, height: 360, isMobile: false, hasTouch: false }],
     } as const;
-    async function sample(script: string) {
+    async function sample(script: string, bootTimeoutMs: number = profile.bootTimeoutMs) {
       const files = [
         ["index.html", '<!doctype html><canvas width="640" height="360"></canvas><script src="./game.js"></script>'],
         ["game.js", `
@@ -212,7 +212,7 @@ it("item339 probes a custom menu without scripted input or strict category repla
         totalBytes: files.reduce((n, [, text]) => n + Buffer.byteLength(text), 0),
       });
       const params = {
-        profile, seed: 0, startSceneId: "dock", evidenceBaseDir: root, evidenceOutputDir: path.join(root, "evidence"),
+        profile: { ...profile, bootTimeoutMs }, seed: 0, startSceneId: "dock", evidenceBaseDir: root, evidenceOutputDir: path.join(root, "evidence"),
         artifact: { ...manifest, manifest: manifest.canonicalManifest, outDir, durationMs: 0, warnings: [] },
       };
       const observation = await runner.probeBoot(params);
@@ -232,14 +232,19 @@ it("item339 probes a custom menu without scripted input or strict category repla
     expect((await sample("paint(); Promise.reject(new Error('runtime failure'))")).passed).toBe(false);
     expect((await sample("paint(); new Image().src='/missing.png'")).passed).toBe(false);
     expect((await sample("paint(); fetch('https://invalid.example/game.js').catch(()=>{})")).passed).toBe(false);
-    expect((await sample("paint(); window.__PRESSMAKE__.isReady = () => false")).passed).toBe(false);
+    expect((await sample("ctx.fillStyle = '#000'; ctx.fillRect(0, 0, 640, 360)")).passed).toBe(false);
+    const stalled = await sample("paint(); window.__PRESSMAKE__.isReady = () => false", 1000);
+    expect(stalled.passed).toBe(false);
+    expect(stalled.observation.pageErrors.join(" ")).toContain("1000 ms boot budget");
   } finally {
     await rm(root, { recursive: true, force: true });
   }
 }, 60000);
 
-it("item354 verifies gesture-unlock audio, rejects silent and idle-only output, and binds delayed HUD pixels in Chromium", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "pm-item354-audio-"));
+describe("item354 gesture audio and delayed HUD in Chromium", () => {
+  let root: string;
+  beforeEach(async () => { root = await mkdtemp(path.join(os.tmpdir(), "pm-item354-audio-")); });
+  afterEach(async () => { await rm(root, { recursive: true, force: true }); });
   const runner = new PlaywrightPlaytestRunner();
 
   async function build2dFixture(
@@ -509,7 +514,7 @@ it("item354 verifies gesture-unlock audio, rejects silent and idle-only output, 
     },
   };
 
-  try {
+  it("checks retained unlock and both delayed action frames against the same capture roles", async () => {
     // 1. 2D fixture: Retained audio unlock on restart (keyboard on desktop + touch on mobile) -> PASSES both restart and audio_responsiveness!
     const retainedArtifact = await build2dFixture("2d-retained", { mode: "retained-unlock" });
     const retainedEv = await runner.run({
@@ -546,77 +551,6 @@ it("item354 verifies gesture-unlock audio, rejects silent and idle-only output, 
     expect(retainedEv.assertions.filter((a) => !a.passed && a.mandatory)).toEqual([]);
     expect(retainedEv.promotable, JSON.stringify(retainedEv.qualityAssessment?.rejectionReasons)).toBe(true);
     expect(retainedEv.qualityAssessment?.checks.find((c) => c.id === "audio_responsiveness")?.passed).toBe(true);
-
-    // 2. 2D fixture: Clean relock on restart -> PASSES restart AND audio_responsiveness via pre-restart gesture unlock provenance!
-    const relockArtifact = await build2dFixture("2d-relock", { mode: "clean-relock" });
-    const relockEv = await runner.run({
-      artifact: relockArtifact,
-      profile: base2dProfile,
-      seed: 42,
-      startSceneId: "storm",
-      evidenceOutputDir: path.join(root, "ev-2d-relock"),
-      evidenceBaseDir: root,
-    });
-    expect(relockEv.assertions.filter((a) => !a.passed && a.mandatory)).toEqual([]);
-    expect(relockEv.experienceReview).toBeUndefined();
-    expect(relockEv.promotable, JSON.stringify(relockEv.qualityAssessment?.rejectionReasons)).toBe(true);
-    const relockAudio = relockEv.qualityAssessment?.checks.find((c) => c.id === "audio_responsiveness");
-    expect(relockAudio?.passed).toBe(true);
-    expect(relockAudio?.detail).toContain("verified pre-restart gesture unlock vs independent idle");
-
-    // 3. 2D negative: Silent graph claiming fake cues -> FAILS audio_responsiveness and host_audio_matches_report!
-    const silentArtifact = await build2dFixture("2d-silent", { mode: "silent-graph" });
-    const silentEv = await runner.run({
-      artifact: silentArtifact,
-      profile: { ...base2dProfile, viewports: base2dProfile.viewports.slice(0, 1) },
-      seed: 42,
-      startSceneId: "storm",
-      evidenceOutputDir: path.join(root, "ev-2d-silent"),
-      evidenceBaseDir: root,
-    });
-    expect(silentEv.promotable).toBe(false);
-    expect(silentEv.qualityAssessment?.checks.find((c) => c.id === "audio_responsiveness")?.passed).toBe(false);
-    expect(silentEv.assertions.some((a) => a.id === "host_audio_matches_report" && !a.passed)).toBe(true);
-
-    // 4. 2D negative: Idle-only music (BGM started before action, zero new cues on action, relocked on reset) -> FAILS audio_responsiveness!
-    const idleMusicArtifact = await build2dFixture("2d-idle-music", { mode: "idle-only-music" });
-    const idleMusicEv = await runner.run({
-      artifact: idleMusicArtifact,
-      profile: { ...base2dProfile, viewports: base2dProfile.viewports.slice(0, 1) },
-      seed: 42,
-      startSceneId: "storm",
-      evidenceOutputDir: path.join(root, "ev-2d-idle-music"),
-      evidenceBaseDir: root,
-    });
-    expect(idleMusicEv.promotable).toBe(false);
-    expect(idleMusicEv.qualityAssessment?.checks.find((c) => c.id === "audio_responsiveness")?.passed).toBe(false);
-
-    // Music can also continue across a clean restart. Its cumulative peak still belongs to start.
-    const continuousMusic = await build2dFixture("2d-continuous-music", { mode: "idle-only-music", keepIdleMusic: true });
-    const musicEv = await runner.run({
-      artifact: continuousMusic,
-      profile: { ...base2dProfile, viewports: base2dProfile.viewports.slice(0, 1) },
-      seed: 42, startSceneId: "storm",
-      evidenceOutputDir: path.join(root, "ev-2d-continuous-music"), evidenceBaseDir: root,
-    });
-    expect(musicEv.assertions.filter(a => a.mandatory && !a.passed)).toEqual([]);
-    expect(musicEv.qualityAssessment?.checks.find(c => c.id === "audio_responsiveness")?.passed).toBe(false);
-    expect(musicEv.promotable).toBe(false);
-
-    // 5. 2D negative: Non-reset audioCueCount on restart -> FAILS restart_resets_state_cleanly!
-    const leakCueArtifact = await build2dFixture("2d-leak-cue", { mode: "leak-cue-on-restart" });
-    const leakCueEv = await runner.run({
-      artifact: leakCueArtifact,
-      profile: { ...base2dProfile, viewports: base2dProfile.viewports.slice(0, 1) },
-      seed: 42,
-      startSceneId: "storm",
-      evidenceOutputDir: path.join(root, "ev-2d-leak-cue"),
-      evidenceBaseDir: root,
-    });
-    expect(leakCueEv.promotable).toBe(false);
-    const restartAssert = leakCueEv.assertions.find((a) => a.id === "restart_resets_state_cleanly");
-    expect(restartAssert?.passed).toBe(false);
-    expect(restartAssert?.message).toContain("audioCueCount");
 
     // 6. Delayed visible state on BOTH native desktop and mobile action PNGs + baseline without wait keeps unchanged capture count
     const delayedArtifact = await build2dFixture("2d-delayed", { mode: "delayed-visual", delayedEventTick: 45 });
@@ -671,7 +605,85 @@ it("item354 verifies gesture-unlock audio, rejects silent and idle-only output, 
     expect(delayedEv.visualReviewManifests?.map((m) => m.frames.length)).toEqual(
       retainedEv.visualReviewManifests?.map((m) => m.frames.length),
     );
+  }, 120_000);
 
+  it("accepts clean relock but blocks a leaked cue count after restart", async () => {
+    // 2. 2D fixture: Clean relock on restart -> PASSES restart AND audio_responsiveness via pre-restart gesture unlock provenance!
+    const relockArtifact = await build2dFixture("2d-relock", { mode: "clean-relock" });
+    const relockEv = await runner.run({
+      artifact: relockArtifact,
+      profile: base2dProfile,
+      seed: 42,
+      startSceneId: "storm",
+      evidenceOutputDir: path.join(root, "ev-2d-relock"),
+      evidenceBaseDir: root,
+    });
+    expect(relockEv.assertions.filter((a) => !a.passed && a.mandatory)).toEqual([]);
+    expect(relockEv.experienceReview).toBeUndefined();
+    expect(relockEv.promotable, JSON.stringify(relockEv.qualityAssessment?.rejectionReasons)).toBe(true);
+    const relockAudio = relockEv.qualityAssessment?.checks.find((c) => c.id === "audio_responsiveness");
+    expect(relockAudio?.passed).toBe(true);
+    expect(relockAudio?.detail).toContain("verified pre-restart gesture unlock vs independent idle");
+
+    // 5. 2D negative: Non-reset audioCueCount on restart -> FAILS restart_resets_state_cleanly!
+    const leakCueArtifact = await build2dFixture("2d-leak-cue", { mode: "leak-cue-on-restart" });
+    const leakCueEv = await runner.run({
+      artifact: leakCueArtifact,
+      profile: { ...base2dProfile, viewports: base2dProfile.viewports.slice(0, 1) },
+      seed: 42,
+      startSceneId: "storm",
+      evidenceOutputDir: path.join(root, "ev-2d-leak-cue"),
+      evidenceBaseDir: root,
+    });
+    expect(leakCueEv.promotable).toBe(false);
+    const restartAssert = leakCueEv.assertions.find((a) => a.id === "restart_resets_state_cleanly");
+    expect(restartAssert?.passed).toBe(false);
+    expect(restartAssert?.message).toContain("audioCueCount");
+  }, 90_000);
+
+  it("rejects silent and idle-only output, including music across restart", async () => {
+    // 3. 2D negative: Silent graph claiming fake cues -> FAILS audio_responsiveness and host_audio_matches_report!
+    const silentArtifact = await build2dFixture("2d-silent", { mode: "silent-graph" });
+    const silentEv = await runner.run({
+      artifact: silentArtifact,
+      profile: { ...base2dProfile, viewports: base2dProfile.viewports.slice(0, 1) },
+      seed: 42,
+      startSceneId: "storm",
+      evidenceOutputDir: path.join(root, "ev-2d-silent"),
+      evidenceBaseDir: root,
+    });
+    expect(silentEv.promotable).toBe(false);
+    expect(silentEv.qualityAssessment?.checks.find((c) => c.id === "audio_responsiveness")?.passed).toBe(false);
+    expect(silentEv.assertions.some((a) => a.id === "host_audio_matches_report" && !a.passed)).toBe(true);
+
+    // 4. 2D negative: Idle-only music (BGM started before action, zero new cues on action, relocked on reset) -> FAILS audio_responsiveness!
+    const idleMusicArtifact = await build2dFixture("2d-idle-music", { mode: "idle-only-music" });
+    const idleMusicEv = await runner.run({
+      artifact: idleMusicArtifact,
+      profile: { ...base2dProfile, viewports: base2dProfile.viewports.slice(0, 1) },
+      seed: 42,
+      startSceneId: "storm",
+      evidenceOutputDir: path.join(root, "ev-2d-idle-music"),
+      evidenceBaseDir: root,
+    });
+    expect(idleMusicEv.promotable).toBe(false);
+    expect(idleMusicEv.qualityAssessment?.checks.find((c) => c.id === "audio_responsiveness")?.passed).toBe(false);
+
+    // Music can also continue across a clean restart. Its cumulative peak still belongs to start.
+    const continuousMusic = await build2dFixture("2d-continuous-music", { mode: "idle-only-music", keepIdleMusic: true });
+    const musicEv = await runner.run({
+      artifact: continuousMusic,
+      profile: { ...base2dProfile, viewports: base2dProfile.viewports.slice(0, 1) },
+      seed: 42, startSceneId: "storm",
+      evidenceOutputDir: path.join(root, "ev-2d-continuous-music"), evidenceBaseDir: root,
+    });
+    expect(musicEv.assertions.filter(a => a.mandatory && !a.passed)).toEqual([]);
+    expect(musicEv.qualityAssessment?.checks.find(c => c.id === "audio_responsiveness")?.passed).toBe(false);
+    expect(musicEv.promotable).toBe(false);
+  }, 90_000);
+
+  it("cancels a stalled idle run during a long conditional wait", async () => {
+    const delayedArtifact = await build2dFixture("2d-delayed", { mode: "delayed-visual" });
     // The long wait also extends control A. Cancellation must interrupt that idle run.
     const abortController = new AbortController();
     const cancelTimer = setTimeout(() => abortController.abort(new Error("user_cancelled")), 1200);
@@ -706,10 +718,8 @@ it("item354 verifies gesture-unlock audio, rejects silent and idle-only output, 
     } finally {
       clearTimeout(cancelTimer);
     }
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-}, 120_000);
+  }, 30_000);
+});
 
 it("item354 verifies pre-restart gesture audio after clean relock in a real 3D Chromium fixture", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "pm-item354-three-audio-"));

@@ -230,6 +230,10 @@ export async function openPlay(root: HTMLElement, url: URL, options: OpenPlayOpt
   // The inert SSR first card may be for another device or an empty cursor window.
   // Resolve through the unified page scanner, and NEVER mount a live iframe before interaction.
   if (inert) {
+    // Refresh the poster only. Never start a game as a side effect of retry.
+    const retry = () => {
+      if (!lifetime.signal.aborted) void openPlay(root, url, options);
+    };
     try {
       const resolved = await fetchNonEmptyFeedPage({
         fetchPage: async (cursor, includeSeen, afterProject) => {
@@ -254,7 +258,7 @@ export async function openPlay(root: HTMLElement, url: URL, options: OpenPlayOpt
       if (lifetime.signal.aborted) return 404;
       firstPage = resolved.page;
       firstPageIncludeSeen = resolved.includeSeen;
-      if (firstPage.cards.some(card => card.deviceProfile !== deviceProfile)) return 503;
+      if (firstPage.cards.some(card => card.deviceProfile !== deviceProfile)) throw new Error("Unexpected play device");
       const card = firstPage.cards.find((c) => c.releaseId === targetReleaseId) ?? firstPage.cards[0];
       if (card) {
         const hasNextCard = firstPage.cards.indexOf(card) < firstPage.cards.length - 1 || !!firstPage.nextCursor;
@@ -288,8 +292,12 @@ export async function openPlay(root: HTMLElement, url: URL, options: OpenPlayOpt
         );
         return 200;
       }
+      view.showPosterIssue("empty", retry);
+      return 200;
     } catch {
-      return lifetime.signal.aborted ? 404 : 503;
+      if (lifetime.signal.aborted) return 404;
+      view.showPosterIssue("error", retry);
+      return 503;
     }
   }
   return (await start()) ? 200 : 503;

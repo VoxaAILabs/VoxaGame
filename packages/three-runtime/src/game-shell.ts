@@ -9,6 +9,7 @@ import {
 } from "./look-spec-adapter.js";
 import {
   applyRendererResolution,
+  releaseOwnedWebGlCanvas,
   createRendererBackend,
   type ActiveRendererBackend,
   type CreateRendererBackendOptions,
@@ -909,13 +910,15 @@ function createShell(
     try {
       world.dispose();
     } finally {
-      createdCanvas?.parentElement?.removeChild(createdCanvas);
       if (options.disposeRenderer ?? shellOwnsRenderer) {
         try {
           renderer.dispose?.();
         } catch {
           // Ignore mock renderer disposal failures
         }
+        if (createdCanvas) releaseOwnedWebGlCanvas(createdCanvas, renderer);
+      } else {
+        createdCanvas?.parentElement?.removeChild(createdCanvas);
       }
     }
   };

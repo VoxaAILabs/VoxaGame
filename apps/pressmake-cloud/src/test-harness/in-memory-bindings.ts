@@ -52,6 +52,7 @@ export const CLOUD_REGISTERED_MIGRATIONS = [
   "0009_play_profile_checks_and_renewal.sql",
   "0010_ugc_static_publish_and_distribution.sql",
   "0011_play_trials_official.sql",
+  "0012_studio_text_receipts.sql",
 ] as const;
 
 function toSqlValue(value: unknown): SQLInputValue {

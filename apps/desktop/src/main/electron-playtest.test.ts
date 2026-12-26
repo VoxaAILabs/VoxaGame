@@ -1802,8 +1802,10 @@ describe("ElectronPlaytestRunner fastSmoke mode", () => {
         cdp: (method, params, win) => {
           const st = getState(win);
           const triggerUnlock = () => {
-            st.deliveryTick = 20;
-            st.tick = 22;
+            // The quality pass replays this gesture after restart. Advance
+            // from the live clock instead of jumping back to the first input.
+            st.deliveryTick = st.restarted ? st.tick : 20;
+            st.tick = st.deliveryTick + 2;
             st.soundStarted = true;
             st.audioUnlocked = true;
             st.audioContextState = "running";

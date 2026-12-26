@@ -7,6 +7,7 @@ import {
 } from "./evidence.js";
 import { setActiveWorkbenchLocale } from "./i18n/runtime-locale.js";
 import { resolveVerifyPillState } from "./stream-view.js";
+import { revisionCheckLabel } from "./version-history/presentation.js";
 import type { RevisionEvidenceResponse, WorkspaceMediaAssetPreview } from "./types.js";
 import {
   clearBoundedMediaPreviewCache,
@@ -726,6 +727,43 @@ describe("Wave 1B — Workbench Honest Status Badges (visual-review-v2 vs legacy
       status: "legacy",
     });
     expect(/[\u4e00-\u9fff]/.test(pillEn.label)).toBe(false);
+  });
+
+  it("keeps a fast template seal unchecked while loading and after reading the ledger", () => {
+    const rev = { evidenceId: "tpl-baseline-1", needsFullShipCheck: true };
+    const evidence = makeV2Evidence({
+      ...rev, verificationLevel: "boot_smoke_only", promotable: false, assertions: [],
+      hookDetected: false, environments: [{ ...dualEnvs[0]!, browserName: "template-baseline" }],
+    });
+    const response = { revision: rev, evidence, frames: [] } as unknown as RevisionEvidenceResponse;
+    setActiveWorkbenchLocale("zh-CN");
+    for (const data of [undefined, response]) {
+      expect(resolveVerifyPillState(rev, data)).toEqual({status: "unchecked", label: "未运行自动检查"});
+    }
+    expect(summarizeRevisionEvidence(evidence).label).toBe("未运行自动检查");
+    const failed = { ...evidence, verificationLevel: "failed" as const, pageErrors: ["load failed"] };
+    expect(resolveVerifyPillState(rev, { ...response, evidence: failed }).status).toBe("failed");
+    expect(resolveVerifyPillState(rev, { ...response, evidence: { ...evidence, environments: dualEnvs } }).status)
+      .toBe("failed");
+  });
+
+  it("does not infer a pass for failed checks, pending checks or unverified templates in history", () => {
+    const response = makeEvidencePayload(1, "");
+    const rev = Object.assign(response.revision, {
+      evidenceId: "ev-1", artifactDigestHex: "a".repeat(64),
+      verificationTrack: "full_gate" as const, needsFullShipCheck: false,
+    });
+    const evidence = makeV2Evidence({ verificationLevel: "gameplay_verified", promotable: true });
+    const label = (patch: Partial<typeof evidence>) =>
+      revisionCheckLabel(rev, { ...response, evidence: { ...evidence, ...patch } }, "en-US");
+    expect(label({ verificationLevel: "failed" })).toBe("Auto-check failed");
+    expect(label({ pageErrors: ["load error"] })).toBe("Auto-check failed");
+    expect(label({ playabilityStatus: "failed" })).toBe("Auto-check failed");
+    expect(label({ needsFullShipCheck: true })).toBe("Basic checks passed");
+    expect(label({ verificationLevel: "boot_smoke_only" })).toBe("Boot check only");
+    expect(revisionCheckLabel({ ...rev, evidenceId: "" }, undefined, "zh-CN")).toBe("暂无检查结果");
+    expect(revisionCheckLabel({ ...rev, evidenceId: "tpl-baseline-demo" }, undefined, "zh-CN")).toBe("未运行自动检查");
+    expect(revisionCheckLabel(rev, undefined, "zh-CN")).toBe("试玩检查通过");
   });
 
   it("reports failed playability honestly even if visualDeliveryStatus is pending", () => {

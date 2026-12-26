@@ -16,7 +16,7 @@ import {
   summarizeFrameCadence,
   summarizeRepresentativeCadence,
 } from "./frame-cadence.js";
-it("counts all scene draws but excludes capture and restart gaps without filtering genuine gameplay stalls", async () => {
+it.each([false, true])("preserves genuine stalls but excludes capture and restart gaps (hidden during action: %s)", async hidden => {
   let now = 0;
   let raf: (() => void) | undefined;
   class Gl {
@@ -41,10 +41,12 @@ it("counts all scene draws but excludes capture and restart gaps without filteri
     setTimeout, clearTimeout,
     __PRESSMAKE__: { getSnapshot: () => ({ phase: "playing", seed: 42, sceneId: "main", tick: Math.floor(now / 16), recentEvents: [] }) },
   });
+  const visibility = new EventTarget();
   const page = createContext({
     window: host, HTMLCanvasElement: Canvas, innerWidth: 1280, innerHeight: 720, structuredClone,
     performance: { now: () => now },
-    document: { querySelectorAll: () => [canvas], timeline: { get currentTime() { return now; } } },
+    document: { visibilityState: "visible", addEventListener: visibility.addEventListener.bind(visibility),
+      querySelectorAll: () => [canvas], timeline: { get currentTime() { return now; } } },
   });
   runInContext(IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN, page);
   canvas.getContext("webgl2");
@@ -65,6 +67,17 @@ it("counts all scene draws but excludes capture and restart gaps without filteri
   host.dispatchEvent(event);
   draw(100);
   for (let i = 0; i < 20; i++) draw(i < 2 ? 65 : 16);
+  if (hidden) {
+    page.document.visibilityState = "hidden";
+    visibility.dispatchEvent(new Event("visibilitychange"));
+    draw(5000);
+    page.document.visibilityState = "visible";
+    runInContext(IN_PAGE_PAUSE_ACTION_TIMING_FN, page);
+    expect(read().frameCount).toBeGreaterThan(0);
+    expect(read().steadyIntervals).toBe(0);
+    expect(read().steadyP99Ms).toBeUndefined();
+    return;
+  }
   runInContext(IN_PAGE_PAUSE_ACTION_TIMING_FN, page);
   draw(400); // action screenshot and host readback
   expect(read()).toMatchObject({ steadyIntervals: 20, over50ms: 2 });

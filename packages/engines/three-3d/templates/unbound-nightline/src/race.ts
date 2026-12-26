@@ -144,6 +144,11 @@ export class StreetRaceSimulation {
     this.reset(seed, 'racing');
   }
 
+  public get leftStartingGrid(): boolean {
+    return this.playMode === 'racing' && this.phase === 'racing' &&
+      this.player.totalProgress >= 12 && this.player.speed > 0;
+  }
+
   public setTuning(next: TuningValues) {
     this.tuning = next;
   }
