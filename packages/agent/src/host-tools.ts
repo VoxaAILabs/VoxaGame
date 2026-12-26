@@ -1,4 +1,5 @@
 import { prepareBlenderSource, stageModelPlan, type BlenderSourceOptions } from "@pressmake/core";
+import { parseGameplayCheck, playtestFeedback, readGameplayDesign, threeStageReference } from "./authoring-help.js";
 import { createTempWorkspace } from "@pressmake/core";
 import { InteractiveInputSchema, checkInputSamples, mediaBlocked, type InteractiveInput } from "@pressmake/protocol";
 import { randomUUID } from "node:crypto";
@@ -65,8 +66,6 @@ import {
   type BlenderJobMode,
   type BlenderLibraryRecipeId,
   DesignConstraintsSchema,
-  GameplayRuleSchema,
-  ExperienceProbeSchema,
   boundGameplayContrast,
   canonicalJson,
   EnvironmentAssetOrderSchema,
@@ -2564,7 +2563,8 @@ async function executeHostOperation(
       if (constraints?.productionStage === "critic-verified") constraints.productionStage = "vertical-slice";
       return {
         ok: true,
-        text: JSON.stringify({ config, assets, constraints, mode: ctx.mode, engineId: ctx.engineId ?? null }, null, 2),
+        text: JSON.stringify({ config, assets, constraints, mode: ctx.mode, engineId: ctx.engineId ?? null,
+          ...threeStageReference(ctx.engineId ?? constraints?.engineId, ctx.mediaPolicy) }, null, 2),
       };
     }
 
@@ -2610,15 +2610,10 @@ async function executeHostOperation(
         viewports = validated;
       }
       if (rawArgs.gameplayCheck !== undefined) {
-        if (typeof rawArgs.gameplayCheck !== "string" || rawArgs.gameplayCheck.length > 16_384 || viewports)
-          throw new Error("Supply gameplayCheck as bounded JSON on a full playtest only.");
-        const selection = JSON.parse(rawArgs.gameplayCheck);
-        const gameplayRule = GameplayRuleSchema.parse(selection?.gameplayRule);
-        const replacement = selection.replaceRule === true;
+        const { experienceProbe, gameplayRule, replacement } = parseGameplayCheck(rawArgs.gameplayCheck, !!viewports);
         await ctx.ops.updateJsonFile("design-constraints.json", (raw) => {
-          const design = DesignConstraintsSchema.parse(raw);
-          const primary = selection.experienceProbe === undefined ? design.experienceProbe :
-            ExperienceProbeSchema.parse(selection.experienceProbe);
+          const design = readGameplayDesign(raw);
+          const primary = experienceProbe ?? design.experienceProbe;
           const existing = boundGameplayContrast(design, { acceptRevision: true });
           if (replacement) {
             if (!existing || gameplayRule.kind !== "contrast" || existing.action === gameplayRule.quote ||
@@ -2664,11 +2659,10 @@ async function executeHostOperation(
         ...(out.requiredViewports ? { requiredViewports: out.requiredViewports } : {}),
         passedCount: out.passedCount,
         totalCount: out.totalCount,
-        failedAssertions: out.failedAssertions,
+        ...playtestFeedback(out.summary, out.failedAssertions),
         consoleErrors: out.consoleErrors,
         pageErrors: out.pageErrors ?? [],
         gateReasons: out.gateReasons ?? [],
-        summary: out.summary,
         qualityAssessment: out.qualityAssessment ?? null,
         ...(out.reviewContext ? { reviewContext: out.reviewContext } : {}),
         ...(out.frameTimings ? { frameTimings: out.frameTimings } : {}),
