@@ -1586,6 +1586,8 @@ export const IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN = `(() => {
   const visibleDraws = new WeakSet();
   const drawSequence = new WeakMap();
   const pendingCaptures = new WeakMap();
+  const clearedSurfaces = new WeakMap();
+  let nextSurfaceId = 0;
   const captureIdentity = () => {
     const s = window.__PRESSMAKE__?.getSnapshot?.();
     return s && { phase: s.phase, seed: s.seed, sceneId: s.sceneId, tick: s.tick };
@@ -1730,7 +1732,18 @@ export const IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN = `(() => {
   });
   for (const proto of [window.WebGLRenderingContext?.prototype, window.WebGL2RenderingContext?.prototype]) {
     for (const method of ["clear", "clearBufferfv", "clearBufferiv", "clearBufferuiv", "clearBufferfi", "blitFramebuffer"]) {
-      wrap(proto, method, gl => { unusedHidden.delete(gl); });
+      wrap(proto, method, (gl, args) => {
+        unusedHidden.delete(gl);
+        // Only a color clear on the display buffer after a fresh draw can erase
+        // the sampled scene. A later draw advances the sequence, a blit replaces it.
+        const pending = pendingCaptures.get(gl);
+        if (!pending?.observed || framebuffers.get(gl)) return;
+        if (method === "blitFramebuffer") {
+          if (args[8] & gl.COLOR_BUFFER_BIT) pending.clearedDraw = undefined;
+        } else if (method === "clear" ? args[0] & gl.COLOR_BUFFER_BIT : args[0] === gl.COLOR) {
+          pending.clearedDraw = drawSequence.get(gl);
+        }
+      });
     }
     wrap(proto, "getShaderParameter", (gl, [shader, status], value) => {
       if (status === gl.COMPILE_STATUS && value === false) {
@@ -2057,7 +2070,10 @@ export const IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN = `(() => {
             return finish(null);
           }
           rememberMaterialSlots(entry);
-          finish({ ...identity, png, audit, timestampMs: performance.now() });
+          const cleared = pending.clearedDraw === sequence;
+          if (cleared && !clearedSurfaces.has(context)) clearedSurfaces.set(context, ++nextSurfaceId);
+          finish({ ...identity, png, audit, timestampMs: performance.now(),
+            ...(cleared ? { clearedSurface: clearedSurfaces.get(context) } : {}) });
         } catch { finish(null); }
       };
       // A WebGPU swap texture may be discarded before the following rAF.

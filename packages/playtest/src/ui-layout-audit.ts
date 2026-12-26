@@ -51,6 +51,9 @@ export interface CanvasCredibilitySample {
   readonly distinctColorBins: number;
   readonly edgeDensity: number;
   readonly sparseDetailVerified?: true;
+  /** Every pixel in the full-size frame is opaque black. */
+  readonly opaqueBlack?: true;
+  readonly clearedSurface?: number;
   readonly pixelSignature?: string;
   /** Compact 16x9 RGB signature (432 values in 0..255) for cross-frame pure-canvas motion delta. */
   readonly rgbGrid?: readonly number[];
@@ -326,6 +329,7 @@ const UI_LAYOUT_HINTS: Readonly<Record<UiAuditIssueCode, string>> = {
 const CANVAS_GRID_W = 16;
 const CANVAS_GRID_H = 9;
 const MIN_CANVAS_SAMPLES = 3;
+const CLEARED_CANVAS_HINT = "The 3D canvas was repeatedly cleared to black after drawing. Start buttons and HUD can still appear. Check the scene and camera used in the final render pass.";
 
 export function sanitizeDomToken(raw: unknown, fallback = "element"): string {
   if (typeof raw !== "string") return fallback;
@@ -596,10 +600,14 @@ export function analyzePureCanvasFrame(
   const p01 = quantile(0.01);
   const p995 = quantile(0.995);
   const dynamicRange = Math.max(p99 - p10, p995 - p01);
+  let opaqueBlack = opaqueRatio === 1 && sumLuma === 0;
+  for (let i = 0; opaqueBlack && i < pixels.length; i += channels) {
+    opaqueBlack = !pixels[i] && !pixels[i + 1] && !pixels[i + 2] && (channels !== 4 || pixels[i + 3] === 255);
+  }
   const darkCandidate = nearBlackCount >= opaquePixels * UI_LAYOUT_AUDIT_DEFAULTS.nearBlackRatioThreshold;
   const brightCandidate = clippedWhiteCount >= opaquePixels * UI_LAYOUT_AUDIT_DEFAULTS.overexposedClippedWhiteThreshold;
   const center = ((rows >> 1) * cols + (cols >> 1)) * 3;
-  const sparseDetailVerified = opaqueRatio >= 0.95 && edgeHits === 0 && (darkCandidate || brightCandidate) &&
+  const sparseDetailVerified = !opaqueBlack && opaqueRatio >= 0.95 && edgeHits === 0 && (darkCandidate || brightCandidate) &&
     hasSparseCanvasDetail({ width, channels, pixels }, { minX: 0, minY: 0, maxX: width - 1, maxY: height - 1 },
       [rgbMatrix[center]!, rgbMatrix[center + 1]!, rgbMatrix[center + 2]!], darkCandidate);
 
@@ -627,6 +635,7 @@ export function analyzePureCanvasFrame(
     distinctColorBins: colorBins.size,
     edgeDensity: Number((edgePairs > 0 ? edgeHits / edgePairs : 0).toFixed(4)),
     ...(sparseDetailVerified ? { sparseDetailVerified: true } : {}),
+    ...(opaqueBlack ? { opaqueBlack: true } : {}),
     pixelSignature: createHash("sha256").update(`${width}x${height}x${channels}:`).update(pixels).digest("hex"),
     rgbGrid,
   };
@@ -801,7 +810,8 @@ export function evaluateCanvasVisualCredibility(
         dark.push(sample);
         maxConsecutiveNearBlack = Math.max(maxConsecutiveNearBlack, dark.length);
         if (sustained(dark) && (sample.pixelSignature || sample.dynamicRange === 0)) {
-          addIssue("CANVAS_BLACK_OR_FROZEN", dark,
+          const cleared = sample.clearedSurface && dark.every(s => s.clearedSurface === sample.clearedSurface && s.opaqueBlack);
+          addIssue("CANVAS_BLACK_OR_FROZEN", dark, cleared ? CLEARED_CANVAS_HINT :
             `The gameplay canvas stayed near-black for ${dark.length} advancing frames. Check the camera, lighting and render loop.`);
         }
       } else {
@@ -889,6 +899,7 @@ function compareUiLayoutIssues(a: UiLayoutAuditIssue, b: UiLayoutAuditIssue): nu
 // Reconstruct dynamic diagnostics from bounded facts. Never pass an arbitrary
 // hint supplied by the page back to the author.
 function rankedLayoutHint(item: Partial<UiLayoutAuditIssue>, code: UiAuditIssueCode): string {
+  if (code === "CANVAS_BLACK_OR_FROZEN" && item.hint === CLEARED_CANVAS_HINT) return CLEARED_CANVAS_HINT;
   if (code === "MOBILE_BUTTON_CAP_EXCEEDED") {
     const numbers = /^Buttons (\d{1,4}), max (\d{1,3}), blocking above (\d{1,3})\./.exec(String(item.hint));
     if (numbers) return buttonLimitHint(Number(numbers[1]), Number(numbers[2]), Number(numbers[3]));
