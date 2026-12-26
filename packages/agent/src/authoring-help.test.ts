@@ -121,6 +121,15 @@ it("scopes runtime signatures to Three and follows the same audio policy in both
           expect(reference).toContain("selfManagedWorld: true");
           expect(reference).toContain("ctx.camera");
           expect(reference).toContain("onFixedStep");
+          expect(reference).toContain("#btn-hud-restart");
+          expect(reference).toContain("after start and on resize");
+          expect(reference).toContain("getBoundingClientRect()");
+          expect(reference).toContain("uiSurface replaces the default HUD");
+          expect(reference).toContain("data-pm-hud");
+          expect(reference).toContain('audioMode: "silent"');
+          expect(reference).toContain("Voxa Play hasAudio");
+          expect(reference).toContain("Never fabricate");
+          expect(reference.includes("#btn-mute")).toBe(!silent);
           expect(reference.includes("triggerAudioEvent")).toBe(!silent);
         }
       }

@@ -1,6 +1,7 @@
 import { canonicalJson } from "./codec.js";
 import { ExperienceProbeSchema, MAX_REGRESSION_PROBES, type DesignConstraints, type ExperienceProbe, type GameplayRule } from "./creative.js";
-import type { PlaytestEvidence } from "./playtest.js";
+import { PlaytestEvidenceSchema, type PlaytestEvidence } from "./playtest.js";
+import type { ExperienceReviewView } from "./experience-review.js";
 
 type RuleDesign = Pick<DesignConstraints, "creatorRequest" | "gameplayRule" | "gameplayRuleRevision" | "experienceProbe" | "regressionProbes">;
 type Sequence = ExperienceProbe["desktop"];
@@ -55,6 +56,27 @@ export interface RuleEvidenceBinding {
   viewports: readonly string[];
 }
 
+/** Optional observations may explain a pending result, never change it.
+ * Require the corresponding controls and state transition on both runs. */
+function observedPath(view: ExperienceReviewView, run: "primary" | "alternative", probe: ExperienceProbe) {
+  const sequence = probe[view.viewportId] ?? probe.mobile;
+  const before = view.frames.find(f => f.run === run && f.role === "before");
+  const after = view.frames.find(f => f.run === run && f.role === (run === "primary" ? "after" : "alternative"));
+  const metric = probe.metric;
+  if (!metric || before?.tick == null || before.phase !== "playing" || before.atMs > before.uncertaintyMs ||
+      after?.tick == null || !after.phase || after.tick <= before.tick || after.atMs <= before.atMs ||
+      (after.changedFraction ?? 0) <= 0 || before.sha256Hex === after.sha256Hex ||
+      !after.changes.some(c => c.name === metric.name && c.from !== null && c.from !== c.to && c.to === metric.equals) ||
+      after.changes.some(c => c.name === probe.finalState?.name && c.to !== probe.finalState.equals)) return false;
+  return sequence.every((step, index) => {
+    if (step.type === "wait") return true;
+    const controls = step.type === "key" ? [step.code] : step.type === "chord" ? step.codes :
+      [view.viewportId === "desktop" ? "MouseLeft" : "touch"];
+    return controls.every(control => view.inputs.some(i => i.run === run && i.step === index &&
+      i.control === control && i.atMs >= 0 && i.atMs <= after.atMs + after.uncertaintyMs));
+  });
+}
+
 /** Read-only summary. Only host code can pair a revision with its sealed design.
  * Do not turn an unrelated regression failure or a successful startup into a rule verdict. */
 export function summarizeGameplayRule(ev: PlaytestEvidence, binding?: RuleEvidenceBinding): GameplayRuleSummary {
@@ -97,8 +119,23 @@ export function summarizeGameplayRule(ev: PlaytestEvidence, binding?: RuleEviden
       return { status: "failed", quote: probe.action, detail: view + " " + failure.slice(0, 320) };
     }
   }
-  if (!ev.promotable || ev.verificationLevel !== "gameplay_verified" || ev.needsFullShipCheck)
+  if (!ev.promotable || ev.verificationLevel !== "gameplay_verified" || ev.needsFullShipCheck) {
+    const blockers = ev.qualityAssessment?.checks?.filter(c => c.required && !c.passed).map(c => c.id);
+    const review = ev.experienceReview;
+    if (blockers?.length && !ev.promotable && ev.verificationLevel === "failed" && ev.hookDetected &&
+        review?.sourceRev === binding.sourceRev && PlaytestEvidenceSchema.safeParse(ev).success &&
+        !ev.consoleErrors.length && !ev.pageErrors.length && ev.assertions.every(a => !a.mandatory || a.passed) &&
+        viewports.every(id => {
+          const view = review.views.find(v => v.viewportId === id);
+          const primary = ev.assertions.find(a => a.viewportId === id && a.id === "representative_action_replayed" && a.mandatory);
+          return view?.alternative === probe.action && primary?.screenshotPath && ev.contactSheetPaths.includes(primary.screenshotPath) &&
+            observedPath(view, "primary", ev.experienceProbe!) && observedPath(view, "alternative", probe);
+        })) {
+      return pending("Both gameplay paths matched the expected states on all required devices. Overall verification is still blocked by " +
+        [...new Set(blockers)].join(", ") + ".");
+    }
     return pending("A complete gameplay check is still required.");
+  }
   return { status: "passed", quote: probe.action, detail: probe.expected };
 }
 
