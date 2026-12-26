@@ -1,8 +1,97 @@
 import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { runInNewContext } from "node:vm";
 import { expect, it } from "vitest";
 import { Phaser2DEngineAdapter, reviewedModuleDigest, type ReviewedModule } from "./adapter.js";
+
+it.each(["phaser", "phaser/dist/phaser.esm.js"])("syncs the actual %s scale manager on rotation and parent-only resizes", async (entry) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "voxa-scale-"));
+  try {
+    const adapter = new Phaser2DEngineAdapter();
+    const root = path.join(dir, "project");
+    const out = path.join(dir, "out");
+    await adapter.scaffold(root, "blank", "Resize");
+    await writeFile(path.join(root, "src/main.ts"),
+      `import { Scale, Events } from "${entry}"; globalThis.phaser = { Scale, Events };`);
+    await adapter.build(root, out, { timeoutMs: 30_000 });
+
+    // Use Phaser's own listeners, dimension calculations and input transforms. Only
+    // the browser surface is simulated, with device feature detection suppressed.
+    const orientation = new EventTarget();
+    const win = new EventTarget();
+    const rect = { width: 390, height: 844 };
+    const parent = { getBoundingClientRect: () => rect };
+    let notify: (() => void) | undefined;
+    let observing = 0;
+    class ResizeObserver {
+      constructor(callback: () => void) { notify = callback; }
+      observe(target: unknown) { expect(target).toBe(parent); observing++; }
+      disconnect() { observing--; }
+    }
+    const context = { window: win, screen: { orientation }, navigator: { userAgent: "" }, importScripts() {}, ResizeObserver };
+    const { Scale, Events } = runInNewContext(await readFile(path.join(out, "assets/main.js"), "utf8") + "\n;phaser", context);
+    Object.assign(context, { document: { documentElement: {}, removeEventListener() {} } });
+    function boot(mode: number, host: typeof parent | null = parent) {
+      const canvas = {
+        width: 1280, height: 720, style: { width: "", height: "" },
+        getBoundingClientRect() {
+          return { x: 0, y: 0, left: 0, top: 0,
+            width: parseFloat(this.style.width) || this.width, height: parseFloat(this.style.height) || this.height };
+        },
+      };
+      const events = new Events.EventEmitter();
+      const scale = new Scale.ScaleManager({ canvas, events, device: { os: {}, fullscreen: {} } });
+      scale.parent = host;
+      scale.scaleMode = mode;
+      scale.gameSize.setSize(canvas.width, canvas.height);
+      scale.baseSize.setSize(canvas.width, canvas.height);
+      scale.displaySize.setSize(canvas.width, canvas.height);
+      scale.boot();
+      return { scale, canvas, events };
+    }
+    const { scale, canvas, events } = boot(Scale.RESIZE);
+    expect([canvas.width, canvas.height]).toEqual([390, 844]);
+    Object.assign(rect, { width: 844, height: 390 });
+    orientation.dispatchEvent(new Event("change"));
+    win.dispatchEvent(new Event("resize"));
+    scale.step(0, 16);
+    expect([canvas.width, canvas.height]).toEqual([844, 390]);
+    expect(scale.transformX(612)).toBe(612);
+    Object.assign(rect, { width: 480, height: 320 });
+    notify?.();
+    scale.step(16, 16);
+    expect([canvas.width, canvas.height]).toEqual([480, 320]);
+    // A scene can explicitly refresh before the browser delivers its observer callback.
+    Object.assign(rect, { width: 320, height: 480 });
+    expect(scale.refresh()).toBe(scale);
+    notify?.();
+    scale.step(32, 16);
+    expect([canvas.width, canvas.height]).toEqual([320, 480]);
+    expect(observing).toBe(1);
+    events.emit("destroy");
+    expect(observing).toBe(0);
+
+    const fixed = boot(Scale.NONE);
+    const manual = boot(Scale.RESIZE, null);
+    manual.scale.setParentSize(512, 256);
+    expect(observing).toBe(0);
+    Reflect.deleteProperty(context, "ResizeObserver");
+    const fit = boot(Scale.FIT);
+    Object.assign(rect, { width: 390, height: 844 });
+    orientation.dispatchEvent(new Event("change"));
+    expect(fit.canvas.style.width).toBe("390px");
+    expect(fit.scale.transformX(195)).toBeCloseTo(640);
+    expect([manual.canvas.width, manual.canvas.height]).toEqual([512, 256]);
+    expect([fixed.canvas.width, fixed.canvas.height]).toEqual([1280, 720]);
+    expect([fit.canvas.width, fit.canvas.height]).toEqual([1280, 720]);
+    fit.events.emit("destroy");
+    fixed.events.emit("destroy");
+    manual.events.emit("destroy");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 30_000);
 
 it("builds custom module and worker entries from a locked graph and rejects escapes", async () => {
   const base = await mkdtemp(path.join(tmpdir(), "voxa-entry-"));
