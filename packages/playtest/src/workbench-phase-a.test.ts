@@ -963,7 +963,7 @@ describe("Phase B — Quiet Workbench and creator flow", () => {
   });
 
   it.each(["play", "compare", "undo"] as const)("leaves a live run mounted until the creator chooses %s", async (choice) => {
-    await openWorkbench({ aiReady: true, tuning });
+    await openWorkbench({ aiReady: true, tuning, ...(choice === "compare" ? { width: 960, height: 620 } : {}) });
     await setGamePhase("playing");
     const slider = page.locator("#quick-runSpeed");
     await slider.fill("200");
@@ -989,7 +989,7 @@ describe("Phase B — Quiet Workbench and creator flow", () => {
         const { qa, __PM_WORKBENCH_TEST__: app } = window as FixtureWindow;
         return qa.previewRequests.length === 2 && app.getState().abState?.active === true;
       });
-      await page.setViewportSize({ width: 960, height: 620 });
+      await gameFrame().waitForFunction(() => typeof (window as FixtureGameWindow).qaGame?.phase === "function");
       const sideA = page.locator("#btn-ab-a");
       const sideB = page.locator("#btn-ab-b");
       await expect.poll(() => sideA.getAttribute("aria-pressed")).toBe("true");
