@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
 import { DesignConstraintsSchema } from "@pressmake/protocol";
+import * as protocol from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
 import { AuthorVfs, EditRejected } from "../../src/author/index.js";
 import { brokenConstraints } from "./project-json.fixture.js";
@@ -29,15 +30,34 @@ it("reproduces all 44 Wave B schema errors in the same eight categories", () => 
   });
 });
 
-function setup() {
+function setup(design = original) {
   const { manifest, policy, read, blobs } = scaffold();
-  const bytes = Buffer.from(original);
+  const bytes = Buffer.from(design);
   const digest = sha256Hex(bytes);
   manifest.files.push({ path, usage: "config", bytes: bytes.length, digest });
   blobs.set(digest, bytes);
   const vfs = new AuthorVfs(manifest, 1, { ...policy, maxTextBytes: 512000 }, { read });
   return { run: (input: unknown) => vfs.execute(input, null, signal), vfs, manifest };
 }
+
+it.runIf("boundGameplayContrast" in protocol)("keeps omitted rule fields on recolor and permits an explicit change", async () => {
+  const quote = "Buy only once";
+  const binding = {creatorRequest: quote,
+    experienceProbe: {action: "Buy", expected: "One item", metric: {name: "items", equals: 1},
+      desktop: [{type: "key", code: "Space"}], mobile: [{type: "tap", at: {x: .5, y: .5}}]},
+    gameplayRule: {kind: "contrast", quote, path: "repeat", expected: "Denied", metric: {name: "denied", equals: true}}};
+  const base = JSON.parse(original);
+  const old = JSON.stringify({...base, ...binding});
+  const {run} = setup(old);
+  const blue = {...base, visualDirection: {...base.visualDirection, palette: ["blue", "white"]}};
+  const content = (result: Awaited<ReturnType<typeof run>>) => JSON.parse(Buffer.from(result.change!.blob!.bytes).toString());
+  expect(content(await run({...write, path, content: JSON.stringify(blue)}))).toEqual({...blue, ...binding});
+  const patch = (replace: string) => run({name: "edit_file", path, parentRevision: 1, find: old, replace});
+  expect(content(await patch(JSON.stringify(blue)))).toEqual({...blue, ...binding});
+  const revised = {...blue, gameplayRule: {kind: "open"}};
+  expect(content(await patch(JSON.stringify(revised)))).toEqual(revised);
+  await expect(patch(JSON.stringify({...blue, gameplayRule: null}))).rejects.toThrow("SCHEMA_INVALID");
+});
 
 it.each(["write_file", "edit_file", "patch_file"])("rejects the full candidate before %s can replace v1", async name => {
   const { run, manifest, vfs } = setup();

@@ -4,7 +4,7 @@ import { BROWSER_PROJECT_PATH } from "@pressmake/protocol";
 import { decodeUtf8, sha256Hex } from "@pressmake/protocol/node";
 import { PlayDigestSchema } from "@pressmake/protocol/play";
 import { AuthorToolSchema, digest, SceneSchema, sourcePath, type Media, type TuningPatch } from "./tools.js";
-import { projectJsonIssues, schemaHint, validateTuning, type ProjectIssue } from "./project-json.js";
+import { keepOmittedRule, projectJsonIssues, savedRule, schemaHint, validateTuning, type ProjectIssue } from "./project-json.js";
 
 type File = SourceManifest["files"][number];
 export interface Blob {
@@ -150,6 +150,12 @@ export class AuthorVfs {
     if (this.#pinned.has(path) || path.split("/").some(p => tooling.test(p))) throw Error("LOCK_MISMATCH");
   }
 
+  async savedRule(signal: AbortSignal) {
+    const file = this.entry("design-constraints.json");
+    if (!file || !isTextFile(file) || file.bytes > this.#policy.maxTextBytes) return;
+    return savedRule(await this.text(file.path, signal));
+  }
+
   private changed(change: Change): ToolResult {
     this.manifest(change);
     return { change, output: { path: change.path, digest: change.file?.digest ?? null } };
@@ -217,8 +223,9 @@ export class AuthorVfs {
       if (!previous) throw Error("INVALID_SOURCE");
       // A delete followed by a rejected rewrite would discard the last valid
       // copy. Both adapters require these files in their default layout.
-      if (!this.entry(BROWSER_PROJECT_PATH) &&
-          ["design-constraints.json", "src/config.json", "src/assets.manifest.json"].includes(path)) {
+      if ((!this.entry(BROWSER_PROJECT_PATH) &&
+          ["design-constraints.json", "src/config.json", "src/assets.manifest.json"].includes(path)) ||
+          (path === "design-constraints.json" && await this.savedRule(signal))) {
         throw new EditRejected("SCHEMA_INVALID", { path, hint: schemaHint,
           issues: [{ path: "$", code: "required", message: "Required project file. Edit it in place" }] });
       }
@@ -226,10 +233,11 @@ export class AuthorVfs {
     }
     const usage = writableUsage(path);
     let content: string;
+    let original: string | undefined;
     if (tool.name === "write_file") {
       content = tool.content;
     } else {
-      const original = await this.text(path, signal);
+      original = await this.text(path, signal);
       if (tool.name === "edit_file" || tool.name === "patch_file") {
         const index = original.indexOf(tool.find);
         if (index < 0 || original.lastIndexOf(tool.find) !== index) throw new EditRejected("EDIT_CONFLICT");
@@ -244,6 +252,10 @@ export class AuthorVfs {
         tuning.values[tool.key] = tool.value;
         content = JSON.stringify(tuning, null, 2) + "\n";
       }
+    }
+    if (previous && path === "design-constraints.json") {
+      const prior = original === undefined ? await this.savedRule(signal) : savedRule(original);
+      if (prior) content = keepOmittedRule(content, prior);
     }
     if (content.includes("\0") || scanTextForSecrets(content).length || /[\uD800-\uDFFF]/u.test(content)) throw Error("INVALID_SOURCE");
     const bytes = Buffer.from(content);

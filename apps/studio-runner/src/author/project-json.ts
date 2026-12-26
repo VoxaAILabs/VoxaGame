@@ -1,6 +1,6 @@
 import { z } from "zod";
 import {
-  AssetsManifestSchema, BROWSER_PROJECT_PATH, BrowserProjectSchema, DesignConstraintsSchema,
+  AssetsManifestSchema, BROWSER_PROJECT_PATH, BrowserProjectSchema, canonicalJson, DesignConstraintsSchema,
   GameConfigSchema, PersistedEditableDocumentSchema,
 } from "@pressmake/protocol";
 import { PlayDeclarationsSchema } from "@pressmake/protocol/play";
@@ -109,6 +109,40 @@ function validateJson<S extends z.ZodTypeAny>(schema: S, text: string):
 }
 
 export const validateTuning = (text: string) => validateJson(GameConfigSchema, text);
+
+// Keep omitted fields in their original form. Parsing a whole design back
+// through Zod would also apply defaults to unrelated sections.
+function designRecord(text: string): Record<string, unknown> | undefined {
+  try {
+    const value = JSON.parse(text);
+    if (value && typeof value === "object" && !Array.isArray(value)) return value;
+  } catch { /* An invalid candidate still goes through projectJsonIssues. */ }
+}
+
+export function savedRule(text: string) {
+  const design = designRecord(text);
+  if (!design?.gameplayRule || !DesignConstraintsSchema.safeParse(design).success) return;
+  const {gameplayRule, experienceProbe, creatorRequest} = design;
+  const rule = gameplayRule as {kind: string; quote: string; expected?: string};
+  if (rule.kind === "contrast" || rule.kind === "pending")
+    return {gameplayRule: rule, experienceProbe, creatorRequest};
+}
+
+export function keepOmittedRule(content: string, prior: NonNullable<ReturnType<typeof savedRule>>) {
+  const next = designRecord(content);
+  if (!next) return content;
+  // An explicit replacement (including open) is the author's way to reflect
+  // a changed request. Omitting the field in an unrelated rewrite is not.
+  if (Object.hasOwn(next, "gameplayRule") &&
+      canonicalJson(next.gameplayRule) !== canonicalJson(prior.gameplayRule)) return content;
+  let changed = false;
+  for (const [key, value] of Object.entries(prior)) {
+    if (value === undefined || Object.hasOwn(next, key)) continue;
+    next[key] = value;
+    changed = true;
+  }
+  return changed ? JSON.stringify(next, null, content.includes("\n") ? 2 : undefined) : content;
+}
 
 export function projectJsonIssues(file: string, text: string, tuning = false): ProjectIssue[] {
   const schema = schemas.get(file) ?? (tuning ? GameConfigSchema : undefined);
