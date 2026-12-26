@@ -52,9 +52,11 @@ const mockBehavior = vi.hoisted(() => ({
     cdp?: (method: string, params: Record<string, unknown> | undefined, win: { id: number; url: string; width: number; height: number; state: Record<string, unknown> }) => void;
     paintOverride?: (win: { id: number; url: string; width: number; height: number; state: Record<string, unknown> }) => Buffer | null | undefined;
     onWindowCreated?: (win: { id: number; width: number; height: number }) => void;
+    onDocumentLoad?: (url: string, win: { width: number }) => void;
   },
 }));
 const mockWebRequestListeners = vi.hoisted(() => ({
+  onErrorOccurred: null as null | ((details: { url: string; resourceType: string; error: string }) => void),
   onCompleted: null as null | ((details: { url: string; statusCode: number; responseHeaders?: Record<string, string[]>; resourceType?: string }) => void),
 }));
 
@@ -150,6 +152,7 @@ vi.mock("electron", async () => {
     async loadURL(targetUrl?: string) {
       if (targetUrl) this.owner.url = targetUrl;
       if (targetUrl && targetUrl !== "about:blank") {
+        mockBehavior.customHarness?.onDocumentLoad?.(targetUrl, this.owner);
         let origin = "http://127.0.0.1:40000";
         try {
           origin = new URL(targetUrl).origin;
@@ -243,7 +246,9 @@ vi.mock("electron", async () => {
           onCompleted(cb: ((details: { url: string; statusCode: number; responseHeaders?: Record<string, string[]>; resourceType?: string }) => void) | null) {
             mockWebRequestListeners.onCompleted = cb;
           },
-          onErrorOccurred() {},
+          onErrorOccurred(cb: typeof mockWebRequestListeners.onErrorOccurred) {
+            mockWebRequestListeners.onErrorOccurred = cb;
+          },
         },
         clearStorageData: async () => {},
         clearCache: async () => {},
@@ -1529,6 +1534,54 @@ describe("ElectronPlaytestRunner fastSmoke mode", () => {
         v2Evidence.gpuCapabilityProbe?.activeBackend,
       );
       expect(browserWindowInstances.destroyedCount).toBe(browserWindowInstances.count);
+
+      // Interrupt the first viewport at boot and the next after its successful control run.
+      browserWindowInstances.count = 0;
+      browserWindowInstances.destroyedCount = 0;
+      let desktopLoads = 0;
+      mockBehavior.customHarness = {
+        ...makeFullGateHarness({}),
+        onDocumentLoad(url, win) {
+          if (win.width === 1280 && ++desktopLoads === 1) return;
+          const error = "net::ERR_INTERNET_DISCONNECTED";
+          mockWebRequestListeners.onErrorOccurred?.({ url, resourceType: "mainFrame", error });
+          if (win.width === 1280) {
+            mockWebRequestListeners.onErrorOccurred?.({ url: new URL("/sprite.png", url).href, resourceType: "image", error });
+          }
+          throw Object.assign(new Error("Failed to load " + url), { code: "ERR_INTERNET_DISCONNECTED" });
+        },
+      };
+      const interrupted = await runner.run({
+        artifact,
+        profile: {
+          ...strictProfile,
+          viewports: [{ id: "mobile", width: 390, height: 844, isMobile: true, hasTouch: true }, ...strictProfile.viewports],
+        },
+        seed: 42,
+        startSceneId: "circuit",
+        evidenceOutputDir: path.join(root, "ev-interrupted"),
+        evidenceBaseDir: root,
+      });
+      expect(interrupted).toMatchObject({
+        promotable: false, verificationLevel: "failed", pageErrors: [],
+        consoleErrors: [expect.stringContaining("/sprite.png")],
+        qualityAssessment: { tier: "unverified", rejectionReasons: [] },
+      });
+      expect(interrupted.assertions.filter(a => !a.passed)).toHaveLength(2);
+      for (const [viewportId, phase] of [["mobile", "control"], ["desktop", "input"]]) {
+        const failure = interrupted.assertions.find(a => !a.passed && a.viewportId === viewportId);
+        expect(failure).toMatchObject({ id: "playtest_navigation", mandatory: true });
+        expect(failure?.message).toContain(phase + " navigation failed: net::ERR_INTERNET_DISCONNECTED.");
+        expect(failure?.message).toContain("not measured");
+        expect(failure?.message).not.toContain("127.0.0.1");
+      }
+      const passed = interrupted.assertions.filter(a => a.passed);
+      expect(passed.every(a => a.viewportId === "desktop")).toBe(true);
+      expect(passed.map(a => a.id).sort()).toEqual([
+        "boot_no_errors", "no_horizontal_overflow", "seed_and_scene_bound", "start_transitions_to_playing",
+      ]);
+      expect(browserWindowInstances.count).toBe(3);
+      expect(browserWindowInstances.destroyedCount).toBe(3);
 
       // 3. Missing outcome PNG capture MUST fail terminal run and MUST NOT append missing frame to contactSheetPaths!
       browserWindowInstances.count = 0;
