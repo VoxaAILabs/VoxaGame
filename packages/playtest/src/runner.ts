@@ -2027,6 +2027,7 @@ export class PlaywrightPlaytestRunner {
             const drained = await drainRecordedTrajectory(page, gameplayMode);
             postRestartDrained = {
               points: drained.points,
+              ...(controlTicks.length ? { restartTargetTick: controlTicks[0]! } : {}),
               violations: [...postRestartDrained.violations, ...drained.violations],
             };
           };

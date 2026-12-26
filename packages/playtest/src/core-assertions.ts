@@ -1057,8 +1057,11 @@ export function evaluateRestartCleanliness(
     // A frozen restart can still share an early sample with the idle run.
     // Require the same endpoint requested by the recorder for ticking games.
     const controlEnd = ctrlPoints.at(-1)!.tick;
-    const target = postRestartRecordingEndTick(afterRestart.phase === "menu" ? 0 : afterRestart.tick, controlEnd);
-    if (controlEnd >= target && postEnd.tick < target) {
+    // A menu snapshot can precede the actual Start gesture by many ticks.
+    // Keep the recorder's target even when retrying against a recovered control.
+    const target = postRestartDrained.restartTargetTick ??
+      postRestartRecordingEndTick(afterRestart.phase === "menu" ? 0 : afterRestart.tick, controlEnd);
+    if ((postRestartDrained.restartTargetTick !== undefined || controlEnd >= target) && postEnd.tick < target) {
       return { ok: false, reason: `Insufficient restart evidence: reached tick ${postEnd.tick}, expected at least ${target}` };
     }
     return { ok: true, detail: `matchedEndTick=${postEnd.tick}` };

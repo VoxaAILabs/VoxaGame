@@ -2394,6 +2394,12 @@ describe("@pressmake/playtest — exact same-tick differential, WS egress block,
       makeSnap(15, { hp: 100 }), fullControl.points, restartTrace([end]), 42, "arena", "generic-interactive");
     expect(restartAt(15)).toMatchObject({ ok: false, reason: expect.stringContaining("expected at least 27") });
     expect(restartAt(27)).toMatchObject({ ok: true, detail: "matchedEndTick=27" });
+    const fromMenu = (end: number, control: number[]) => evaluateRestartCleanliness(ctrlStart, makeSnap(100, { hp: 100 }),
+      { ...makeSnap(0, { hp: 100 }), phase: "menu" }, restartTrace(control).points,
+      { ...restartTrace([end]), restartTargetTick: 27 }, 42, "arena", "generic-interactive");
+    expect(fromMenu(22, [15, 22, 27, 45])).toMatchObject({ ok: false, reason: expect.stringContaining("expected at least 27") });
+    expect(fromMenu(22, [15, 22])).toMatchObject({ ok: false, reason: expect.stringContaining("expected at least 27") });
+    expect(fromMenu(27, [15, 22, 27])).toMatchObject({ ok: true, detail: "matchedEndTick=27" });
     for (const [controlTick, postTick] of [[9, 15], [18, 39]] as const) {
       const trajectory = (tick: number) => parseDrainedTrajectory([
         makeSnap(2, { hp: 100 }), makeSnap(tick, { hp: 100 }),

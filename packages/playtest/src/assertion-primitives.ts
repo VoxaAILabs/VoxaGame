@@ -39,6 +39,8 @@ export interface TrajectoryPoint {
 export interface DrainedTrajectory {
   points: TrajectoryPoint[];
   violations: string[];
+  /** First shared endpoint armed on actual re-entry to playing, including after a menu. */
+  restartTargetTick?: number;
 }
 
 export interface RuntimeProbeResult {
