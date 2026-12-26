@@ -1089,7 +1089,9 @@ export class AcpCodingSession implements CodingSession {
               typeof update.currentModeId === "string" &&
               currentChoices.mode
             ) {
-              currentChoices.mode.current = update.currentModeId;
+              // Repeating the current mode can be an explicit refusal. Replace
+              // the snapshot so an empty acknowledgement cannot override it.
+              currentChoices.mode = { ...currentChoices.mode, current: update.currentModeId };
               checkDuringPrompt?.();
               return;
             }

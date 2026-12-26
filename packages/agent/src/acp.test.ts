@@ -337,7 +337,12 @@ async function handleMessage(msg) {
     const meta = buildSessionMeta();
     if (scenario === "dropped-effort" || scenario.startsWith("choice-"))
       meta.configOptions.find(option => option.id === "mode").type = "select";
-    if (scenario === "choice-undeclared") meta.configOptions = meta.configOptions.filter(option => option.id !== "mode");
+    if (scenario === "choice-undeclared" || scenario.startsWith("choice-legacy")) {
+      meta.configOptions = meta.configOptions.filter(option => option.id !== "mode");
+    }
+    if (scenario.startsWith("choice-legacy")) {
+      meta.modes = { currentModeId: "auto", availableModes: [{ id: "auto" }, { id: "plan" }] };
+    }
     send({ jsonrpc: "2.0", id, result: { sessionId: sid, ...meta } });
     return;
   }
@@ -358,6 +363,15 @@ async function handleMessage(msg) {
   }
 
   if (method === "session/set_config_option" || method === "session/set_mode") {
+    if (scenario.startsWith("choice-legacy") && method === "session/set_mode") {
+      if (scenario !== "choice-legacy-empty") {
+        const currentModeId = scenario === "choice-legacy-refuse" ? "auto" : params.modeId;
+        send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: params.sessionId,
+          update: { sessionUpdate: "current_mode_update", currentModeId } } });
+      }
+      send({ jsonrpc: "2.0", id, result: {} });
+      return;
+    }
     if (scenario.startsWith("choice-") && params.configId === "mode") {
       const configOptions = buildSessionMeta().configOptions;
       const mode = configOptions.find(option => option.id === "mode");
@@ -1218,6 +1232,7 @@ describe("AcpCodingSession end-to-end lifecycle (execute, stdio relay, fork/fall
     ["choice-notify", "gemini-4-neon", "high", "effort"],
     ["choice-split", "gemini-4-neon", "high", "effort"],
     ["choice-refused", "gemini-4-neon", "high", "mode"],
+    ["choice-legacy-refuse", "gemini-4-neon", "high", "mode"],
     ["choice-reset-mode", "gemini-4-neon", "high", "mode"],
   ] as const)("refuses %s before prompting on an unintended model or effort", async (scenario, modelId, effort, reason) => {
     const dir = await makeTempDir("pressmake-acp-choice-");
@@ -1235,7 +1250,7 @@ describe("AcpCodingSession end-to-end lifecycle (execute, stdio relay, fork/fall
     expect(await readFile(log, "utf8")).not.toContain("session/prompt");
   });
 
-  it.each(["choice-foreign", "choice-late", "choice-undeclared"])(
+  it.each(["choice-foreign", "choice-late", "choice-undeclared", "choice-legacy-empty", "choice-legacy-confirm"])(
     "scopes configuration updates to the active prompt (%s)", async scenario => {
       const dir = await makeTempDir("pressmake-acp-update-");
       const { scriptPath } = await createFakeAcpExecutable(dir);
