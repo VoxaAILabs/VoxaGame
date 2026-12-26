@@ -93,7 +93,7 @@ export function creationFlow(options: {
     if (id && pending) void reconcile(pending).catch(options.report);
   }
   function retryFromComposer() {
-    return !!pending && pending.command.kind !== "fork" && pending.submitted === generation;
+    return !!pending && pending.command.kind !== "fork" && pending.command.kind !== "lookup" && pending.submitted === generation;
   }
   function render() {
     const { t } = tr();
@@ -106,8 +106,9 @@ export function creationFlow(options: {
     if (answerChanged()) banner.appendChild(node(doc, "span", "", t("draft.questionChanged")));
     if (unavailable) banner.appendChild(node(doc, "span", "", t("draft.model")));
     if (pending && (!submitting || checking)) {
-      if (checking || !options.notice.textContent)
-        banner.appendChild(node(doc, "span", "", t(checking ? "draft.checking" : "draft.uncertain")));
+      const lookup = pending.command.kind === "lookup";
+      if (checking || lookup || !options.notice.textContent)
+        banner.appendChild(node(doc, "span", "", t(checking ? "draft.checking" : lookup ? "draft.lookupOnly" : "draft.uncertain")));
       if (!checking) {
         const item = pending;
         if (item.command.kind === "template") {
@@ -115,9 +116,11 @@ export function creationFlow(options: {
           if (tpl) banner.appendChild(node(doc, "span", "", t("draft.template", { title: tpl.title })));
         }
         if (!retryFromComposer()) {
-          const label = item.command.kind === "fork" ? "draft.retryCopy" : "draft.replay";
+          const label = lookup ? "draft.lookup" : item.command.kind === "fork" ? "draft.retryCopy" : "draft.replay";
           banner.appendChild(button(doc, t(label), () => {
-            if (pending === item) void send(item);
+            if (pending !== item) return;
+            if (lookup) void reconcile(item).catch(options.report);
+            else void send(item);
           }, "vs-btn", "retry-command"));
         }
         banner.appendChild(button(doc, t(project ? "draft.edit" : "draft.separate"), () => {
@@ -184,7 +187,7 @@ export function creationFlow(options: {
       if (job.userId !== owner || job.commandId !== cmd.commandId || (project && project !== job.projectId))
         throw Error("Command scope mismatch");
       complete(item, job.projectId);
-      await runtime.recoverCommand(job.projectId, cmd.kind === "remix" || cmd.kind === "fork");
+      await runtime.recoverCommand(job.projectId, cmd.kind === "remix" || cmd.kind === "fork" || (cmd.kind === "lookup" && cmd.remix));
       return true;
     } finally {
       checking = false;
@@ -229,6 +232,7 @@ export function creationFlow(options: {
   }
 
   async function send(item: Pending) {
+    if (item.command.kind === "lookup") return;
     if (submitting || checking || stale || unavailable || !active()) return;
     await options.run(async () => {
       submitting = true;
@@ -326,6 +330,7 @@ export function creationFlow(options: {
     submit, identify, render, changed,
     typed() { replyTo = question(); changed(); },
     get uncertain() { return !!pending; },
+    get lookupOnly() { return pending?.command.kind === "lookup"; },
     get retry() { return retryFromComposer() && !checking && !submitting && !stale; },
     logout() { drafts.clearMemory(owner ?? null); },
     get choosingModel() { return !!unavailable; },

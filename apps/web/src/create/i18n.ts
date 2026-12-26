@@ -17,6 +17,8 @@ export const usageLabels: Readonly<Record<string, string>> = {
 
 export const CREATE_EN_MESSAGES = {
   "stage.confirmRepair": "Repair and retest v{rev}",
+  "draft.lookup": "Check status",
+  "draft.lookupOnly": "The original text was not saved because it may contain a secret. Check the request or start a new one.",
   "draft.sensitive": "Text that looks like a secret is excluded from saved drafts.",
   "draft.checking": "Checking your previous request…",
   "draft.uncertain": "The last request may have reached us. Retry to check it first.",
@@ -204,6 +206,8 @@ export type CreateMessageBundle = Partial<Record<CreateMessageKey, string>>;
 
 const CREATE_ZH_MESSAGES: Record<CreateMessageKey, string> = {
   "stage.confirmRepair": "确认修复并重测 v{rev}",
+  "draft.lookup": "核对提交状态",
+  "draft.lookupOnly": "上次输入疑似含密钥，未保存原文。可核对提交状态，或另发新请求。",
   "draft.sensitive": "疑似含密钥的内容不会保存在草稿中。",
   "draft.checking": "正在核对上次请求…",
   "draft.uncertain": "上次请求可能已保存。重试会先核对原请求。",

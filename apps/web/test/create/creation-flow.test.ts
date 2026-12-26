@@ -165,10 +165,31 @@ it("keeps credential-like input and frozen answers out of guest and signed-in dr
   const slot = open();
   slot.save({...draft, pending: {submitted:"1", command:{kind:"answer",commandId:"command",
     projectId:"draft",jobId:"job",decisionSeq:3,answer:marker}}});
-  expect(open().draft).toMatchObject({text:"", pending:null});
+  expect(open().draft).toMatchObject({text:"", pending:{command:{kind:"lookup", projectId:"draft", commandId:"command"}}});
+  expect(JSON.stringify(open().draft)).not.toContain(marker);
   slot.save({...draft, text:"new idea"});
   expect(slot.redacted).toBe(false);
   expect(open().draft?.text).toBe("new idea");
+});
+
+it("looks up a sensitive lost write after remount without ever replaying an empty payload", async () => {
+  const {mount, find, send, type, transport} = setup();
+  const view = mount();
+  await vi.waitFor(() => expect(transport.listProjects).toHaveBeenCalled());
+  type("-----BEGIN PRIVATE KEY-----");
+  send();
+  await vi.waitFor(() => expect(find("composer-submit").textContent).toBe("核对并重试"));
+  view.dispose();
+  const commandId = vi.mocked(transport.start).mock.calls[0]![0].commandId;
+  const restored = mount();
+  await vi.waitFor(() => expect(find("retry-command")?.textContent).toBe("核对提交状态"));
+  expect(find("composer-input").value).toBe("");
+  expect(find("composer-submit").disabled).toBe(true);
+  vi.mocked(transport.findCommand!).mockResolvedValue({commandId, projectId:"draft", userId:"owner", jobId:"job"});
+  find("retry-command").click();
+  await vi.waitFor(() => expect(restored.runtime.getSnapshot().projectId).toBe("draft"));
+  expect(transport.start).toHaveBeenCalledTimes(1);
+  restored.dispose();
 });
 
 it("scopes drafts to owner and route, rejects stale tab deletes, expires them and transfers only explicit guest login", () => {

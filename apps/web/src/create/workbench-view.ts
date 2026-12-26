@@ -265,7 +265,7 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
       return;
     }
     if (flow.uncertain) {
-      notice.textContent = translator.t("draft.uncertain");
+      notice.textContent = flow.lookupOnly ? "" : translator.t("draft.uncertain");
       flow.render();
       return;
     }

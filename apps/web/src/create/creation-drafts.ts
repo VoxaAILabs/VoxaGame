@@ -4,7 +4,8 @@ import { StudioForkRequestSchema, StudioModelChoiceSchema, StudioStartSchema,
   type StudioModelChoice, type StudioStart } from "@pressmake/protocol/studio";
 
 export type Engine = "phaser-2d" | "three-3d";
-type Command = (StudioStart & { modelChoice: StudioModelChoice }) |
+type Command = { kind: "lookup"; commandId: string; projectId?: string; remix: boolean } |
+  (StudioStart & { modelChoice: StudioModelChoice }) |
   { kind: "fork"; commandId: string; releaseId: string; expectedManifestDigest: string } |
   { kind: "edit"; commandId: string; projectId: string; baseRevision: number; prompt: string; modelChoice: StudioModelChoice } |
   { kind: "answer"; commandId: string; projectId: string; jobId: string; decisionSeq?: number; answer: string };
@@ -31,6 +32,7 @@ type Envelope = { draft: CreationDraft; expires: number; login: boolean };
 
 function valid(command: Command, projectId?: string): boolean {
   if (!command || !PlayIdSchema.safeParse(command.commandId).success) return false;
+  if (command.kind === "lookup") return command.projectId === projectId && typeof command.remix === "boolean";
   if (command.kind === "edit" || command.kind === "answer") {
     if (!projectId || command.projectId !== projectId) return false;
     return command.kind === "edit"
@@ -69,9 +71,17 @@ function storable(draft: CreationDraft): CreationDraft {
   const command = draft.pending?.command;
   const request = command && ("answer" in command ? command.answer : "prompt" in command ? command.prompt : "");
   const privateText = scanTextForSecrets(draft.text).length > 0;
-  const privateRequest = !!request && scanTextForSecrets(request).length > 0;
-  return privateText || privateRequest ? { ...draft, text: privateText ? "" : draft.text,
-    pending: privateRequest ? null : draft.pending } : draft;
+  let pending = draft.pending;
+  if (command && pending && request && scanTextForSecrets(request).length) {
+    // Keep only enough metadata for the authenticated GET. No empty or
+    // redacted payload may be replayed under the original command ID.
+    pending = { submitted: pending.submitted, command: {
+      kind: "lookup", commandId: command.commandId, remix: command.kind === "remix",
+      ...("projectId" in command && command.projectId ? {projectId: command.projectId} : {}),
+    } };
+  }
+  return privateText || pending !== draft.pending
+    ? { ...draft, text: privateText ? "" : draft.text, pending } : draft;
 }
 
 // Guests may hand off an idea only in the tab that explicitly started login.
