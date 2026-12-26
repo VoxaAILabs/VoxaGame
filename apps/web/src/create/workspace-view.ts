@@ -55,10 +55,6 @@ function relative(date: string, tr: CreateTranslator) {
   return value.replace(/^[a-z]/, first => first.toUpperCase());
 }
 
-// SPA navigation replaces the shell, but keeps the same root. Only restore
-// unsent text after this tab has verified both the owner and project again.
-const drafts = new WeakMap<HTMLElement, { userId: string; text: Map<string, string> }>();
-
 export function workspaceView(options: {
   root: HTMLElement;
   shell: HTMLElement;
@@ -68,16 +64,18 @@ export function workspaceView(options: {
   runtime: StudioRuntimeController;
   tr: () => CreateTranslator;
   templates: readonly OfficialStudioTemplate[];
-  compose: HTMLTextAreaElement;
+  identify: (owner: string | null) => void;
+  saveLogin: () => void;
+  forget: (projectId: string) => void;
   navigate: (href: string) => void;
   start: (tpl: OfficialStudioTemplate) => void;
   preview: (revision: number) => void;
   loginTo: string;
   projectId?: string;
-  onAccessLost: () => void;
+  onAccessLost: (expired?: boolean) => void;
   report: (error: unknown) => void;
 }) {
-  const { shell, workspace, left, actions, runtime, tr, compose, navigate } = options;
+  const { shell, workspace, left, actions, runtime, tr, navigate } = options;
   const doc = shell.ownerDocument,
     win = doc.defaultView;
   const session = runtime.session;
@@ -121,16 +119,10 @@ export function workspaceView(options: {
     disposed = false,
     serial = 0;
   let active = options.projectId;
-  let edited = false;
-  compose.addEventListener("input", () => { edited = true; });
-  function forgetProject(projectId: string) {
-    drafts.get(options.root)?.text.delete(projectId);
-    if (projectId === active) edited = false;
-  }
   const bus = win && typeof BroadcastChannel !== "undefined" ? new BroadcastChannel("vg-workspace") : null;
   if (bus)
     bus.onmessage = (ev) => {
-      if (ev.data?.archived) forgetProject(ev.data.archived);
+      if (ev.data?.archived) options.forget(ev.data.archived);
       if (ev.data?.archived === active && active) navigate("/create");
       else if (ev.data?.archived) void refresh();
       if (ev.data?.logout) options.onAccessLost();
@@ -155,17 +147,11 @@ export function workspaceView(options: {
     dialogHeader(tr().t("home.loginTitle"));
     const link = node(doc, "a", "vs-primary", tr().t("home.signIn"));
     link.href = me.loginUrl;
-    saveDraft();
-    link.addEventListener("click", saveDraft);
+    link.addEventListener("click", options.saveLogin);
     modal.appendChild(node(doc, "p", "", tr().t("home.signInHint")));
     dialogActions(link);
     showDialog(modal);
   };
-  function saveDraft() {
-    try {
-      win?.sessionStorage.setItem("vg-draft:" + options.loginTo, compose.value);
-    } catch {}
-  }
   function allow() {
     if (!session || me?.authenticated) return true;
     if (me) login();
@@ -182,11 +168,12 @@ export function workspaceView(options: {
       const user = await session.transport.fetchMe(session.signal, options.loginTo);
       if (disposed || serial !== own) return;
       if (me?.authenticated && user.user?.id !== me.user.id) {
-        options.onAccessLost();
+        options.onAccessLost(!user.authenticated);
         return;
       }
       me = user;
-      if (!me.authenticated || drafts.get(options.root)?.userId !== me.user.id) drafts.delete(options.root);
+      if (me.authenticated) session.transport.bindOwner?.(me.user.id);
+      else options.identify(null);
       if (!me.authenticated) {
         const signIn = doc.querySelector?.<HTMLAnchorElement>(".vg-login");
         if (signIn) signIn.href = me.loginUrl;
@@ -201,6 +188,7 @@ export function workspaceView(options: {
         if (disposed || serial !== own || runtime.getSnapshot().projectId !== active) return;
         void session.transport.markOpened(active, session.signal).catch(() => {});
       }
+      options.identify(me.user.id);
       const next = await session.transport.listProjects(session.signal, cursor);
       if (!disposed && own === serial) page = mergeProjects(cursor ? page.items : [], next);
     } catch (e) {
@@ -227,7 +215,7 @@ export function workspaceView(options: {
         try {
           await session.transport.archiveProject(p.projectId, session.signal);
           if (disposed) return;
-          forgetProject(p.projectId);
+          options.forget(p.projectId);
           bus?.postMessage({ archived: p.projectId });
           closeDialog(modal);
           if (p.projectId === active) navigate("/create");
@@ -373,17 +361,6 @@ export function workspaceView(options: {
   function sync() {
     const snap = runtime.getSnapshot();
     const next = snap.projectId ?? options.projectId;
-    if (me?.authenticated && next && next === active && snap.workspace && !edited && !compose.value) {
-      const owner = drafts.get(options.root);
-      if (owner?.userId === me.user.id) {
-        const prior = owner.text.get(next);
-        if (prior) {
-          owner.text.delete(next);
-          compose.value = prior;
-          edited = true;
-        }
-      }
-    }
     if (next !== active) {
       active = next;
       setRail(false);
@@ -410,7 +387,7 @@ export function workspaceView(options: {
   };
   win?.addEventListener("vg-logout", logout);
   const signInLink = doc.querySelector?.(".vg-login");
-  signInLink?.addEventListener("click", saveDraft);
+  signInLink?.addEventListener("click", options.saveLogin);
   return {
     sync,
     translate,
@@ -418,20 +395,11 @@ export function workspaceView(options: {
     refresh,
     gallery,
     play: () => setTab("play"),
-    dispose(discard = false) {
+    dispose() {
       disposed = true;
-      if (discard) drafts.delete(options.root);
-      else if (edited && me?.authenticated && active && runtime.getSnapshot().projectId === active) {
-        const owner = drafts.get(options.root) ?? { userId: me.user.id, text: new Map<string, string>() };
-        if (owner.userId === me.user.id) {
-          if (compose.value.trim()) owner.text.set(active, compose.value);
-          else owner.text.delete(active);
-          drafts.set(options.root, owner);
-        }
-      }
       bus?.close();
       win?.removeEventListener("vg-logout", logout);
-      signInLink?.removeEventListener("click", saveDraft);
+      signInLink?.removeEventListener("click", options.saveLogin);
       doc.removeEventListener("click", close);
       doc.removeEventListener("keydown", close);
     },

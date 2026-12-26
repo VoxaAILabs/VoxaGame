@@ -1,3 +1,4 @@
+import { gameplayCandidate } from "./live-growth/gameplay-feedback.js";
 import {
   LiveStageProgressSnapshotSchema,
   CREATION_LEASE_MS,
@@ -3158,6 +3159,7 @@ export function createTurnController(context: TurnControllerContext) {
       titlePosterCandidateId?: string;
       selectedObject?: StableObjectRef;
       userAttachments?: UserPromptImageAttachment[];
+      gameplayRepair?: { progress: LiveStageProgressSnapshot; projectSessionId: string };
       resumeFromCandidateSourceRev?: string;
       resumeCandidateBaseline?: FailedCandidateBaseline;
       originalIntent?: string;
@@ -3184,6 +3186,16 @@ export function createTurnController(context: TurnControllerContext) {
     if (opts?.retryAttempt === undefined) retryAfter.cancel("manual_dispatch");
     const snap = getTurnReadyProject();
     if (!snap || !validatePointEditAttachments(opts?.userAttachments, snap)) return;
+    const selection = opts?.gameplayRepair;
+    const candidate = selection && gameplayCandidate(snap, selection.progress);
+    const stillSelected = () => !selection || Boolean(candidate && projectState.snapshot &&
+      selection.projectSessionId === projectState.snapshot.projectSessionId &&
+      localState.latestStageProgress?.jobId === selection.progress.jobId &&
+      gameplayCandidate(projectState.snapshot, localState.latestStageProgress)?.sourceRev === candidate.sourceRev);
+    if (!stillSelected()) {
+      shell.showToast(tr("修复稿已过期，请检查当前版本。", "Repair draft expired. Check the current version."));
+      return;
+    }
     const approvingLockedRules = Boolean(opts?.resumeFromCandidateSourceRev && opts?.authorizedRuleChangeIds?.length);
     if (!approvingLockedRules && !context.settings.isAiReady()) {
       shell.showToast(tr("请先连接 AI 引擎。", "Connect an AI engine first."));
@@ -3346,6 +3358,7 @@ export function createTurnController(context: TurnControllerContext) {
             (!approvingLockedRules && !context.settings.isAiReady())) return;
       }
       if (opts?.retryAttempt === undefined && !isExplicitRetry && opts?.beforeSubmit && !opts.beforeSubmit()) return;
+      if (!stillSelected()) return;
       const continuation = opts?.resumeCandidateBaseline?.attemptId;
       if (opts?.onStarted || opts?.onAttemptStarted || continuation) {
         pendingComposerTurn = {
@@ -3376,6 +3389,9 @@ export function createTurnController(context: TurnControllerContext) {
         ...(opts?.selectedObject ? { selectedObject: opts.selectedObject } : {}),
         ...(screenshot ? { stageScreenshotDataUrl: screenshot } : {}),
         ...(opts?.userAttachments?.length ? { userAttachments: opts.userAttachments } : {}),
+        ...(candidate && !opts?.resumeFromCandidateSourceRev && !opts?.approvedPlanId && !opts?.titlePosterCandidateId
+          ? { gameplayRepairSourceRev: candidate.sourceRev }
+          : {}),
         ...(opts?.resumeFromCandidateSourceRev
           ? { resumeFromCandidateSourceRev: opts.resumeFromCandidateSourceRev }
           : {}),
@@ -3385,7 +3401,7 @@ export function createTurnController(context: TurnControllerContext) {
         ...(opts?.approvedPlanId ? { approvedPlanId: opts.approvedPlanId } : {}),
         effortMode: effectiveEffortMode,
         ...(effectiveDepthMode ? { depthMode: effectiveDepthMode } : {}),
-        verificationTrack: "auto",
+        verificationTrack: candidate ? "full_gate" : "auto",
         maxAiRepairRounds: 2,
         turnToken,
       };

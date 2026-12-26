@@ -834,7 +834,7 @@ describe("Lane F — Workbench browser-safe local-path sanitization & streaming 
     expect(latest.hidden).toBe(true);
   });
 
-  function createResultFixture() {
+  function createResultFixture(editable = false) {
     const chatScroll = new FakeNode();
     const state = createWorkbenchState();
     const snap = makeSnapshot({ projectId: "road", projectSessionId: "road-1", revisions: [
@@ -844,6 +844,9 @@ describe("Lane F — Workbench browser-safe local-path sanitization & streaming 
     for (const rev of snap.revisions) Object.assign(rev, {
       projectId: "road", artifactDigestHex: rev.sourceRev, evidenceId: "proof-" + rev.revision,
       verificationTrack: "full_gate", needsFullShipCheck: false,
+    });
+    if (editable) Object.assign(snap, {
+      config: { specs: [{ key: "speed", type: "number", min: 1, max: 10, step: 1 }], values: { speed: 4 } },
     });
     state.project.snapshot = snap;
     const mounted = { projectSessionId: snap.projectSessionId, revision: 1, artifactDigestHex: snap.revisions[0]!.artifactDigestHex };
@@ -855,12 +858,13 @@ describe("Lane F — Workbench browser-safe local-path sanitization & streaming 
       Object.assign(mounted, { revision: 2, artifactDigestHex: snap.revisions[1]!.artifactDigestHex });
     });
     const mountPreviewRevision = vi.fn();
+    const runAiAgentTurn = vi.fn();
     const resumeDeepCreation = vi.fn(async () => true);
     const openPointEdit = vi.fn();
     const toggleProofDrawer = vi.fn();
     const setActiveTab = vi.fn();
     const stream = createStreamView({
-      dom: { chatScroll } as never,
+      dom: { chatScroll, btnStagePointEdit: { disabled: !editable } } as never,
       desktop: { getRevisionEvidence, getShareSummary, getChatHistory } as never,
       state,
       stage: { getCurrentPreview: () => mounted, getAbState: () => null } as never,
@@ -869,9 +873,9 @@ describe("Lane F — Workbench browser-safe local-path sanitization & streaming 
       preview: { playLatestAiRevision, mountPreviewRevision, openPointEdit } as never,
       revisions: { readRevisionDrawers: () => ({}), toggleProofDrawer } as never,
       settings: { isAiReady: () => true } as never,
-      assets: {} as never, projects: { refreshSnapshot } as never, tuning: {} as never, turns: { resumeDeepCreation } as never,
+      assets: {} as never, projects: { refreshSnapshot } as never, tuning: {} as never, turns: { resumeDeepCreation, runAiAgentTurn } as never,
     });
-    return { stream, chatScroll, state, snap, resumeDeepCreation, refreshSnapshot, getRevisionEvidence, getShareSummary, getChatHistory, mounted,
+    return { stream, chatScroll, state, snap, runAiAgentTurn, resumeDeepCreation, refreshSnapshot, getRevisionEvidence, getShareSummary, getChatHistory, mounted,
       playLatestAiRevision, mountPreviewRevision, openPointEdit, toggleProofDrawer, setActiveTab };
   }
 
@@ -982,6 +986,37 @@ describe("Lane F — Workbench browser-safe local-path sanitization & streaming 
     head.click();
     expect(restored.chatScroll.querySelectorAll(".timeline-step")).toHaveLength(0);
     expect(head.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("only continues the current private draft on an explicit action and never applies it on receipt", async () => {
+    setActiveWorkbenchLocale("zh-CN");
+    const { stream, snap, chatScroll, runAiAgentTurn, mountPreviewRevision, getRevisionEvidence } = createResultFixture();
+    const rev = snap.revisions[0]!;
+    getRevisionEvidence.mockRejectedValue(new Error("offline"));
+    const progress = {
+      jobId: "gameplay", depthMode: "deep-aaa" as const, terminal: true, paused: false, resumable: false,
+      hasOwner: false, bestRevision: 1, casVersion: snap.pointers.casVersion, evidenceId: rev.evidenceId,
+      artifactDigestHex: rev.artifactDigestHex, elapsedMs: 1000, estimatedCostUsd: 0,
+      activeAssetJobs: [], stageReceipts: [], unmetRequirements: [],
+      gameplayRepair: { baselineRevision: 1, sourceRev: "a".repeat(64), quote: "买过之后不能再买" },
+    };
+    const action = () => chatScroll.querySelectorAll("button").find(el => el.dataset.action === "repair-gameplay");
+    await stream.settleRevision({ ...progress, casVersion: progress.casVersion - 1 });
+    expect(action()).toBeUndefined();
+    await stream.settleRevision(progress);
+    const stale = action()!;
+    expect(stale).toBeDefined();
+    expect(chatScroll.textContent).toContain(progress.gameplayRepair.quote);
+    const newer = { ...progress, gameplayRepair: { ...progress.gameplayRepair, sourceRev: "b".repeat(64) } };
+    await stream.settleRevision(newer);
+    stale.click();
+    expect(runAiAgentTurn).not.toHaveBeenCalled();
+    expect(mountPreviewRevision).not.toHaveBeenCalled();
+    const current = action()!;
+    current.click();
+    current.click();
+    expect(runAiAgentTurn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(progress.gameplayRepair.quote),
+      expect.objectContaining({ gameplayRepair: { projectSessionId: snap.projectSessionId, progress: newer }, disableAutoRetry: true }));
   });
 
   it("separates a blocked author from permission to publish and binds retry to the failed run", async () => {
@@ -1180,10 +1215,19 @@ describe("Lane F — Workbench browser-safe local-path sanitization & streaming 
     expect(chatScroll.querySelector(".stream-result-identity")?.textContent).not.toContain("Verified");
   });
 
+  it("does not suggest unavailable tuning or annotation tools", () => {
+    setActiveWorkbenchLocale("en-US");
+    const { stream, chatScroll, getRevisionEvidence } = createResultFixture();
+    getRevisionEvidence.mockRejectedValue(new Error("offline"));
+    stream.renderStream();
+    expect(chatScroll.querySelectorAll(".stream-result").length).toBeGreaterThan(0);
+    expect(chatScroll.textContent).not.toMatch(/Open Tuning|annotation tool|Point & Edit|Tune/);
+  });
+
   it("binds each frame, verification and editing action to its own revision without stealing the live stage", async () => {
     setActiveWorkbenchLocale("en-US");
     const { stream, chatScroll, getRevisionEvidence, getShareSummary, playLatestAiRevision, mountPreviewRevision,
-      snap, mounted, openPointEdit, setActiveTab, toggleProofDrawer } = createResultFixture();
+      snap, mounted, openPointEdit, setActiveTab, toggleProofDrawer } = createResultFixture(true);
     const [one, two] = snap.revisions;
     const result = (revision: typeof one, src: string) => ({
       revision,

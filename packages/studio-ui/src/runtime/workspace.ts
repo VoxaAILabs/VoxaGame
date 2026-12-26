@@ -76,16 +76,17 @@ export class WorkspaceSession {
     this.abort = new AbortController();
     return this.loadWorkspace(projectId);
   }
-  async loadWorkspace(projectId: string, cursors: WorkspaceCursor = {}) {
+  async loadWorkspace(projectId: string, cursors: WorkspaceCursor = {}, guard?: AbortSignal) {
     const epoch = ++this.request;
+    const signal = guard ? AbortSignal.any([guard, this.signal]) : this.signal;
     let page: Workspace;
     try {
-      page = await this.transport.loadWorkspace(projectId, this.signal, cursors);
+      page = await this.transport.loadWorkspace(projectId, signal, cursors);
     } catch (error) {
-      if (this.signal.aborted || epoch !== this.request) return null;
+      if (signal.aborted || epoch !== this.request) return null;
       throw error;
     }
-    if (this.signal.aborted || epoch !== this.request) return null;
+    if (signal.aborted || epoch !== this.request) return null;
     if (page.project.projectId !== projectId) throw Error("Workspace identity mismatch");
     this.snapshot = mergeWorkspace(this.snapshot, page, cursors);
     return this.snapshot;

@@ -213,9 +213,9 @@ export function createTuningPanel(context: TuningPanelContext) {
       "tuning.footHintSyncPending": { zh: "工作区同步尚未完成，重新打开项目即可自动恢复", en: "Workspace sync is pending — reopen the project to recover automatically" },
       "tuning.footHintLive": { zh: "拖动即时热调，满意后保存为新版本", en: "Drag to tune live, then save as a new version" },
       "tuning.footHintOffline": { zh: "当前版本暂不支持热调，修改后点保存生成新版本", en: "Live hot-tuning is unavailable on this build — save to build a new version" },
-      "tuning.quickEmpty": { zh: "暂无可调参数 · 对话生成或修改玩法后，这里会自动出现实时手感滑条", en: "No tunable parameters yet — ask AI to expose speed, difficulty, or physics sliders" },
-      "tuning.panelEmptyProject": { zh: "当前版本暂未暴露可调参数，可直接在左侧对话让 AI 为角色速度、难度或物理手感添加滑条。", en: "This version does not expose tuning parameters yet. Ask AI in chat to add sliders for speed, difficulty, or feel." },
-      "tuning.panelEmptyNoProject": { zh: "打开或创建项目后即可热调全部手感与关卡参数。", en: "Open or create a project to live-tune gameplay feel and level parameters." },
+      "tuning.quickEmpty": { zh: "当前没有可调参数", en: "No tuning controls available yet." },
+      "tuning.panelEmptyProject": { zh: "当前没有可调参数。连接 AI 后，可在对话中要求添加速度或难度滑条。", en: "No tuning controls yet. With AI connected, ask for speed or difficulty sliders in chat." },
+      "tuning.panelEmptyNoProject": { zh: "打开带有可调参数的项目后即可调整。", en: "Open a project with tuning controls to get started." },
       "tuning.guardrailsEmpty": { zh: "当前没有钉选护栏，AI 可自由改写玩法与画面。", en: "No pinned guardrails yet — AI can freely iterate on mechanics and visuals." },
       "tuning.guardrailUnpin": { zh: "解除", en: "Unpin" },
       "tuning.toastFloatingOn": { zh: "已开启「边玩边调」悬浮抽屉", en: "Switched to Play & Tune drawer" },
@@ -278,6 +278,9 @@ export function createTuningPanel(context: TuningPanelContext) {
       const hint = t("tuning.footHintSyncPending");
       dom.tuningFootHint.textContent = hint;
       if (subEl) subEl.textContent = hint;
+    } else if (!snap?.config?.specs.length) {
+      dom.tuningFootHint.textContent = "";
+      if (subEl) subEl.textContent = "";
     } else if (bridgeMode === "connected") {
       const hint = t("tuning.footHintLive");
       dom.tuningFootHint.textContent = hint;

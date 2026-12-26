@@ -173,13 +173,11 @@ export async function openCreate(root: HTMLElement, url: URL, options: OpenCreat
     query.set("template", route.templateId);
   if (route.remixReleaseId) query.set("remix", route.remixReleaseId);
   const loginTo = url.pathname + (query.size ? "?" + query : "");
-  let draft = route.prompt;
-  try {
-    draft = doc?.defaultView?.sessionStorage.getItem("vg-draft:" + loginTo) ?? draft;
-  } catch {}
   const handle = mountCreateWorkbench({
     ...(path.kind === "project" ? { projectId: path.projectId } : {}),
     ...(route.templateId ? { templateId: route.templateId } : {}),
+    ...(route.remixReleaseId || (path.kind === "create" && url.searchParams.has("remix"))
+      ? { remixReleaseId: route.remixReleaseId ?? "invalid" } : {}),
     loginTo,
     ...(options.onCreated ? { onCreated: options.onCreated } : {}),
     ...(options.onAccessLost ? { onAccessLost: options.onAccessLost } : {}),
@@ -196,7 +194,7 @@ export async function openCreate(root: HTMLElement, url: URL, options: OpenCreat
     ...(options.localeOverrides ? { localeOverrides: options.localeOverrides } : {}),
     templates: options.templates ?? OFFICIAL_STUDIO_TEMPLATES,
     ...(options.playFeedHref ? { playFeedHref: options.playFeedHref } : {}),
-    ...(draft ? { initialPrompt: draft } : {}),
+    ...(route.prompt ? { initialPrompt: route.prompt } : {}),
     ...(options.onNavigate ? { onNavigate: options.onNavigate } : {}),
   });
 

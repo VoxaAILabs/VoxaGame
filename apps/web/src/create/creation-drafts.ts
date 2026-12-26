@@ -1,0 +1,128 @@
+import { PlayIdSchema } from "@pressmake/protocol/play";
+import { StudioForkRequestSchema, StudioModelChoiceSchema, StudioStartSchema,
+  type StudioModelChoice, type StudioStart } from "@pressmake/protocol/studio";
+
+export type Engine = "phaser-2d" | "three-3d";
+type Command = (StudioStart & { modelChoice: StudioModelChoice }) |
+  { kind: "fork"; commandId: string; releaseId: string; expectedManifestDigest: string } |
+  { kind: "edit"; commandId: string; projectId: string; baseRevision: number; prompt: string; modelChoice: StudioModelChoice } |
+  { kind: "answer"; commandId: string; projectId: string; jobId: string; answer: string };
+
+export type Pending = {
+  command: Command;
+  // Only this exact input generation may be consumed by the acknowledgement.
+  submitted: string | null;
+};
+export type CreationDraft = {
+  text: string;
+  generation: string;
+  engine: Engine;
+  model: StudioModelChoice;
+  templateId: string | null;
+  pending: Pending | null;
+};
+
+const prefix = "vg-create-v1:";
+const lifetime = 24 * 60 * 60 * 1000;
+const memory = new WeakMap<HTMLElement, Map<string, string>>();
+type Envelope = { draft: CreationDraft; expires: number; login: boolean };
+
+function valid(command: Command, projectId?: string): boolean {
+  if (!command || !PlayIdSchema.safeParse(command.commandId).success) return false;
+  if (command.kind === "edit" || command.kind === "answer") {
+    if (!projectId || command.projectId !== projectId) return false;
+    return command.kind === "edit"
+      ? Number.isSafeInteger(command.baseRevision) && command.baseRevision > 0 &&
+        typeof command.prompt === "string" && StudioModelChoiceSchema.safeParse(command.modelChoice).success
+      : PlayIdSchema.safeParse(command.jobId).success && typeof command.answer === "string";
+  }
+  if (projectId) return false;
+  if (command.kind === "fork") {
+    const { kind, ...source } = command;
+    return StudioForkRequestSchema.safeParse(source).success;
+  }
+  return !!command.modelChoice && StudioStartSchema.safeParse(command).success;
+}
+
+function parse(raw: string, projectId?: string): Envelope | null {
+  try {
+    const envelope = JSON.parse(raw) as Envelope;
+    const { draft, expires } = envelope;
+    if (!Number.isFinite(expires) || expires <= Date.now() || expires > Date.now() + lifetime ||
+        typeof draft.text !== "string" || typeof draft.generation !== "string" ||
+        !["phaser-2d", "three-3d"].includes(draft.engine) ||
+        !StudioModelChoiceSchema.safeParse(draft.model).success ||
+        !(draft.templateId === null || PlayIdSchema.safeParse(draft.templateId).success) ||
+        (draft.pending !== null && !valid(draft.pending.command, projectId))) return null;
+    return envelope;
+  } catch {
+    return null;
+  }
+}
+
+// Guests may hand off an idea only in the tab that explicitly started login.
+// Signed-in drafts survive closing the tab. A stale tab cannot consume a newer write.
+export function creationDrafts(root: HTMLElement, win: Window | null) {
+  let fallback = memory.get(root);
+  if (!fallback) memory.set(root, fallback = new Map());
+  function storage(user: string | null) {
+    try { return user ? win?.localStorage : win?.sessionStorage; } catch { return undefined; }
+  }
+  function key(user: string | null, route: string) {
+    return prefix + JSON.stringify([user, route]);
+  }
+  function read(user: string | null, route: string) {
+    const id = key(user, route);
+    const store = storage(user);
+    try { return fallback!.get(id) ?? store?.getItem(id) ?? null; } catch { return fallback!.get(id) ?? null; }
+  }
+  function write(user: string | null, route: string, value: string | null) {
+    const id = key(user, route);
+    const store = storage(user);
+    if (value === null) fallback!.delete(id);
+    else fallback!.set(id, value);
+    try {
+      if (value === null) store?.removeItem(id);
+      else store?.setItem(id, value);
+      if (store) fallback!.delete(id);
+    } catch { /* Private storage may be disabled. Keep the current window usable. */ }
+  }
+  for (const store of [storage(null), storage("owner"), fallback]) {
+    if (!store) continue;
+    try {
+      const keys = store instanceof Map ? [...store.keys()] : Object.keys(store);
+      for (const id of keys) {
+        if (!id.startsWith(prefix)) continue;
+        try {
+          const value = JSON.parse(store instanceof Map ? store.get(id)! : store.getItem(id)!);
+          if (value?.expires > Date.now() && value.expires <= Date.now() + lifetime) continue;
+        } catch { /* Corrupt or obsolete record. */ }
+        if (store instanceof Map) store.delete(id);
+        else store.removeItem(id);
+      }
+    } catch { /* Storage unavailable. */ }
+  }
+  return {
+    open(user: string | null, route: string, projectId?: string) {
+      let prior = read(user, route);
+      const guest = user && !projectId ? parse(read(null, route) ?? "") : null;
+      const own = parse(prior ?? "", projectId);
+      const transfer = guest?.login === true && !guest.draft.pending;
+      if (user && guest) write(null, route, null);
+      return {
+        transfer,
+        draft: transfer ? { ...guest.draft, pending: own?.draft.pending ?? null } : own?.draft,
+        save(draft: CreationDraft | null, login = false) {
+          if (prior !== read(user, route)) return false;
+          const expires = Date.now() + (user ? lifetime : 15 * 60 * 1000);
+          prior = draft ? JSON.stringify({ draft, expires, login }) : null;
+          write(user, route, prior);
+          return true;
+        },
+      };
+    },
+    forget(user: string, projectId: string) {
+      write(user, "/create/" + projectId, null);
+    },
+  };
+}
