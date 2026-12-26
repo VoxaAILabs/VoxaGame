@@ -15,6 +15,10 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./studio/device-rule": {
+      "types": "./dist/studio/device-rule.d.ts",
+      "import": "./dist/studio/device-rule.js"
+    },
     "./share-qr": {
       "types": "./dist/share-qr.d.ts",
       "import": "./dist/share-qr.js"

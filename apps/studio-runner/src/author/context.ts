@@ -1,12 +1,14 @@
 import { composeAuthorContext, type AuthorContextInput } from "@pressmake/core/authoring";
-import { cloudHostCapabilities } from "@pressmake/protocol";
+import * as protocol from "@pressmake/protocol";
 import type { ComposeContext } from "./control.js";
 import { digest, instructions } from "./tools.js";
 
-const capabilities = cloudHostCapabilities({
+const capabilities = protocol.cloudHostCapabilities({
   cloudWorkspace: { available: true, reason: "Restricted virtual project files and sealed previews" },
   managedBilling: { available: true, reason: "Metered per authorized route" },
 });
+const ruleGuidance = "GAMEPLAY_RULE_GUIDANCE" in protocol && typeof protocol.GAMEPLAY_RULE_GUIDANCE === "string"
+  ? protocol.GAMEPLAY_RULE_GUIDANCE : "";
 const host = [
   instructions,
   "The host serializes native esbuild jobs in one isolated slot. Use only the restricted project VFS.",
@@ -40,8 +42,14 @@ export function defaultComposeContext(input: Parameters<ComposeContext>[0]) {
     ...common, phase: input.phase, edit: [...edits, ...input.decisions],
     availableMedia: input.phase === "repair" ? [] : availableMedia,
   }, "cloud") : input.phase === "repair" ? repair : initial;
+  // Add the shared rule instructions once. Keep the host policy stable for
+  // outstanding author leases. The request digest binds the actual prompt.
+  const guidance = ruleGuidance ? [
+    current.system.includes(ruleGuidance) || current.context.includes(ruleGuidance) ? "" : ruleGuidance,
+    "Cloud rule diagnostics support key and tap sequences. Expose scalar metrics in getSnapshot().metrics before and after input. Boot and device motion alone cannot verify a gameplay rule.",
+  ].filter(Boolean) : [];
   return {
-    ...current, includesBrief: true, system: current.system + "\n\n" + host,
+    ...current, includesBrief: true, system: [current.system, host, ...guidance].join("\n\n"),
     policyDigest: digest({ initial, repair, host, media: input.mediaPolicy, license: input.mediaLicense ?? null }),
     sharedPolicyDigest: current.policyDigest,
   };

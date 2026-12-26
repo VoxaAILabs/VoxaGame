@@ -1,4 +1,5 @@
-import { StudioCheckSchema, type StudioBuild, type StudioCheck } from "@pressmake/cloud-contract";
+import { StudioCheckSchema, type StudioBuild, type StudioCheck, type CheckResult } from "@pressmake/cloud-contract";
+import { RuleObservationSchema } from "@pressmake/cloud-contract/studio/device-rule";
 import { bytesToBase64Url, sha256Hex } from "../auth/pkce.js";
 import { staticProof, reviewStatic } from "./static.js";
 import { releaseCoverKey } from "../storage/r2-store.js";
@@ -7,7 +8,7 @@ import { resolveCloudConfig, type CloudWorkerEnv } from "../env.js";
 import { appendTrustedCheck, build, validateManagedPublish } from "./builds.js";
 import { atomic, digest, encode, parse, requireStudio, sql, type StudioContext } from "./core.js";
 import { jobTarget, leasedJob, type StudioLease } from "./leases.js";
-import { readJson, readVerified, storeJson, tenant } from "./sources.js";
+import { readJson, readObservation, readVerified, storeJson, tenant } from "./sources.js";
 
 function decode(encoded: string) {
   const bytes = Uint8Array.from(atob(encoded.replaceAll("-", "+").replaceAll("_", "/")), (c) => c.charCodeAt(0));
@@ -99,6 +100,29 @@ export async function recordReceipt(
   // Retain the signed envelope for key and policy revalidation on publication.
   await ctx.objects.put(tenant(ctx) + "/receipt/" + c.checkId, hash, { onlyIf: { etagDoesNotMatch: "*" } });
   return appendTrustedCheck(ctx, c, async (_receipt, current) => verifyReceipt(value, env, current, c.result === "failed" ? "failed" : "passed"), lease);
+}
+
+// Only a signed observation on this exact lease may become a paid repair option.
+// A timeout, missing proof or an older run's diagnostic is not evidence.
+export async function deviceReceipt(ctx: StudioContext, env: CheckerTrust, b: StudioBuild,
+  check: CheckResult, challenge: string) {
+  const row = await sql(ctx, `SELECT check_id,receipt_digest,challenge_digest,result FROM studio_checks
+    WHERE build_id=? AND purpose='play' AND device_profile=? AND authority='trusted_checker'
+      AND artifact_digest=? AND policy_version=? AND julianday(expires_at)>julianday(?)
+    ORDER BY rowid DESC LIMIT 1`, b.buildId, check.profile, b.artifactDigest, b.policyVersion, ctx.now().toISOString())
+    .first<{check_id: string; receipt_digest: string; challenge_digest: string; result: string}>();
+  if (!row || check.result === "unverifiable" || row.result !== check.result ||
+      row.challenge_digest !== await sha256Hex(challenge)) return;
+  const key = await ctx.objects.get(tenant(ctx) + "/receipt/" + row.check_id);
+  if (!key || key.size !== 64) return;
+  const hash = await key.text();
+  const signed = await readObservation(ctx, hash) as
+    {check: StudioCheck; environment: {failureReason?: string; rule?: unknown}} | undefined;
+  if (signed?.check?.receiptDigest === row.receipt_digest && signed.check.checkId === row.check_id &&
+    signed.check.purpose === "play" && signed.check.deviceProfile === check.profile &&
+    signed.check.challengeDigest === row.challenge_digest && signed.environment?.failureReason === (check.reason ?? undefined) &&
+    await verifyReceipt(signed, env, b, check.result))
+    return {id: row.check_id, rule: RuleObservationSchema.safeParse(signed.environment.rule).data};
 }
 
 export async function latestReceipt(

@@ -35,7 +35,10 @@ for (const provider of ["deepseek", "gemini", "codex", "claude"] as const) {
     const route = await router.resolve(req, signal);
     const reply = await router.text({ request: req, route }, body, signal);
     expect(reply).toEqual({ tool: write, usage: 57 });
-    expect(passedSignal).toBe(signal);
+    // A per-request idle timeout must never cancel the parent writer lease.
+    expect(passedSignal).toBeInstanceOf(AbortSignal);
+    expect(passedSignal).not.toBe(signal);
+    expect(passedSignal!.aborted).toBe(false);
     expect(apiSecret).toContain(secret);
     expect(url + transmitted).toContain(model);
     expect(transmitted.toLowerCase()).toContain("high");

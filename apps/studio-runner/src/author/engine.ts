@@ -1,7 +1,7 @@
 import { z } from "zod";
 import {
   ModelRouteRequestSchema, StudioJobSchema, StudioProjectSchema, StudioRevisionSchema, scanTextForSecrets,
-  isAllowedContentTypeForPath,
+  ChecksSchema, RuleChecksSchema, isAllowedContentTypeForPath,
   type ModelRouteRequest, type SourceManifest, type StudioRevision,
 } from "@pressmake/cloud-contract";
 import { canonicalJson } from "@pressmake/protocol";
@@ -100,7 +100,11 @@ function verifyLease(lease: AuthorLease) {
     expectedCheckpoint: job.checkpointDigest };
   const initial: Checkpoint = { version: 1, identity, step: 0, manifest: source,
     ...(priorEditsDigest ? { priorEditsDigest } : {}),
-    history: [], decisions: [], phase: { stage: "editing" } };
+    history: edit && !cp && lease.deviceChecks?.length ? [{
+      tool: "device_checks", result: { revision: job.baseRevision, checks: ChecksSchema.parse(lease.deviceChecks),
+        ...(lease.ruleChecks ? {ruleChecks: RuleChecksSchema.parse(lease.ruleChecks)} : {}),
+        scope: "Previous device observations only. Follow the current request, preserve working controls and do not expand the scope. Boot does not verify gameplay rules." },
+    }] : [], decisions: [], phase: { stage: "editing" } };
   return { fence, start, edit, priorEdits, job, project, checkpoint: structuredClone(lease.checkpoint ?? initial) };
 }
 

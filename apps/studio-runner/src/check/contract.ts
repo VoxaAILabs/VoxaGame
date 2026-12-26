@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { RuleObservationSchema, RulePlanSchema } from "@pressmake/cloud-contract/studio/device-rule";
 import {
   PlayManifestSchema, StudioBuildSchema, type PlayManifest,
 } from "@pressmake/cloud-contract";
@@ -67,6 +68,7 @@ export const CheckJobSchema = z.object({
   jobId: PlayIdSchema, toolchainDigest: PlayDigestSchema,
   checkerIdentity: PlayIdSchema, challenge: PlayChallengeSchema, policy, policyVersion: StudioModelIdSchema,
   build: StudioBuildSchema, manifest: PlayManifestSchema,
+  rule: RulePlanSchema.optional(),
   start: target.optional(),
   action: target.extend({
     dragTo: target.optional(), second: target.optional(), secondTo: target.optional(),
@@ -107,6 +109,7 @@ export const EnvironmentSchema = z.object({
   browserSandboxActive: z.boolean(),
   browserVersion: z.string().regex(/^[0-9.]{1,40}$/).optional(),
   failureReason: failed.reason.optional(),
+  rule: RuleObservationSchema.optional(),
 }).strict();
 export type CheckEnvironment = z.infer<typeof EnvironmentSchema>;
 

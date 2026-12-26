@@ -45,6 +45,31 @@ it("creates one immutable root and command under simultaneous retries, preservin
   expect(() => h.db.sqlite.exec("UPDATE studio_revisions SET brief_digest='forged'")).toThrow(/append-only/);
 });
 
+it("recovers a lost creation reply only in the expected active account", async () => {
+  const input = studioStarts[0];
+  const path = "/commands/" + input.commandId;
+  const asOwner = {headers: {"x-studio-owner": owner}};
+  expect((await api(h, path)).status).toBe(404);
+  const j = await queued(h, input);
+  const reply = await api(h, path, undefined, owner, asOwner);
+  expect(reply.headers.get("cache-control")).toContain("no-store");
+  expect((await reply.json() as {data: unknown}).data).toEqual({
+    jobId: j.jobId, projectId: j.projectId, userId: owner, commandId: input.commandId,
+  });
+  expect((await api(h, path, undefined, viewer)).status).toBe(404);
+  for (const endpoint of [path, "/me", "/projects", "/publish", "/projects/" + j.projectId + "/publish"]) {
+    const body = [path, "/me"].includes(endpoint) ? undefined : input;
+    expect((await api(h, endpoint, body, viewer, asOwner)).status).toBe(403);
+  }
+  expect((await api(h, path, undefined, viewer)).status).toBe(404);
+  const other = await queued(h, input, viewer);
+  expect(await data(api(h, path, undefined, viewer))).toEqual({
+    jobId: other.jobId, projectId: other.projectId, userId: viewer, commandId: input.commandId,
+  });
+  expect((await api(h, "/projects/" + j.projectId, undefined, owner, {method: "DELETE"})).status).toBe(200);
+  expect((await api(h, path)).status).toBe(404);
+});
+
 it("rejects project, revision, command, events and cancellation across owners", async () => {
   const {j} = await template(h);
   const path = "/projects/" + j.projectId;

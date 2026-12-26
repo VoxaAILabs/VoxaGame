@@ -7,7 +7,7 @@ import { resolveCloudConfig, type CloudWorkerEnv } from "../env.js";
 import { build } from "./builds.js";
 import { edit } from "./commands.js";
 import { digest, encode, id, project, requireStudio, revision, sql, StudioError, type StudioContext } from "./core.js";
-import { repairableFailure, type Feedback } from "./messages.js";
+import { repairableBuildFailure, type Feedback } from "./messages.js";
 import { latestReceipt } from "./receipts.js";
 import { readJson, tenant, validateOrigin } from "./sources.js";
 
@@ -65,7 +65,7 @@ async function child(ctx: StudioContext, task: StudioJob, state: "checking" | "b
   requireStudio(hash, "CHECK_UNAVAILABLE", 503);
   const result = await readJson(ctx, tenant(ctx) + "/cas/" + hash, hash) as Feedback & {buildId?: string; errorCode?: string};
   const boot = result.checks?.find(c => c.purpose === "boot");
-  if (repairableFailure(result)) {
+  if (repairableBuildFailure(result)) {
     const code = boot?.reason === "BLANK_FRAME" ? "BLANK_FRAME" : result.diagnostic ? "OFFICIAL_BUILD_FAILED" : "BOOT_FAILED";
     throw new StudioError(code, 422, {jobId: task.jobId, action: "repair", diagnosticId: task.jobId, check: boot});
   }

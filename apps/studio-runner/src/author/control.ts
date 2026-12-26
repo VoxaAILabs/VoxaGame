@@ -1,4 +1,4 @@
-import type { SourceManifest, StudioJob, StudioProject, StudioRevision } from "@pressmake/cloud-contract";
+import type { CheckResult, RuleCheck, SourceManifest, StudioJob, StudioProject, StudioRevision } from "@pressmake/cloud-contract";
 import type { StudioModelChoice, StudioStart } from "@pressmake/protocol/studio";
 import type { CloudRouter, MediaInput, Operation, Provider, TextResult } from "./router.js";
 import type { Change, SourceAccess, SourcePolicy } from "./vfs.js";
@@ -72,6 +72,8 @@ export interface AuthorLease {
   project: StudioProject;
   start: StudioStart;
   priorEdits?: (string | {question: string; answer: string})[];
+  deviceChecks?: CheckResult[];
+  ruleChecks?: RuleCheck[];
   edit?: { commandId: string; prompt: string; modelChoice?: StudioModelChoice };
   // Approved scaffold, template snapshot or independent authorized fork.
   origin: Origin;

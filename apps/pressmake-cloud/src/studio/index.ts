@@ -71,6 +71,15 @@ async function route(ctx: StudioContext, req: FeatureRequest) {
     }
   }
   if (request.method === "GET") {
+    if (resource === "commands" && key && !sub) {
+      // A create may have committed before the browser learned the project ID.
+      // Expose only the identities needed to reopen the matching workspace.
+      const row = await sql(ctx, `SELECT j.job_id,j.command_id,j.project_id,j.user_id FROM studio_jobs j
+        JOIN studio_projects p USING(project_id) WHERE j.user_id=? AND j.command_id=? AND p.owner_id=j.user_id
+          AND p.archived_at IS NULL`, ctx.ownerId, id(key)).first();
+      requireStudio(row, "PROJECT_FORBIDDEN", 404);
+      return jsonOk(record(row));
+    }
     if (path === "/projects") {
       if (v2) return jsonOk(await projects(ctx, url.searchParams));
       const rows = await sql(ctx, `SELECT ${projectColumns} FROM studio_projects WHERE owner_id=?${await archiveFilter(ctx)}
@@ -82,7 +91,8 @@ async function route(ctx: StudioContext, req: FeatureRequest) {
       return jsonOk(rows.results.map(r => StudioAccountSchema.parse(record(r))));
     }
     if (key && resource === "projects") {
-      if (!sub && v2) return jsonOk(await workspace(ctx, id(key), url.searchParams, req.config.origins.portalOrigin));
+      if (!sub && v2) return jsonOk(await workspace(ctx, id(key), url.searchParams, req.config.origins.portalOrigin,
+        request.headers.get("x-studio-rule-checks") === "1"));
       if (!sub) return jsonOk(await project(ctx, id(key)));
       if (sub === "revisions" && item) return jsonOk(await revision(ctx, id(key), number(item)));
     }
@@ -196,6 +206,13 @@ export async function handleStudioApi(req: FeatureRequest, adapters: StudioAdapt
   return privateResponse(await dispatch(req, adapters));
 }
 
+// A tab can outlive a login. The hint may narrow an authenticated session,
+// never select an owner or grant access.
+export function ownerMismatch(request: Request, ownerId: string) {
+  const expected = request.headers.get("x-studio-owner");
+  return expected !== null && expected !== ownerId;
+}
+
 async function dispatch(req: FeatureRequest, adapters: StudioAdapters) {
   const auth = await req.authenticate();
   const isMe = req.request.method === "GET" && req.url.pathname === WEB_STUDIO_ROUTES.studioApi + "/me";
@@ -204,6 +221,7 @@ async function dispatch(req: FeatureRequest, adapters: StudioAdapters) {
   if (auth.kind === "suspended") return jsonFail("ACCOUNT_SUSPENDED", "Account suspended");
   try {
     const ctx: StudioContext = {adapters, ownerId: auth.session.user.id, repository: req.repository, objects: req.objects, now: req.now};
+    requireStudio(!ownerMismatch(req.request, ctx.ownerId), "PROJECT_FORBIDDEN", 403);
     if (isMe) return jsonOk(await me(ctx, auth.session.user));
     return await route(ctx, req);
   } catch (err) {

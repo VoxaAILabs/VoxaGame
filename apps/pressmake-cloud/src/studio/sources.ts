@@ -44,6 +44,18 @@ export async function readJson(ctx: StudioContext, key: string, hash: string) {
   return JSON.parse(new TextDecoder().decode(await readVerified(ctx, key, hash))) as unknown;
 }
 
+// A missing optional observation cannot authorize a repair or block a new
+// edit. Keep storage outages and errors reading required inputs visible.
+export async function readObservation(ctx: StudioContext, hash: string) {
+  try {
+    return await readJson(ctx, tenant(ctx) + "/cas/" + hash, hash);
+  } catch (error) {
+    if (error instanceof SyntaxError ||
+        (error instanceof StudioError && error.code === "INVALID_SOURCE" && error.status === 410)) return;
+    throw error;
+  }
+}
+
 function validateManifest(value: unknown) {
   const manifest = parse(SourceManifestSchema, value);
   requireStudio(manifest.files.every(f => f.bytes <= CLOUD_LIMITS.maxSingleFileBytes) &&

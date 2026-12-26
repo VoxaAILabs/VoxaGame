@@ -6,6 +6,8 @@ import { checkCapabilities, collectVoxaPlayEvidence, voxaPlayChromiumArgs, Probe
 import { launchPlan } from "../launcher.js";
 import { CheckJobSchema, OutputSchema, checkRejection, probeInput, sealedArtifact, type CheckEnvironment } from "./contract.js";
 import { confirmRenderer, unsafeFlags } from "./sandbox.js";
+import { observeRule } from "./device-rule.js";
+import { digest } from "../author/tools.js";
 export { rendererIsSandboxed } from "./sandbox.js";
 
 async function inspectBrowser(browser: Browser): Promise<CheckEnvironment> {
@@ -82,10 +84,19 @@ export async function runIsolatedCheck() {
     await sentinel.close();
     checkCapabilities(input);
     const probe = { ...input, softwareRendering: environment.gpuBackend === "software" };
-    const evidence = await collectVoxaPlayEvidence(browser, artifact, probe, async () => {
+    const inspect = async () => {
       environment = await inspectBrowser(browser!);
       if (!environment.browserSandboxActive) throw new Unverifiable("BROWSER_SANDBOX_INACTIVE");
-    });
+    };
+    const evidence = await collectVoxaPlayEvidence(browser, artifact, probe, inspect);
+    if (job.rule && probe.policy !== "publish_boot") {
+      // Private observations are supplemental. They cannot satisfy, fail or
+      // replace any public input check. Keep sandbox loss a hard stop.
+      const observation = await observeRule(browser, artifact, probe, job.rule, inspect).catch(() => null);
+      if (!environment.browserSandboxActive) throw new Unverifiable("BROWSER_SANDBOX_INACTIVE");
+      if (observation) environment.rule = {...observation, planDigest: digest(job.rule),
+        sourceManifestDigest: job.build.sourceManifestDigest};
+    }
     output = { ...binding, environment, result: "passed", evidence };
   } catch (error) {
     output = { ...binding, environment, ...browserRejection(error) };

@@ -6,7 +6,7 @@ import { jsonFail, jsonOk, readJsonBody } from "../http-utils.js";
 import { handleCommitPublishSession, handleCreatePublishSession } from "../services/publish-service.js";
 import { build, buildFileKey, sealedPlay, validateManagedPublish } from "./builds.js";
 import { id, parse, requireStudio, sql, StudioError, type StudioContext } from "./core.js";
-import { privateResponse, studioFailure, type StudioAdapters } from "./index.js";
+import { ownerMismatch, privateResponse, studioFailure, type StudioAdapters } from "./index.js";
 import { reviewStatic, staticProject, staticProof } from "./static.js";
 import { inspect } from "./covers.js";
 import { preparePublish, published } from "./publish-intent.js";
@@ -26,6 +26,7 @@ async function execute(params: ParametersForPublish, projectKey: string | undefi
   if (auth.kind === "suspended") return jsonFail("ACCOUNT_SUSPENDED", "Account suspended");
   if (auth.kind !== "authenticated") return jsonFail("UNAUTHORIZED", "Sign in to Studio");
   const ctx: StudioContext = { ...req, adapters, ownerId: auth.session.user.id };
+  if (ownerMismatch(req.request, ctx.ownerId)) return studioFailure(new StudioError("PROJECT_FORBIDDEN", 403));
   const body = await readJsonBody(req.request);
   if (!body.ok) return body.response;
   let replayKey: string | undefined;
