@@ -292,7 +292,7 @@ function isNonRuntimeStaticAssetDoc(relativePath: string): boolean {
 const PHASER_SHIM_NAMESPACE = "pressmake-phaser-shim";
 const PHASER_RAW_IMPORT = "__pressmake_raw_phaser__";
 const PHASER_DIST_RUNTIME = /^dist\/phaser(?:-arcade-physics|-ie9)?(?:\.esm)?(?:\.min)?\.js$/;
-const PHASER_SAFE_FOCUS_SHIM_SOURCE = `function allowsUnactivatedFocus(win) {
+const PHASER_RUNTIME_SHIM_SOURCE = `function allowsUnactivatedFocus(win) {
   const policy = win.document.permissionsPolicy ?? win.document.featurePolicy;
   const feature = "focus-without-user-activation";
   if (policy?.features().includes(feature)) {
@@ -335,6 +335,32 @@ if (typeof origBoot === "function" && !origBoot.__pmSafeFocusGuarded) {
   };
   safeBoot.__pmSafeFocusGuarded = true;
   gameProto.boot = safeBoot;
+}
+
+const scaleProto = Phaser?.Scale?.ScaleManager?.prototype;
+const bootScale = scaleProto?.boot;
+if (typeof bootScale === "function" && !bootScale.__pmParentSync) {
+  const boot = function () {
+    if (this.parent && this.scaleMode !== Phaser.Scale.NONE) {
+      // Phaser 3.90 measures the parent at the end of refresh, hiding the change
+      // from the next frame. Read it first for both rotation and explicit refresh.
+      const refresh = this.refresh;
+      this.refresh = function () {
+        this.getParentBounds();
+        return refresh.apply(this, arguments);
+      };
+      // An embedded stage can resize without a window event. Let Phaser handle
+      // the change on its next step, including centering and input transforms.
+      if (typeof ResizeObserver === "function") {
+        const observer = new ResizeObserver(() => { this.dirty = true; });
+        observer.observe(this.parent);
+        this.game.events.once("destroy", () => observer.disconnect());
+      }
+    }
+    return bootScale.apply(this, arguments);
+  };
+  boot.__pmParentSync = true;
+  scaleProto.boot = boot;
 }
 `;
 const BUILD_IO_CONCURRENCY = 8;
@@ -569,8 +595,8 @@ function createConstrainedResolverPlugin(
         const raw = JSON.stringify(PHASER_RAW_IMPORT);
         return {
           contents: nativeEsm
-            ? `import * as Phaser from ${raw};\n${PHASER_SAFE_FOCUS_SHIM_SOURCE}\nexport * from ${raw};\n`
-            : `const Phaser = require(${raw});\n${PHASER_SAFE_FOCUS_SHIM_SOURCE}\nmodule.exports = Phaser;\n`,
+            ? `import * as Phaser from ${raw};\n${PHASER_RUNTIME_SHIM_SOURCE}\nexport * from ${raw};\n`
+            : `const Phaser = require(${raw});\n${PHASER_RUNTIME_SHIM_SOURCE}\nmodule.exports = Phaser;\n`,
           loader: "js",
           pluginData: args.pluginData,
         };
