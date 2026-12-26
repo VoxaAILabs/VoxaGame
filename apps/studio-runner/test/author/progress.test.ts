@@ -103,3 +103,55 @@ it("preserves a metered submission with a stalled partial tool instead of sendin
   expect(outputWindows(pin.model, "xhigh").first).toBeGreaterThan(outputWindows(pin.model, "medium").first);
   expect(outputWindows("gpt-6.2-sol", "high").first).toBeGreaterThan(outputWindows(pin.model, "high").first);
 });
+
+it.each(["open", "same", "split", "bytes"] as const)(
+  "reads a complete DeepSeek final event before any invalid suffix (%s)", async mode => {
+    const {result, emit, send, cancel} = open("deepseek");
+    await vi.advanceTimersByTimeAsync(0);
+    const data = Buffer.concat([
+      frame({choices: [{delta: {tool_calls: [{index: 0, function: {
+        name: "request_decision", arguments: JSON.stringify({question: "蓝色?"}),
+      }}]}}]}),
+      frame({choices: [{index: 0, delta: {content: ""}, finish_reason: "tool_calls"}], usage: {total_tokens: 57}}),
+    ]);
+    const invalid = Buffer.of(255);
+    if (mode === "bytes") for (const byte of data) emit(Buffer.of(byte));
+    else if (mode === "same") emit(Buffer.concat([data, invalid]));
+    else { emit(data); if (mode === "split") emit(invalid); }
+    expect(await result).toEqual({tool: {name: "request_decision", question: "蓝色?"}, usage: 57});
+    expect(send).toHaveBeenCalledOnce();
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
+it("separates explicit error receipts from unconfirmed usage-only pages", async () => {
+  const failed = open("deepseek");
+  await vi.advanceTimersByTimeAsync(0);
+  failed.emit(frame({error: {type: "api_error", message: "Interrupted"}, choices: [], usage: {total_tokens: 53}}));
+  expect(await failed.result).toEqual({repair: "INVALID_STREAM", usage: 53});
+  expect(failed.cancel).toHaveBeenCalledOnce();
+  const bare = open("deepseek");
+  const stalled = expect(bare.result).rejects.toMatchObject({reason: "FIRST_OUTPUT_STALLED"});
+  await vi.advanceTimersByTimeAsync(0);
+  bare.emit(frame({choices: [], usage: {total_tokens: 51}}));
+  bare.emit(frame({choices: [{delta: {}, finish_reason: "tool_calls"}]}));
+  await vi.advanceTimersByTimeAsync(bare.first);
+  await stalled;
+  expect(bare.send).toHaveBeenCalledOnce();
+});
+
+it.each(["deepseek", "claude", "codex", "gemini"] as const)(
+  "does not execute a %s terminal event without its SSE delimiter", async provider => {
+    const body = (await stream(provider, write).text()).trimEnd().split("\r\n\r\n");
+    if (provider === "claude") body.pop(); // message_stop normally follows the metered message_delta.
+    if (provider === "deepseek") {
+      body.pop();
+      const last = JSON.parse(body.pop()!.slice(6));
+      body.push("data: " + JSON.stringify({...last, usage: {total_tokens: 57}}));
+    }
+    const send = vi.fn(async () => new Response(body.join("\r\n\r\n")));
+    const adapter = deployment(send, provider);
+    const route = {...pin, provider, model: adapter.capabilities.model,
+      operationId: "test", requestDigest: "a".repeat(64), estimate: 80};
+    expect(await adapter.text!(route, {prompt: "Build"}, signal)).toEqual({repair: "INVALID_STREAM", usage: 57});
+    expect(send).toHaveBeenCalledOnce();
+  });

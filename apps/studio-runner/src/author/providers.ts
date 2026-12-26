@@ -170,33 +170,52 @@ async function* events(response: Response, signal: AbortSignal, maxOutputTokens:
   const reader = response.body.getReader();
   const cancel = () => { void reader.cancel().catch(() => {}); };
   signal.addEventListener("abort", cancel, { once: true });
-  let pending = "";
-  let received = 0;
+  let line = "", block = "", received = 0, blockBytes = 0;
+  let afterCR = false;
+  const dataOf = (text: string) => text.split("\n").filter(part => part.startsWith("data:"))
+    .map(part => part.slice(5).trimStart()).join("\n");
   try {
     for (;;) {
       signal.throwIfAborted();
       const { done, value } = await reader.read();
       signal.throwIfAborted();
       if (done) break;
-      if ((received += value.length) > wireLimit) throw Error("RESPONSE_LIMIT");
-      pending += decoder.decode(value, { stream: true });
-      const blocks = pending.split(/\r?\n\r?\n/);
-      pending = blocks.pop()!;
-      if (pending.length > payloadLimit) throw Error("RESPONSE_LIMIT");
-      for (const block of blocks) {
-        if (Buffer.byteLength(block) > payloadLimit) throw Error("RESPONSE_LIMIT");
-        const data = block.split(/\r?\n/).filter(line => line.startsWith("data:"))
-          .map(line => line.slice(5).trimStart()).join("\n");
+      // Decode up to each line ending. An invalid byte after a complete event
+      // must not invalidate it just because fetch coalesced the two chunks.
+      let start = 0;
+      for (let i = 0; i <= value.length; i++) {
+        const byte = value[i];
+        if (afterCR && byte !== undefined) {
+          afterCR = false;
+          if (byte === 10) { start++; received++; continue; }
+        }
+        const end = i === value.length;
+        if (!end && byte !== 10 && byte !== 13) continue;
+        const size = i - start + (end ? 0 : 1);
+        received += size;
+        blockBytes += size;
+        if (received > wireLimit || blockBytes > payloadLimit + 4) throw Error("RESPONSE_LIMIT");
+        if (i > start) line += decoder.decode(value.subarray(start, i), { stream: true });
+        if (end) break;
+        line += decoder.decode();
+        afterCR = byte === 13;
+        start = i + 1;
+        if (line) {
+          block += line + "\n";
+          line = "";
+          continue;
+        }
+        const data = dataOf(block);
+        block = "";
+        blockBytes = 0;
         if (data === "[DONE]") return;
-        if (data) yield data;
+        if (data) yield { data, complete: true };
       }
     }
-    const trailing = (pending + decoder.decode()).trim();
-    if (trailing && trailing !== "data: [DONE]") {
-      // A missing event delimiter must not discard a complete usage object.
-      if (trailing.startsWith("data:")) yield trailing.slice(5).trimStart();
-      throw Error("INCOMPLETE_STREAM");
-    }
+    const trailing = dataOf(block + line + decoder.decode());
+    // Preserve the existing EOF accounting fallback, never dispatch a tool
+    // from a frame that lacked its terminating blank line.
+    if (trailing && trailing !== "[DONE]") yield { data: trailing, complete: false };
   } finally {
     signal.removeEventListener("abort", cancel);
     cancel();
@@ -255,6 +274,7 @@ async function decode({ provider, maxOutputTokens }: TextDeployment, response: R
   { signal, progress }: ReturnType<typeof outputWatch>, critic: boolean): Promise<TextResult | CriticResult> {
   const calls = new Map<number, Call>();
   let usage: number | undefined;
+  let compatibilityUsage: number | undefined;
   let inputTokens: number | undefined;
   let finished = false;
   let terminal = false;
@@ -282,9 +302,17 @@ async function decode({ provider, maxOutputTokens }: TextDeployment, response: R
         // Running token estimates on a non-terminal delta cannot settle a call.
         // A malformed tool on the terminal page must not discard its receipt.
         const page = deepseekEnvelope.safeParse(raw).data;
-        if (page?.choices[0]?.finish_reason) terminal = true;
-        if (page?.choices.length === 0 || page?.choices[0]?.finish_reason)
-          usage = totals.safeParse(raw).data?.usage.total_tokens ?? usage;
+        const empty = page?.choices.length === 0;
+        const ended = !!page?.choices[0]?.finish_reason?.trim();
+        const failed = empty && z.object({message: z.string().min(1)}).safeParse(error).success;
+        if (ended || failed) terminal = true;
+        if (empty || ended) {
+          const total = totals.safeParse(raw).data?.usage.total_tokens;
+          // A bare compatibility page is conclusive only after a finish
+          // marker or at clean EOF. Never carry it into a later choice.
+          if (terminal) usage = total;
+          else compatibilityUsage = total;
+        }
         const choice = deepseek.parse(raw).choices[0];
         if (choice?.delta?.content || choice?.delta?.reasoning_content) progress();
         for (const { index, function: fn } of choice?.delta?.tool_calls ?? []) {
@@ -367,7 +395,9 @@ async function decode({ provider, maxOutputTokens }: TextDeployment, response: R
     }
   }
   try {
-    for await (const data of events(response, signal, maxOutputTokens)) {
+    for await (const {data, complete} of events(response, signal, maxOutputTokens)) {
+      compatibilityUsage = undefined;
+      if (!complete) repair = "INVALID_STREAM";
       try {
         consume(JSON.parse(data));
       } catch {
@@ -377,6 +407,7 @@ async function decode({ provider, maxOutputTokens }: TextDeployment, response: R
       // Retain the terminal receipt independently of tool validation.
       if (terminal && usage !== undefined) break;
     }
+    usage ??= compatibilityUsage;
   } catch (error) {
     if (signal.reason instanceof AmbiguousSubmission) throw signal.reason;
     if (usage === undefined) {
