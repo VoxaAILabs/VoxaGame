@@ -1,5 +1,7 @@
 import { settleProcessGroup } from "../settle-process-group.js";
 import { spawn, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
+import { setTimeout as delay } from "node:timers/promises";
 import { StringDecoder } from "node:string_decoder";
 import { redactMediaProviderText } from "../media-network.js";
 
@@ -374,10 +376,22 @@ export class AcpJsonRpcClient {
     }
   }
 
+  // Allow adjacent writes from the configuration handshake to drain. If a
+  // frame has already started, never dispatch a prompt across its boundary.
+  async drainConfigUpdates(signal: AbortSignal): Promise<void> {
+    await delay(25, undefined, { signal });
+    if (!this.buffer.trim()) return;
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
+    while (this.buffer.trim() && this.running && this.child.stdout) {
+      await once(this.child.stdout, "data", { signal: deadline });
+    }
+  }
+
   request<T = Record<string, unknown>>(
     method: string,
     params: unknown,
     timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
+    onResult?: (result: T) => void,
   ): Promise<T> {
     if (this.closedError) return Promise.reject(this.closedError);
     const id = this.nextId++;
@@ -396,7 +410,16 @@ export class AcpJsonRpcClient {
       timer?.unref?.();
       this.pending.set(id, {
         method,
-        resolve: resolve as (value: unknown) => void,
+        resolve: (value) => {
+          // Process stateful responses in wire order, before drainLines can
+          // consume a newer notification in the same stdout chunk.
+          try {
+            onResult?.(value as T);
+            resolve(value as T);
+          } catch (error) {
+            reject(error);
+          }
+        },
         reject,
         ...(timer ? { timer } : {}),
       });

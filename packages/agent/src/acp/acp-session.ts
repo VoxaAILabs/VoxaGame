@@ -947,6 +947,7 @@ export class AcpCodingSession implements CodingSession {
       let lastThinkingEmitAt = 0;
       let contextInputTokens: number | undefined;
       let currentChoices: AcpChoices = {};
+      let checkDuringPrompt: (() => void) | undefined;
       const updateChoices = (payload: Record<string, unknown>) => {
         const next = parseAcpChoices(payload);
         if (!Array.isArray(payload.configOptions)) return { ...currentChoices, ...next };
@@ -1074,12 +1075,13 @@ export class AcpCodingSession implements CodingSession {
           redactSecretsList: () => (mcpBridge ? [mcpBridge.authToken] : []),
           onNotification: (method, params) => {
             if (method !== "session/update") return;
-            if (activeSessionId && params.sessionId !== activeSessionId) return;
+            if (!activeSessionId || params.sessionId !== activeSessionId) return;
             const update = asRecord(params.update);
             if (!update) return;
 
             if (update.sessionUpdate === "config_option_update") {
               currentChoices = updateChoices(update);
+              checkDuringPrompt?.();
               return;
             }
             if (
@@ -1088,6 +1090,7 @@ export class AcpCodingSession implements CodingSession {
               currentChoices.mode
             ) {
               currentChoices.mode.current = update.currentModeId;
+              checkDuringPrompt?.();
               return;
             }
 
@@ -1336,12 +1339,17 @@ export class AcpCodingSession implements CodingSession {
             }
           : undefined;
 
-      let sessionResult: Record<string, unknown> | null = null;
+      const activateSession = (result: Record<string, unknown>) => {
+        const sid = typeof result.sessionId === "string" ? result.sessionId.trim() : "";
+        if (!sid) throw new Error(`${this.profile.displayName} ACP did not return a valid sessionId`);
+        currentChoices = parseAcpChoices(result);
+        activeSessionId = sid;
+      };
       let usedNativeFork = false;
 
       if (shouldAttemptFork && this.cliSessionId) {
         try {
-          const forked = await client.request<Record<string, unknown>>(
+          await client.request<Record<string, unknown>>(
             "session/fork",
             {
               sessionId: this.cliSessionId,
@@ -1350,13 +1358,13 @@ export class AcpCodingSession implements CodingSession {
               ...(sessionMeta ? { _meta: sessionMeta } : {}),
             },
             30_000,
+            (forked) => {
+              if (typeof forked.sessionId !== "string" || forked.sessionId.trim() === this.cliSessionId ||
+                  (refinement && forked.cwd !== effectiveWorkspaceDir)) return;
+              activateSession(forked);
+              usedNativeFork = true;
+            },
           );
-          const forkId = typeof forked.sessionId === "string" ? forked.sessionId.trim() : "";
-          if (forkId && forkId !== this.cliSessionId && (!refinement || forked.cwd === effectiveWorkspaceDir)) {
-            sessionResult = forked;
-            activeSessionId = forkId;
-            usedNativeFork = true;
-          }
         } catch (err) {
           if (getAcpRpcErrorCode(err) === ACP_AUTH_REQUIRED_CODE) {
             throw new Error(
@@ -1364,13 +1372,13 @@ export class AcpCodingSession implements CodingSession {
             );
           }
           // Pre-prompt fork failure gracefully falls back to a fresh session with bounded transcript handoff
-          sessionResult = null;
+          usedNativeFork = false;
         }
       }
 
-      if (!sessionResult) {
+      if (!usedNativeFork) {
         try {
-          sessionResult = await client.request<Record<string, unknown>>(
+          await client.request<Record<string, unknown>>(
             "session/new",
             {
               cwd: effectiveWorkspaceDir,
@@ -1378,6 +1386,13 @@ export class AcpCodingSession implements CodingSession {
               ...(sessionMeta ? { _meta: sessionMeta } : {}),
             },
             30_000,
+            (result) => {
+              if (refinement && (String(result.sessionId).trim() === this.cliSessionId ||
+                  (result.cwd !== undefined && result.cwd !== effectiveWorkspaceDir))) {
+                throw new Error("ACP returned a stale refinement session");
+              }
+              activateSession(result);
+            },
           );
         } catch (err) {
           if (getAcpRpcErrorCode(err) === ACP_AUTH_REQUIRED_CODE) {
@@ -1387,18 +1402,9 @@ export class AcpCodingSession implements CodingSession {
           }
           throw err;
         }
-        const sid = typeof sessionResult.sessionId === "string" ? sessionResult.sessionId.trim() : "";
-        if (refinement && (sid === this.cliSessionId || (sessionResult.cwd !== undefined && sessionResult.cwd !== effectiveWorkspaceDir))) {
-          throw new Error("ACP returned a stale refinement session");
-        }
-        if (!sid) {
-          throw new Error(`${this.profile.displayName} ACP did not return a valid sessionId`);
-        }
-        activeSessionId = sid;
       }
 
       attemptAbort.signal.throwIfAborted();
-      currentChoices = parseAcpChoices(sessionResult);
 
       // 3. Apply model first, then re-read configOptions before setting thought_level & mode
       const applyChoice = async (
@@ -1411,30 +1417,23 @@ export class AcpCodingSession implements CodingSession {
         if (!choice || !value) return false;
         if (choice.current === value) return true;
         if (!choice.values.some((item) => item.value === value)) return false;
-        if (choice.configId) {
-          const answer = await client.request<Record<string, unknown>>(
-            "session/set_config_option",
-            { sessionId: activeSessionId, configId: choice.configId, value },
-            15_000,
-          );
-          if (Array.isArray(answer?.configOptions)) {
-            currentChoices = updateChoices(answer);
-            if (currentChoices[key]?.current !== value) return false;
-          } else if (currentChoices[key]) {
-            currentChoices[key]!.current = value;
-          }
-          return true;
-        }
-        if (legacyMethod && legacyField) {
-          await client.request(
-            legacyMethod,
-            { sessionId: activeSessionId, [legacyField]: value },
-            15_000,
-          );
-          if (currentChoices[key]) currentChoices[key]!.current = value;
-          return true;
-        }
-        return false;
+        if (!choice.configId && !(legacyMethod && legacyField)) return false;
+        const prior = choice.current;
+        await client.request<Record<string, unknown>>(
+          choice.configId ? "session/set_config_option" : legacyMethod!,
+          choice.configId ? { sessionId: activeSessionId, configId: choice.configId, value }
+            : { sessionId: activeSessionId, [legacyField!]: value },
+          15_000,
+          (answer) => {
+            if (Array.isArray(answer?.configOptions) || answer?.models || answer?.modes) {
+              currentChoices = updateChoices(answer);
+            } else if (currentChoices[key] === choice && choice.current === prior) {
+              // A legacy empty acknowledgement cannot overwrite a notification.
+              choice.current = value;
+            }
+          },
+        );
+        return currentChoices[key]?.current === value;
       };
 
       if (configuredModel) {
@@ -1449,29 +1448,23 @@ export class AcpCodingSession implements CodingSession {
         await applyChoice("thought", effectiveEffort);
       }
 
-      // Select strict mode (must succeed for plan/text when mode option is advertised)
-      if (currentChoices.mode) {
-        if (mode === "plan" || mode === "text") {
-          const planModeValue = findAcpPlanningMode(currentChoices.mode);
-          if (planModeValue) {
-            await applyChoice("mode", planModeValue, "session/set_mode", "modeId");
-          }
-        } else {
-          const execModeValue = resolveAcpExecuteMode(currentChoices.mode, permissionMode);
-          if (execModeValue) {
-            await applyChoice("mode", execModeValue, "session/set_mode", "modeId");
-          }
+      const planning = mode === "plan" || mode === "text";
+      const requestedMode = planning ? findAcpPlanningMode(currentChoices.mode)
+        : resolveAcpExecuteMode(currentChoices.mode, permissionMode);
+      if (currentChoices.mode && (!requestedMode ||
+          !await applyChoice("mode", requestedMode, "session/set_mode", "modeId"))) {
+        throw new Error("Requested mode is unavailable");
+      }
+
+      const checkSelection = () => {
+        if (configuredModel && currentChoices.model?.current !== configuredModel) throw new Error("Requested model is unavailable");
+        if (configuredEffort && currentChoices.thought?.current !== configuredEffort) {
+          throw new Error("Requested reasoning effort is unavailable");
         }
-      }
-
+        if (requestedMode && currentChoices.mode?.current !== requestedMode) throw new Error("Requested mode is unavailable");
+      };
       attemptAbort.signal.throwIfAborted();
-
-      // Some servers replace the option set when changing modes. Never pay
-      // for a different model or reasoning tier after an explicit selection.
-      if (configuredModel && currentChoices.model?.current !== configuredModel) throw new Error("Requested model is unavailable");
-      if (configuredEffort && currentChoices.thought?.current !== configuredEffort) {
-        throw new Error("Requested reasoning effort is unavailable");
-      }
+      checkSelection();
 
       // 4. Assemble prompt blocks (bounded instructions + handoff + user request + inline/staged images)
       const promptBlocks: Array<Record<string, unknown>> = [];
@@ -1574,6 +1567,14 @@ export class AcpCodingSession implements CodingSession {
         }
       }
 
+      // Image staging and split configuration frames can change the active
+      // settings after negotiation. Check again at dispatch and fail closed
+      // if the server changes an explicit choice during the turn.
+      if (configuredModel || configuredEffort || requestedMode) await client.drainConfigUpdates(attemptAbort.signal);
+      attemptAbort.signal.throwIfAborted();
+      checkSelection();
+      checkDuringPrompt = checkSelection;
+
       // 5. Execute turn via `session/prompt`
       // Arm the turn inactivity watchdog only once `session/prompt` begins; process launch
       // and ACP `initialize` / `session/new` / `session/fork` handshakes already enforce
@@ -1589,6 +1590,7 @@ export class AcpCodingSession implements CodingSession {
           prompt: promptBlocks,
         },
         Infinity,
+        () => { checkDuringPrompt = undefined; },
       );
       idleWatchdogArmed = false;
       waitTracker.dispose();
