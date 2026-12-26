@@ -474,6 +474,7 @@ export interface TurnExecutionResult {
   workspaceSyncPending?: boolean;
   sqlCommitMs?: number;
   violatedRuleIds?: string[];
+  gameplayRuleChange?: { from: string; to: string };
   lockedRuleCandidate?: FailedCandidateBaseline & { candidateSourceRev: string };
   resumableCandidate?: FailedCandidateBaseline & { candidateSourceRev: string };
   repairAttempts?: number;

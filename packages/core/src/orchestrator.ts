@@ -97,7 +97,8 @@ export {
 export class LockedRuleViolationError extends Error {
   readonly code = "LOCKED_RULE_VIOLATION" as const;
   readonly violatedRuleIds: readonly string[];
-  constructor(message: string, violatedRuleIds: readonly string[] = [], readonly canAuthorize = false) {
+  constructor(message: string, violatedRuleIds: readonly string[] = [], readonly canAuthorize = false,
+      readonly gameplayRuleChange?: { from: string; to: string }) {
     super(message);
     this.name = "LockedRuleViolationError";
     this.violatedRuleIds = violatedRuleIds;
@@ -439,6 +440,7 @@ export interface TurnExecutionResult {
   sqlCommitMs?: number;
   /** Locked rule IDs that require the creator's approval. */
   violatedRuleIds?: string[];
+  gameplayRuleChange?: { from: string; to: string };
   lockedRuleCandidate?: FailedCandidateBaseline & { candidateSourceRev: string };
   /** Sealed CAS candidate snapshot preserved when an agent turn was cancelled or interrupted mid-run. */
   resumableCandidate?: FailedCandidateBaseline & { candidateSourceRev: string };
@@ -2271,6 +2273,8 @@ export class TurnOrchestrator {
         committed: false,
         keptRevision: priorRev?.revision ?? null,
         ...(violatedRuleIds?.length ? { violatedRuleIds } : {}),
+        ...(violatedRuleIds?.length && err instanceof LockedRuleViolationError && err.gameplayRuleChange
+          ? { gameplayRuleChange: err.gameplayRuleChange } : {}),
         ...(!isCancelled && lockedRuleCandidate ? { lockedRuleCandidate } : {}),
         ...(resumableCandidate ? { resumableCandidate } : {}),
         ...(repairAttempts > 0 ? { repairAttempts } : {}),
@@ -2774,7 +2778,7 @@ type RuleEdit = { request: string; baseSourceRev: string; baseRevision: number; 
 
 /** The workbench displays unrecognized lock ids verbatim. Keep the full
  * replacement quote visible and never let an unrelated pinned id stand in. */
-function gameplayAmendmentLabel(base: DesignConstraints, candidate: DesignConstraints, edit?: RuleEdit) {
+function gameplayAmendment(base: DesignConstraints, candidate: DesignConstraints, edit?: RuleEdit) {
   const revision = candidate.gameplayRuleRevision;
   if (!edit || !revision || revision.baseSourceRev !== edit.baseSourceRev || revision.baseRevision !== edit.baseRevision ||
       !edit.request.includes(revision.quote) || candidate.gameplayRule?.kind !== "contrast" ||
@@ -2785,12 +2789,9 @@ function gameplayAmendmentLabel(base: DesignConstraints, candidate: DesignConstr
   const check = (probe: NonNullable<DesignConstraints["experienceProbe"]>) =>
     canonicalJson({ ...probe, action: "", expected: "" });
   if (check(prior) === check(replacement) && check(base.experienceProbe!) === check(candidate.experienceProbe!)) return;
-  const old = prior.action.length > 44 ? prior.action.slice(0, 43) + "…" : prior.action;
-  const label = "玩法从「" + old + "」改为「" + revision.quote + "」";
-  if (label.length > 128 || /[\p{Cc}\p{Cf}]/u.test(label) ||
-      base.lockedRules.some(rule => rule.id === label) ||
+  if (/[\p{Cc}\p{Cf}]/u.test(prior.action + revision.quote) ||
       canonicalJson(base.lockedRules) !== canonicalJson(candidate.lockedRules)) return;
-  return label;
+  return { from: prior.action, to: revision.quote };
 }
 
 export async function verifyDesignConstraintsPreserved(params: {
@@ -2937,10 +2938,15 @@ function assertDesignLocksPreserved(
     }
   }
 
-  const label = validDocument && !violatedIds.length && gameplayAmendmentLabel(params.baseline, candidate, params.ruleEdit);
-  if (label) {
-    if (!params.ruleEdit?.approving) throw new LockedRuleViolationError(label, [label], true);
-    if (params.authorizedRuleChangeIds?.length !== 1 || !authorized.has(label)) throw new StaleFailureCandidateError();
+  const change = validDocument && !violatedIds.length && gameplayAmendment(params.baseline, candidate, params.ruleEdit);
+  // Quotes can each be 320 characters. Keep the RPC identifier independent
+  // of localized text and bind it to the immutable candidate under review.
+  const changeId = "gameplay:" + params.sourceRev;
+  if (change && !baselineById.has(changeId)) {
+    if (!params.ruleEdit?.approving) {
+      throw new LockedRuleViolationError("Gameplay rule change requires creator confirmation.", [changeId], true, change);
+    }
+    if (params.authorizedRuleChangeIds?.length !== 1 || !authorized.has(changeId)) throw new StaleFailureCandidateError();
   } else {
     createGameplayGuard(params.baseline)(candidate);
   }

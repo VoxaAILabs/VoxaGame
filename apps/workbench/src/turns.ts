@@ -3559,12 +3559,25 @@ export function createTurnController(context: TurnControllerContext) {
         const ruleNames = ruleIds
           .map((id) => projectState.snapshot?.constraints?.lockedRules.find((r) => r.id === id)?.statement ?? id)
           .join("；");
-        context.stream.addNote("agent", `候选版本请求变更这些创作护栏：${ruleNames}`, {
+        const change = res.gameplayRuleChange;
+        const message = change
+          ? tr(`玩法从「${change.from}」改为「${change.to}」`, `Change the rule from “${change.from}” to “${change.to}”`)
+          : tr(`候选版本请求变更这些创作护栏：${ruleNames}`, `This draft changes the following constraints: ${ruleNames}`);
+        context.stream.addNote("agent", message, {
           ...settledTimeline,
-          subtext: "确认后会继续验收已完成的候选版本，保留本轮进度。",
-          actionLabel: "确认变更并继续",
+          subtext: change
+            ? tr("确认后会重新试玩这份候选版本。通过后才会更新当前版本。",
+                "Confirm to replay this draft. It replaces the current version only if it passes.")
+            : tr("确认后会继续验收已完成的候选版本，保留本轮进度。", "Confirm to resume verification of the saved draft."),
+          actionLabel: tr("确认变更并继续", "Confirm and continue"),
           onAction: () => {
-            if (projectState.snapshot?.projectSessionId !== origSessionId) return;
+            const current = projectState.snapshot;
+            if (current?.projectSessionId !== origSessionId) return;
+            if ((current.pointers.previewRev ?? 0) !== baseline.baseRevision ||
+                current.pointers.casVersion !== baseline.baseCasVersion) {
+              void showStaleFailureCandidate(origSessionId, baseline);
+              return;
+            }
             void runAiAgentTurn(prompt, {
               ...opts,
               authorizedRuleChangeIds: [...new Set([...(opts?.authorizedRuleChangeIds ?? []), ...ruleIds])],

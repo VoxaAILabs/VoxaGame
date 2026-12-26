@@ -92,7 +92,8 @@ it("rejects deleting or weakening a sealed check on later edits even with unrela
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-it("stages a proposal only, then binds a creator-approved replacement to the edit and source", async () => {
+it.each(["Allow a second move", "Allow a second move " + "after paying ".repeat(22) + "once"])(
+  "stages a proposal only, then binds a creator-approved replacement to the edit and source (%#)", async quote => {
   const root = await mkdtemp(join(tmpdir(), "rule-change-"));
   try {
     const store = new LocalCasStore(join(root, "cas"));
@@ -103,7 +104,7 @@ it("stages a proposal only, then binds a creator-approved replacement to the edi
     await ops.writeText("design-constraints.json", JSON.stringify(design));
     const { sourceRev: baseSourceRev } = await store.snapshotSource(workspaceDir);
     const baseRevision = 3;
-    const proposal = { ...rule, quote: "Allow a second move", expected: "two moves",
+    const proposal = { ...rule, quote, expected: "two moves",
       metric: { name: "moves", equals: 2 }, finalState: { name: "balance", equals: -1 } };
     let calls = 0;
     const out = await executeUnifiedHostTool({
@@ -115,11 +116,11 @@ it("stages a proposal only, then binds a creator-approved replacement to the edi
     expect(calls).toBe(0);
     const { sourceRev } = await store.snapshotSource(workspaceDir);
     const trial = { store, sourceRev, baseline: design, allowCustomInstructionsChange: false, allowArtDirectionChange: false };
-    const ruleEdit = { baseSourceRev, baseRevision, request: "Allow a second move even in debt.", approving: false };
-    const label = "玩法从「No overdraft」改为「Allow a second move」";
-    const authorizedRuleChangeIds = [label];
+    const ruleEdit = { baseSourceRev, baseRevision, request: quote + " even in debt.", approving: false };
+    const authorizedRuleChangeIds = ["gameplay:" + sourceRev];
+    expect(authorizedRuleChangeIds[0]!.length).toBeLessThanOrEqual(128);
     await expect(verifyDesignConstraintsPreserved({ ...trial, ruleEdit })).rejects.toMatchObject({
-      canAuthorize: true, violatedRuleIds: authorizedRuleChangeIds,
+      canAuthorize: true, violatedRuleIds: authorizedRuleChangeIds, gameplayRuleChange: { from: "No overdraft", to: quote },
     });
     for (const stale of [undefined, { ...ruleEdit, request: "Only change the color" },
       { ...ruleEdit, baseRevision: 4 }, { ...ruleEdit, baseSourceRev: "b".repeat(64) }]) {
