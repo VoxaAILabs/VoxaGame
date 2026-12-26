@@ -680,6 +680,41 @@ function removeCanvasFromDom(canvas: HTMLCanvasElement | null): void {
   }
 }
 
+/** Three r180 releases renderer caches but retains the browser context.
+ * Detach before loss, so teardown never looks like a live canvas failure. */
+export function releaseOwnedWebGlCanvas(canvas: HTMLCanvasElement, renderer: THREE.WebGLRenderer | null): void {
+  removeCanvasFromDom(canvas);
+  if (!renderer || renderer.domElement !== canvas) return;
+  try {
+    if (!renderer.getContext()?.isContextLost?.()) renderer.forceContextLoss?.();
+  } catch {
+    // WEBGL_lose_context is optional.
+  }
+}
+
+function disposeGpuRenderer(renderer: WebGpuRendererLike, native: boolean) {
+  const backend = renderer.backend;
+  const initialized = renderer.hasInitialized?.() !== false;
+  try {
+    // In r180 dispose() calls setAnimationLoop(null) and re-enters init()
+    // on a failed renderer. Only dispose its backend in that case.
+    if (initialized) renderer.dispose();
+    else backend?.dispose?.();
+  } catch { /* Release the device even if a pass failed. */ }
+  // WebGPUBackend inherits an empty dispose() in r180. A custom module may
+  // borrow its device, in which case its own dispose is authoritative.
+  if (initialized && !native) return;
+  if (backend?.device?.destroy) {
+    const device = backend.device;
+    const owner = renderer as WebGpuRendererLike & { onDeviceLost?: (info: GpuDeviceLostInfoLike) => void };
+    const lost = owner.onDeviceLost;
+    if (native && lost) owner.onDeviceLost = info => {
+      if (info.reason !== "destroyed") lost.call(owner, info);
+    };
+    try { device.destroy?.(); } catch { /* Already released. */ }
+  }
+}
+
 function attachCanvasToContainer(
   container: HTMLElement | null | undefined,
   canvas: HTMLCanvasElement | null,
@@ -947,18 +982,7 @@ export async function createRendererBackend(
       }
       let renderer: WebGpuRendererLike | null = null;
       const cleanupFailed = (): void => {
-        try {
-          // r180 dispose() calls setAnimationLoop(null), which re-enters init()
-          // on a rejected renderer and leaves the second rejection unhandled.
-          if (renderer?.hasInitialized?.() === false) {
-            renderer.backend?.device?.destroy?.();
-            renderer.backend?.dispose?.();
-          } else {
-            renderer?.dispose();
-          }
-        } catch {
-          // Ignore failed init cleanup
-        }
+        if (renderer) disposeGpuRenderer(renderer, !options.loadWebGpuModule);
         if (owned) {
           removeCanvasFromDom(canvas);
         }
@@ -1054,11 +1078,7 @@ export async function createRendererBackend(
               ? attachWebGlContextLost(canvas, onLost)
               : attachWebGpuDeviceLost(boundRenderer, onLost),
           disposeAttempt: () => {
-            try {
-              boundRenderer.dispose?.();
-            } catch {
-              // Ignore disposal failures on partial mocks
-            }
+            disposeGpuRenderer(boundRenderer, !options.loadWebGpuModule);
             if (owned) {
               removeCanvasFromDom(canvas);
             }
@@ -1099,7 +1119,7 @@ export async function createRendererBackend(
         } catch {
           // Ignore cleanup failure
         }
-        if (owned) removeCanvasFromDom(canvas);
+        if (owned) releaseOwnedWebGlCanvas(canvas, renderer);
       };
 
       try {
@@ -1173,7 +1193,7 @@ export async function createRendererBackend(
             } catch {
               // Ignore disposal failures on partial mocks
             }
-            if (owned) removeCanvasFromDom(canvas);
+            if (owned) releaseOwnedWebGlCanvas(canvas, boundRenderer);
           },
         };
       } catch (err) {
@@ -1221,7 +1241,9 @@ export async function createRendererBackend(
   const disposeCurrent = (): void => {
     activeLossCleanup?.();
     activeLossCleanup = null;
-    if (activeRenderer) {
+    if (activeWebgpuRenderer) {
+      disposeGpuRenderer(activeWebgpuRenderer, !options.loadWebGpuModule);
+    } else if (activeRenderer) {
       try {
         activeRenderer.dispose?.();
       } catch {
@@ -1229,7 +1251,8 @@ export async function createRendererBackend(
       }
     }
     if (ownsCanvas && activeCanvas) {
-      removeCanvasFromDom(activeCanvas);
+      if (activeWebglRenderer) releaseOwnedWebGlCanvas(activeCanvas, activeWebglRenderer);
+      else removeCanvasFromDom(activeCanvas);
     }
     activeRenderer = null;
     activeWebglRenderer = null;

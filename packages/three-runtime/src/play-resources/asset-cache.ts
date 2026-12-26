@@ -12,6 +12,8 @@ export interface PlayAssetCacheKeyParams {
 }
 
 export interface AcquireGlbParams extends PlayAssetCacheKeyParams {
+  /** Preserve additional GLTF scenes for manifest preloads. Actors need only the default scene. */
+  readonly includeScenes?: boolean;
   readonly signal?: AbortSignal;
   readonly load: (signal: AbortSignal) => Promise<GLTF>;
 }
@@ -19,6 +21,7 @@ export interface AcquireGlbParams extends PlayAssetCacheKeyParams {
 export interface GlbAssetLease {
   readonly key: string;
   readonly scene: THREE.Group;
+  readonly scenes?: readonly THREE.Group[];
   readonly animations: readonly THREE.AnimationClip[];
   readonly sharedGeometries: ReadonlySet<THREE.BufferGeometry>;
   readonly sharedTextures: ReadonlySet<THREE.Texture>;
@@ -157,7 +160,7 @@ function stampGlbNodeMetadata(gltf: GLTF): void {
 
 function indexParsedTemplate(gltf: GLTF): ParsedTemplate {
   stampGlbNodeMetadata(gltf);
-  const scenes = Array.from(new Set([gltf.scene, ...(gltf.scenes ?? [])].filter(Boolean)));
+  const scenes = Array.from(new Set([...(gltf.scenes ?? []), gltf.scene].filter(Boolean)));
   const sharedGeometries = new Set<THREE.BufferGeometry>();
   const sharedTextures = new Set<THREE.Texture>();
   const templateMaterials = new Set<THREE.Material>();
@@ -172,6 +175,7 @@ function indexParsedTemplate(gltf: GLTF): ParsedTemplate {
         const list = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
         for (const mat of list) {
           if (!mat) continue;
+          if (templateMaterials.has(mat)) continue;
           templateMaterials.add(mat);
           collectMaterialTextures(mat, sharedTextures);
         }
@@ -273,10 +277,10 @@ function cloneTemplateInstance(template: ParsedTemplate): {
     const orig = originals[idx++];
     if (orig) {
       uuidMap.set(orig.uuid, node.uuid);
-      copySurfaceSourceMetadata(orig, node);
+      copySurfaceSourceMetadata(orig, node, false);
     }
     const mesh = node as THREE.Mesh;
-    if (mesh.isMesh && mesh.material) {
+    if (mesh.material) {
       // Material wrappers are cloned per instance so tint/look tweaks stay isolated,
       // while all heavy GPU Textures & BufferGeometries remain shared!
       if (Array.isArray(mesh.material)) {
@@ -363,13 +367,23 @@ export function createPlayAssetCache(): PlayAssetCache {
     }
   };
 
-  const checkoutLease = (entry: CacheEntry, template: ParsedTemplate, fromCache: boolean): GlbAssetLease => {
-    entry.refCount += 1;
+  const checkoutLease = (entry: CacheEntry, template: ParsedTemplate, fromCache: boolean, includeScenes?: boolean): GlbAssetLease => {
     const instance = cloneTemplateInstance(template);
+    const scenes = includeScenes ? template.scenes.map(scene => {
+      if (scene === template.scene) return instance.scene;
+      const extra = cloneTemplateInstance({ ...template, scene, animations: [] });
+      for (const mat of extra.ownedMaterials) instance.ownedMaterials.add(mat);
+      for (const skeleton of extra.ownedSkeletons) instance.ownedSkeletons.add(skeleton);
+      for (const inst of extra.ownedInstanced) instance.ownedInstanced.add(inst);
+      return extra.scene;
+    }) : undefined;
+    // A failed clone must not pin the template behind a lease that never existed.
+    entry.refCount += 1;
     let released = false;
     return {
       key: entry.key,
       scene: instance.scene,
+      ...(scenes ? { scenes } : {}),
       animations: instance.animations,
       sharedGeometries: template.sharedGeometries,
       sharedTextures: template.sharedTextures,
@@ -400,6 +414,11 @@ export function createPlayAssetCache(): PlayAssetCache {
       if (params.signal?.aborted) {
         throw createAbortError();
       }
+      // A malformed (including blank) explicit digest cannot reuse an
+      // unverified lease, even when the network loader would never run.
+      if (params.expectedSha256 !== undefined && !/^[a-f0-9]{64}$/i.test(params.expectedSha256.trim())) {
+        throw new Error("Asset digest mismatch: invalid SHA-256");
+      }
       const key = buildPlayAssetCacheKey(params);
       let entry = entries.get(key);
       let fromCache = false;
@@ -408,7 +427,7 @@ export function createPlayAssetCache(): PlayAssetCache {
         fromCache = true;
         if (entry.status === "ready" && entry.template) {
           cacheHits += 1;
-          return checkoutLease(entry, entry.template, true);
+          return checkoutLease(entry, entry.template, true, params.includeScenes);
         }
         coalescedHits += 1;
       } else {
@@ -423,7 +442,8 @@ export function createPlayAssetCache(): PlayAssetCache {
           promise: null as unknown as Promise<ParsedTemplate>,
           template: null,
         };
-        created.promise = (async () => {
+        entries.set(key, created);
+        created.promise = awaitWithSignal((async () => {
           try {
             const gltf = await params.load(internalController.signal);
             const tpl = indexParsedTemplate(gltf);
@@ -441,20 +461,19 @@ export function createPlayAssetCache(): PlayAssetCache {
             created.status = "disposed";
             throw err;
           }
-        })();
+        })(), internalController.signal);
         // Prevent unhandled rejection if all waiters abort before the underlying load rejects.
         created.promise.catch(() => {});
-        entries.set(key, created);
         entry = created;
       }
 
       entry.waiters += 1;
       try {
         const template = await awaitWithSignal(entry.promise, params.signal);
-        if (params.signal?.aborted || entry.status === "disposed") {
+        if (params.signal?.aborted || entry.status === "disposed" || entries.get(key) !== entry) {
           throw createAbortError();
         }
-        return checkoutLease(entry, template, fromCache);
+        return checkoutLease(entry, template, fromCache, params.includeScenes);
       } finally {
         entry.waiters = Math.max(0, entry.waiters - 1);
         disposeEntryIfUnused(entry);
@@ -490,8 +509,9 @@ export function createPlayAssetCache(): PlayAssetCache {
       const snapshot = Array.from(entries.values());
       entries.clear();
       for (const entry of snapshot) {
-        entry.refCount = 0;
-        entry.waiters = 0;
+        // Evict immediately, but keep shared GPU resources valid until the
+        // last live instance releases them. Abort also wakes a stalled loader.
+        if (entry.status === "loading") entry.internalController.abort();
         disposeEntryIfUnused(entry);
       }
     },

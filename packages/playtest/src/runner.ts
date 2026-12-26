@@ -1671,8 +1671,11 @@ export class PlaywrightPlaytestRunner {
               await nativeTouchHoldForTicks(inputContext, page, touchForward, 28, 3500);
             }
             if ((await touchBoost.count()) > 0 && (await touchBoost.isVisible())) {
+              // A preceding hold may already have advanced dozens of simulation
+              // ticks. Do not timestamp the second action before the first one.
+              const beforeBoost = sentCanonicalTouch ? await readSnapshotSafe(page) : null;
+              trace.push({ tick: beforeBoost?.ok ? beforeBoost.snapshot.tick : startTick, action: "click_selector", selector: "#touch-boost" });
               sentCanonicalTouch = true;
-              trace.push({ tick: startTick, action: "click_selector", selector: "#touch-boost" });
               await nativeTouchHoldForTicks(inputContext, page, touchBoost.first(), 10, 2200);
             }
             const midSnapRes = await readSnapshotSafe(page);
@@ -2824,14 +2827,19 @@ export class PlaywrightPlaytestRunner {
         await cdp.detach().catch(() => {});
       }
 
+      // As in the primary replay, dispatch completion alone does not imply a
+      // simulation step. Wait for a post-delivery tick before draining and capturing.
+      delivery = await page
+        .evaluate<InputDeliveryBoundary | null>(IN_PAGE_READ_INPUT_DELIVERY_FN)
+        .catch(() => null);
+      if (!probeError && delivery) {
+        await waitForRecordedTick(page, delivery.tick + 1, params.softwareWebgl ? 5000 : 3500);
+      }
       const drained = await drainRecordedTrajectory(page, params.gameplayMode);
       activeDrained = {
         points: drained.points,
         violations: [...activeDrained.violations, ...drained.violations],
       };
-      delivery = await page
-        .evaluate<InputDeliveryBoundary | null>(IN_PAGE_READ_INPUT_DELIVERY_FN)
-        .catch(() => null);
 
       try {
         decodeStandardPngRgba(await page.screenshot({ path: afterPath, timeout: screenshotTimeoutMs }));
@@ -3221,6 +3229,7 @@ async function triggerRealStart(
 let bootReadyProbeSeq = 0;
 
 interface BootReadyAsyncProbe {
+  hook: object;
   probeId: number;
   fn: () => unknown;
   pending: boolean;
@@ -3246,7 +3255,7 @@ export async function waitForPlaytestBootReady(
         if (hook && typeof hook.isReady === "function") {
           const isReadyFn = hook.isReady;
           const existing = win.__pmBootReadyProbe;
-          if (existing && existing.probeId === id && existing.fn === isReadyFn) {
+          if (existing && existing.probeId === id && existing.hook === hook && existing.fn === isReadyFn) {
             if (existing.pending) return false;
             if (existing.ready) {
               const hookReady = typeof hook.getSnapshot === "function";
@@ -3256,6 +3265,7 @@ export async function waitForPlaytestBootReady(
             }
           }
           const result = isReadyFn.call(hook);
+          if (win.__PRESSMAKE__ !== hook) return false;
           if (result === true) {
             if (win.__pmBootReadyProbe) delete win.__pmBootReadyProbe;
           } else if (
@@ -3263,7 +3273,7 @@ export async function waitForPlaytestBootReady(
             (typeof result === "object" || typeof result === "function") &&
             typeof (result as PromiseLike<unknown>).then === "function"
           ) {
-            const probe: BootReadyAsyncProbe = { probeId: id, fn: isReadyFn, pending: true, ready: false };
+            const probe: BootReadyAsyncProbe = { hook, probeId: id, fn: isReadyFn, pending: true, ready: false };
             win.__pmBootReadyProbe = probe;
             Promise.resolve(result).then(
               (resolved) => {

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {createFixedStepPresentation,lerpPresentationAngle,lerpPresentationValue} from "./fixed-step-presentation.js";
 
 const dt=1/60;
@@ -28,6 +28,28 @@ describe("local fixed-step presentation",()=>{
     expect(raw.slice(5).some((x,i)=>x===raw[i+4])).toBe(true);
     expect(rendered.slice(5).every((x,i)=>Math.abs((x-rendered[i+4])-.5)<1e-8)).toBe(true);
     expect(state.x).toBe(60);
+  });
+
+  it.each([[1/144], [0.004, 0.011, 0.05, 0.008, 0.025]])("samples only completed simulation steps under display jitter %j", (...intervals) => {
+    const state = { x: 0, heading: 0 };
+    const poses = createFixedStepPresentation(state, snapshot, blend);
+    const seen: number[] = [];
+    vi.stubGlobal("__pmSampleFixedStep", () => seen.push(state.x));
+    try {
+      let acc = 0;
+      for (let i = 0; i < 180; i++) {
+        acc += intervals[i % intervals.length]!;
+        while (acc >= dt) {
+          state.x += 1;
+          poses.capture(state);
+          acc -= dt;
+        }
+        const pose = poses.sample(acc, dt);
+        if (state.x) expect(pose.x).toBeCloseTo(state.x - 1 + acc/dt, 9);
+      }
+      poses.reset(state);
+      expect(seen).toEqual(Array.from({ length: state.x }, (_, i) => i + 1));
+    } finally { vi.unstubAllGlobals(); }
   });
 
   it("copies reused simulation state, handles catch-up, and never trails across a reset",()=>{

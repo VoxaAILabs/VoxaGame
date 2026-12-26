@@ -1220,6 +1220,14 @@ describe("createOriginalThreeGame", () => {
 
     expect(session.getArtRecipe()?.id).toBe("atmospheric-twilight-noir");
     expect(session.getAssetSlot("studio-prop")).toMatchObject({ adoptedPath: "assets/checkpoint.glb", adoptedHash: "b".repeat(64) });
+    const save = vi.spyOn(session, "snapshot");
+    const diagnostics = vi.spyOn(session, "getDiagnostics");
+    const first = game.getSnapshot();
+    expect(first.assetSlots?.["studio-prop"]).toEqual(session.getAssetSlot("studio-prop"));
+    Object.assign(first.assetSlots!["studio-prop"]!, { adoptedPath: "tampered" });
+    expect(game.getSnapshot().assetSlots?.["studio-prop"]?.adoptedPath).toBe("assets/checkpoint.glb");
+    expect(save).not.toHaveBeenCalled();
+    expect(diagnostics).not.toHaveBeenCalled();
     expect(session.getDocumentRevision()).toBe(0);
     expect(session.canUndo()).toBe(false);
     game.start();

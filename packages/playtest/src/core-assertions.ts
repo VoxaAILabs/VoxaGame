@@ -347,7 +347,13 @@ export function describeInteractiveSnapshotDiff(
 }
 
 function interactiveSnapshotsDiffer(a: GameSnapshot, b: GameSnapshot): boolean {
-  return describeInteractiveSnapshotDiff(a, b).length > 0;
+  // A browser unlocking Web Audio on any gesture cannot establish that a
+  // control worked. Keep these fields strict for baseline and restart checks.
+  const gameplay = (s: GameSnapshot) => {
+    const { audioUnlocked, audioContextState, audioCueCount, audioMuted, ...metrics } = s.metrics;
+    return { ...s, metrics };
+  };
+  return describeInteractiveSnapshotDiff(gameplay(a), gameplay(b)).length > 0;
 }
 
 export const GENERIC_IDLE_REPLAY_BUDGET_MS = 4500;
@@ -1578,7 +1584,8 @@ export const IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN = `(() => {
       frameStats.set(context, stats);
     }
     if (stats.stamp === stamp) return false;
-    if (actionTiming?.context === context && actionTiming.running && (source === "canvas2d" || stats.frameCount >= 5)) {
+    if (actionTiming?.context === context && actionTiming.running && !actionTiming.invalid &&
+        (source === "canvas2d" || stats.frameCount >= 5)) {
       if (actionTiming.last !== undefined) {
         stats.intervals.push(now - actionTiming.last);
         if (stats.intervals.length > 600) stats.intervals.shift();
@@ -1593,7 +1600,10 @@ export const IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN = `(() => {
     const stats = frameStats.get(context);
     if (!stats || stats.source === "canvas2d") return undefined;
     const { source, firstSceneFrameMs, frameCount } = stats;
-    const ms = stats.intervals.slice().sort((a,b) => a-b);
+    // Hidden/throttled windows are incomplete evidence on every backend.
+    // Preserve draw counts but do not publish a misleading steady percentile.
+    const ms = actionTiming?.context === context && actionTiming.invalid
+      ? [] : stats.intervals.slice().sort((a,b) => a-b);
     const percentile = p => Number(ms[Math.ceil(p*ms.length)-1].toFixed(2));
     return { source, firstSceneFrameMs, frameCount, steadyIntervals: ms.length,
       over50ms: ms.filter(m => m > 50).length,
@@ -1845,7 +1855,7 @@ export const IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN = `(() => {
   }, true);
   Object.defineProperty(window, "__pmBeginActionTiming", { value: ({ seed, sceneId, tick }) => {
     const context = contexts.get(selectGameplayCanvas())?.context;
-    if (context && !actionTiming) actionTiming = { context, running: true, seed, sceneId, tick };
+    if (context && !actionTiming) actionTiming = { context, running: true, seed, sceneId, tick, invalid: document.visibilityState === "hidden" };
   } });
   Object.defineProperty(window, "__pmPauseActionTiming", { value: () => {
     if (!actionTiming) return;
@@ -2212,7 +2222,7 @@ export async function withQualityGameplayInput(
 export function inPageBootReady(requireHook: boolean): string {
   return `(async () => {
     const h = window.__PRESSMAKE__;
-    if (typeof h?.isReady === "function" && !(await h.isReady())) return false;
+    if (typeof h?.isReady === "function" && ((await h.isReady()) !== true || h !== window.__PRESSMAKE__)) return false;
     if (typeof h?.getSnapshot === "function") return true;
     return ${!requireHook} && !!document.querySelector("canvas");
   })()`;
@@ -2335,7 +2345,25 @@ export function inPageInstallRecorder(gameplayMode: GameplayVerificationMode, ex
     }
   };
   window.__pmSampleNow = sample;
+  // Only the action verifier needs exact intermediate fixed-step telemetry.
+  // The recorder already coalesces repeated notifications for the same tick.
+  if (!recordPhaseChanges) window.__pmSampleFixedStep = sample;
   if (typeof window.addEventListener === "function") {
+    // Auto-running games can already be playing while the host measures the
+    // first screen. Boot duration differs across runs. Anchor comparisons to
+    // the first trusted Start gesture, before it unlocks audio or changes state.
+    // Do not discard errors or a single gameplay observation once input is armed.
+    const begin = event => {
+      if (!event.isTrusted) return;
+      for (const name of startEvents) window.removeEventListener(name, begin, true);
+      if (window.__pmDisarmInputDelivery || window.__pmInputDelivery) return;
+      if (window.__pmSawPlaying) {
+        window.__pmSamples = [];
+        window.__pmSawPlaying = false;
+      }
+    };
+    const startEvents = ["pointerdown", "touchstart", "mousedown", "keydown"];
+    if (recordPhaseChanges) for (const name of startEvents) window.addEventListener(name, begin, true);
     const sampleStart = () => {
       if (!window.__pmSawPlaying) sample();
     };

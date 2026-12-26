@@ -16,6 +16,13 @@ it("does not confuse an early HUD canvas with an initialized game", async () => 
   expect(await ready(true)).toBe(false);
   state.window.__PRESSMAKE__ = { isReady: async () => true, getSnapshot: () => ({}) };
   expect(await ready(true)).toBe(true);
+  state.window.__PRESSMAKE__ = { isReady: async () => "loading", getSnapshot: () => ({}) };
+  expect(await ready(true)).toBe(false);
+  state.window.__PRESSMAKE__ = { isReady: async () => {
+    state.window.__PRESSMAKE__ = { isReady: () => false, getSnapshot: () => ({}) };
+    return true;
+  }, getSnapshot: () => ({}) };
+  expect(await ready(true)).toBe(false);
 });
 
 it("waitForPlaytestBootReady passes a synchronous boolean predicate to waitForFunction and supports both sync and async isReady()", async () => {
@@ -100,66 +107,36 @@ it("waitForPlaytestBootReady genuinely waits in real Chromium until delayed 600m
     ...(executablePath ? { executablePath } : {}),
   });
   try {
-    // Sync boolean isReady() delayed 600ms (standard OriginalThreeGameHandle / awaitAssetsReady path)
-    const syncPage = await browser.newPage();
-    await syncPage.setContent(`<!doctype html><html><body><canvas id="c"></canvas><script>
-      window.__pmReady = false;
-      window.__pmReadyAt = 0;
-      window.__PRESSMAKE__ = {
-        isReady: () => window.__pmReady,
-        getSnapshot: () => ({ phase: "menu", tick: 0 }),
-      };
-      setTimeout(() => {
-        window.__pmReady = true;
-        window.__pmReadyAt = performance.now();
-      }, 600);
-    </script></body></html>`);
-
-    const syncStart = performance.now();
-    await waitForPlaytestBootReady(syncPage, true, 5_000);
-    const syncElapsedMs = performance.now() - syncStart;
-    const syncState = await syncPage.evaluate(() => ({
-      isReady: (window as unknown as { __PRESSMAKE__: { isReady: () => boolean } }).__PRESSMAKE__.isReady(),
-      readyAt: (window as unknown as { __pmReadyAt: number }).__pmReadyAt,
-      now: performance.now(),
-    }));
-    expect(syncElapsedMs).toBeGreaterThanOrEqual(550);
-    expect(syncState.isReady).toBe(true);
-    expect(syncState.readyAt).toBeGreaterThan(0);
-    expect(syncState.now).toBeGreaterThanOrEqual(syncState.readyAt);
-    await syncPage.close();
-
-    // Legacy async Promise<boolean> isReady() delayed 600ms must also wait without treating Promise as truthy
-    const asyncPage = await browser.newPage();
-    await asyncPage.setContent(`<!doctype html><html><body><canvas id="c"></canvas><script>
-      window.__pmAsyncResolved = false;
-      window.__pmAsyncReadyAt = 0;
-      const pendingReady = new Promise((resolve) => {
-        setTimeout(() => {
-          window.__pmAsyncResolved = true;
-          window.__pmAsyncReadyAt = performance.now();
-          resolve(true);
-        }, 600);
-      });
-      window.__PRESSMAKE__ = {
-        isReady: () => pendingReady,
-        getSnapshot: () => ({ phase: "menu", tick: 0 }),
-      };
-    </script></body></html>`);
-
-    const asyncStart = performance.now();
-    await waitForPlaytestBootReady(asyncPage, true, 5_000);
-    const asyncElapsedMs = performance.now() - asyncStart;
-    const asyncState = await asyncPage.evaluate(() => ({
-      resolved: (window as unknown as { __pmAsyncResolved: boolean }).__pmAsyncResolved,
-      readyAt: (window as unknown as { __pmAsyncReadyAt: number }).__pmAsyncReadyAt,
-      now: performance.now(),
-    }));
-    expect(asyncElapsedMs).toBeGreaterThanOrEqual(550);
-    expect(asyncState.resolved).toBe(true);
-    expect(asyncState.readyAt).toBeGreaterThan(0);
-    expect(asyncState.now).toBeGreaterThanOrEqual(asyncState.readyAt);
-    await asyncPage.close();
+    // Arm the delay on the first predicate call. setContent / host scheduling
+    // can consume part of a page-load timer before waitForFunction even starts.
+    for (const asyncReady of [false, true]) {
+      const page = await browser.newPage();
+      await page.setContent(`<!doctype html><canvas></canvas><script>
+        let pending;
+        window.started = window.readyAt = null;
+        window.__PRESSMAKE__ = {
+          isReady() {
+            if (!pending) {
+              window.started = performance.now();
+              pending = new Promise(resolve => setTimeout(() => {
+                window.readyAt = performance.now();
+                resolve(true);
+              }, 600));
+            }
+            return ${asyncReady} ? pending : window.readyAt !== null;
+          },
+          getSnapshot: () => ({ phase: "menu", tick: 0 }),
+        };
+      </script>`);
+      await waitForPlaytestBootReady(page, true, 5_000);
+      const state = await page.evaluate<{ started: number; readyAt: number; now: number }>(
+        "({ started: window.started, readyAt: window.readyAt, now: performance.now() })",
+      );
+      expect(state.readyAt).toBeTypeOf("number");
+      expect(state.readyAt - state.started).toBeGreaterThanOrEqual(550);
+      expect(state.now).toBeGreaterThanOrEqual(state.readyAt);
+      await page.close();
+    }
   } finally {
     await browser.close();
   }
