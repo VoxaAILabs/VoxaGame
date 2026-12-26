@@ -74,6 +74,10 @@ if (IS_ISOLATED_SMOKE || IS_NOVICE_STARTUP_PROBE) {
   process.on("uncaughtException", (err) => reportFatalSmokeError("uncaughtException", err));
   process.on("unhandledRejection", (err) => reportFatalSmokeError("unhandledRejection", err));
   if (IS_ISOLATED_SMOKE) {
+    // The hidden packaged smoke also focuses controls in restart subprocesses.
+    if (process.platform === "darwin" && (IS_SMOKE_TEST || IS_GPU_PROBE_SMOKE)) {
+      app.setActivationPolicy("prohibited");
+    }
     app.commandLine.appendSwitch("mute-audio");
     app.commandLine.appendSwitch("disable-audio-output");
   }
@@ -672,7 +676,7 @@ async function bootstrapDesktopApp(): Promise<void> {
   });
 
   const autoUpdater = new DesktopAutoUpdater({
-    currentVersion: typeof app.getVersion === "function" ? app.getVersion() : "0.3.3",
+    currentVersion: typeof app.getVersion === "function" ? app.getVersion() : "0.3.4",
     isPackaged: paths.isPackaged,
     settingsFilePath: path.join(app.getPath("userData"), UPDATER_SETTINGS_FILENAME),
     offlineVerification: Boolean(noviceOutboundGuard),
