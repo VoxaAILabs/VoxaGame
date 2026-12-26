@@ -2614,19 +2614,37 @@ async function executeHostOperation(
           throw new Error("Supply gameplayCheck as bounded JSON on a full playtest only.");
         const selection = JSON.parse(rawArgs.gameplayCheck);
         const gameplayRule = GameplayRuleSchema.parse(selection?.gameplayRule);
+        const replacement = selection.replaceRule === true;
         await ctx.ops.updateJsonFile("design-constraints.json", (raw) => {
           const design = DesignConstraintsSchema.parse(raw);
           const primary = selection.experienceProbe === undefined ? design.experienceProbe :
             ExperienceProbeSchema.parse(selection.experienceProbe);
-          if (gameplayRule.kind !== "open" && !design.creatorRequest?.includes(gameplayRule.quote))
+          const existing = boundGameplayContrast(design, { acceptRevision: true });
+          if (replacement) {
+            if (!existing || gameplayRule.kind !== "contrast" || existing.action === gameplayRule.quote ||
+                !ctx.baseSourceRev || !ctx.baseRevision)
+              throw new Error("A replacement needs a locked rule, a new creator quote and the current revision.");
+            const proposed = { ...raw as object, gameplayRule, experienceProbe: primary, gameplayRuleRevision: {
+              quote: gameplayRule.quote, baseSourceRev: ctx.baseSourceRev, baseRevision: ctx.baseRevision,
+            } };
+            if (!boundGameplayContrast(DesignConstraintsSchema.parse(proposed), { acceptRevision: true }))
+              throw new Error("A replacement needs two distinct input paths with measured outcomes.");
+            return proposed;
+          }
+          if (gameplayRule.kind !== "open" && !design.creatorRequest?.includes(gameplayRule.quote) &&
+              existing?.action !== gameplayRule.quote)
             throw new Error("Copy the rule verbatim from creatorRequest. No test has run.");
-          if (boundGameplayContrast(design) && (canonicalJson(primary) !== canonicalJson(design.experienceProbe) ||
+          if (existing && (canonicalJson(primary) !== canonicalJson(design.experienceProbe) ||
               canonicalJson(gameplayRule) !== canonicalJson(design.gameplayRule)))
             throw new Error("Preserve the existing creator rule and primary path.");
           const next = { ...raw as object, gameplayRule, ...(primary ? { experienceProbe: primary } : {}) };
           DesignConstraintsSchema.parse(next);
           return next;
         });
+        if (replacement) {
+          const summary = "Rule replacement drafted only. Finish this edit for creator confirmation. No playtest has run and no change is approved.";
+          return { ok: true, text: summary, details: { ok: true, promotable: false, summary, passedCount: 0, totalCount: 0 } };
+        }
       }
       const out = await ctx.callbacks.playtestCandidate({
         candidateWorkspaceDir: ctx.workspaceDir,

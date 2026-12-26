@@ -44,6 +44,7 @@ function cloudTools(media: CreatorMediaPolicy, available?: readonly string[]) {
     "Use only the Cloud VFS and the tools offered for this job. Use approved modules and relative project paths.",
     allowed.length ? "Use request_media only when authorized and available. Eligible kinds: " + allowed.join(", ") + "." : "",
     "Use request_playtest for real desktop and touch checks. Use request_decision for conflicts or missing authorization.",
+    "For an explicit removal of exclusivity, update gameplayRule to open.",
   ].filter(Boolean).join("\n");
   return { allowed, text };
 }
@@ -51,6 +52,7 @@ function cloudTools(media: CreatorMediaPolicy, available?: readonly string[]) {
 function desktopTools(surface: PromptToolSurface, three: boolean, media: CreatorMediaPolicy) {
   return [
     "Use the provided desktop project tools.",
+    "Propose locked gameplay changes for creator confirmation before replay.",
     playableCheckRule(surface).text,
     buildAssetGuidance(surface, !three, readCreatorMediaLimits("", media)),
     three && surface === "unified" && !mediaBlocked(media, "local")
@@ -172,7 +174,7 @@ export function composeAuthorContext(input: AuthorContextInput, surface: HostSur
     "A draft preview is unverified. Require real desktop and touch play, visible outcomes and repeated restarts before marking it playable.",
     milestone.verification, milestone.presentation, ASSET_PRIORITY,
     engineId !== "godot-4" && (turn === "create" ? GAMEPLAY_RULE_GUIDANCE :
-      "Preserve gameplayRule. Recheck both paths and report any unverified rule."),
+      "Keep gameplayRule through unrelated edits and refinements. Only for an explicit new creator request, update the rule, controls and both checks together. Ask if ambiguous. Replay and flag unverified outcomes."),
     "Keep media requests asynchronous. Reuse operation IDs. Verify provenance, loading and actual scene use before replacing a placeholder.",
     milestone.finish,
   ].filter(Boolean).join("\n");

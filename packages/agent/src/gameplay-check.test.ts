@@ -92,6 +92,55 @@ it("rejects deleting or weakening a sealed check on later edits even with unrela
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
+it("stages a proposal only, then binds a creator-approved replacement to the edit and source", async () => {
+  const root = await mkdtemp(join(tmpdir(), "rule-change-"));
+  try {
+    const store = new LocalCasStore(join(root, "cas"));
+    await store.init();
+    const workspaceDir = join(root, "workspace");
+    await mkdir(workspaceDir);
+    const ops = createRestrictedWorkspaceOps(workspaceDir);
+    await ops.writeText("design-constraints.json", JSON.stringify(design));
+    const { sourceRev: baseSourceRev } = await store.snapshotSource(workspaceDir);
+    const baseRevision = 3;
+    const proposal = { ...rule, quote: "Allow a second move", expected: "two moves",
+      metric: { name: "moves", equals: 2 }, finalState: { name: "balance", equals: -1 } };
+    let calls = 0;
+    const out = await executeUnifiedHostTool({
+      workspaceDir, ops, mode: "execute", baseSourceRev, baseRevision, toolSurface: "unified",
+      callbacks: { playtestCandidate: async () => { calls++; throw new Error("too early"); } },
+    }, "pressmake_verify", { action: "playtest_candidate",
+      gameplayCheck: JSON.stringify({ replaceRule: true, gameplayRule: proposal }) });
+    expect(out).toMatchObject({ ok: true, details: { promotable: false, totalCount: 0 } });
+    expect(calls).toBe(0);
+    const { sourceRev } = await store.snapshotSource(workspaceDir);
+    const trial = { store, sourceRev, baseline: design, allowCustomInstructionsChange: false, allowArtDirectionChange: false };
+    const ruleEdit = { baseSourceRev, baseRevision, request: "Allow a second move even in debt.", approving: false };
+    const label = "玩法从「No overdraft」改为「Allow a second move」";
+    const authorizedRuleChangeIds = [label];
+    await expect(verifyDesignConstraintsPreserved({ ...trial, ruleEdit })).rejects.toMatchObject({
+      canAuthorize: true, violatedRuleIds: authorizedRuleChangeIds,
+    });
+    for (const stale of [undefined, { ...ruleEdit, request: "Only change the color" },
+      { ...ruleEdit, baseRevision: 4 }, { ...ruleEdit, baseSourceRev: "b".repeat(64) }]) {
+      await expect(verifyDesignConstraintsPreserved({ ...trial, authorizedRuleChangeIds,
+        ...(stale ? { ruleEdit: stale } : {}) })).rejects.toMatchObject({ canAuthorize: false });
+    }
+    const confirming = { ...trial, ruleEdit: { ...ruleEdit, approving: true } };
+    await expect(verifyDesignConstraintsPreserved({ ...confirming, authorizedRuleChangeIds: ["unrelated"] }))
+      .rejects.toMatchObject({ code: "STALE_FAILURE_CANDIDATE" });
+    const changed = await verifyDesignConstraintsPreserved({ ...confirming, authorizedRuleChangeIds });
+    expect(changed?.creatorRequest).toBe(brief);
+    expect(boundGameplayContrast(changed!)).toBeUndefined();
+    expect(buildPlaytestProfileWithDesignProbes(baseProfile, changed).regressionProbes)
+      .toEqual([expect.objectContaining({ action: proposal.quote, metric: proposal.metric })]);
+    expect(() => createGameplayGuard(changed)(design)).toThrow();
+    expect(() => createGameplayGuard(changed)({ ...changed!, gameplayRule: { kind: "open" } })).toThrow();
+    expect(() => createGameplayGuard(changed)(changed)).not.toThrow();
+    expect(() => createGameplayGuard()(changed)).toThrow();
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
 it("does not guess a rule, duplicate probes or truncate controls to fit the budget", () => {
   const extra = { ...rule, path: "alternative" as const, alternative: {
     desktop: [{ type: "key" as const, code: "KeyQ" }], mobile: [{ type: "tap" as const, at: { target: "stop" } }],

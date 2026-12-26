@@ -941,7 +941,7 @@ export async function getRevisionEvidenceOp(
   const design = await readDesignConstraintsFromSourceRev(ctx.store, rev.sourceRev).catch(() => null);
   const policy = ctx.ledger.getProjectPolicy(rev.projectId);
   if (policy && design && (design.gameplayRule || (design.creatorRequest && design.experienceProbe))) {
-    const summary = summarizeGameplayRule(evidence, { design, sourceRev: rev.sourceRev,
+    const summary = summarizeGameplayRule(evidence, { design, acceptRevision: true, sourceRev: rev.sourceRev,
       artifactDigestHex: rev.artifactDigestHex, viewports: policy.profile.viewports.map(v => v.id) });
     return { revision: rev, evidence: { ...evidence, gameplayRuleCheck: {
       summary, sourceRev: rev.sourceRev, artifactDigestHex: rev.artifactDigestHex, evidenceId: rev.evidenceId,
