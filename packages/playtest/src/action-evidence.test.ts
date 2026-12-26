@@ -145,7 +145,8 @@ it.each(["controls", "batches"])("uses real Chromium events, isolated idle contr
     }
     expect(await inspect([tap], undefined, true)).toBeUndefined();
     expect(pages).toBe(0);
-    const held: ActionProbe = { ...delayed, id: "hold", desktop: [{ type: "key", code: "KeyH", holdMs: 450 }],
+    // A held pose needs a complete screenshot bracket before keyup.
+    const held: ActionProbe = { ...delayed, id: "hold", desktop: [{ type: "key", code: "KeyH", holdMs: 800 }],
       precondition: undefined, anchor: "held", observeMs: 200 };
     const review = (await inspect([delayed, held, tap, { ...tap, id: "also-paint" }]))!;
     expect(review.actions?.map(a => [a.id, a.status])).toEqual([
@@ -205,6 +206,21 @@ it.each(["controls", "batches"])("uses real Chromium events, isolated idle contr
   }
 });
 
+// Page startup and shader compilation vary between the active run and its
+// idle replay. Start the moving light after each real baseline screenshot.
+// The game, trusted controls, animation and capture clocks keep running.
+function withSweep(page: import("playwright-core").Page, cdp: import("playwright-core").CDPSession) {
+  let started = false;
+  return async (method: string, args: Record<string, unknown>) => {
+    const result = await cdp.send(method as "Page.captureScreenshot", args);
+    if (!started && method === "Page.captureScreenshot") {
+      started = true;
+      await page.evaluate("window.sweepStart = performance.now()");
+    }
+    return result;
+  };
+}
+
 it("distinguishes cyclic, reversible, self-reported and discrete-snap 2D actions on an animated background", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "action-2d-dyn-"));
   const { executablePath } = await resolveChromiumBinary();
@@ -213,7 +229,6 @@ it("distinguishes cyclic, reversible, self-reported and discrete-snap 2D actions
   const html = `<meta name="viewport" content="width=device-width,initial-scale=1">
     <style>*{margin:0;touch-action:none}</style><canvas width="320" height="240"></canvas><script>
     const ctx = document.querySelector("canvas").getContext("2d");
-    const t0 = performance.now();
     let cycles = 0, visorPeak = 0, fake = 0, snapped = 0, tick = 0;
     let mode = "idle", actionStart = 0;
     function render() {
@@ -222,7 +237,7 @@ it("distinguishes cyclic, reversible, self-reported and discrete-snap 2D actions
       // Strong continuous sweeping background scanner across the entire canvas
       ctx.fillStyle = "#141d28";
       ctx.fillRect(0, 0, 320, 240);
-      const beamX = window.fixtureBeamX ?? ((now - t0) * 0.22) % 360 - 40;
+      const beamX = window.fixtureBeamX ?? ((now - (window.sweepStart ?? now)) * 0.22) % 360 - 40;
       const g = ctx.createLinearGradient(beamX, 0, beamX + 70, 0);
       g.addColorStop(0, "rgba(255,210,120,0)");
       g.addColorStop(0.5, "rgba(255,220,140,0.85)");
@@ -279,7 +294,7 @@ it("distinguishes cyclic, reversible, self-reported and discrete-snap 2D actions
         triggerRealStart: async () => {},
         evaluate: <T>(expr: string) => page.evaluate<T>(expr),
         readSnapshot: () => page.evaluate<GameSnapshot>("window.snapshot()"),
-        sendCdp: (method, args) => cdp.send(method as "Page.captureScreenshot", args),
+        sendCdp: withSweep(page, cdp),
         pause: ms => page.waitForTimeout(ms),
         close: async () => { await page.close(); },
         clickPoint: async () => {}, tapPoint: async () => {},
@@ -343,15 +358,17 @@ it("distinguishes cyclic, reversible, self-reported and discrete-snap 2D actions
         return session.sendCdp(method, args);
       } };
     } };
+    // The second observation ends halfway through this interval. Leave
+    // room for two animation frames and a real screenshot before the first.
     const result = await collectExperienceReview({
       artifact: { artifactDigestHex: "c".repeat(64), builtFromSourceRev: "d".repeat(64) },
       seed: 7, startSceneId: "crane", evidenceOutputDir: root,
       profile: { viewports: [desktop], mandatoryAssertions: [] } as unknown as import("@pressmake/protocol").PlaytestProfile,
       experienceReviewRequest: { audio: "unavailable", intent: "Toggle a lamp", actionProbes: [
         { id: "switch", action: "Toggle lamp", expected: "Lamp turns green", mode: "discrete",
-          desktop: [{ type: "key", code: "KeyQ", holdMs: 40 }], outcome: eq("snapped", 1), observeMs: 450 },
+          desktop: [{ type: "key", code: "KeyQ", holdMs: 40 }], outcome: eq("snapped", 1), observeMs: 900 },
         { id: "fake", action: "Fake claim", expected: "No light", mode: "discrete",
-          desktop: [{ type: "key", code: "KeyF", holdMs: 40 }], outcome: eq("fake", 1), observeMs: 450 },
+          desktop: [{ type: "key", code: "KeyF", holdMs: 40 }], outcome: eq("fake", 1), observeMs: 900 },
       ] },
     }, [fixed], [], []);
     expect(result?.actions).toMatchObject([
@@ -412,15 +429,14 @@ it("recovers multi-part 3D exposure away from an off-screen trough while rejecti
       };
       setStowed();
       registerSceneProbe({ renderer, scene, camera, auditOriginalGeometry: true, getHeroObject: () => rig });
-      const t0 = performance.now();
       let tick = 0, delivered = 0, fake = 0, action = "idle", start = 0;
       function frame() {
         const now = performance.now();
         tick++;
-        beacon.position.x = Math.sin((now - t0) * 0.004) * 3.4;
+        beacon.position.x = Math.sin((now - (window.sweepStart ?? now)) * 0.004) * 3.4;
         if (action === "hoist") {
-          const p = Math.min(1, (now - start) / 1100);
-          // Two high-exposure in-frame peaks (~0.25 and ~0.78) with a deep off-screen trough around p=0.50 (peakMs=550)!
+          const p = Math.min(1, (now - start) / 1700);
+          // Two high-exposure in-frame peaks (~0.25 and ~0.78) with a deep off-screen trough around p=0.50 (peakMs=825)!
           if (p >= 0.42 && p <= 0.60) {
             boom.position.set(-0.5, -1.65, -2.2);
             clamp.position.set(0, -2.55, -2.2);
@@ -480,7 +496,7 @@ it("recovers multi-part 3D exposure away from an off-screen trough while rejecti
         triggerRealStart: async () => {},
         evaluate: <T>(expr: string) => page.evaluate<T>(expr),
         readSnapshot: () => page.evaluate<GameSnapshot>("window.snapshot()"),
-        sendCdp: (method, args) => cdp.send(method as "Page.captureScreenshot", args),
+        sendCdp: withSweep(page, cdp),
         pause: ms => page.waitForTimeout(ms),
         close: async () => { await page.close(); },
         clickPoint: async () => {}, tapPoint: async () => {},
@@ -490,8 +506,10 @@ it("recovers multi-part 3D exposure away from an off-screen trough while rejecti
   };
   try {
     const probes: ActionProbe[] = [
+      // Center the requested trough at a scheduled hold capture (55%).
+      // Keep adjacent captures clear even when rendering takes another frame.
       { id: "hoist", action: "Hoist cargo", expected: "Boom, clamp and crate appear in frame then light bay indicator",
-        desktop: [{ type: "key", code: "KeyL", holdMs: 1050 }], outcome: eq("delivered", 1), peakMs: 550, observeMs: 450 },
+        desktop: [{ type: "key", code: "KeyL", holdMs: 1500 }], outcome: eq("delivered", 1), peakMs: 825, observeMs: 450 },
       { id: "beacon-fake", action: "Fake hoist", expected: "Metric claims delivery without moving 3D parts",
         desktop: [{ type: "key", code: "KeyN", holdMs: 300 }], outcome: eq("fake", 1), peakMs: 150, observeMs: 300 },
     ];
@@ -509,9 +527,9 @@ it("recovers multi-part 3D exposure away from an off-screen trough while rejecti
     });
     expect(hoist.diagnostics?.selection?.promotedForExposure).toBe(true);
     expect(hoist.diagnostics?.selection?.selectedExposureScore).toBeGreaterThan(hoist.diagnostics?.selection?.anchorExposureScore ?? 0);
-    // Selected peak must have moved away from the off-screen trough (462..660ms) into an exposed multi-part phase
+    // Selected peak must have moved away from the off-screen trough (714..1020ms) into an exposed multi-part phase
     const peakAt = hoist.frames[1]!.atMs;
-    expect(peakAt < 460 || peakAt > 660).toBe(true);
+    expect(peakAt < 714 || peakAt > 1020).toBe(true);
     expect(hoist.diagnostics?.selection?.unclippedRisingParts).toBeGreaterThanOrEqual(2);
     // Dynamic-beacon 3D fake must be rejected cleanly
     expect(fake3d).toMatchObject({
