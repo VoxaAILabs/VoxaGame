@@ -8,7 +8,7 @@ import { PlayIdSchema, PlayReleaseIdSchema } from "./wire.js";
 import {
   conditionalBatch, event, id, parse, project, record, requireStudio, sql, StudioError, type StudioContext,
 } from "./core.js";
-import { edit, cancelWriter } from "./commands.js";
+import { edit, cancelWriter, reconcileCancelledWriter } from "./commands.js";
 import { readJson, tenant } from "./sources.js";
 
 const prefix = WEB_STUDIO_ROUTES.studioApi;
@@ -219,6 +219,7 @@ export async function archive(ctx: StudioContext, projectId: string) {
           now, ctx.ownerId, projectId, row.generation, writer),
       ], [sql(ctx, `UPDATE studio_jobs SET status='cancelled',stage='cancelled',cancelled_at=?,generation=generation+1
         WHERE user_id=? AND project_id=? AND stage='review' AND status='waiting'`, now, ctx.ownerId, projectId),
+        ...(writer ? [reconcileCancelledWriter(ctx, writer)] : []),
         sql(ctx, `UPDATE studio_preview_grants SET revoked_at=?
         WHERE user_id=? AND project_id=? AND revoked_at IS NULL`, now, ctx.ownerId, projectId)]);
       return {archived: true, cancelledJobId: writer};

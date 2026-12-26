@@ -1032,6 +1032,123 @@ it.each([
   }
 }, 30000);
 
+it("restores the full ordered creator instructions of the selected branch across edits and rollback", async () => {
+  const { h, runtime, transport, initial, queue } = await setup(Boolean(process.env.VOXA_WEB_SMOKE));
+  const { projectId } = initial.build;
+  const t = transport(owner);
+  const prompts: string[] = [];
+  try {
+    await openAccount(context(h), "tokens", 2000);
+    const worker: Runtime = { ...runtime, providers(work) {
+      const { policy } = runtime.providers(work);
+      return { policy, router: new CloudRouter([deployment(async (_, init) => {
+        prompts.push(JSON.parse(JSON.parse(String(init!.body)).messages[1].content).context);
+        return stream("deepseek", queue.shift()!);
+      })]) };
+    } };
+    const edit = async (baseRevision: number, prompt: string, value?: number) => {
+      if (value) queue.push({ name: "apply_tuning_patch", key: "forwardSpeed", value,
+        path: "src/config.json", parentRevision: baseRevision }, { ...play, parentRevision: baseRevision });
+      const job = await t.edit({ projectId, commandId: "edit" + baseRevision, baseRevision,
+        change: {kind: "prompt", prompt, modelChoice: pin} }, signal);
+      await runNext(worker, signal);
+      const { data } = await t.fetchProgressSnapshot(job.jobId, signal);
+      expect(data).toMatchObject({status: "succeeded", revision: baseRevision + 1});
+      const revision = await t.revision(projectId, baseRevision + 1, signal);
+      const { build } = await t.preview(data.buildId!, signal);
+      expect(build).toMatchObject({ kind: "formal", projectId, revision: revision.revision,
+        status: "verified", sourceManifestDigest: revision.sourceManifestDigest });
+      expect(h.db.sqlite.prepare(`SELECT purpose,device_profile FROM studio_checks WHERE build_id=?
+        AND artifact_digest=? AND result='passed' ORDER BY purpose,device_profile`).all(build.buildId, build.artifactDigest))
+        .toEqual([{purpose: "boot", device_profile: "desktop_pointer"},
+          {purpose: "play", device_profile: "desktop_pointer"}, {purpose: "play", device_profile: "touch_portrait"}]);
+    };
+    const original = "Keep the orchard. " + "风".repeat(6000) + " No AI music. Preserve 7 gates.";
+    await edit(1, original);
+    await edit(2, "Change the weather to snow.", 280);
+    await t.edit({ projectId, baseRevision: 3, commandId: "restore2", change: {kind: "restore", revision: 2} }, signal);
+    expect((await t.revision(projectId, 4, signal)).sourceManifestDigest)
+      .toBe((await t.revision(projectId, 2, signal)).sourceManifestDigest);
+    await edit(4, "Add a pause key.", 290);
+    for (const request of prompts.slice(2)) {
+      expect(request.includes(original)).toBe(true);
+      expect(request.match(/Keep the orchard/g)).toHaveLength(1);
+    }
+    expect(prompts.at(-1)).toContain("Creator edit 2:\nAdd a pause key.");
+    expect(prompts.at(-1)).not.toContain("snow");
+  } finally { h.close(); }
+}, process.env.VOXA_WEB_SMOKE ? 120000 : 30000);
+
+it("does not download unchanged files twice for a preview and matching formal build", async () => {
+  const { h, runtime, transport, initial } = await setup();
+  try {
+    await openAccount(context(h), "tokens", 1000);
+    const job = await transport(owner).edit({ projectId: initial.build.projectId, commandId: "preview",
+      baseRevision: 1, change: { kind: "prompt", prompt: "Speed up", modelChoice: pin } }, signal);
+    const calls = vi.spyOn(runtime.http, "call");
+    const build = vi.fn(runtime.build);
+    await runNext({ ...runtime, build, fastPreview: true }, signal);
+    const reads = calls.mock.calls.flatMap(([method, data]) => method === "read" ? [(data as {digest: string}).digest] : []);
+    expect(build).toHaveBeenCalledTimes(2);
+    expect((await transport(owner).fetchProgressSnapshot(job.jobId, signal)).data)
+      .toMatchObject({status: "succeeded", revision: 2});
+    expect(reads.length).toBeGreaterThan(0);
+    expect(reads).toHaveLength(new Set(reads).size);
+  } finally { h.close(); }
+}, 30000);
+
+it("carries an answered question across a lease restart and the next edit without replaying it", async () => {
+  const {h, runtime, transport, initial, queue} = await setup();
+  const {projectId} = initial.build;
+  const t = transport(owner);
+  try {
+    await openAccount(context(h), "tokens", 1000);
+    queue.unshift({name: "request_decision", question: "Which control opens the map?"});
+    const j = await t.edit({ projectId, baseRevision: 1, commandId: "map",
+      change: {kind: "prompt", prompt: "Adjust speed and map controls.", modelChoice: pin} }, signal);
+    await runNext(runtime, signal);
+    await data(api(h, "/jobs/" + j.jobId + "/answer", {commandId: "answer", answer: "Key Q."}));
+    const interrupted = await runtime.http.claim(signal);
+    expect(interrupted?.resume).toMatchObject({kind: "decision", answer: "Key Q."});
+    h.clock.advanceSeconds(61);
+    await runNext(runtime, signal);
+    await t.edit({ projectId, baseRevision: 2, commandId: "weather",
+      change: {kind: "prompt", prompt: "Change the weather.", modelChoice: pin} }, signal);
+    const next = await runtime.http.claim(signal);
+    expect(next?.priorEdits).toEqual(["Adjust speed and map controls.",
+      {question: "Which control opens the map?", answer: "Key Q."}]);
+    expect(next?.resume).toBeUndefined();
+    expect(h.db.sqlite.prepare("SELECT status FROM studio_operations").all()).toEqual(Array(3).fill({status: "settled"}));
+  } finally { h.close(); }
+}, 30000);
+
+it("keeps a single job heartbeat in flight while a slow renewal is pending", async () => {
+  const {h, runtime, transport, initial, send} = await setup();
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  let beats = 0;
+  try {
+    await transport(owner).edit({ projectId: initial.build.projectId, commandId: "slow",
+      baseRevision: 1, change: {kind: "build"} }, signal);
+    const http = new ControlHttp(portal, token, async (url, init) => {
+      if (String(url).endsWith("/heartbeat")) {
+        beats++;
+        await pending;
+      }
+      return send(url, init);
+    });
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const build: Runtime["build"] = async (...args) => {
+      await vi.advanceTimersByTimeAsync(31_000);
+      release();
+      expect(beats).toBe(1);
+      return runtime.build(...args);
+    };
+    await runNext({...runtime, http, build}, signal);
+    expect(beats).toBe(1);
+  } finally { release(); vi.useRealTimers(); h.close(); }
+}, 30000);
+
 it("fences expired workers and reconciles a lost provider reply without a second charge", async () => {
   const { h, runtime, transport, releaseId } = await setup();
   try {

@@ -185,8 +185,7 @@ export function edit(ctx: StudioContext, raw: unknown, options: {checkTarget?: C
       ...(change.kind === "repair" ? [message(ctx, projectId, jobId, baseRevision, "turn", "user",
         "Fix this version.", {v: 1, key: "repair.requested"})] : []),
       event(ctx, jobId, immediate ? "terminal" : "stage", {revision: restored?.revision ?? baseRevision}),
-    ], review ? [sql(ctx, `UPDATE studio_operations SET status='reconciling'
-      WHERE job_id=? AND status IN ('reserved','submitted')`, review)] : []);
+    ], review ? [reconcileCancelledWriter(ctx, review)] : []);
     return job(ctx, jobId);
   });
 }
@@ -196,6 +195,16 @@ export function cancelWriter(ctx: StudioContext, jobId: string, now: string) {
     lease_owner=NULL,lease_expires_at=NULL,generation=generation+1
     WHERE job_id=? AND user_id=? AND status IN ('queued','running','waiting') AND cancelled_at IS NULL`,
     now, jobId, ctx.ownerId);
+}
+
+// Run in the cancellation transaction. A reservation can precede both
+// the checkpoint write and the upstream acknowledgement. Leave settlement
+// to the existing trusted reconciliation path, even for archived projects.
+export function reconcileCancelledWriter(ctx: StudioContext, jobId: string) {
+  return sql(ctx, `UPDATE studio_operations SET status='reconciling'
+    WHERE job_id=? AND status IN ('reserved','submitted') AND EXISTS
+    (SELECT 1 FROM studio_jobs j WHERE j.job_id=studio_operations.job_id AND j.user_id=? AND j.status='cancelled')`,
+    jobId, ctx.ownerId);
 }
 
 export function cancel(ctx: StudioContext, jobId: string, commandId: string) {
@@ -208,7 +217,7 @@ export function cancel(ctx: StudioContext, jobId: string, commandId: string) {
     await storeJson(ctx, input);
     const terminal = ["cancelled", "succeeded", "failed"].includes(current.status);
     const detached = current.stage === "review" && current.status === "waiting";
-    await atomic(ctx, "REVISION_CONFLICT",
+    await conditionalBatch(ctx, "REVISION_CONFLICT", [
       ...terminal ? [] : [
         cancelWriter(ctx, jobId, now),
         sql(ctx, `UPDATE studio_projects SET writer_job_id=NULL,generation=generation+1,updated_at=?
@@ -217,7 +226,8 @@ export function cancel(ctx: StudioContext, jobId: string, commandId: string) {
         event(ctx, jobId, "terminal"),
       ],
       insertJob(ctx, {projectId, baseRevision, jobId: auditId, commandId, payloadDigest, kind: current.kind}, "cancel"),
-      event(ctx, auditId, "terminal"));
+      event(ctx, auditId, "terminal"),
+    ], terminal ? [] : [reconcileCancelledWriter(ctx, jobId)]);
     return job(ctx, auditId);
   });
 }

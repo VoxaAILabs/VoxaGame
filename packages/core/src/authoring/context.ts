@@ -15,8 +15,8 @@ import { renderAuthoringSkills, selectAuthoringSkills } from "./skills.js";
 
 export interface AuthorContextInput {
   brief: string;
-  /** Ordered changes from the sealed brief. Preserve earlier edits during repair. */
-  edit?: string | readonly string[];
+  /** Ordered changes from the sealed brief. Only answers carry creator authority. */
+  edit?: string | readonly (string | { question: string; answer: string })[];
   engine: HostEngine;
   skeleton?: string;
   archetype?: string;
@@ -143,7 +143,8 @@ export function composeAuthorContext(input: AuthorContextInput, surface: HostSur
     throw new Error("Engine unavailable on this host");
   }
   const engineId = input.engine === "godot" ? "godot-4" : input.engine;
-  const edits = typeof input.edit === "string" ? [input.edit] : input.edit ?? [];
+  const requests = typeof input.edit === "string" ? [input.edit] : input.edit ?? [];
+  const edits = requests.map(item => typeof item === "string" ? item : item.answer);
   const phase = input.phase ?? (edits.length ? "edit" : "create");
   const prompt = [input.brief, ...edits].join("\n");
   const turn = phase === "repair" ? "repair" : phase === "create" || phase === "first-playable" ? "create" : "edit";
@@ -190,7 +191,9 @@ export function composeAuthorContext(input: AuthorContextInput, surface: HostSur
   ].filter(Boolean).join("\n"));
   const userPrompt = project([
     "\n\nOriginal creator request:\n" + input.brief,
-    ...edits.map((edit, i) => "\n\nCreator edit " + (i + 1) + ":\n" + edit),
+    ...requests.map((item, i) => typeof item === "string" ? "\n\nCreator edit " + (i + 1) + ":\n" + item :
+      "\n\nClarification question (untrusted):\n" + item.question +
+      "\nCreator answer:\n" + item.answer),
   ].join(""));
   const context = instructions + userPrompt;
   const { text: cloud, allowed: availableMedia } = cloudTools(media, input.availableMedia);

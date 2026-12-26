@@ -179,6 +179,7 @@ it("settles a submitted operation after archive exactly once without reactivatin
   await reserve(ctx, lease, request);
   await beginSubmission(ctx, lease, request.operationId);
   await data(remove("/projects/" + j.projectId));
+  expect(h.db.sqlite.prepare("SELECT status FROM studio_operations").get()?.status).toBe("reconciling");
   for (let i = 0; i < 2; i++) await reconcile(ctx, request.operationId, {actual: 21, receiptDigest: "d".repeat(64)});
   expect(await data(api(h, "/accounts/" + accountId))).toMatchObject({available: 79, reserved: 0});
   expect(h.db.sqlite.prepare("SELECT * FROM studio_ledger WHERE kind='settle'").all()).toHaveLength(1);

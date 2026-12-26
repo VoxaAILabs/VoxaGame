@@ -19,8 +19,9 @@ export async function reviewInput(ctx: StudioContext, j: StudioJob) {
   const pair = await readPair(ctx, task);
   requireStudio(pair, "CHECK_REQUIRED", 409);
   const command = await json(task.commandDigest) as {change?: {kind?: string; prompt?: string; modelChoice?: unknown}};
-  const edit = command.change?.kind === "prompt" ? command.change : undefined;
-  return {pair, task, ...(edit ? {edit: edit.prompt, modelChoice: edit.modelChoice} : {})};
+  const change = command.change;
+  return {pair, task, ...(change?.kind === "prompt" ? {edit: change.prompt} : {}),
+    ...(change?.modelChoice ? {modelChoice: change.modelChoice} : {})};
 }
 
 export async function reviewAction(ctx: StudioContext, lease: StudioLease, j: StudioJob, action: string,

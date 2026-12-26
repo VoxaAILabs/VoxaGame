@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { StudioProjectSchema, StudioRevisionSchema } from "@pressmake/cloud-contract";
 import { failureFixtures, studioStarts } from "@pressmake/cloud-contract/fixtures/web-studio-fixtures";
 import { claim, commit, heartbeat, reclaimExpired, restoreInputs } from "../../src/studio/index.js";
@@ -147,6 +147,28 @@ it("exposes only recognized Studio text providers on the creation shell", async 
   const restricted = await page();
   expect(restricted).toContain('data-studio-providers="deepseek,codex"');
   expect(restricted).not.toContain("unknown");
+});
+
+it("retains the exact reply checkpoint when an object read fails during reclaim", async () => {
+  const j = await queued(h);
+  const token = "s".repeat(40);
+  Object.assign(h.env, {STUDIO_RUNNER_TOKEN: token});
+  const pull = () => api(h, "/supervisor/claim", {}, token);
+  const first = await data(pull());
+  const checkpoint = {manifest: first.source, phase: {stage: "reply",
+    reply: {tool: {name: "list_dir"}, usage: 30}}};
+  const checkpointDigest = await digest(checkpoint);
+  await data(api(h, "/supervisor/author", { lease: first.job, expectedCheckpoint: null,
+    update: { checkpoint, checkpointDigest, status: "running" } }, token));
+  h.clock.advanceSeconds(61);
+  const fault = vi.spyOn(h.bucket, "get").mockRejectedValueOnce(new Error("temporary storage interruption"));
+  try { expect((await pull()).ok).toBe(false); }
+  finally { fault.mockRestore(); }
+  expect(await data(api(h, "/jobs/" + j.jobId))).toMatchObject({status: "running", checkpointDigest});
+  h.clock.advanceSeconds(61);
+  const resumed = await data(pull());
+  expect(resumed.job.jobId).toBe(j.jobId);
+  expect(resumed.checkpoint).toEqual(checkpoint);
 });
 
 it("answers a waiting decision once, survives a lost lease and consumes resume on save", async () => {
