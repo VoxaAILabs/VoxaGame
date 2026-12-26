@@ -304,6 +304,7 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
     templates,
     identify: flow.identify,
     saveLogin: flow.saveLogin,
+    logout: flow.logout,
     forget: flow.forget,
     navigate,
     loginTo,
@@ -559,6 +560,13 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
     // A paused question needs an answer through this same composer.
     const answering = job?.status === "waiting" && job.stage === "waiting_decision";
     cancel.disabled = !!cancelling && job?.jobId === cancelling;
+    const retry = flow.retry;
+    const label = translator.t(retry ? "draft.retry" : s.projectId ? "composer.send" : "entry.startButton");
+    sendBtn.textContent = s.projectId && !retry ? "↑" : label;
+    sendBtn.setAttribute("aria-label", label);
+    sendBtn.setAttribute("data-retry", String(retry));
+    const copy = remixBannerSlot.querySelector<HTMLButtonElement>('[data-testid="remix-fork-btn"]');
+    if (copy) copy.disabled = locked || flow.uncertain;
     sendBtn.disabled = locked || cancel.disabled || (!composerInput.value.trim() && !flow.template) || (busy && !answering);
     engine2d.disabled = engine3d.disabled = flow.template || flow.remix;
     publishBtn.disabled = locked || busy;
@@ -910,8 +918,6 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
       visible(publishBtn, project);
       titleInput.disabled = !!session && !s.workspace;
       composerInput.setAttribute("placeholder", t(project ? "composer.placeholder" : "home.prompt"));
-      sendBtn.textContent = project ? "↑" : t("entry.startButton");
-      sendBtn.setAttribute("aria-label", t(project ? "composer.send" : "entry.startButton"));
       publishBtn.textContent = t("nav.publish");
     }
     if (changed) {

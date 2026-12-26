@@ -84,19 +84,32 @@ export function creationFlow(options: {
     render();
     if (id && pending) void reconcile(pending).catch(options.report);
   }
+  function retryFromComposer() {
+    return !!pending && pending.command.kind !== "fork" && pending.submitted === generation;
+  }
   function render() {
     const { t } = tr();
     banner.textContent = "";
-    if (stale) banner.appendChild(node(doc, "span", "", t("draft.stale")));
+    if (stale) {
+      banner.appendChild(node(doc, "span", "", t("draft.stale")));
+      return;
+    }
     if (unavailable) banner.appendChild(node(doc, "span", "", t("draft.model")));
     if (pending && (!submitting || checking)) {
       if (checking || !options.notice.textContent)
         banner.appendChild(node(doc, "span", "", t(checking ? "draft.checking" : "draft.uncertain")));
       if (!checking) {
         const item = pending;
-        banner.appendChild(button(doc, t("draft.replay"), () => {
-          if (pending === item) void send(item);
-        }, "vs-btn", "retry-command"));
+        if (item.command.kind === "template") {
+          const tpl = templateFor(item.command.templateId);
+          if (tpl) banner.appendChild(node(doc, "span", "", t("draft.template", { title: tpl.title })));
+        }
+        if (!retryFromComposer()) {
+          const label = item.command.kind === "fork" ? "draft.retryCopy" : "draft.replay";
+          banner.appendChild(button(doc, t(label), () => {
+            if (pending === item) void send(item);
+          }, "vs-btn", "retry-command"));
+        }
         banner.appendChild(button(doc, t(project ? "draft.edit" : "draft.separate"), () => {
           if (pending !== item || submitting || checking) return;
           pending = null;
@@ -204,6 +217,12 @@ export function creationFlow(options: {
             // An explicit retry remains safe even when the lookup is unavailable.
           }
           if (!active() || item !== pending) return;
+          // The read may have taken seconds. Another tab could have abandoned
+          // this intent meanwhile, or the stored request may have expired.
+          if (slot && !slot.current()) {
+            stale = true;
+            return;
+          }
         } else {
           pending = item;
           save();
@@ -243,7 +262,7 @@ export function creationFlow(options: {
   }
   function submit(action: "prompt" | "template" | "fork" = "prompt") {
     if (pending) {
-      if (pending.submitted === generation || (pending.submitted === null && (action !== "prompt" || !input.value.trim())))
+      if (action === "prompt" && retryFromComposer())
         void send(pending);
       else render();
       return;
@@ -251,7 +270,7 @@ export function creationFlow(options: {
     const s = runtime.getSnapshot();
     const commandId = crypto.randomUUID(), modelChoice = s.modelChoice;
     const prompt = action === "prompt" ? input.value.trim() : "";
-    const submitted = prompt ? generation : null;
+    const submitted = prompt || (action === "template" && !input.value) ? generation : null;
     const common = { commandId, modelChoice, prompt, constraints: [] };
     if (s.projectId) {
       const job = s.workspace?.activeJob;
@@ -276,6 +295,8 @@ export function creationFlow(options: {
   return {
     submit, identify, render, changed,
     get uncertain() { return !!pending; },
+    get retry() { return retryFromComposer() && !checking && !submitting && !stale; },
+    logout() { drafts.clearMemory(owner ?? null); },
     get choosingModel() { return !!unavailable; },
     accepted(projectId: string) {
       if (pending && !project) complete(pending, projectId);
@@ -283,7 +304,7 @@ export function creationFlow(options: {
     get template() { return !!template && !runtime.getSnapshot().projectId; },
     get remix() { return isRemix(); },
     get locked() { return checking || !!unavailable || stale ||
-      (!!pending && pending.submitted !== generation && !!input.value.trim()) ||
+      (!!pending && !retryFromComposer()) ||
       (!!template && !templateFor(template)) ||
       (!!session && owner === undefined) || (isRemix() && (!source()?.allowed || !source()?.editableSnapshot)); },
     saveLogin() { if (owner === null) save(true); },
@@ -291,7 +312,8 @@ export function creationFlow(options: {
     selectTemplate(tpl: OfficialStudioTemplate) {
       if (isRemix() || submitting || checking) return;
       if (pending) {
-        if (pending.command.kind === "template" && pending.command.templateId === tpl.templateId) void send(pending);
+        if (pending.command.kind === "template" && pending.command.templateId === tpl.templateId &&
+            retryFromComposer()) void send(pending);
         return;
       }
       template = tpl.templateId;

@@ -1618,7 +1618,7 @@ function renderLayout(params: {
            <a class="pm-pop-item${params.activeNav === "mine" ? " is-active" : ""}" role="menuitem" href="/?mine=1"><span>${english ? "My releases" : "我的发布"}</span>${params.activeNav === "mine" ? '<span class="pm-pop-check" aria-hidden="true">✓</span>' : ""}</a>
            <a class="pm-pop-item${params.activeNav === "square" ? " is-active" : ""}" role="menuitem" href="/"><span>${english ? "All games" : "全部社区作品"}</span>${params.activeNav === "square" ? '<span class="pm-pop-check" aria-hidden="true">✓</span>' : ""}</a>
            <div class="pm-pop-sep" role="separator"></div>
-           <button class="pm-pop-item pm-pop-muted" role="menuitem" type="button" data-logout-btn="true"><span>${english ? "Sign out" : "退出登录"}</span></button>
+           <button class="pm-pop-item pm-pop-muted" role="menuitem" type="button" data-logout-btn="true" data-draft-owner="${escapeHtmlText(params.viewer.id)}"><span>${english ? "Sign out" : "退出登录"}</span></button>
          </div>
        </div>`
     : params.githubAvailable
@@ -2126,7 +2126,7 @@ export function renderPlayShellHtml(params: {
   const menuAuthHtml = viewer
     ? `<div class="pm-pop-sep" role="separator"></div>
        <a class="pm-pop-item" role="menuitem" href="/?mine=1"><span>${english ? "My releases" : "我的发布"} · ${escapeHtmlText(viewer.displayName)}</span></a>
-       <button class="pm-pop-item pm-pop-muted" role="menuitem" type="button" data-logout-btn="true"><span>${english ? "Sign out" : "退出登录"}</span></button>`
+       <button class="pm-pop-item pm-pop-muted" role="menuitem" type="button" data-logout-btn="true" data-draft-owner="${escapeHtmlText(viewer.id)}"><span>${english ? "Sign out" : "退出登录"}</span></button>`
     : githubAvailable
       ? `<div class="pm-pop-sep" role="separator"></div>
          <a class="pm-pop-item" role="menuitem" href="${escapeHtmlText(`${CLOUD_API_ROUTES.authGithubStart}?intent=web&return_to=${encodeURIComponent(playReturnTo)}`)}">${GITHUB_ICON_SVG}<span>${english ? "Sign in to VoxaGame" : "登录 VoxaGame"}</span></a>`

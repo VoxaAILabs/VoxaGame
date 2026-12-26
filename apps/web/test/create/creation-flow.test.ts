@@ -67,11 +67,13 @@ it("freezes the template and pinned model on explicit replay and permits a disti
   find("model-selector-btn").click();
   find("model-effort-medium").click();
   find("template-card-pixel-dash").click();
-  await vi.waitFor(() => expect(find("retry-command")).toBeTruthy());
+  await vi.waitFor(() => expect(find("composer-submit").textContent).toBe("核对并重试"));
+  expect(find("retry-command")).toBeNull();
   first.dispose();
   const second = mount();
-  await vi.waitFor(() => expect(find("retry-command")).toBeTruthy());
-  find("retry-command").click();
+  await vi.waitFor(() => expect(find("composer-submit").textContent).toBe("核对并重试"));
+  expect(find("retry-command")).toBeNull();
+  find("studio-composer").dispatchEvent("submit");
   await vi.waitFor(() => expect(transport.start).toHaveBeenCalledTimes(2));
   second.dispose();
   vi.mocked(transport.listProjects).mockClear();
@@ -85,6 +87,26 @@ it("freezes the template and pinned model on explicit replay and permits a disti
   expect(calls[1]).toEqual(calls[0]);
   expect(calls[2]!.commandId).not.toBe(calls[0]!.commandId);
   third.dispose();
+});
+
+it("never sends an abandoned request when another tab changes intent during lookup", async () => {
+  const {env, mount, transport, find, send, type} = setup();
+  const view = mount();
+  await vi.waitFor(() => expect(transport.listProjects).toHaveBeenCalled());
+  type("First request");
+  send();
+  await vi.waitFor(() => expect(find("composer-submit").textContent).toBe("核对并重试"));
+  expect(find("retry-command")).toBeNull();
+  vi.mocked(transport.findCommand!).mockImplementationOnce(async () => {
+    const slot = creationDrafts(env.asRoot, null).open("owner", "/create");
+    expect(slot.save({ ...slot.draft!, pending: null, text: "Another draft" })).toBe(true);
+    return null;
+  });
+  send();
+  await vi.waitFor(() => expect(find("composer-submit").disabled).toBe(true));
+  expect(transport.start).toHaveBeenCalledTimes(1);
+  expect(creationDrafts(env.asRoot, null).open("owner", "/create").draft?.text).toBe("Another draft");
+  view.dispose();
 });
 
 it("does not turn a revoked or unknown remix into a blank start", async () => {
@@ -116,7 +138,10 @@ it("scopes drafts to owner and route, rejects stale tab deletes, expires them an
   expect(drafts.open("owner", "/create/else").draft).toBeUndefined();
   vi.useFakeTimers();
   try {
+    const old = open("owner");
     vi.advanceTimersByTime(86400001);
+    expect(old.current()).toBe(false);
+    expect(old.save(draft)).toBe(false);
     expect(open("owner").draft).toBeUndefined();
   } finally { vi.useRealTimers(); }
 });

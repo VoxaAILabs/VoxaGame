@@ -66,6 +66,7 @@ export function workspaceView(options: {
   templates: readonly OfficialStudioTemplate[];
   identify: (owner: string | null) => void;
   saveLogin: () => void;
+  logout: () => void;
   forget: (projectId: string) => void;
   navigate: (href: string) => void;
   start: (tpl: OfficialStudioTemplate) => void;
@@ -125,7 +126,10 @@ export function workspaceView(options: {
       if (ev.data?.archived) options.forget(ev.data.archived);
       if (ev.data?.archived === active && active) navigate("/create");
       else if (ev.data?.archived) void refresh();
-      if (ev.data?.logout) options.onAccessLost();
+      if (ev.data?.logout) {
+        options.logout();
+        options.onAccessLost();
+      }
     };
   function dialogHeader(title: string) {
     modal.textContent = "";
@@ -382,6 +386,7 @@ export function workspaceView(options: {
   sync();
   void refresh();
   const logout = () => {
+    options.logout();
     bus?.postMessage({ logout: true });
     options.onAccessLost();
   };

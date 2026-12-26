@@ -4,8 +4,11 @@
  * `script-src 'self'` CSP with zero `'unsafe-inline'` scripts.
  */
 
+import { clearCreatorDrafts } from "./shell.js";
+
 export const PORTAL_CLIENT_JS = `(function () {
   "use strict";
+  ${clearCreatorDrafts}
 
   function qs(sel, root) {
     return (root || document).querySelector(sel);
@@ -168,6 +171,7 @@ export const PORTAL_CLIENT_JS = `(function () {
     })
       .then(function (res) {
         if (!res.ok) throw new Error("Logout failed");
+        clearCreatorDrafts(logoutBtn.dataset?.draftOwner);
         if (typeof BroadcastChannel === "function") {
           var bus = new BroadcastChannel("vg-workspace");
           bus.postMessage({logout:true});

@@ -2602,9 +2602,12 @@ describe("external portal client", () => {
     };
     const likeA = makeLikeButton();
     const likeB = makeLikeButton();
+    const mine = 'vg-create-v1:["owner","/create"]';
+    const other = 'vg-create-v1:["other","/create"]';
+    const localStorage = { [mine]: "idea", [other]: "other", removeItem: vi.fn() };
     const click = startPortalClient({
       fetch,
-      window: { location: { assign: navigate } },
+      window: { location: { assign: navigate }, localStorage },
       ids: { "pm-toast": toast },
       groups: { "[data-like-release-id]": [likeA, likeB] },
     });
@@ -2624,7 +2627,7 @@ describe("external portal client", () => {
       expect(button.attrs.get("data-like-count")).toBe("3");
     }
 
-    const logout = { disabled: false };
+    const logout = { disabled: false, dataset: { draftOwner: "owner" } };
     fetch.mockResolvedValueOnce(new Response(null, { status: 503 }));
     click("[data-logout-btn]", logout);
     click("[data-logout-btn]", logout);
@@ -2632,9 +2635,11 @@ describe("external portal client", () => {
     await vi.waitFor(() => expect(logout.disabled).toBe(false));
     expect(navigate).not.toHaveBeenCalled();
     expect(toast.textContent).toContain("Could not sign out");
+    expect(localStorage.removeItem).not.toHaveBeenCalled();
     fetch.mockResolvedValueOnce(new Response(null, { status: 204 }));
     click("[data-logout-btn]", logout);
     await vi.waitFor(() => expect(navigate).toHaveBeenCalledWith("/"));
+    expect(localStorage.removeItem.mock.calls).toEqual([[mine]]);
   });
 
   it("mounts report verification on demand and renews the token after submitting", async () => {

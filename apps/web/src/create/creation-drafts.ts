@@ -87,6 +87,10 @@ export function creationDrafts(root: HTMLElement, win: Window | null) {
       if (store) fallback!.delete(id);
     } catch { /* Private storage may be disabled. Keep the current window usable. */ }
   }
+  function removeStored(id: string, store: Storage | undefined) {
+    fallback!.delete(id);
+    try { store?.removeItem(id); } catch { /* Storage disabled. */ }
+  }
   for (const store of [storage(null), storage("owner"), fallback]) {
     if (!store) continue;
     try {
@@ -105,21 +109,37 @@ export function creationDrafts(root: HTMLElement, win: Window | null) {
   return {
     open(user: string | null, route: string, projectId?: string) {
       let prior = read(user, route);
+      const current = () => {
+        if (prior !== read(user, route)) return false;
+        if (prior !== null && !parse(prior, projectId)) {
+          removeStored(key(user, route), storage(user));
+          return false;
+        }
+        return true;
+      };
       const guest = user && !projectId ? parse(read(null, route) ?? "") : null;
       const own = parse(prior ?? "", projectId);
+      if (prior !== null && !own) {
+        removeStored(key(user, route), storage(user));
+        prior = null;
+      }
       const transfer = guest?.login === true && !guest.draft.pending;
       if (user && guest) write(null, route, null);
       return {
-        transfer,
+        transfer, current,
         draft: transfer ? { ...guest.draft, pending: own?.draft.pending ?? null } : own?.draft,
         save(draft: CreationDraft | null, login = false) {
-          if (prior !== read(user, route)) return false;
+          if (!current()) return false;
           const expires = Date.now() + (user ? lifetime : 15 * 60 * 1000);
           prior = draft ? JSON.stringify({ draft, expires, login }) : null;
           write(user, route, prior);
           return true;
         },
       };
+    },
+    clearMemory(user: string | null) {
+      const start = prefix + "[" + JSON.stringify(user) + ",";
+      for (const id of fallback!.keys()) if (id.startsWith(start)) fallback!.delete(id);
     },
     forget(user: string, projectId: string) {
       write(user, "/create/" + projectId, null);

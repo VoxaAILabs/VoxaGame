@@ -3642,12 +3642,16 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
       }
       restorePendingDraftInComposer({ focus: surfaceOk });
       emitStorageDegradationNotice(false);
-      context.stream.addNote("agent", `已创建 ${engineDisplayName(snap.project.engineId)} 项目「${snap.project.name}」。`, {
+      context.stream.addNote("agent", tr(
+        `已创建 ${engineDisplayName(snap.project.engineId)} 项目「${snap.project.name}」。`,
+        `Created the ${engineDisplayName(snap.project.engineId)} project “${snap.project.name}”.`,
+      ), {
         subtext: !aiNowReady
-          ? "你的创意、画风与参考图已保留在下方输入框。连接 AI 后按 Enter 或点击发送即可开始生成。"
+          ? tr("你的创意已保留在下方输入框。连接 AI 后按 Enter 或点击发送即可开始生成。",
+              "Your idea is in the text box below. Connect AI, then press Enter or click Send to start.")
           : snap.project.engineId === "godot-4" && !settingsState.godotStatus?.available
-            ? "当前创意指定了 Godot，配置好本机 Godot 后即可在下方发送开始生成。"
-            : "创意已保存在下方输入框，准备好后按 Enter 或点击发送即可开始生成。",
+            ? tr("当前创意指定了 Godot，配置好本机 Godot 后即可在下方发送开始生成。", "Set up Godot on this device, then send your idea below.")
+            : tr("创意已保存在下方输入框，准备好后按 Enter 或点击发送即可开始生成。", "Your idea is in the text box below. Press Enter or click Send when ready."),
       });
       return;
     }

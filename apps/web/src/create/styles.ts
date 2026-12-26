@@ -63,7 +63,7 @@ body{margin:0;background:var(--vs-bg);color:var(--vs-text);font:14px var(--vs-fo
 .vs-composer textarea::placeholder{color:var(--vs-muted);opacity:1}
 .vs-bar .vs-model-btn{white-space:nowrap;text-overflow:ellipsis;min-width:0;overflow:hidden;padding:7px 4px;border-radius:8px}
 .vs-bar .vs-primary{flex:none;margin-left:auto;padding:8px 18px}
-.vs-workspace[data-home=false] .vs-bar .vs-primary{height:28px;width:28px;min-height:28px;padding:0;border-radius:50%;font-size:19px}
+.vs-workspace[data-home=false] .vs-bar .vs-primary:not([data-retry=true]){height:28px;width:28px;min-height:28px;padding:0;border-radius:50%;font-size:19px}
 .vs-workspace[data-home=true]{display:block;overflow:auto;overscroll-behavior:contain}
 .vs-workspace[data-home=true] .vs-chat{max-width:1360px;margin:0 auto;padding:clamp(48px,9vh,108px) 44px 64px}
 .vs-workspace[data-home=true] .vs-stream{flex:none;padding:0;order:0;margin:0 auto;max-width:700px}
