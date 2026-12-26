@@ -1,7 +1,7 @@
-import { MilestoneSchema, ReviewTaskSchema, StudioJobSchema, type StudioJob } from "@pressmake/cloud-contract";
+import { MilestoneSchema, ReviewTaskSchema, RuleChecksSchema, StudioJobSchema, type StudioJob } from "@pressmake/cloud-contract";
 import { wakeReview } from "./frames.js";
 import { atomic, digest, event, id, job, parse, project, record, requireStudio, revision, sql, type StudioContext } from "./core.js";
-import { completion, draftDiff, repairableFailure, type Feedback } from "./messages.js";
+import { completion, draftDiff, playFailure, repairableFailure, type Feedback } from "./messages.js";
 import { CheckTargetSchema, ChecksSchema, DiagnosticSchema, PlayReleaseIdSchema } from "./wire.js";
 import { insertRevision, loadSource, readJson, sealRevision, storeJson, tenant, type StudioSource } from "./sources.js";
 
@@ -197,7 +197,8 @@ type Outcome =
   | {buildId: string; checkId?: string; publishedReleaseId?: string}
   | {errorCode: string};
 
-export async function commit(ctx: StudioContext, lease: StudioLease, outcome: Outcome & Feedback) {
+export async function commit(ctx: StudioContext, lease: StudioLease,
+  outcome: Outcome & Feedback & {playReceipts?: string[]}) {
   const j = await leasedJob(ctx, lease);
   const {projectId, baseRevision, jobId} = j;
   const p = await project(ctx, projectId);
@@ -221,6 +222,7 @@ export async function commit(ctx: StudioContext, lease: StudioLease, outcome: Ou
   const feedback: Feedback = {
     ...(outcome.diagnostic !== undefined ? {diagnostic: parse(DiagnosticSchema, outcome.diagnostic)} : {}),
     ...(outcome.checks !== undefined ? {checks: parse(ChecksSchema, outcome.checks)} : {}),
+    ...(outcome.ruleChecks ? {ruleChecks: parse(RuleChecksSchema, outcome.ruleChecks)} : {}),
   };
   requireStudio(!feedback.diagnostic || failed);
   for (const check of feedback.checks ?? []) {
@@ -232,7 +234,10 @@ export async function commit(ctx: StudioContext, lease: StudioLease, outcome: Ou
         AND c.policy_version=b.policy_version AND julianday(c.expires_at)>julianday(?) LIMIT 1`,
       buildId, projectId, checkedRevision, check.purpose, check.profile, ctx.now().toISOString()).first(), "CHECK_REQUIRED", 403);
   }
-  const diagnosticId = repairableFailure(feedback) ? jobId : undefined;
+  const deviceIssue = playFailure(feedback);
+  const playReceipts = deviceIssue ? outcome.playReceipts : undefined;
+  const currentIssue = !deviceIssue || (checkedRevision === p.currentRevision && playReceipts?.length);
+  const diagnosticId = currentIssue && repairableFailure(feedback) ? jobId : undefined;
   const milestone = j.kind === "build" && j.stage !== "review" && j.checkpointDigest ?
     MilestoneSchema.safeParse(await readJson(ctx, tenant(ctx) + "/cas/" + j.checkpointDigest, j.checkpointDigest)).data : null;
   const review = [];
@@ -252,6 +257,7 @@ export async function commit(ctx: StudioContext, lease: StudioLease, outcome: Ou
       event(ctx, child, "stage", {revision: baseRevision, buildId}));
   }
   const checkpoint = buildId || failed ? await storeJson(ctx, {...details, checkId, releaseId,
+    ...(playReceipts ? {playReceipts} : {}),
     ...(milestone ? {milestone} : {}),
     ...(target ? {checkedRevision} : {}), ...feedback}) : null;
   const now = ctx.now().toISOString();

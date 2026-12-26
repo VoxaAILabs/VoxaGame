@@ -28,7 +28,7 @@ import type { BuildDiagnosticDetail } from "./build/types.js";
 import type { CheckSummary } from "./check/contract.js";
 
 type Completion = (
-  | { buildId: string; checkId?: string }
+  | { buildId: string; checkId?: string; ruleDeclared?: boolean }
   | { errorCode: string; diagnostic?: BuildDiagnosticDetail }
 ) & { checks?: CheckSummary[] };
 
@@ -42,6 +42,8 @@ export interface PulledJob {
   };
   start: StudioStart;
   priorEdits?: NonNullable<AuthorLease["priorEdits"]>;
+  deviceChecks?: NonNullable<AuthorLease["deviceChecks"]>;
+  ruleChecks?: NonNullable<AuthorLease["ruleChecks"]>;
   source: SourceManifest;
   sourceManifestDigest: string;
   checkpoint: Checkpoint | null;
@@ -159,6 +161,8 @@ export class HttpAuthorControl implements AuthorControl {
       project,
       start,
       ...(this.work.priorEdits?.length ? { priorEdits: this.work.priorEdits } : {}),
+      ...(this.work.deviceChecks?.length ? { deviceChecks: this.work.deviceChecks } : {}),
+      ...(this.work.ruleChecks?.length ? { ruleChecks: this.work.ruleChecks } : {}),
       origin,
       source,
       sourceManifestDigest,

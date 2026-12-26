@@ -6,12 +6,15 @@ The existing Worker dispatches these handlers when `STUDIO_ENABLED=1`. The authe
 
 Use the cloud success and error envelopes for JSON. Paths below are relative to `/api/v1/studio`.
 
+Clients can pin a known account with `x-studio-owner` on user requests. An authenticated session with a different user gets 403. This header grants no access. After an ambiguous creation response, query the same command in that account before offering to resend the original payload with the same ID. Request `x-studio-rule-checks: 1` on v2 workspace reads to receive private rule observations. Older readers keep their original message schema.
+
 | Method and path | Request and result |
 | --- | --- |
 | `POST /projects` | Send a `StudioStart` and receive a `StudioJob` with root revision 1. An empty prompt queues the initial build. A prompt queues authoring. |
 | `POST /forks` | Send a `StudioForkRequest` with the public Play card manifest digest. The response names the new project, revision and editable source digest. |
 | `GET /projects`, `GET /projects/:id`, `GET /projects/:id/revisions/:revision` | Read the newest 100 projects, one project or one immutable revision. |
 | `POST /commands` | Send a `StudioEdit` with command ID and base revision. Keep and restore finish atomically. A build, check or publish request uses the corresponding change kind. |
+| `GET /commands/:commandId` | Returns only `commandId`, `projectId`, `jobId`, and `userId` for a current, non-archived project. An unknown command returns 404. |
 | `GET /jobs/:id`, `GET /jobs/:id/snapshot` | Read a job or a `StudioProgress` snapshot. |
 | `GET /jobs/:id/events?afterSeq=N` | Each SSE data line contains a `StudioProgress` event. Resume with the decimal SSE ID. `Last-Event-ID` takes priority. Reconnect after each bounded page and stop on terminal status. A gap returns a JSON snapshot. |
 | `POST /jobs/:id/cancel` | Send `{commandId}` with a new stable cancellation command ID. |

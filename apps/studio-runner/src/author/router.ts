@@ -28,7 +28,8 @@ export { TextResultSchema, type TextResult } from "@pressmake/cloud-contract";
 const usage = z.number().int().safe().nonnegative();
 
 export class AmbiguousSubmission extends Error {
-  constructor(readonly reason: "TRANSPORT" | "MISSING_USAGE" | "HTTP" | "RESPONSE_LIMIT", readonly status?: number) {
+  constructor(readonly reason: "TRANSPORT" | "MISSING_USAGE" | "HTTP" | "RESPONSE_LIMIT" |
+    "FIRST_OUTPUT_STALLED" | "OUTPUT_STALLED", readonly status?: number) {
     super("RECONCILIATION_REQUIRED");
   }
 }

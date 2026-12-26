@@ -11,6 +11,8 @@ import { digest } from "../../src/author/tools.js";
 import { compile } from "../../src/build/isolated.js";
 import { scaffoldOfficial } from "../../src/catalog.js";
 import { sealedArtifact } from "../../src/check/contract.js";
+import { observeRule } from "../../src/check/device-rule.js";
+import { RulePlanSchema } from "@pressmake/cloud-contract/studio/device-rule";
 
 for (const templateId of ["blank-phaser-2d", "blank-three-3d"] as const) {
   it.runIf(process.env.VOXA_CHECK_BROWSER_SMOKE === "1")("boots the sealed " + templateId + " through Voxa Play", async () => {
@@ -58,7 +60,14 @@ const {parentOrigin, identity, challenge} = JSON.parse(new URLSearchParams(locat
 const canvas = document.querySelector("canvas"), button = document.querySelector("button");
 const ctx = canvas.getContext("2d");
 let seq = 0, port, startId, tick = 0, score = 0, running = false, disposed = false;
-window.__PRESSMAKE__ = {getSnapshot: () => ({tick, score})};
+let denied = false;
+function act() {
+  if (score && (mode === "limited" || mode === "lost-coin")) denied = true;
+  else score++;
+}
+window.__PRESSMAKE__ = {getSnapshot: () => ["limited", "overspend", "lost-coin"].includes(mode)
+  ? {tick, score, metrics: {bought: score, denied, coins: 1-score-(denied && mode === "lost-coin" ? 1 : 0)}}
+  : {tick, score}};
 function message(type, payload, requestId = "boot") {
   return {...identity, version:1, seq:++seq, type, payload, requestId};
 }
@@ -97,9 +106,9 @@ button.onclick = () => {
     }
   }
 };
-canvas.onpointerdown = () => { if (mode !== "fake" && mode !== "multi") score++; };
+canvas.onpointerdown = () => { if (mode !== "fake" && mode !== "multi") act(); };
 canvas.ontouchmove = e => { if (mode === "multi" && e.touches.length === 2) score++; };
-addEventListener("keydown", e => { if (e.code === "Space") score++; });
+addEventListener("keydown", e => { if (e.code === "Space") act(); });
 addEventListener("message", e => {
   if (e.source !== parent || e.origin !== parentOrigin || e.data.type !== "READY" || e.data.payload.challenge !== challenge) return;
   port = e.ports[0];
@@ -123,6 +132,49 @@ addEventListener("message", e => {
 parent.postMessage(message("HELLO", {challenge:mode === "forged" ? "z".repeat(32) : challenge, declarations: ${JSON.stringify(profile)}}), parentOrigin);
 </script>`;
 }
+
+it.runIf(process.env.VOXA_CHECK_BROWSER_SMOKE === "1")("replays an explicit spending limit in fresh desktop and touch mounts", async () => {
+  const browser = await chromium.launch({
+    ...(process.platform === "darwin" ? {channel: "chrome"} : {}),
+    headless: true, chromiumSandbox: true, env: {},
+    args: [...voxaPlayChromiumArgs, "--disable-background-networking", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"],
+  });
+  const outDir = await mkdtemp(join(tmpdir(), "voxa-rule-"));
+  const buy = {type: "key", code: "Space"};
+  const tap = {type: "tap", at: {x: 0.5, y: 0.5}};
+  const plan = RulePlanSchema.parse({
+    primary: {desktop: [buy], mobile: [tap], metric: {name: "bought", equals: 1}},
+    contrast: {desktop: [buy, buy], mobile: [tap, tap], metric: {name: "denied", equals: true},
+      finalState: {name: "coins", equals: 0}},
+  });
+  try {
+    const cases = ["limited", "overspend", "missing-metric"];
+    if ("finalState" in plan.contrast) cases.push("lost-coin");
+    for (const mode of cases) {
+      const html = game(mode, declarations);
+      await writeFile(join(outDir, "index.html"), html);
+      const bytes = Buffer.byteLength(html);
+      const { canonicalManifest, ...identity } = normalizeAndHashManifest({
+        schemaVersion: 1, engineId: template.engine, entry: "index.html", servingProfile: "standard-static",
+        files: [{ path: "index.html", bytes, sha256Hex: sha256Hex(html), contentType: "text/html; charset=utf-8" }],
+        totalBytes: bytes,
+      });
+      const artifact = {...identity, manifest: canonicalManifest, outDir, durationMs: 0, warnings: []};
+      for (const policy of ["feed_desktop", "feed_portrait"] as const) {
+        const profile = checkPolicies[policy].deviceProfile;
+        const input = {artifactDigest: identity.artifactDigestHex, policy, deviceProfile: profile,
+          challenge: "z".repeat(32), policyVersion: "test", releaseId: template.releaseId, declarations};
+        const observation = await observeRule(browser, artifact, input, plan, async () => {});
+        expect(observation).toEqual(mode === "limited" ? {profile, result: "matched"} :
+          mode !== "missing-metric" ? {profile, result: "mismatch", phase: "contrast"} :
+          {profile, result: "unverified", phase: "primary"});
+      }
+    }
+  } finally {
+    await browser.close();
+    await rm(outDir, {recursive: true, force: true});
+  }
+}, 60_000);
 
 // Only local fixture bytes run here. This smoke test has no access to a signing key.
 it.runIf(process.env.VOXA_CHECK_BROWSER_SMOKE === "1")("measures real Chromium touch, controls, errors and audio", async () => {

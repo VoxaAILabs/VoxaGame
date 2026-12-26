@@ -7,6 +7,25 @@ import { digest, mediaAdapter, runAuthor, runAuthorLease } from "../../src/autho
 import { deployment, harness, patch, pin, play, secret, stream, write } from "./support.js";
 
 describe("one author loop", () => {
+  it("keeps current-version device failures in the observation layer through a lease reclaim", async () => {
+    const h = harness();
+    h.lease.edit = {commandId: h.lease.job.commandId, prompt: "Keep the blue sky"};
+    h.lease.deviceChecks = [{purpose: "play", profile: "touch_portrait", result: "failed", reason: "NO_INPUT_DELTA"}];
+    h.lease.ruleChecks = [{profile: "desktop_pointer", result: "mismatch", phase: "contrast"}];
+    h.commands.push(write, play);
+    h.state.crashAfter = "reply";
+    await expect(runAuthorLease(h.launcher, h.runtime(), h.snapshot())).rejects.toThrow("SIMULATED_CRASH");
+    delete h.lease.deviceChecks;
+    delete h.lease.ruleChecks;
+    await runAuthorLease(h.launcher, h.runtime(), h.reclaim());
+    expect(h.requests).toHaveLength(2);
+    for (const {body} of h.requests) {
+      expect(body).toContain("NO_INPUT_DELTA");
+      expect(body).toContain("contrast");
+      expect(body).toContain("Keep the blue sky");
+    }
+  });
+
   it("resumes v1 checkpoints without adding defaults before hash verification", async () => {
     const h = harness();
     h.commands.push(write, play);

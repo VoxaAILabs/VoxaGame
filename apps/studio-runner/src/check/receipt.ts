@@ -88,6 +88,10 @@ export function validateOutput(job: CheckJob, request: LaunchRequest, digest: st
   }
   if (failure && (failure.result !== "failed" || failure.reason.startsWith("TIMEOUT"))) return failure;
   const { purpose, deviceProfile } = checkPolicies[job.policy];
+  const diagnostic = report.environment.rule;
+  if (diagnostic && (purpose !== "play" || !job.rule || diagnostic.profile !== deviceProfile ||
+      diagnostic.sourceManifestDigest !== job.build.sourceManifestDigest ||
+      diagnostic.planDigest !== sha256Hex(canonicalJson(job.rule)))) throw Error("CHECK_BINDING_MISMATCH");
   const now = Date.now();
   const claims = {
     checkId: randomUUID(), buildId: job.build.buildId, artifactDigest: job.build.artifactDigest,

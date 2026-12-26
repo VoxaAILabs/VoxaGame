@@ -195,15 +195,24 @@ export async function media(control: HttpAuthorControl, signal: AbortSignal) {
         const url = new URL(href);
         if (url.origin !== "https://cdn.voxa3d.ai" || url.username || url.password)
           throw Error("INVALID_SOURCE");
-        const res = await fetch(url, { redirect: "error", signal });
-        if (!res.ok || !res.body) throw Error("INVALID_SOURCE");
-        const chunks: Buffer[] = [];
-        let size = 0;
-        for await (const chunk of res.body) {
-          if ((size += chunk.length) > 15 * 1024 * 1024) throw Error("INVALID_SOURCE");
-          chunks.push(Buffer.from(chunk));
+        // Bound a stalled CDN transfer separately from the resumable media job.
+        const idle = new AbortController();
+        const timer = setTimeout(() => idle.abort(), 120_000);
+        try {
+          const res = await fetch(url, { redirect: "error", signal: AbortSignal.any([signal, idle.signal]) });
+          if (!res.ok || !res.body) throw Error("INVALID_SOURCE");
+          const chunks: Buffer[] = [];
+          let size = 0;
+          for await (const chunk of res.body) {
+            if (!chunk.length) continue;
+            timer.refresh();
+            if ((size += chunk.length) > 15 * 1024 * 1024) throw Error("INVALID_SOURCE");
+            chunks.push(Buffer.from(chunk));
+          }
+          return Buffer.concat(chunks);
+        } finally {
+          clearTimeout(timer);
         }
-        return Buffer.concat(chunks);
       },
     },
     { deployment, credential },

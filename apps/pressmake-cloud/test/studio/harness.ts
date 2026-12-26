@@ -50,22 +50,23 @@ export async function queued(h: TestCloudHarness, input: unknown = studioStarts[
   return StudioJobSchema.parse(await data(api(h, "/projects", input, user)));
 }
 
-export async function source(code = "export const speed = 8;"): Promise<StudioSource> {
+export async function source(code = "export const speed = 8;", design?: object): Promise<StudioSource> {
   const contents = new Map([
     ["src/main.ts", encoder.encode(code)], ["game.lock", encoder.encode("locked")],
     ["sprite.png", Uint8Array.of(0, 1, 2, 3)], ["settings.json", encoder.encode("{}")],
   ]);
   const usages = ["code", "lock", "image", "config"] as const;
+  if (design) contents.set("design-constraints.json", encoder.encode(JSON.stringify(design)));
   const files = await Promise.all([...contents].map(async ([path, bytes], i) =>
-    ({path, digest: await sha256Hex(bytes), bytes: bytes.length, usage: usages[i]!})));
+    ({path, digest: await sha256Hex(bytes), bytes: bytes.length, usage: usages[i] ?? "config"})));
   return {manifest: {schemaVersion: 1, engine: "phaser-2d", runtimeVersion: "runtime1",
     engineVersion: "engine1", dependencyLock: files[1]!.digest, files},
     async read(path) {return contents.get(path)!;}};
 }
 
-export async function template(h: TestCloudHarness) {
+export async function template(h: TestCloudHarness, design?: object) {
   const input = studioStarts[1];
-  const src = await source();
+  const src = await source(undefined, design);
   await sealCatalogSource(context(h), input, src);
   const j = await queued(h, input);
   return {src, j, lease: await claim(context(h), j.jobId, "builder")};
