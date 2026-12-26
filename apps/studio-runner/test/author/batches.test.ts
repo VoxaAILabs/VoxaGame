@@ -53,6 +53,14 @@ it("parks clean EOF after interim Gemini metering instead of settling and paying
   }))).rejects.toThrow("RECONCILIATION_REQUIRED");
 });
 
+it("requires Gemini metering at or after the final candidate", async () => {
+  const interim = { candidates: [{ content: { parts: [{ text: "working" }] } }], usageMetadata: { totalTokenCount: 12 } };
+  const last = { candidates: [{ finishReason: "MAX_TOKENS" }] };
+  await expect(decode("gemini", sse(interim, last))).rejects.toThrow("RECONCILIATION_REQUIRED");
+  expect(await decode("gemini", sse(interim, last, { usageMetadata: { totalTokenCount: 101 } })))
+    .toEqual({ repair: "MAX_TOKENS", usage: 101 });
+});
+
 it("fits a multi-file observation burst without dropping the brief or replaying the reads", async () => {
   const h = harness();
   const brief = "Build a garden. " + "a".repeat(70_000) + " Keep all 37 lanterns.";
