@@ -102,6 +102,7 @@ export function creationFlow(options: {
       banner.appendChild(node(doc, "span", "", t("draft.stale")));
       return;
     }
+    if (slot?.redacted) banner.appendChild(node(doc, "span", "", t("draft.sensitive")));
     if (answerChanged()) banner.appendChild(node(doc, "span", "", t("draft.questionChanged")));
     if (unavailable) banner.appendChild(node(doc, "span", "", t("draft.model")));
     if (pending && (!submitting || checking)) {

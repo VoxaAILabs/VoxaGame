@@ -1,3 +1,4 @@
+import { scanTextForSecrets } from "@pressmake/cloud-contract";
 import { PlayIdSchema } from "@pressmake/protocol/play";
 import { StudioForkRequestSchema, StudioModelChoiceSchema, StudioStartSchema,
   type StudioModelChoice, type StudioStart } from "@pressmake/protocol/studio";
@@ -62,6 +63,17 @@ function parse(raw: string, projectId?: string): Envelope | null {
   }
 }
 
+// Never persist likely credentials, including the frozen copy of a request.
+// Preserve an unrelated safe pending command when later typing is sensitive.
+function storable(draft: CreationDraft): CreationDraft {
+  const command = draft.pending?.command;
+  const request = command && ("answer" in command ? command.answer : "prompt" in command ? command.prompt : "");
+  const privateText = scanTextForSecrets(draft.text).length > 0;
+  const privateRequest = !!request && scanTextForSecrets(request).length > 0;
+  return privateText || privateRequest ? { ...draft, text: privateText ? "" : draft.text,
+    pending: privateRequest ? null : draft.pending } : draft;
+}
+
 // Guests may hand off an idea only in the tab that explicitly started login.
 // Signed-in drafts survive closing the tab. A stale tab cannot consume a newer write.
 export function creationDrafts(root: HTMLElement, win: Window | null) {
@@ -101,7 +113,15 @@ export function creationDrafts(root: HTMLElement, win: Window | null) {
         if (!id.startsWith(prefix)) continue;
         try {
           const value = JSON.parse(store instanceof Map ? store.get(id)! : store.getItem(id)!);
-          if (value?.expires > Date.now() && value.expires <= Date.now() + lifetime) continue;
+          if (value?.expires > Date.now() && value.expires <= Date.now() + lifetime && value.draft) {
+            const draft = storable(value.draft);
+            if (draft !== value.draft) {
+              const safe = JSON.stringify({ ...value, draft, login: false });
+              if (store instanceof Map) store.set(id, safe);
+              else store.setItem(id, safe);
+            }
+            continue;
+          }
         } catch { /* Corrupt or obsolete record. */ }
         if (store instanceof Map) store.delete(id);
         else store.removeItem(id);
@@ -111,6 +131,7 @@ export function creationDrafts(root: HTMLElement, win: Window | null) {
   return {
     open(user: string | null, route: string, projectId?: string) {
       let prior = read(user, route);
+      let redacted = false;
       const current = () => {
         if (prior !== read(user, route)) return false;
         if (prior !== null && !parse(prior, projectId)) {
@@ -129,11 +150,14 @@ export function creationDrafts(root: HTMLElement, win: Window | null) {
       if (user && guest) write(null, route, null);
       return {
         transfer, current,
+        get redacted() { return redacted; },
         draft: transfer ? { ...guest.draft, pending: own?.draft.pending ?? null } : own?.draft,
         save(draft: CreationDraft | null, login = false) {
           if (!current()) return false;
           const expires = Date.now() + (user ? lifetime : 15 * 60 * 1000);
-          prior = draft ? JSON.stringify({ draft, expires, login }) : null;
+          const safe = draft && storable(draft);
+          redacted = draft !== safe;
+          prior = safe ? JSON.stringify({ draft: safe, expires, login: login && !redacted }) : null;
           write(user, route, prior);
           return true;
         },

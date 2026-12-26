@@ -151,6 +151,26 @@ it("does not turn a revoked or unknown remix into a blank start", async () => {
   view.dispose();
 });
 
+it("keeps credential-like input and frozen answers out of guest and signed-in draft storage", () => {
+  const {asRoot} = createMockDomEnvironment();
+  const drafts = creationDrafts(asRoot, null);
+  const marker = "-----BEGIN PRIVATE KEY-----";
+  const draft: CreationDraft = {generation:"1", text:marker, engine:"phaser-2d",
+    templateId:null, model:{mode:"explicit",provider:"deepseek",model:"deepseek-flash",effort:"medium"}, pending:null};
+  const guest = drafts.open(null, "/create");
+  expect(guest.save(draft, true)).toBe(true);
+  expect(guest.redacted).toBe(true);
+  expect(drafts.open("owner", "/create").transfer).toBe(false);
+  const open = () => drafts.open("owner", "/create/draft", "draft");
+  const slot = open();
+  slot.save({...draft, pending: {submitted:"1", command:{kind:"answer",commandId:"command",
+    projectId:"draft",jobId:"job",decisionSeq:3,answer:marker}}});
+  expect(open().draft).toMatchObject({text:"", pending:null});
+  slot.save({...draft, text:"new idea"});
+  expect(slot.redacted).toBe(false);
+  expect(open().draft?.text).toBe("new idea");
+});
+
 it("scopes drafts to owner and route, rejects stale tab deletes, expires them and transfers only explicit guest login", () => {
   const {asRoot} = createMockDomEnvironment();
   const drafts = creationDrafts(asRoot, null);
