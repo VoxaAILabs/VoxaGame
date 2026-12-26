@@ -5124,7 +5124,7 @@ export function createTurnController(context: TurnControllerContext) {
           .reverse()
           .find((s) => s.kind === "playtest" && s.status === "running");
         const summary = tr(
-          `断言 ${passedCount}/${totalCount}${promotable ? " 全部通过" : " 未通过"}`,
+          `通过 ${passedCount}/${totalCount} 项检查${promotable ? "" : " · 试玩未通过"}`,
           `${passedCount}/${totalCount} checks passed${promotable ? "" : " · Playtest failed"}`,
         );
         if (runningPt) {
@@ -5135,7 +5135,7 @@ export function createTurnController(context: TurnControllerContext) {
           turnState.liveTimeline.push({
             id: `playtest-fin-${now}`,
             kind: "playtest",
-            label: tr("双视口自动试玩验收", "Desktop and touch playtest"),
+            label: tr("自动试玩", "Automated playtest"),
             status: promotable ? "done" : "error",
             ...(durationMs !== undefined ? { durationMs } : {}),
             summary,

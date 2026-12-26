@@ -989,8 +989,25 @@ describe("Phase B — Quiet Workbench and creator flow", () => {
         const { qa, __PM_WORKBENCH_TEST__: app } = window as FixtureWindow;
         return qa.previewRequests.length === 2 && app.getState().abState?.active === true;
       });
-      await page.locator("#btn-ab-b").click();
+      await page.setViewportSize({ width: 960, height: 620 });
+      const sideA = page.locator("#btn-ab-a");
+      const sideB = page.locator("#btn-ab-b");
+      await expect.poll(() => sideA.getAttribute("aria-pressed")).toBe("true");
+      expect(await sideB.getAttribute("aria-pressed")).toBe("false");
+      for (const button of [sideA, sideB]) {
+        expect(await button.evaluate(el => {
+          const rect = el.getBoundingClientRect();
+          const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+          return rect.width > 0 && rect.left >= 0 && rect.right <= innerWidth && el.contains(hit);
+        })).toBe(true);
+      }
+      await sideA.focus();
+      await page.keyboard.press("Tab");
+      expect(await sideB.evaluate(el => el === document.activeElement)).toBe(true);
+      await page.keyboard.press("Enter");
       await page.waitForFunction(() => (window as FixtureWindow).__PM_WORKBENCH_TEST__.getState().currentPreview?.revision === 2);
+      await expect.poll(() => sideB.getAttribute("aria-pressed")).toBe("true");
+      expect(await sideA.getAttribute("aria-pressed")).toBe("false");
       const requests = await page.evaluate(() => (window as FixtureWindow).qa.previewRequests.slice(1));
       expect(requests).toMatchObject([{ revision: 1, seed: 1, sceneId: "main" }, { revision: 2, seed: 1, sceneId: "main" }]);
     } else {

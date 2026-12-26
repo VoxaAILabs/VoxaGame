@@ -26,6 +26,7 @@ import {
   auditedActionEvidenceFrames,
   buildPlaytestPolishPrompt,
   evidenceFrameLabel,
+  isUncheckedTemplate,
   selectPlayableEvidenceFrames,
   summarizeRevisionEvidence,
   type SummarizeRevisionEvidenceOptions,
@@ -187,6 +188,7 @@ export function resolveVerifyPillState(
   const ev = evidence?.evidence;
   if (ev) {
     const proof = summarizeRevisionEvidence(ev, options);
+    if (isUncheckedTemplate(ev)) return { label: proof.label, status: "unchecked" };
     const hasMandatoryFailure = Array.isArray(ev.assertions) && ev.assertions.some((a) => a.mandatory && !a.passed);
     const hasRuntimeError = (ev.pageErrors?.length ?? 0) > 0 || (ev.consoleErrors?.length ?? 0) > 0;
     const playabilityStatus = resolvePlayabilityStatus(ev);
@@ -269,7 +271,7 @@ export function resolveVerifyPillState(
     return { label: tr("自动检查未通过", "Auto-check failed"), status: "failed" };
   }
 
-  if (!rev.evidenceId?.trim()) {
+  if (!rev.evidenceId?.trim() || rev.evidenceId.startsWith("tpl-baseline-")) {
     return { label: tr("未运行自动检查", "Not verified"), status: "unchecked" };
   }
   if (rev.verificationTrack === "full_gate" && !rev.needsFullShipCheck) {
@@ -2021,7 +2023,7 @@ export function createStreamView(context: StreamViewContext) {
     const reviewFeedback = progress && !feedback ? visualReviewFeedback(progress) : undefined;
     const statuses = [
       latest && tr("正在编辑", "Editing"),
-      onStage ? tr("正在试玩", "Playing") : verifyState.status !== "failed" && tr("目前可玩", "Playable"),
+      onStage ? tr("正在试玩", "Playing") : verifyState.status !== "failed" && verifyState.status !== "unchecked" && tr("目前可玩", "Playable"),
       verified && !feedback && !reviewFeedback && tr("已独立验证", "Verified"),
       ready && (feedback || reviewFeedback ? tr("可自行发布", "You can publish") : tr("可发布", "Ready to Publish")),
     ];
@@ -2094,6 +2096,7 @@ export function createStreamView(context: StreamViewContext) {
     card.appendChild(actions);
 
     const gap = verifyState.status === "failed" ? tr("自动检查未通过", "Auto-check failed")
+      : verifyState.status === "unchecked" && rev.evidenceId?.startsWith("tpl-baseline-") ? verifyState.label
       : feedback || reviewFeedback?.hint || (verifyState.status === "needs_refinement" || summary?.qualityGaps.length
         ? tr("画面仍待改进", "Visuals need improvement")
         : verifyState.status === "pending_visual" ? tr("画面待评审", "Visual review pending")

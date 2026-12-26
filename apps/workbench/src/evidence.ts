@@ -261,12 +261,22 @@ function summarizeUiCraftForEvidence(
   return { status, blocking, noticeZh, gapLabels, findings };
 }
 
+/** LocalLedger.commitTemplateBaselineV1 seals a build without running a browser. */
+export function isUncheckedTemplate(evidence: RevisionEvidenceResponse["evidence"]): boolean {
+  return evidence.evidenceId?.startsWith("tpl-baseline-") &&
+    evidence.verificationLevel === "boot_smoke_only" && evidence.needsFullShipCheck === true &&
+    evidence.promotable === false && evidence.environments?.length === 1 &&
+    evidence.environments[0]?.browserName === "template-baseline" && !evidence.assertions?.length &&
+    !evidence.pageErrors?.length && !evidence.consoleErrors?.length;
+}
+
 /** Boot checks, gameplay, and measured quality are different claims. */
 export function summarizeRevisionEvidence(
   evidence: RevisionEvidenceResponse["evidence"] | undefined,
   options?: SummarizeRevisionEvidenceOptions,
 ): RevisionEvidenceSummary {
   if (!evidence) return { label: tr("查看试玩记录", "View Playtest Log"), qualityGaps: [] };
+  if (isUncheckedTemplate(evidence)) return { label: tr("未运行自动检查", "Not verified"), qualityGaps: [] };
   const uiCraft = summarizeUiCraftForEvidence(evidence);
   const uiCraftExtra = uiCraft
     ? {

@@ -728,6 +728,24 @@ describe("Wave 1B — Workbench Honest Status Badges (visual-review-v2 vs legacy
     expect(/[\u4e00-\u9fff]/.test(pillEn.label)).toBe(false);
   });
 
+  it("keeps a fast template seal unchecked while loading and after reading the ledger", () => {
+    const rev = { evidenceId: "tpl-baseline-1", needsFullShipCheck: true };
+    const evidence = makeV2Evidence({
+      ...rev, verificationLevel: "boot_smoke_only", promotable: false, assertions: [],
+      hookDetected: false, environments: [{ ...dualEnvs[0]!, browserName: "template-baseline" }],
+    });
+    const response = { revision: rev, evidence, frames: [] } as unknown as RevisionEvidenceResponse;
+    setActiveWorkbenchLocale("zh-CN");
+    for (const data of [undefined, response]) {
+      expect(resolveVerifyPillState(rev, data)).toEqual({status: "unchecked", label: "未运行自动检查"});
+    }
+    expect(summarizeRevisionEvidence(evidence).label).toBe("未运行自动检查");
+    const failed = { ...evidence, verificationLevel: "failed" as const, pageErrors: ["load failed"] };
+    expect(resolveVerifyPillState(rev, { ...response, evidence: failed }).status).toBe("failed");
+    expect(resolveVerifyPillState(rev, { ...response, evidence: { ...evidence, environments: dualEnvs } }).status)
+      .toBe("failed");
+  });
+
   it("reports failed playability honestly even if visualDeliveryStatus is pending", () => {
     const failedEv = makeV2Evidence({
       playabilityStatus: "failed",

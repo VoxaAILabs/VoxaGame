@@ -273,10 +273,12 @@ async function installFixtureHost(page: Page, activity: Activity[], waitForBoots
       };
     }
 
-    function commit(summary: string) {
+    function commit(summary: string, templateBaseline = false) {
       const revision = revisions.length + 1;
       const entry = {
-        projectId: scope.projectId, artifactDigestHex: revision.toString(16).padStart(64, "a"), evidenceId: "proof-" + revision,
+        projectId: scope.projectId, artifactDigestHex: revision.toString(16).padStart(64, "a"),
+        evidenceId: templateBaseline ? "tpl-baseline-1" : "proof-" + revision,
+        ...(templateBaseline ? { needsFullShipCheck: true } : {}),
         revision, parentRevision: revision === 1 ? null : revision - 1,
         sourceRev: String(revision).padStart(64, "0"), summary, createdAt: new Date().toISOString(),
       };
@@ -324,14 +326,19 @@ async function installFixtureHost(page: Page, activity: Activity[], waitForBoots
       getRevisionEvidence: async ({ revision }: { revision: number }) => ({
         revision: revisions[revision - 1],
         evidence: { assertions: [], evidenceId: revisions[revision - 1]!.evidenceId,
-          artifactDigestHex: revisions[revision - 1]!.artifactDigestHex },
-        frames: ["01-desktop-menu", "02-desktop-before-input", "03-desktop-action", "04-mobile-restart",
+          artifactDigestHex: revisions[revision - 1]!.artifactDigestHex,
+          ...(revisions[revision - 1]!.evidenceId === "tpl-baseline-1"
+            ? { verificationLevel: "boot_smoke_only", needsFullShipCheck: true, promotable: false,
+                environments: [{ browserName: "template-baseline" }] }
+            : { verificationLevel: "gameplay_verified", promotable: true }) },
+        frames: revisions[revision - 1]!.evidenceId === "tpl-baseline-1" ? [] :
+          ["01-desktop-menu", "02-desktop-before-input", "03-desktop-action", "04-mobile-restart",
           "02-mobile-before-input", "03-mobile-action"].map(name => ({ name: name + ".png", dataUrl: fixture.png })),
       }),
       ensureV1Bootstrapped: async () => {
         await record({ kind: "bootstrap" });
         await (window as unknown as { waitForFixtureBootstrap(): Promise<void> }).waitForFixtureBootstrap();
-        return commit("Template ready");
+        return commit("Template ready", true);
       },
       startPreview: async (req: { revision?: number; seed?: number; sceneId?: string }) => {
         const revision = req.revision ?? (revisions.length || null);
@@ -532,6 +539,8 @@ it("completes a creator journey through the built Workbench using Chromium UI an
     });
     expect(await welcome.isVisible()).toBe(false);
     expect(await revisionLabel.textContent()).toBe("v1");
+    await page.locator('.stream-result[data-revision="1"] [data-verify-status="unchecked"]').waitFor();
+    expect(await page.locator("#chat-scroll").innerText()).not.toMatch(/自动检查未通过|双视口试玩验收全部通过/);
 
     const dragged = await dragSlider(page, turnRate, 0.8);
     await expect.poll(() => stage.locator("#game-tuning").textContent()).toBe(`Turn ${dragged} / boost 1.65`);

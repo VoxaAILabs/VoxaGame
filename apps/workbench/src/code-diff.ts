@@ -1,7 +1,7 @@
 import type { RevisionCodeDiff } from "@pressmake/protocol";
 import type { WorkbenchAppContext } from "./app-context.js";
 import { CodeEditorController } from "./code-editor.js";
-import { RevisionEvidenceCache, evidenceFrameLabel, evidenceFrameViewport } from "./evidence.js";
+import { RevisionEvidenceCache, evidenceFrameLabel, evidenceFrameViewport, isUncheckedTemplate, summarizeRevisionEvidence } from "./evidence.js";
 import { tr } from "./i18n/runtime-locale.js";
 import { formatBytes, makeTurnToken } from "./state.js";
 import type {
@@ -876,7 +876,10 @@ export function createCodeDiff(context: CodeDiffContext) {
       title.textContent = item.roleLabel;
       const pill = document.createElement("span");
       const ev = item.evidence?.evidence;
-      if (ev) {
+      if (ev && isUncheckedTemplate(ev)) {
+        pill.className = "diff-filmstrip-pill";
+        pill.textContent = summarizeRevisionEvidence(ev).label;
+      } else if (ev) {
         const assertions = ev.assertions ?? [];
         const passed = assertions.filter((a) => a.passed).length;
         pill.className = `diff-filmstrip-pill ${ev.promotable ? "ok" : "fail"}`;

@@ -2988,7 +2988,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
       }
       if (announcePilotReady) {
         const pilot = findLocalPlayablePilot(snap.project.skeletonId);
-        context.stream.addNote("agent", `已锁定首个可回退版本 v${revision}（双视口试玩验收全部通过），舞台已就绪。`, {
+        context.stream.addNote("agent", tr(`已保存 v${revision}，舞台已就绪。`, `Saved v${revision}. Ready to play.`), {
           subtext: pilot?.readyHintZh ?? "点击开始即可试玩。",
         });
       }
@@ -3097,12 +3097,12 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
         } else {
           context.stream.addNote(
             "agent",
-            res.needsFullShipCheck
+            useFastTemplateSeal || res.needsFullShipCheck
               ? tr(
                   `已将当前模板保存为初始版本 v${res.revision.revision}。`,
                   `Saved the official template baseline as v${res.revision.revision}.`,
                 )
-              : `已锁定首个可回退版本 v${res.revision.revision}（双视口试玩验收全部通过）。`,
+              : tr(`已保存首个可回退版本 v${res.revision.revision}。`, `Saved v${res.revision.revision}. You can restore it later.`),
             {
               subtext:
                 tuningState.dirtyKeys.size > 0

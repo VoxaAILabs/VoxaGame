@@ -5029,6 +5029,13 @@ describe("Wave B Frontend Experience (Cut 1 / Cut 3 / Cut 4 / Cut 5)", () => {
       emitEv({ type: "assistant_delta", attemptId: "att-1", text: "继续写入" });
       expect(state.turn.liveWaitState).toBeNull();
 
+      // An optional assertion may fail without blocking promotion.
+      emitEv({ type: "playtest_finished", attemptId: "att-1", promotable: true, passedCount: 3, totalCount: 4 });
+      const check = state.turn.liveTimeline.at(-1)!;
+      expect(check.summary).toContain("3/4");
+      expect(check.summary).not.toContain("全部通过");
+      expect(check.label).not.toContain("双视口");
+
       // Settling as cancelled with a sealed resumableCandidate offers 「继续上次进度」
       resolveTurn({
         attemptId: "att-1",
