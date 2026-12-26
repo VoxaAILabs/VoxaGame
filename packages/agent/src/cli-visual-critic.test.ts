@@ -205,10 +205,14 @@ it.runIf(process.platform === "darwin")("keeps personal prompts out of an isolat
       "    if (read('late')) fs.writeFileSync(base+'/AGENTS.md','LATE');",
       "    send({method:'turn/started',params:{threadId:'review',turn:{id:'t'}}});",
       "    send({method:'item/reasoning/summaryTextDelta',params:{threadId:'review',turnId:'t',delta:'thinking'}});",
-      "    send({method:'thread/tokenUsage/updated',params:{threadId:'review',tokenUsage:{last:{inputTokens:321,outputTokens:65}}}});",
+      "    const series=read('cumulative');",
+      "    const usage=n=>({inputTokens:31*n,outputTokens:7*n,cachedInputTokens:5*n,reasoningOutputTokens:2*n,totalTokens:38*n});",
+      "    if (series) for (const n of JSON.parse(series)) {",
+      "      send({method:'thread/tokenUsage/updated',params:{threadId:'review',turnId:'t',tokenUsage:{last:usage(1),total:usage(n)}}});",
+      "    } else send({method:'thread/tokenUsage/updated',params:{threadId:'review',tokenUsage:{last:{inputTokens:321,outputTokens:65}}}});",
       "    send({method:'thread/status/changed',params:{threadId:'review',status:{type:'active'}}});",
       "    send({method:'item/reasoning/textDelta',params:{threadId:'review',turnId:'t',delta:''}});",
-      "    send({method:'thread/tokenUsage/updated',params:{threadId:'review',tokenUsage:{last:{inputTokens:321,outputTokens:65}}}});",
+      "    if (!series) send({method:'thread/tokenUsage/updated',params:{threadId:'review',tokenUsage:{last:{inputTokens:321,outputTokens:65}}}});",
       "    const delta=JSON.stringify({files:files(),policy:read('requirements.toml'),effort:p.effort});",
       "    send({method:'item/agentMessage/delta',params:{threadId:'review',turnId:'t',delta}});",
       "    send({method:'turn/completed',params:{threadId:'review',turn:{id:'t',status:'completed'}}});",
@@ -238,6 +242,18 @@ it.runIf(process.platform === "darwin")("keeps personal prompts out of an isolat
     expect(activities).toHaveLength(7);
     expect(usages).toHaveLength(1);
     expect(usages[0]).toMatchObject({ inputTokens: 321, outputTokens: 65, costUsd: 0 });
+    // Equal per-call usage counts on new totals and across independent reviews.
+    // Replaying an older cumulative snapshot never adds usage or progress.
+    for (const series of [[1, 2, 1], [1, 2, 1, 3]]) {
+      activities.length = usages.length = 0;
+      await writeFile(path.join(home, "cumulative"), JSON.stringify(series));
+      await review();
+      const count = new Set(series).size;
+      expect(activities).toHaveLength(6 + count);
+      expect(usages).toHaveLength(1);
+      expect(usages[0]).toMatchObject({ inputTokens: 31 * count, outputTokens: 7 * count, cachedInputTokens: 5 * count });
+    }
+    await rm(path.join(home, "cumulative"));
     await rm(path.join(home, "early"));
     expect(await readFile(primary, "utf8")).toBe("PRIVATE_USER");
     expect(await readFile(override, "utf8")).toBe("PRIVATE_OVERRIDE");

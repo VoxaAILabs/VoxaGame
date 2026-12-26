@@ -955,6 +955,7 @@ export class CodexCodingSession implements CodingSession {
       let lastThinkingEmitAt = 0;
       let contextInputTokens = 0;
       let lastUsageTotal: string | undefined;
+      const reviewSnapshots = this.options.blindReview ? new Set<string>() : undefined;
       const reviewEvents = new Set<string>();
       const reviewProgress = (method: string, params: Record<string, unknown>) => {
         if (!this.options.onReviewActivity) return;
@@ -1279,6 +1280,16 @@ export class CodexCodingSession implements CodingSession {
               if (this.options.blindReview && !values.some(n => typeof n === "number" && n > 0)) return;
               const fingerprint = JSON.stringify(values);
               if (fingerprint === lastUsageTotal) return;
+              // Only a confirmed, single-turn review can identify a replay across
+              // intervening notifications. Equal last deltas with new totals count.
+              if (reviewSnapshots && total && last && eventTurnId === attempt.turnId &&
+                  [total, last].every(c => typeof c.totalTokens === "number" && c.totalTokens > 0 &&
+                    [c.totalTokens, c.inputTokens, c.outputTokens].every(Number.isSafeInteger))) {
+                const snapshot = JSON.stringify([...values, total.cacheWriteInputTokens, last.totalTokens,
+                  last.inputTokens, last.outputTokens, last.cachedInputTokens, last.cacheWriteInputTokens, last.reasoningOutputTokens]);
+                if (reviewSnapshots.has(snapshot)) return;
+                reviewSnapshots.add(snapshot);
+              }
               lastUsageTotal = fingerprint;
               this.options.onReviewActivity?.();
             }
