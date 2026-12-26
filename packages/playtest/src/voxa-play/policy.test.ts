@@ -203,13 +203,16 @@ it("tracks the active official flagships and binds legacy Linux seals to reviewe
   for (const [id, legacy] of [
     ["breakwater-ops", "667c9031b9e09facdeaf1719e07c8b8f09f5d3fb4395819c9d2c3d50abbf6ee2"],
     ["breakwater-ops", "7ac3d39b4d71bf99dddaae3b6293a0185cacb65efa7855dd0c573b1e91d2c865"],
+    ["pixel-dash", "7f4b9b5c61634e77b3df98f2dd8d102a50aaab916a8c45d024d95e761439f3e7"],
+    ["gate-rush", "fb3ce478a644fa15ed1d62f90a43636a02f522522240950af128adf70fafc867"],
     ["pixel-dash", "095085c5208feb9bcb987baae481d62411b48ab2a4b9f8d3523544540c051667"],
     ["gate-rush", "6acbc6202fb31f2f75143801e08b3d4886353d271b3676c258fcfc639c872185"],
     ["reedlight-post", "9f0f8f2bbb197f698d4f9140d4d774aa26fe4ccb403ebee7cdb61850abbf924f"],
   ] as const) {
+    const changed = (legacy.startsWith("f") ? "0" : "f") + legacy.slice(1);
     expect(plan(legacy)).toEqual(plan(flagshipDigests[id]));
-    expect(plan(legacy)).not.toEqual(plan("f" + legacy.slice(1)));
-    expect(plan(legacy, "other")).toEqual(plan("f" + legacy.slice(1)));
+    expect(plan(legacy)).not.toEqual(plan(changed));
+    expect(plan(legacy, "other")).toEqual(plan(changed));
   }
 
   for (const digest of Object.values(flagshipDigests)) {
