@@ -547,6 +547,9 @@ it("completes a creator journey through the built Workbench using Chromium UI an
     const composer = page.locator("#composer-input");
     const send = page.locator("#btn-composer-send");
     const naturalTuning = "把冲刺倍率调到 1.95";
+    // Commit the parent compositor's hit regions after ending the slider
+    // drag, before Playwright tries to scroll a cross-origin frame into view.
+    await page.screenshot();
     await stage.getByRole("button", { name: "Delay tuning" }).click();
     await composer.fill(naturalTuning);
     await send.click();
@@ -643,14 +646,25 @@ it("completes a creator journey through the built Workbench using Chromium UI an
     // Publish compositor hit-test regions after returning from the cross-origin stage iframe click
     // and appending the v4 completion card in #chat-scroll so main-frame pointer dispatch never stalls.
     await page.screenshot();
-    await completed.getByRole("button", { name: "同起点对比", exact: true }).click();
+    // The version label and seed change before about:blank is replaced. Arm
+    // the navigation listener before clicking, even for v3 -> v3 remounts.
+    const switchPreview = async (button: Locator, revision: number) => {
+      const [frame] = await Promise.all([
+        page.waitForEvent("framenavigated", f => f.parentFrame() === page.mainFrame() &&
+          f.url().startsWith(`${STAGE_ORIGIN}/v${revision}/`)),
+        button.click(),
+      ]);
+      await frame.waitForLoadState("load");
+      await expect.poll(() => stage.locator("#game-revision").textContent()).toBe("Revision " + revision);
+      await expect.poll(() => stage.locator("#game-run").textContent()).toBe("menu / moves: 0");
+    };
+    await switchPreview(completed.getByRole("button", { name: "同起点对比", exact: true }), 3);
     const a = page.getByRole("button", { name: "A · v3", exact: true });
     const b = page.getByRole("button", { name: "B · v4", exact: true });
     await expect.poll(() => page.locator("#ab-seed-label").textContent()).toContain(`seed=${SEED}`);
-    await expect.poll(() => stage.locator("#game-run").textContent()).toBe("menu / moves: 0");
-    await b.click();
+    await switchPreview(b, 4);
     await expect.poll(() => revisionLabel.textContent()).toBe("v4");
-    await a.click();
+    await switchPreview(a, 3);
     await expect.poll(() => revisionLabel.textContent()).toBe("v3");
     expect(activity.filter((call) => call.kind === "preview").slice(-3).map(({ revision, seed, sceneId }) =>
       [revision, seed, sceneId],

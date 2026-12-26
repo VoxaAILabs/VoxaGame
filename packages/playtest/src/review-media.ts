@@ -289,6 +289,64 @@ export function compareDifferentialPixels(
   return best ?? { signalEnergy: 0, noiseEnergy: 0, excessEnergy: 0, signalRatio: 1, contrastingPixels: 0, distinct: false };
 }
 
+export type ResultPair = { before: Pixels; after: Pixels; idleBefore: Pixels; idleAfter: Pixels };
+
+function distance(a: Pixels, b: Pixels, i: number) {
+  const x = i * a.channels, y = i * b.channels;
+  return Math.abs(a.pixels[x]! - b.pixels[y]!) +
+    Math.abs(a.pixels[x + 1]! - b.pixels[y + 1]!) +
+    Math.abs(a.pixels[x + 2]! - b.pixels[y + 2]!);
+}
+
+/**
+ * A moving light can dominate the entire neighbourhood of a stationary switch.
+ * Only consider an interior 4x4 change surrounded by an unchanged idle area.
+ * A single pair can request confirmation, never establish a result by itself.
+ * The second independently timed pair must agree at the same pixels. This is
+ * deliberately separate from transition detection (a snap is still a snap).
+ */
+export function settledResultPatch(first: ResultPair, second?: ResultPair): DifferentialPixels | undefined {
+  const { width, height } = first.before;
+  const pairs = second ? [first, second] : [first];
+  if (pairs.some(pair => Object.values(pair).some(p => p.width !== width || p.height !== height))) return;
+  const quiet = new Uint16Array(width);
+  const changed = new Uint16Array(width);
+  // Dynamic programming over square suffixes. Retain the row containing
+  // the central patch until its surrounding eight-pixel guard is complete.
+  const guard = 8, side = 4, span = side + 2 * guard;
+  const patches = new Uint8Array(width * (guard + 1));
+  for (let y = 0; y < height; y++) {
+    let diagQuiet = 0, diagChanged = 0;
+    for (let x = 0; x < width; x++) {
+      const i = y * width + x;
+      const q = quiet[x]!, c = changed[x]!;
+      let stable = true, signal = true;
+      for (const pair of pairs) {
+        if (distance(pair.before, pair.idleBefore, i) > 3 || distance(pair.before, pair.idleAfter, i) > 3 ||
+            distance(first.before, pair.before, i) > 3) {
+          stable = false;
+          break;
+        }
+        if (distance(pair.before, pair.after, i) < 32 || distance(first.after, pair.after, i) > 3) signal = false;
+      }
+      quiet[x] = stable ? 1 + Math.min(diagQuiet, q, x ? quiet[x - 1]! : 0) : 0;
+      changed[x] = stable && signal ? 1 + Math.min(diagChanged, c, x ? changed[x - 1]! : 0) : 0;
+      diagQuiet = q;
+      diagChanged = c;
+      patches[(y % (guard + 1)) * width + x] = Number(changed[x]! >= side);
+      if (quiet[x]! < span || !patches[((y - guard) % (guard + 1)) * width + x - guard]) continue;
+      let energy = 0, noise = 0;
+      for (let r = 0; r < side; r++) for (let col = 0; col < side; col++) {
+        const k = i - (guard + r) * width - guard - col;
+        energy += Math.min(...pairs.map(p => Math.min(distance(p.before, p.after, k), distance(p.idleAfter, p.after, k))));
+        noise += Math.max(...pairs.map(p => Math.max(distance(p.before, p.idleBefore, k), distance(p.idleBefore, p.idleAfter, k))));
+      }
+      return { signalEnergy: energy, noiseEnergy: noise, excessEnergy: energy - noise,
+        signalRatio: (energy + 1) / (noise + 1), contrastingPixels: side * side, distinct: Boolean(second) };
+    }
+  }
+}
+
 export function cropOriginal(image: Pixels, region: Region) {
   const { x, y, width, height } = region;
   const rgba = Buffer.alloc(width * height * 4);

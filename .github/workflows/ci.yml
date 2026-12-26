@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       full_ci:
-        description: "Run full CI gate including heavy playtest-pilots, soak/stage1 evals & desktop package smoke"
+        description: "Run heavy pilots, evals and Windows x64 smoke. Choose run_all_platforms for release coverage."
         required: false
         default: false
         type: boolean
@@ -212,7 +212,8 @@ jobs:
         run: pnpm --filter @pressmake/playtest exec playwright-core install chromium --no-shell
 
       # Playwright distributes x64 Chrome on Windows. Use native Chromium-based Edge on arm64.
-      - name: Provision native Edge on Windows arm64
+      - &native-edge
+        name: Provision native Edge on Windows arm64
         if: runner.os == 'Windows' && runner.arch == 'ARM64'
         shell: pwsh
         run: |
@@ -229,6 +230,10 @@ jobs:
             $install = Start-Process msiexec.exe -ArgumentList "/i `"$file`" /qn /norestart" -PassThru -Wait
             if ($install.ExitCode -ne 0) { throw "Edge installation failed: $($install.ExitCode)" }
           }
+          $image = [IO.File]::ReadAllBytes($edge)
+          $machine = [BitConverter]::ToUInt16($image, [BitConverter]::ToInt32($image, 60) + 4)
+          if ($machine -notin @(0xaa64, 0xa641, 0xa64e)) { throw "Expected native ARM64 Edge, got PE machine $machine" }
+          Write-Host "Using ARM64 Edge $((Get-Item $edge).VersionInfo.ProductVersion)"
           "PRESSMAKE_CHROMIUM_PATH=$((Get-Item $edge).FullName)" >> $env:GITHUB_ENV
 
       - name: Verify native Chromium WebGL2 and exercise private authors serially
@@ -402,7 +407,12 @@ jobs:
           path: ~/Library/Caches/ms-playwright
           key: browser-gates-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
 
+      # Keep the same browser architecture as the worker checks. An installed
+      # x64 shell otherwise takes precedence over system Edge in the resolver.
+      - *native-edge
+
       - name: Install Playwright Chromium for CLI/CI tests
+        if: runner.os != 'Windows' || runner.arch != 'ARM64'
         shell: bash
         run: |
           if [ "${{ runner.os }}" = "Linux" ]; then
@@ -413,9 +423,6 @@ jobs:
           elif [ "${{ runner.os }}" = "macOS" ]; then
             # Full Chromium for out-of-process iframes and compositor screenshot capture.
             pnpm --filter @pressmake/playtest exec playwright-core install chromium
-          elif [ "${{ runner.os }}" = "Windows" ] && [ "${{ runner.arch }}" = "ARM64" ]; then
-            echo "Windows arm64 uses system Edge/Chromium for Playwright CLI/CI tests (Electron uses bundled Chromium)."
-            pnpm --filter @pressmake/playtest exec playwright-core install chromium --only-shell || true
           else
             pnpm --filter @pressmake/playtest exec playwright-core install chromium --only-shell
           fi

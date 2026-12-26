@@ -439,8 +439,11 @@ it("publishes a sealed formal build through static-only scope with zero browser 
     Object.assign(h.env,{UGC_TRIAL_PERCENT:"10"});
     expect((await data(h.fetch(feedUrl,{headers:{cookie:"__Host-pm_play=posterSession"}}))).cards).toEqual([]);
     if (process.env.VOXA_STATIC_AUDIT) await auditStatic(h, process.env.VOXA_STATIC_AUDIT);
-    const [{cards}, duplicate] = await Promise.all([browse(),browse()]);
-    expect(duplicate.cards).toEqual([]);
+    // Either concurrent request may reserve the only slot.
+    const responses = await Promise.all([browse(), browse()]);
+    expect(responses.map(r => r.cards.length).sort()).toEqual([0, 1]);
+    const { cards } = responses.find(r => r.cards.length === 1)!;
+    expect(db.prepare("SELECT count(*) AS n FROM trial_slots WHERE viewer_hash=?").get(identity)).toEqual({n:1});
     expect(cards).toMatchObject([{kind:"ugc_poster_click",releaseId:id}]);
     expect(cards[0]).not.toHaveProperty("entry");
     expect(cards[0]).not.toHaveProperty("eligibility");

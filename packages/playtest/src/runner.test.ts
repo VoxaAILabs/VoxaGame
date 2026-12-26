@@ -162,7 +162,14 @@ it("returns both viewport manifests for the same self-managed scene, matching re
         materialCount: expect.any(Number),
       }));
       if (manifest.backend === "webgpu") {
-        expect(manifest.qualityTier).toBe("high-desktop");
+        // The self-managed shell classifies the physical adapter, independent
+        // of portrait emulation. A redacted hardware probe selects medium.
+        const gpu = evidence.gpuCapabilityProbe!;
+        expect(gpu.activeBackend).toBe("webgpu");
+        expect(gpu.isSoftwareFallback).toBe(false);
+        expect(manifest.qualityTier, JSON.stringify(gpu)).toBe(
+          gpu.confidence === "verified" ? "high-desktop" : "balanced-laptop",
+        );
         expect(audit?.webgpuSubmittedFrames).toBeGreaterThan(1);
         expect(env.frameTiming?.source).toBe("webgpu-submit");
       }
@@ -232,7 +239,9 @@ it("item339 probes a custom menu without scripted input or strict category repla
     expect((await sample("paint(); Promise.reject(new Error('runtime failure'))")).passed).toBe(false);
     expect((await sample("paint(); new Image().src='/missing.png'")).passed).toBe(false);
     expect((await sample("paint(); fetch('https://invalid.example/game.js').catch(()=>{})")).passed).toBe(false);
-    expect((await sample("ctx.fillStyle = '#000'; ctx.fillRect(0, 0, 640, 360)")).passed).toBe(false);
+    for (const fill of ["#000", "#fff"]) {
+      expect((await sample(`ctx.fillStyle = '${fill}'; ctx.fillRect(0, 0, 640, 360)`)).passed).toBe(false);
+    }
     const stalled = await sample("paint(); window.__PRESSMAKE__.isReady = () => false", 1000);
     expect(stalled.passed).toBe(false);
     expect(stalled.observation.pageErrors.join(" ")).toContain("1000 ms boot budget");
@@ -513,6 +522,45 @@ describe("item354 gesture audio and delayed HUD in Chromium", () => {
       mobile: [{ type: "tap", at: { target: "sound" }, holdMs: 120 }],
     },
   };
+
+  it("stops at the first mobile navigation failure without blaming gameplay on either device", async () => {
+    const artifact = await build2dFixture("2d-navigation", { mode: "retained-unlock" });
+    const launch = chromium.launch.bind(chromium);
+    let mobile = 0;
+    const spy = vi.spyOn(chromium, "launch").mockImplementationOnce(async options => {
+      const browser = await launch(options);
+      const open = browser.newContext.bind(browser);
+      vi.spyOn(browser, "newContext").mockImplementation(async opts => {
+        const context = await open(opts);
+        if (opts?.isMobile && ++mobile === 2) {
+          context.on("page", page => {
+            vi.spyOn(page, "goto").mockRejectedValueOnce(
+              Error("page.goto: net::ERR_NO_BUFFER_SPACE at http://127.0.0.1:43210/?private=value"),
+            );
+          });
+        }
+        return context;
+      });
+      return browser;
+    });
+    try {
+      const evidence = await runner.run({
+        artifact, profile: base2dProfile, seed: 42, startSceneId: "storm",
+        evidenceOutputDir: path.join(root, "navigation"), evidenceBaseDir: root,
+      });
+      expect(evidence.promotable).toBe(false);
+      expect(evidence.verificationLevel).toBe("failed");
+      expect(evidence.assertions.filter(a => !a.passed)).toEqual([expect.objectContaining({
+        viewportId: "mobile", id: "playtest_navigation", mandatory: true,
+        message: "input navigation failed: net::ERR_NO_BUFFER_SPACE. Input, restart and quality not measured.",
+      })]);
+      expect(evidence.assertions.find(a => a.viewportId === "desktop" && a.id === "restart_resets_state_cleanly")?.passed).toBe(true);
+      expect(evidence.assertions.some(a => a.viewportId === "mobile" && a.id === "restart_resets_state_cleanly")).toBe(false);
+      expect(evidence.qualityAssessment).toMatchObject({ tier: "unverified", rejectionReasons: [] });
+    } finally {
+      spy.mockRestore();
+    }
+  }, 60_000);
 
   it("checks retained unlock and both delayed action frames against the same capture roles", async () => {
     // 1. 2D fixture: Retained audio unlock on restart (keyboard on desktop + touch on mobile) -> PASSES both restart and audio_responsiveness!
