@@ -507,10 +507,13 @@ const mobileReplaySequence = replaySequence.refine(
   inputs => inputs.every(input => input.type !== "key" && input.type !== "chord"),
   "Mobile replay requires touch inputs",
 );
+const probeMetric = z.object({ name: z.string().trim().min(1).max(80), equals: replayMetricValue }).strict();
 export const ExperienceProbeSchema = z.object({
   action: z.string().trim().min(1).max(320),
   expected: z.string().trim().min(1).max(500),
-  metric: z.object({ name: z.string().trim().min(1).max(80), equals: replayMetricValue }).strict().optional(),
+  metric: probeMetric.optional(),
+  /** Additional postcondition, never a substitute for an input-driven transition. */
+  finalState: probeMetric.optional(),
   // Optional diagnostic. The ordinary action and its existing verification rules stay independent.
   concurrent: z.object({
     heldCode: chordCode, actionCode: chordCode,
@@ -525,6 +528,23 @@ export const ExperienceProbeSchema = z.object({
   "mobile-landscape": mobileReplaySequence.optional(),
 }).strict();
 export type ExperienceProbe = z.infer<typeof ExperienceProbeSchema>;
+
+/** One author-selected constraint. The host builds the control path from actual
+ * input steps. A declaration is not an observation or publication authority. */
+const ruleQuote = z.string().trim().min(1).max(320);
+export const GameplayRuleSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("open") }).strict(),
+  z.object({ kind: z.literal("pending"), quote: ruleQuote }).strict(),
+  z.object({
+    kind: z.literal("contrast"), quote: ruleQuote,
+    path: z.enum(["omit-first", "repeat", "alternative"]),
+    alternative: ExperienceProbeSchema.pick({ desktop: true, mobile: true, "mobile-landscape": true }).optional(),
+    expected: ExperienceProbeSchema.shape.expected,
+    metric: probeMetric.optional(),
+    finalState: probeMetric.optional(),
+  }).strict(),
+]);
+export type GameplayRule = z.infer<typeof GameplayRuleSchema>;
 
 /** Optional close inspection, independent of the mandatory playable probe.
  * Earlier inputs establish the state. The last control is the action under test.
@@ -1092,6 +1112,13 @@ export const DesignConstraintsSchema = z
     /** Optional full Game Director Specification locked from Plan Mode or first-turn bootstrap. */
     directorSpec: DirectorSpecSchema.optional(),
     experienceProbe: ExperienceProbeSchema.optional(),
+    gameplayRule: GameplayRuleSchema.optional(),
+    /** Provenance only. A draft can propose this record but cannot authorize it. */
+    gameplayRuleRevision: z.object({
+      baseSourceRev: z.string().refine(isValidSha256Hex),
+      baseRevision: z.number().int().positive().safe(),
+      quote: ruleQuote,
+    }).strict().optional(),
     actionProbes: ActionProbesSchema.optional(),
     /** Optional terminal reachability contract (`finite` requires real outcome + single dialog + clean restart; `endless` skips terminal probe). */
     terminalPlaytest: TerminalPlaytestSchema.optional(),

@@ -42,6 +42,7 @@ import {
 import {
   IN_PAGE_RUN_UI_LAYOUT_AUDIT_FN,
   IN_PAGE_SAMPLE_PURE_CANVAS_FN,
+  UI_LAYOUT_AUDIT_DEFAULTS,
   UI_LAYOUT_REPAIR_GUARDRAIL,
   analyzePureCanvasFrame,
   buildInPageUiLayoutAuditScript,
@@ -175,6 +176,7 @@ interface GameplayFrames {
   actionTick?: number;
   playingFrameIncludesDom?: boolean;
   actionFrameIncludesDom?: boolean;
+  canvasObservation?: string;
   menuPng?: Buffer;
   playingPng?: Buffer;
   actionPng?: Buffer;
@@ -926,7 +928,8 @@ function evaluateQuality(input: QualityGateInput, requirements: ReturnType<typeo
     ...(missingGpuAudit ? ["Missing fresh, submitted WebGPU action frame with matching scene and camera"] : []),
     ...sceneAuditBlocking.map(f => `${f.code}: ${f.message}`),
     ...(uiLayoutFailed ? uiLayoutIssueDetails : []),
-    ...(hardFrameFailureDetail ? [hardFrameFailureDetail] : []),
+    ...(hardFrameFailureDetail && !(hardFrameFailureDetail.startsWith("CANVAS_BLACK_OR_FROZEN") &&
+      uiLayoutBlockingFindings.some(f => f.code === "CANVAS_BLACK_OR_FROZEN")) ? [hardFrameFailureDetail] : []),
   ];
   check(
     "visual_scene_craft_audit",
@@ -936,7 +939,7 @@ function evaluateQuality(input: QualityGateInput, requirements: ReturnType<typeo
     sceneAuditPassed,
     hardFailureParts.length > 0
       ? hardFailureParts.join("; ")
-      : sceneAuditDetected && rawSceneAudit
+      : frames.canvasObservation ?? (sceneAuditDetected && rawSceneAudit
         ? [
             `shadows=${rawSceneAudit.shadowMapEnabled ? "on" : "off"}(lights=${rawSceneAudit.activeShadowLightCount},casters=${rawSceneAudit.visibleShadowCasterCount},receivers=${rawSceneAudit.visibleShadowReceiverCount}${rawSceneAudit.shadowReceiverDeltaRatio !== undefined ? `,delta=${rawSceneAudit.shadowReceiverDeltaRatio}` : ""})`,
             `unlitTris=${rawSceneAudit.unlitOpaqueWorldTriangleRatio}`,
@@ -954,7 +957,7 @@ function evaluateQuality(input: QualityGateInput, requirements: ReturnType<typeo
           ? `uiLayout=ok (overflow=${uiLayout.horizontalOverflowPx}px)`
           : isVisualReviewV2 && frameEvidence
             ? `hardFrame=ok (${visualDetail})`
-            : input.sceneAuditPolicy ? "No scene audit bound to the gameplay frame" : "No live scene audit",
+            : input.sceneAuditPolicy ? "No scene audit bound to the gameplay frame" : "No live scene audit"),
   );
   const backend = rt.rendererBackend ?? "unknown";
   const isSoftwareRenderer =
@@ -1528,7 +1531,9 @@ function profileTemplate(profile: PlaytestProfile) {
 }
 
 export function assessViewportQuality(digest: string, suite: string, profile: PlaytestProfile,
-  environments: RuntimeEnvironmentInfo[], runs: ViewportQuality[], gameplayVerified: boolean): QualityAssessment {
+  environments: RuntimeEnvironmentInfo[], runs: ViewportQuality[],
+  gameplay: boolean | { complete: boolean; failed: ReadonlySet<ViewportId>; interrupted: ReadonlySet<ViewportId> },
+): QualityAssessment {
   const template = profileTemplate(profile);
   const runtimeArchetype = profile.engineId === "three-3d" ? findThreeRuntimeArchetype(profile.archetypeId) : undefined;
   const customFallbackArchetype =
@@ -1560,6 +1565,8 @@ export function assessViewportQuality(digest: string, suite: string, profile: Pl
   const requirements = resolveQualityRequirements(contract, viewportRuns);
   const assessments = profile.viewports.map(vp => {
     const run = runs.find(r => r.viewport === vp.id), env = environments.find(e => e.viewportId === vp.id);
+    // A session-level error blocks certification, but cannot implicate every device.
+    const gameplayVerified = typeof gameplay === "boolean" ? gameplay : !gameplay.failed.has(vp.id);
     const a = evaluateQuality({ ...contract, artifactDigestHex: digest, suiteVersion: suite, gameplayVerified,
       frames: run?.frames.playingViewport === vp.id && run.frames.actionViewport === vp.id ? run.frames : {},
       runtime: { degraded: false, ...run?.runtime,
@@ -1568,6 +1575,14 @@ export function assessViewportQuality(digest: string, suite: string, profile: Pl
         renderMode: env?.renderMode ?? "unknown",
         gpuRenderer: env?.gpuRenderer ?? env?.gpuBackend ?? "unknown" },
     }, requirements);
+    if (typeof gameplay !== "boolean" && gameplay.interrupted.has(vp.id)) {
+      // Keep the check inventory and fail closed. The navigation assertion already
+      // owns the cause. Do not turn absent measurements into game defects.
+      return {
+        ...a, tier: "unverified" as const, score0to10: 0, rejectionReasons: [],
+        checks: a.checks.map(c => ({ ...c, passed: false, score: 0, detail: vp.id + ": Not measured (navigation failed)" })),
+      };
+    }
     return { ...a, rejectionReasons: a.rejectionReasons.map(reason => vp.id + ": " + reason) };
   });
   if (!assessments.length) {
@@ -1591,6 +1606,7 @@ export function assessViewportQuality(digest: string, suite: string, profile: Pl
   const combinedHints = rankAndCapUiLayoutFixHints(assessments.flatMap((a) => a.uiLayoutFixHints ?? []));
   return {
     ...worst,
+    ...(typeof gameplay !== "boolean" && !gameplay.complete ? { tier: "unverified" as const } : {}),
     checks,
     score0to10,
     rejectionReasons: assessments.flatMap(a => a.rejectionReasons),
@@ -1780,7 +1796,9 @@ export async function collectViewportQuality(options: {
     if (pureCanvasSamples.length < 8) pureCanvasSamples.push(sample);
   };
   const samplePureCanvasDom = async (inputExercised = false) => {
-    if (pureCanvasSamples.length >= 6) return;
+    // A second read of the same cleared draw would mix sources and cannot
+    // provide another independent sample.
+    if (pureCanvasSamples.length >= 6 || pureCanvasSamples.at(-1)?.clearedSurface) return;
     const rawSample = await evaluate(IN_PAGE_SAMPLE_PURE_CANVAS_FN).catch(err => {
       if (options.signal?.aborted || (err as Error).name === "AbortError") throw err;
       return null;
@@ -1792,7 +1810,11 @@ export async function collectViewportQuality(options: {
       pureCanvasSamples.push(null);
     }
   };
-  const captureAuditFrame = async (includeAudit: boolean, triggerStep?: string, inputExercised = false) => {
+  // Keep the two independent draw-bound observations even if the visible
+  // screenshots fall back to the page (which also contains the DOM HUD).
+  const erased: { surface: number; tick: number; timestampMs: number; png: Buffer; signature: string }[] = [];
+  let blackTick: number | undefined;
+  const captureAuditFrame = async (includeAudit: boolean, triggerStep?: string, inputExercised = false, confirmSurface?: number) => {
     if (profile.engineId !== "three-3d") return undefined;
     const captureCall = "window.__pmCaptureGameplayAuditFrame?.(" +
       (includeAudit ? "() => " + IN_PAGE_RUN_SCENE_AUDIT_FN : "") + ") ?? null";
@@ -1801,6 +1823,7 @@ export async function collectViewportQuality(options: {
       : captureCall;
     const atom = await evaluate(script) as {
       phase?: unknown; tick?: number; seed?: unknown; sceneId?: unknown; png?: string; audit?: unknown; timestampMs?: number;
+      clearedSurface?: number;
     } | null | undefined;
     if (atom?.phase !== "playing" || atom.seed !== canvasRun?.seed || atom.sceneId !== canvasRun?.sceneId ||
         !Number.isSafeInteger(atom.tick) || typeof atom.png !== "string" ||
@@ -1819,7 +1842,17 @@ export async function collectViewportQuality(options: {
         source: "audit-frame",
         inputExercised,
       });
-      pushCanvasSample(pureSample);
+      if (pureSample.opaqueBlack) blackTick ??= atom.tick;
+      const surface = v2 && representative && pureSample.opaqueBlack && Number.isSafeInteger(atom.clearedSurface) &&
+        Number.isFinite(atom.timestampMs) ? atom.clearedSurface : undefined;
+      if (confirmSurface !== undefined && surface !== confirmSurface) return;
+      if (surface && pureSample.pixelSignature) {
+        erased.push({ surface, tick: atom.tick!, timestampMs: Math.round(atom.timestampMs!), png, signature: pureSample.pixelSignature });
+        pushCanvasSample({ ...pureSample, clearedSurface: surface });
+        return undefined;
+      } else {
+        pushCanvasSample(pureSample);
+      }
     } catch {
       // Ignore malformed PNG here; analyzePngVisualMetrics below handles decoding failures.
     }
@@ -2129,6 +2162,18 @@ export async function collectViewportQuality(options: {
       if (postResetHostAudio && !postResetSilentDiscrepancy && !runtime.audioRepresentativeProvenance) {
         applyHostAudioObservation(runtime, postResetHostAudio, qualityAudioStart);
       }
+      // Representative input normally has only two samples. Confirm a repeated
+      // post-draw clear with a third fresh frame, outside the timed input window.
+      // Never promote a page screenshot to proof of a blank rendering surface.
+      const [before, after] = erased;
+      if (frames.inputExercised && before && after && pureCanvasSamples.length === 2 &&
+          before.surface === after.surface && before.signature === after.signature &&
+          after.tick - before.tick >= UI_LAYOUT_AUDIT_DEFAULTS.minCanvasTickSpan) {
+        await captureAuditFrame(false, undefined, true, before.surface).catch(err => {
+          // A missing confirmation must not discard independent HUD findings.
+          if (options.signal?.aborted || (err as Error).name === "AbortError") throw err;
+        });
+      }
       rawUiAuditSnapshot = await evaluate(
         buildInPageUiLayoutAuditScript(effectiveInjectedSafeArea),
       ).catch(err => {
@@ -2136,6 +2181,22 @@ export async function collectViewportQuality(options: {
         return null;
       });
       refreshUiLayoutAudit();
+      const confirmed = erased[2];
+      if (before && after && confirmed && confirmed.tick > after.tick &&
+          runtime.uiLayoutAudit?.dimensions?.canvasCredibility === "failed") {
+        // Persist the rejected canvas bytes at their actual ticks for review.
+        // The runner already retains separate gameplay screenshots with the HUD.
+        Object.assign(frames, {
+          playingPng: before.png, playingTick: before.tick, playingTimestampMs: before.timestampMs, playingFrameIncludesDom: false,
+          actionPng: confirmed.png, actionTick: confirmed.tick, actionTimestampMs: confirmed.timestampMs, actionFrameIncludesDom: false,
+        });
+      } else if (v2 && profile.engineId === "three-3d" &&
+          (frames.playingFrameIncludesDom !== false || frames.actionFrameIncludesDom !== false)) {
+        frames.canvasObservation = viewport + (blackTick !== undefined
+          ? " pure gameplay canvas was black at tick " + blackTick + ". Sustained blank rendering was not confirmed."
+          : " lacks a matched pair of pure 3D gameplay frames.") +
+          " Start buttons or HUD changes alone cannot verify the scene. Check the final canvas and camera.";
+      }
     }
     // Capture an alternate view before any idle reset. The audit and action
     // hash stay tied to the original gameplay camera.
@@ -2155,7 +2216,7 @@ export async function collectViewportQuality(options: {
     // action bytes, audit, telemetry and timestamp together throughout.
     const pure = frames.actionFrameIncludesDom === false;
     if (representative && probe?.metric && first && frames.actionPng && frames.actionTick !== undefined &&
-        ((isCustom3D && pure) || (v2 && isCustom2DOrGodot)) &&
+        ((isCustom3D && canvasCapture && pure) || (v2 && isCustom2DOrGodot)) &&
         (v2 || profile.gameplayMode === "generic-interactive" || profile.gameplayMode === "sandbox-pointer") &&
         ((v2 && isCustom2DOrGodot && profile.gameplayMode !== "action") ||
           !hasGameplayMotion(computeViewportFrameMotionStats(first, frames.actionPng)))) {

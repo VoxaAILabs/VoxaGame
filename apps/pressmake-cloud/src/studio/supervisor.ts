@@ -12,7 +12,9 @@ import {
   type SourceManifest,
   type StudioJob,
   type StudioOperation,
+  type RuleCheck,
 } from "@pressmake/cloud-contract";
+import { declaredRule } from "@pressmake/cloud-contract/studio/device-rule";
 import { MediaJobCheckpointSchema } from "@pressmake/protocol";
 import { generateOpaqueId, sha256Hex, timingSafeEqualText } from "../auth/pkce.js";
 import type { CloudWorkerEnv } from "../env.js";
@@ -56,14 +58,14 @@ import {
   tenant,
   validateOrigin,
 } from "./sources.js";
-import { draftDiff } from "./messages.js";
+import { currentPlayFeedback, draftDiff } from "./messages.js";
 import { ChecksSchema, DiagnosticSchema } from "./wire.js";
 import { build, buildFileKey, sealBuild, sealedPlay } from "./builds.js";
 import { reviewAction, reviewInput } from "./review.js";
 import { officialAction } from "../play/official.js";
 import { claimRenewal, heartbeatRenewal, readRenewalArtifact, completeRenewal, renewalDue } from "../play/renewal.js";
 import { recordStatic, staticChallenge, staticProject, staticProof } from "./static.js";
-import { recordReceipt } from "./receipts.js";
+import { deviceReceipt, recordReceipt } from "./receipts.js";
 
 type Body = Record<string, unknown>;
 function object(value: unknown): Body {
@@ -115,8 +117,11 @@ async function pull(req: FeatureRequest, env: CloudWorkerEnv, capable: boolean) 
     const target = await jobTarget(ctx, j);
     const checkTarget = target ? await resolveTarget(ctx, j, target) : null;
     const priorEdits = j.kind === "author" || j.stage === "review" ? await creatorEdits(ctx, j, root.jobId) : [];
+    const device = j.kind === "author" && !j.checkpointDigest && j.jobId !== root.jobId
+      ? await currentPlayFeedback(ctx, j.projectId, j.baseRevision) : undefined;
     await leasedJob(ctx, j);
     return {
+      ...(device ? {deviceChecks: device.checks, ruleChecks: device.ruleChecks} : {}),
       ...(priorEdits.length ? { priorEdits } : {}),
       ...(inputs.resume ? {resume: inputs.resume} : {}),
       ...(checkTarget ? {checkTarget} : {}),
@@ -349,6 +354,48 @@ async function checkerChallenge(ctx: StudioContext, lease: StudioLease, input: B
   return digest([lease.jobId, lease.generation, lease.leaseOwner, b.buildId, purpose, profile, b.policyVersion, manifestDigest]);
 }
 
+async function checkedFeedback(ctx: StudioContext, env: CloudWorkerEnv, lease: StudioLease,
+  buildId: string | null, raw: unknown, ruleDeclared = false) {
+  const checks = raw === undefined ? [] : parse(ChecksSchema, raw);
+  const ruleChecks: RuleCheck[] = [];
+  let planDigest: string | undefined;
+  if (buildId && ruleDeclared) {
+    const b = await build(ctx, buildId);
+    const source = await loadSource(ctx, tenant(ctx), b.sourceManifestDigest);
+    const file = source.manifest.files.find(f => f.path === "design-constraints.json");
+    if (file && file.bytes <= 512000) {
+      const plan = declaredRule(await readJson(ctx, cas(ctx, file.digest), file.digest));
+      if (plan) {
+        if (plan !== "pending") planDigest = await digest(plan);
+        for (const profile of ["desktop_pointer", "touch_portrait"] as const)
+          ruleChecks.push({profile, result: "unverified"});
+      }
+    }
+  }
+  const playReceipts: string[] = [];
+  for (const c of checks) {
+    if (c.purpose !== "play" || c.result === "unverifiable" || (c.result === "passed" && !planDigest)) continue;
+    const b = buildId ? await build(ctx, buildId) : null;
+    const proof = b && await deviceReceipt(ctx, env, b, c,
+      await checkerChallenge(ctx, lease, {buildId, purpose: c.purpose, deviceProfile: c.profile}));
+    if (c.result === "failed") {
+      if (proof) playReceipts.push(proof.id);
+      else {
+        c.result = "unverifiable";
+        c.reason = "CHECK_REQUIRED";
+      }
+    } else if (proof?.rule && proof.rule.sourceManifestDigest === b?.sourceManifestDigest &&
+        proof.rule.planDigest === planDigest && proof.rule.profile === c.profile) {
+      const item = ruleChecks.find(r => r.profile === c.profile)!;
+      item.result = proof.rule.result;
+      if (proof.rule.phase) item.phase = proof.rule.phase;
+      if (item.result === "mismatch") playReceipts.push(proof.id);
+    }
+  }
+  return { ...(checks.length ? {checks} : {}), ...(playReceipts.length ? {playReceipts} : {}),
+    ...(ruleChecks.length ? {ruleChecks} : {}) };
+}
+
 async function dispatch(req: FeatureRequest, env: CloudWorkerEnv, action: string, body: Body) {
   if (req.config.playFeedEnabled) {
     if (officialActions.has(action)) return officialAction(req,env,action,body);
@@ -456,6 +503,21 @@ async function dispatch(req: FeatureRequest, env: CloudWorkerEnv, action: string
           tools.runtimeVersion === play.runtimeVersion &&
           play.projectId === j.projectId,
       );
+      if (body.reuse !== undefined) {
+        // Before writing a partial build, check only this tenant's referenced
+        // objects. sealBuild below still reads, hashes and validates every file.
+        const files = new Set(play.files.map(f => f.digest));
+        requireStudio(Array.isArray(body.reuse) && body.reuse.length <= files.size);
+        const missing: string[] = [];
+        for (const hash of body.reuse) {
+          requireStudio(typeof hash === "string" && files.delete(hash));
+          if (!await ctx.objects.head(cas(ctx, hash))) missing.push(hash);
+        }
+        if (missing.length) {
+          await leasedJob(ctx, lease);
+          return {missing};
+        }
+      }
       let previewRevision: number | undefined;
       if (tools.kind === "preview") {
         const inputs = await restoreInputs(ctx, lease);
@@ -529,7 +591,7 @@ async function dispatch(req: FeatureRequest, env: CloudWorkerEnv, action: string
         lease,
         row
           ? { buildId: id(row.build_id), publishedReleaseId: id(row.release_id), checkId: id(row.studio_check_id),
-              ...(body.checks !== undefined ? {checks: parse(ChecksSchema, body.checks)} : {}) }
+              ...await checkedFeedback(ctx, env, lease, id(row.build_id), body.checks) }
           : { errorCode: "CHECK_REQUIRED" },
       );
     }
@@ -551,7 +613,8 @@ async function dispatch(req: FeatureRequest, env: CloudWorkerEnv, action: string
             ? { errorCode: id(body.errorCode) }
             : { buildId: id(body.buildId), ...(body.checkId ? { checkId: id(body.checkId) } : {}) }),
           ...(body.diagnostic !== undefined ? {diagnostic: parse(DiagnosticSchema, body.diagnostic)} : {}),
-          ...(body.checks !== undefined ? {checks: parse(ChecksSchema, body.checks)} : {}),
+          ...await checkedFeedback(ctx, env, lease, body.errorCode ? null : id(body.buildId), body.checks,
+            body.ruleDeclared === true && !target),
         },
       );
     case "mediaState":

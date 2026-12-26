@@ -1,3 +1,4 @@
+import { gameplayCandidate } from "./live-growth/gameplay-feedback.js";
 import {
   LiveStageProgressSnapshotSchema,
   CREATION_LEASE_MS,
@@ -3158,6 +3159,7 @@ export function createTurnController(context: TurnControllerContext) {
       titlePosterCandidateId?: string;
       selectedObject?: StableObjectRef;
       userAttachments?: UserPromptImageAttachment[];
+      gameplayRepair?: { progress: LiveStageProgressSnapshot; projectSessionId: string };
       resumeFromCandidateSourceRev?: string;
       resumeCandidateBaseline?: FailedCandidateBaseline;
       originalIntent?: string;
@@ -3184,6 +3186,16 @@ export function createTurnController(context: TurnControllerContext) {
     if (opts?.retryAttempt === undefined) retryAfter.cancel("manual_dispatch");
     const snap = getTurnReadyProject();
     if (!snap || !validatePointEditAttachments(opts?.userAttachments, snap)) return;
+    const selection = opts?.gameplayRepair;
+    const candidate = selection && gameplayCandidate(snap, selection.progress);
+    const stillSelected = () => !selection || Boolean(candidate && projectState.snapshot &&
+      selection.projectSessionId === projectState.snapshot.projectSessionId &&
+      localState.latestStageProgress?.jobId === selection.progress.jobId &&
+      gameplayCandidate(projectState.snapshot, localState.latestStageProgress)?.sourceRev === candidate.sourceRev);
+    if (!stillSelected()) {
+      shell.showToast(tr("修复稿已过期，请检查当前版本。", "Repair draft expired. Check the current version."));
+      return;
+    }
     const approvingLockedRules = Boolean(opts?.resumeFromCandidateSourceRev && opts?.authorizedRuleChangeIds?.length);
     if (!approvingLockedRules && !context.settings.isAiReady()) {
       shell.showToast(tr("请先连接 AI 引擎。", "Connect an AI engine first."));
@@ -3346,6 +3358,7 @@ export function createTurnController(context: TurnControllerContext) {
             (!approvingLockedRules && !context.settings.isAiReady())) return;
       }
       if (opts?.retryAttempt === undefined && !isExplicitRetry && opts?.beforeSubmit && !opts.beforeSubmit()) return;
+      if (!stillSelected()) return;
       const continuation = opts?.resumeCandidateBaseline?.attemptId;
       if (opts?.onStarted || opts?.onAttemptStarted || continuation) {
         pendingComposerTurn = {
@@ -3376,6 +3389,9 @@ export function createTurnController(context: TurnControllerContext) {
         ...(opts?.selectedObject ? { selectedObject: opts.selectedObject } : {}),
         ...(screenshot ? { stageScreenshotDataUrl: screenshot } : {}),
         ...(opts?.userAttachments?.length ? { userAttachments: opts.userAttachments } : {}),
+        ...(candidate && !opts?.resumeFromCandidateSourceRev && !opts?.approvedPlanId && !opts?.titlePosterCandidateId
+          ? { gameplayRepairSourceRev: candidate.sourceRev }
+          : {}),
         ...(opts?.resumeFromCandidateSourceRev
           ? { resumeFromCandidateSourceRev: opts.resumeFromCandidateSourceRev }
           : {}),
@@ -3385,7 +3401,7 @@ export function createTurnController(context: TurnControllerContext) {
         ...(opts?.approvedPlanId ? { approvedPlanId: opts.approvedPlanId } : {}),
         effortMode: effectiveEffortMode,
         ...(effectiveDepthMode ? { depthMode: effectiveDepthMode } : {}),
-        verificationTrack: "auto",
+        verificationTrack: candidate ? "full_gate" : "auto",
         maxAiRepairRounds: 2,
         turnToken,
       };
@@ -3543,12 +3559,25 @@ export function createTurnController(context: TurnControllerContext) {
         const ruleNames = ruleIds
           .map((id) => projectState.snapshot?.constraints?.lockedRules.find((r) => r.id === id)?.statement ?? id)
           .join("；");
-        context.stream.addNote("agent", `候选版本请求变更这些创作护栏：${ruleNames}`, {
+        const change = res.gameplayRuleChange;
+        const message = change
+          ? tr(`玩法从「${change.from}」改为「${change.to}」`, `Change the rule from “${change.from}” to “${change.to}”`)
+          : tr(`候选版本请求变更这些创作护栏：${ruleNames}`, `This draft changes the following constraints: ${ruleNames}`);
+        context.stream.addNote("agent", message, {
           ...settledTimeline,
-          subtext: "确认后会继续验收已完成的候选版本，保留本轮进度。",
-          actionLabel: "确认变更并继续",
+          subtext: change
+            ? tr("确认后会重新试玩这份候选版本。通过后才会更新当前版本。",
+                "Confirm to replay this draft. It replaces the current version only if it passes.")
+            : tr("确认后会继续验收已完成的候选版本，保留本轮进度。", "Confirm to resume verification of the saved draft."),
+          actionLabel: tr("确认变更并继续", "Confirm and continue"),
           onAction: () => {
-            if (projectState.snapshot?.projectSessionId !== origSessionId) return;
+            const current = projectState.snapshot;
+            if (current?.projectSessionId !== origSessionId) return;
+            if ((current.pointers.previewRev ?? 0) !== baseline.baseRevision ||
+                current.pointers.casVersion !== baseline.baseCasVersion) {
+              void showStaleFailureCandidate(origSessionId, baseline);
+              return;
+            }
             void runAiAgentTurn(prompt, {
               ...opts,
               authorizedRuleChangeIds: [...new Set([...(opts?.authorizedRuleChangeIds ?? []), ...ruleIds])],

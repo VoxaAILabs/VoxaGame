@@ -1,6 +1,6 @@
 import { experienceReviewOptions, reviewMatchesRequest } from "./experience-review.js";
 import { surfaceFeedback, surfaceNotes } from "./surface-feedback.js";
-import { formatExperienceProbeSchemaHint, lightingGaps, requiresRealisticLighting } from "@pressmake/protocol";
+import { formatExperienceProbeSchemaHint, lightingGaps, requiresRealisticLighting, summarizeGameplayRule } from "@pressmake/protocol";
 import { resolveHealthyTempDir, sanitizeLocalPathsForStorage } from "@pressmake/core";
 import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -839,6 +839,7 @@ export async function playtestCandidateWorkspaceOp(
     privateCandidate?: boolean;
     geometryReference?: PlaytestEvidence;
     trustedCreatorRequest?: string;
+    gameplayGuard?: (candidate: import("@pressmake/protocol").DesignConstraints) => void;
     probeRequired?: boolean;
     approvedDirectorChecklist?: readonly string[];
     signal?: AbortSignal;
@@ -917,6 +918,7 @@ export async function playtestCandidateWorkspaceOp(
       };
     }
     const built = candidate.artifact;
+    if (coveredAllBaseViewports) params.gameplayGuard?.(candidate.design);
     const normalizedBaseProfile = buildPlaytestProfileWithDesignProbes(
       { ...baseProfile, gameplayMode: baseProfile.gameplayMode ?? "action" },
       candidate.design,
@@ -1117,7 +1119,28 @@ export async function playtestCandidateWorkspaceOp(
           : `Candidate playtest passed (${passedCount}/${evidence.assertions.length})`
         : `Candidate playtest found issues (${passedCount}/${evidence.assertions.length}): ${issueDetails.join("; ") || "Promotion gate rejected candidate"}`;
     const modelViews = ctx.project.engineId === "three-3d" ? surfaceFeedback(evidence) : [];
+    const rule = summarizeGameplayRule(evidence, { design: candidate.design,
+      ...(coveredAllBaseViewports && params.gameplayGuard ? { acceptRevision: true as const } : {}),
+      sourceRev: candidate.preparedSourceDigest, artifactDigestHex: built.artifactDigestHex, viewports: requiredViewportIds });
+    const ruleNotes = rule.status === "open" ? [] : [
+      ...(candidate.design.gameplayRule || params.probeRequired ? [
+        sanitizeLocalPathsForStorage("Gameplay rule " + rule.status + " " + (rule.quote ?? "") + " — " + rule.detail),
+      ] : []),
+      ...(evidence.experienceReview?.views.flatMap(view => {
+        const repeat = view.frames.filter(frame => frame.role === "repeat").at(-1);
+        return [
+          ...view.findings.filter(f => f.status === "concern" && (f.aspect === "skip" || f.aspect === "pacing"))
+            .map(f => view.viewportId + " " + f.aspect + " concern: " + f.observation.slice(0, 250)),
+          ...(repeat?.changes.length ? [view.viewportId + " repeat: " +
+            JSON.stringify(repeat.changes.slice(0, 5)).slice(0, 420)] : []),
+        ].map(s => sanitizeLocalPathsForStorage(s));
+      }) ?? []),
+    ];
+    if (ruleNotes.length && rule.status !== "passed") ruleNotes.push(rule.status === "failed"
+      ? "Repair the gameplay logic and replay both paths. Keep the rule unchanged."
+      : "Verify the original rule against these observations before freezing the next version. Preserve intentional shortcuts. Leave unresolved outcomes unverified.");
     const uiSummaryNotes = [
+      ...ruleNotes,
       ...actionEvidence(evidence).map(run => sanitizeLocalPathsForStorage(
         [run.viewportId, run.action, run.status, run.reason].join(" "))),
       ...evidence.experienceReview?.views.flatMap(view =>

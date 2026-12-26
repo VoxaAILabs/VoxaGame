@@ -289,7 +289,7 @@ async function preview() {
     expect(escapeRes.issues.some((i) => i.severity === "error")).toBe(true);
   });
 
-  it("supports trusted three/addons, JSON and .ts imports, invalidates cache on edits, and fails closed when staged typecheck payload is missing", async () => {
+  async function scaffoldAddonsCandidate() {
     const engine = new Three3DEngineAdapter();
     const projectDir = await makeTempDir("pm-tc-addons-");
     await engine.scaffold(projectDir, "blank", "Addons & Cache");
@@ -304,6 +304,11 @@ async function preview() {
     ].join("\n");
     await writeFile(path.join(projectDir, "src", "main.ts"), withAddons, "utf8");
 
+    return { engine, projectDir };
+  }
+
+  it("supports trusted three/addons, JSON and .ts imports and invalidates the cache on edits", async () => {
+    const { engine, projectDir } = await scaffoldAddonsCandidate();
     const pass1 = await engine.validate(projectDir, LIMITS);
     expect(pass1.issues.filter((i) => i.severity === "error")).toEqual([]);
     expect(pass1.ok).toBe(true);
@@ -313,12 +318,14 @@ async function preview() {
     const failAfterEdit = await engine.validate(projectDir, LIMITS);
     expect(failAfterEdit.ok).toBe(false);
     expect(failAfterEdit.issues.some((i) => i.code === "TYPECHECK_ERROR" && i.file === "src/helper.ts" && i.message.includes("TS2322"))).toBe(true);
+  }, 45_000);
 
+  it("fails closed when staged typecheck declarations or the payload disappear after a cached pass", async () => {
+    const { projectDir } = await scaffoldAddonsCandidate();
     // Staged layout missing adjacent typecheck/node_modules must fail closed (never fall back to dev repo).
     const brokenStage = await makeTempDir("pm-tc-missing-stage-");
     const { engineLibsDir: brokenEngineLibs, typecheckNodeModulesDir } = await stageIsolatedRuntime(brokenStage);
     const brokenEngine = new Three3DEngineAdapter({ nodeModulesDir: brokenEngineLibs });
-    await writeFile(path.join(projectDir, "src", "helper.ts"), `export const HELPER_GAIN: number = 2;\n`, "utf8");
     expect((await brokenEngine.validate(projectDir, LIMITS)).ok).toBe(true);
     await rm(path.join(typecheckNodeModulesDir, "@types", "webxr", "index.d.ts"));
     const missingDeclaration = await brokenEngine.validate(projectDir, LIMITS);

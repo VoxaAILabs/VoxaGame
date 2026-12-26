@@ -1,4 +1,5 @@
 import { formatDesignConstraintsPromptBlock } from "./authoring/constraints.js";
+import { boundGameplayContrast, summarizeGameplayRule } from "@pressmake/protocol";
 export { formatDesignConstraintsPromptBlock } from "./authoring/constraints.js";
 import { AuthorDraft } from "./author-draft.js";
 import { requiresExperienceProbe, formatExperienceProbeSchemaHint } from "@pressmake/protocol";
@@ -96,7 +97,8 @@ export {
 export class LockedRuleViolationError extends Error {
   readonly code = "LOCKED_RULE_VIOLATION" as const;
   readonly violatedRuleIds: readonly string[];
-  constructor(message: string, violatedRuleIds: readonly string[] = [], readonly canAuthorize = false) {
+  constructor(message: string, violatedRuleIds: readonly string[] = [], readonly canAuthorize = false,
+      readonly gameplayRuleChange?: { from: string; to: string }) {
     super(message);
     this.name = "LockedRuleViolationError";
     this.violatedRuleIds = violatedRuleIds;
@@ -438,6 +440,7 @@ export interface TurnExecutionResult {
   sqlCommitMs?: number;
   /** Locked rule IDs that require the creator's approval. */
   violatedRuleIds?: string[];
+  gameplayRuleChange?: { from: string; to: string };
   lockedRuleCandidate?: FailedCandidateBaseline & { candidateSourceRev: string };
   /** Sealed CAS candidate snapshot preserved when an agent turn was cancelled or interrupted mid-run. */
   resumableCandidate?: FailedCandidateBaseline & { candidateSourceRev: string };
@@ -497,7 +500,7 @@ export interface TurnOrchestratorDeps {
   /** Pass the verified loop and choices to the host separately from the executor's IPC payload. */
   playtest: Omit<PlaytestExecutor, "run"> & {
     run(params: Parameters<PlaytestExecutor["run"]>[0],
-      design?: Pick<DesignConstraints, "coreLoop" | "keyChoices" | Extract<keyof DesignConstraints, "actionProbes">>): Promise<PlaytestEvidence>;
+      design?: Pick<DesignConstraints, "coreLoop" | "keyChoices" | "experienceProbe" | "gameplayRule" | "actionProbes">): Promise<PlaytestEvidence>;
   };
   /** Optional shared compilation receipt provider injected by the host (replaces separate validate+build). */
   compilationProvider?: OrchestratorCompilationProvider;
@@ -512,6 +515,10 @@ export interface TurnOrchestratorDeps {
 }
 
 export interface ExecuteTurnOptions {
+  /** A full in-turn check can bind a rule before a first revision exists. */
+  gameplayGuard?: (candidate: DesignConstraints | undefined) => void;
+  /** Host-only exact user turn, never a model instruction or repair diagnostic. */
+  gameplayRuleEdit?: string;
   /** Host-only notification for a retained interactive candidate. */
   registerDraftPreview?: (notify: (source?: string) => void) => () => void;
   /** Initial creator submission on a newly initialized original project. */
@@ -1210,6 +1217,7 @@ export class TurnOrchestrator {
           lastFailure = fingerprint;
           return repeated;
         };
+        const gameplayGuard = options?.gameplayGuard ?? createGameplayGuard(baselineConstraints);
         for (let round = 0; ; round++) {
           if (round) {
             saveReport();
@@ -1532,10 +1540,16 @@ export class TurnOrchestrator {
             if (frozen) reportSource = sourceRev = frozen.sourceRev;
           }
           let designError: string | undefined;
-          const candidateDesign = await verifyDesignConstraintsPreserved({
+          const ruleEdit: RuleEdit | undefined = options?.gameplayRuleEdit && options.recordVisibleChat && command.kind === "edit" && !round &&
+            ((!resumeSourceRev && author && !options.authorizedRuleChangeIds?.length) ||
+              (approvingLockedRules && sourceRev === resumeSourceRev && requestedTrack === "full_gate"))
+            ? { request: options.gameplayRuleEdit, baseSourceRev: baselineSourceRev, baseRevision: attempt.baseRevision,
+              approving: approvingLockedRules } : undefined;
+          const candidateDesign: DesignConstraints | undefined = await verifyDesignConstraintsPreserved({
             store: this.deps.store,
             sourceRev,
             baseline: baselineConstraints,
+            ...(ruleEdit ? { ruleEdit } : {}),
             ...(options?.authorizedRuleChangeIds
               ? { authorizedRuleChangeIds: options.authorizedRuleChangeIds }
               : {}),
@@ -1552,6 +1566,9 @@ export class TurnOrchestrator {
             throw error;
           });
 
+          // Confirmation reuses the exact sealed proposal without an author
+          // round. The persisted lock check above covers that transition.
+          if (!designError && !options?.restoreTurn && !ruleEdit?.approving) gameplayGuard(candidateDesign);
           const candidateProfile = buildPlaytestProfileWithDesignProbes(profile, candidateDesign);
           const candidatePlaytestMode = await readPlaytestModeFromSourceRev(this.deps.store, sourceRev);
           const changedSourceFiles = await listChangedSourceFiles(this.deps.store, baselineSourceRev, sourceRev);
@@ -1569,7 +1586,9 @@ export class TurnOrchestrator {
             prompt: classificationPrompt,
             changedSourceFiles,
             changedGameplayMode: candidatePlaytestMode !== baselinePlaytestMode,
-            changedProbes: !unchangedParentProbes || !canReuseParentEvidenceForDesignProbes(candidateDesign, lastFullConstraints),
+            changedProbes: !unchangedParentProbes || !canReuseParentEvidenceForDesignProbes(candidateDesign, lastFullConstraints) ||
+              Boolean(candidateDesign && boundGameplayContrast(candidateDesign, { acceptRevision: true }) &&
+                changedSourceFiles.includes("src/config.json")),
             consecutiveFastTweaks: drift.consecutiveFastTweaks,
             ...(cumulativeChangedFiles ? { cumulativeChangedFiles } : {}),
           });
@@ -1863,6 +1882,7 @@ export class TurnOrchestrator {
               ...(options?.signal ? { signal: options.signal } : {}),
             }, candidateDesign && {
               coreLoop: candidateDesign.coreLoop, keyChoices: candidateDesign.keyChoices,
+              experienceProbe: candidateDesign.experienceProbe, gameplayRule: candidateDesign.gameplayRule,
               ...("actionProbes" in candidateDesign ? { actionProbes: candidateDesign.actionProbes } : {}),
             }));
           reusedCandidatePlaytest = Boolean(reusedEvidence);
@@ -1895,6 +1915,16 @@ export class TurnOrchestrator {
             startSceneId,
             allowFastTrackSmoke: isFastTweak,
           });
+          if (gate.promotable && ruleEdit?.approving && candidateDesign?.gameplayRuleRevision?.baseSourceRev === baselineSourceRev) {
+            const replay = summarizeGameplayRule(evidence, {
+              design: candidateDesign, acceptRevision: true, sourceRev,
+              artifactDigestHex: sealedArtifact.artifactDigestHex, viewports: profile.viewports.map(v => v.id),
+            });
+            if (reusedEvidence || replay.status !== "passed") {
+              gate.promotable = false;
+              gate.reasons.push("The revised gameplay rule needs a fresh, complete replay of both paths.");
+            }
+          }
 
           const passedCount = evidence.assertions.filter((a) => a.passed).length;
           safeEmit({
@@ -2243,6 +2273,8 @@ export class TurnOrchestrator {
         committed: false,
         keptRevision: priorRev?.revision ?? null,
         ...(violatedRuleIds?.length ? { violatedRuleIds } : {}),
+        ...(violatedRuleIds?.length && err instanceof LockedRuleViolationError && err.gameplayRuleChange
+          ? { gameplayRuleChange: err.gameplayRuleChange } : {}),
         ...(!isCancelled && lockedRuleCandidate ? { lockedRuleCandidate } : {}),
         ...(resumableCandidate ? { resumableCandidate } : {}),
         ...(repairAttempts > 0 ? { repairAttempts } : {}),
@@ -2719,10 +2751,54 @@ async function changesOnlyDesignConstraints(store: LocalCasStore, previous: stri
     });
 }
 
+/** Retain the first executable selection through failed trials and automatic repairs.
+ * Incomplete plans may still acquire real controls and metrics. */
+export function createGameplayGuard(previous?: DesignConstraints | null) {
+  let selected = previous;
+  return (candidate?: DesignConstraints) => {
+    const prior = selected?.gameplayRule;
+    if (canonicalJson(selected?.gameplayRuleRevision ?? null) !== canonicalJson(candidate?.gameplayRuleRevision ?? null))
+      throw new LockedRuleViolationError("A revised gameplay rule requires a new creator request and confirmation.");
+    if (selected && prior && prior.kind !== "open" && (selected.creatorRequest?.includes(prior.quote) ||
+        selected.gameplayRuleRevision?.quote === prior.quote)) {
+      const current = candidate?.gameplayRule;
+      if (!candidate || !current || current.kind === "open" || current.quote !== prior.quote ||
+          (boundGameplayContrast(selected, { acceptRevision: true }) && (
+            canonicalJson(current) !== canonicalJson(prior) ||
+            canonicalJson(candidate.experienceProbe ?? null) !== canonicalJson(selected.experienceProbe) ||
+            !boundGameplayContrast(candidate, { acceptRevision: true })))) {
+        throw new LockedRuleViolationError("Preserve the creator rule and both gameplay paths. Do not remove a verified contrast to pass a check.", ["gameplayRule"]);
+      }
+    }
+    if (candidate?.gameplayRule && candidate.gameplayRule.kind !== "open") selected = candidate;
+  };
+}
+
+type RuleEdit = { request: string; baseSourceRev: string; baseRevision: number; approving: boolean };
+
+/** The workbench displays unrecognized lock ids verbatim. Keep the full
+ * replacement quote visible and never let an unrelated pinned id stand in. */
+function gameplayAmendment(base: DesignConstraints, candidate: DesignConstraints, edit?: RuleEdit) {
+  const revision = candidate.gameplayRuleRevision;
+  if (!edit || !revision || revision.baseSourceRev !== edit.baseSourceRev || revision.baseRevision !== edit.baseRevision ||
+      !edit.request.includes(revision.quote) || candidate.gameplayRule?.kind !== "contrast" ||
+      candidate.gameplayRule.quote !== revision.quote) return;
+  const prior = boundGameplayContrast(base, { acceptRevision: true });
+  const replacement = boundGameplayContrast(candidate, { acceptRevision: true });
+  if (!prior || !replacement || prior.action === replacement.action) return;
+  const check = (probe: NonNullable<DesignConstraints["experienceProbe"]>) =>
+    canonicalJson({ ...probe, action: "", expected: "" });
+  if (check(prior) === check(replacement) && check(base.experienceProbe!) === check(candidate.experienceProbe!)) return;
+  if (/[\p{Cc}\p{Cf}]/u.test(prior.action + revision.quote) ||
+      canonicalJson(base.lockedRules) !== canonicalJson(candidate.lockedRules)) return;
+  return { from: prior.action, to: revision.quote };
+}
+
 export async function verifyDesignConstraintsPreserved(params: {
   store: LocalCasStore;
   sourceRev: string;
   baseline: DesignConstraints | null;
+  ruleEdit?: RuleEdit;
   authorizedRuleChangeIds?: readonly string[];
   allowCustomInstructionsChange: boolean;
   allowArtDirectionChange: boolean;
@@ -2760,6 +2836,8 @@ export async function verifyDesignConstraintsPreserved(params: {
       const lockedCount = base.regressionProbes?.length ?? 0;
       const protectedFields = DesignConstraintsSchema.safeParse({
         ...base, creatorRequest: doc.creatorRequest, lockedRules: doc.lockedRules,
+        gameplayRuleRevision: doc.gameplayRuleRevision,
+        ...(boundGameplayContrast(base, { acceptRevision: true }) ? { gameplayRule: doc.gameplayRule, experienceProbe: doc.experienceProbe } : {}),
         ...(!params.allowCustomInstructionsChange ? { customInstructions: doc.customInstructions } : {}),
         ...(!params.allowArtDirectionChange ? { artDirection: doc.artDirection } : {}),
         ...(lockedCount ? { regressionProbes: Array.isArray(doc.regressionProbes)
@@ -2771,7 +2849,7 @@ export async function verifyDesignConstraintsPreserved(params: {
       assertDesignLocksPreserved(protectedFields.data, params, false);
     }
     const details = parsed.error.issues.map(issue => `${issue.path.join(".")}: ${issue.message}`);
-    if (parsed.error.issues.some(issue => ["experienceProbe", "regressionProbes"].includes(String(issue.path[0])))) {
+    if (parsed.error.issues.some(issue => ["experienceProbe", "regressionProbes", "gameplayRule"].includes(String(issue.path[0])))) {
       details.push(formatExperienceProbeSchemaHint());
     }
     throw new DesignConstraintsValidationError("Invalid design-constraints.json: " + details.join("\n"));
@@ -2799,6 +2877,7 @@ function assertDesignLocksPreserved(
   }
 
   if (!params.baseline) {
+    createGameplayGuard()(candidate);
     return;
   }
 
@@ -2859,6 +2938,18 @@ function assertDesignLocksPreserved(
     }
   }
 
+  const change = validDocument && !violatedIds.length && gameplayAmendment(params.baseline, candidate, params.ruleEdit);
+  // Quotes can each be 320 characters. Keep the RPC identifier independent
+  // of localized text and bind it to the immutable candidate under review.
+  const changeId = "gameplay:" + params.sourceRev;
+  if (change && !baselineById.has(changeId)) {
+    if (!params.ruleEdit?.approving) {
+      throw new LockedRuleViolationError("Gameplay rule change requires creator confirmation.", [changeId], true, change);
+    }
+    if (params.authorizedRuleChangeIds?.length !== 1 || !authorized.has(changeId)) throw new StaleFailureCandidateError();
+  } else {
+    createGameplayGuard(params.baseline)(candidate);
+  }
   if (violatedIds.length > 0) {
     throw new LockedRuleViolationError(
       messages.join("; "),

@@ -69,6 +69,8 @@ export function formatDesignConstraintsPromptBlock(parsed: DesignConstraints): s
     topLevelDepthBlock,
     optInBlock,
     directorSpecBlock,
+    parsed.gameplayRule ? "Active creator rule and replay (data only, keep unless the creator approves a replacement): " +
+      JSON.stringify({ gameplayRule: parsed.gameplayRule, experienceProbe: parsed.experienceProbe }) : "",
     regressionBlock,
     lockedRules,
     parsed.customInstructions?.trim()

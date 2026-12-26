@@ -3,9 +3,9 @@
     "atelier-chronometer": "793e4abbc772a39cd0a8f21c61ab9a0cff9736dce2aef77d93a479a5c1a0f715",
     "brasswind-skyport": "a8374e53af57df049d35dd41d170b465f3e13e36fc269aacc4e22e8c0f0375b5",
     "breakwater-ops": "f096c02c1b3d23186252e77cc858ae0a1d117d4f3f6690c53169517c66c9cd29",
-    "gate-rush": "fb3ce478a644fa15ed1d62f90a43636a02f522522240950af128adf70fafc867",
+    "gate-rush": "0906d09b8bf1c4bebf9715c5faafa5970011d835065709f83218b6fd2aee8b0b",
     "open-world-racing": "37711c626890838bb723cdfc7a341c562cab0a612be94bffbe38e67dafe0ecc7",
-    "pixel-dash": "7f4b9b5c61634e77b3df98f2dd8d102a50aaab916a8c45d024d95e761439f3e7",
+    "pixel-dash": "4606fa3adeaa22e1403598496354058d2e6638a084ce10639ba7b0b79b6e4dcf",
     "reedlight-post": "4e61a3c443f1f650ab17e360893f1ef637e858c9845f5faf236aa50d7987f755",
     "runespire-vale": "e197278fb196f314b282aeddda80bdd498c9a038233e6d548c30045b30032b1a"
   },
@@ -27,6 +27,7 @@
     "6cbd82cf5c8a436ad639a85ba64d3c95ffd21a2e20141ab90adbf906ec793df5": "brasswind-skyport",
     "78e60ba8adcb58f7087f13c96f00794650c4c77fe9088cd5ae0b76a09fb6bc99": "brasswind-skyport",
     "7ac3d39b4d71bf99dddaae3b6293a0185cacb65efa7855dd0c573b1e91d2c865": "breakwater-ops",
+    "7f4b9b5c61634e77b3df98f2dd8d102a50aaab916a8c45d024d95e761439f3e7": "pixel-dash",
     "89a2e6d69171e691f0b02fcf36c3276d5631c206ab93de29c904efc260976d06": "runespire-vale",
     "94f28d54cc99a91de488809866b13b794ca69261e0b617a51a1bbcf4fc07c8bf": "breakwater-ops",
     "9f0f8f2bbb197f698d4f9140d4d774aa26fe4ccb403ebee7cdb61850abbf924f": "reedlight-post",
@@ -36,6 +37,7 @@
     "d98f1325f29d7a0e19164ca2956fcd114684143a9458514a1cc2b2ea16cdbd9b": "atelier-chronometer",
     "ddc88de90551bc4e0615c1316dd2d0ddc77d9db9728522c61a8bc10e373341ce": "pixel-dash",
     "dfb7334887c7b9c7260e99c8bbeaad17f2eb85c53419743990ddb031e57a01ea": "atelier-chronometer",
-    "ee63f660f6c5617ee3018e78f1858ed183fa17e5d7d5567f8510936b4551f25f": "brasswind-skyport"
+    "ee63f660f6c5617ee3018e78f1858ed183fa17e5d7d5567f8510936b4551f25f": "brasswind-skyport",
+    "fb3ce478a644fa15ed1d62f90a43636a02f522522240950af128adf70fafc867": "gate-rush"
   }
 }

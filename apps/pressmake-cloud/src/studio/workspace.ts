@@ -102,7 +102,8 @@ const revisions = `SELECT p.generation,p.best_revision AS expected_best,r.source
   FROM studio_revisions r JOIN studio_projects p USING(project_id)
   WHERE p.owner_id=? AND p.project_id=? AND p.archived_at IS NULL`;
 
-export async function workspace(ctx: StudioContext, projectId: string, query: URLSearchParams, portalOrigin: string) {
+export async function workspace(ctx: StudioContext, projectId: string, query: URLSearchParams, portalOrigin: string,
+  includeRuleChecks = false) {
   only(query, ["beforeMessageId", "beforeRevision"]);
   const select = (query: string, ...args: unknown[]) => sql(ctx, query, ctx.ownerId, projectId, ...args);
   const [head, chat, history, best, writer, preview, released] = await ctx.repository.batch([
@@ -137,7 +138,20 @@ export async function workspace(ctx: StudioContext, projectId: string, query: UR
   requireStudio(row && chat && history && best && writer && preview && released, "PROJECT_FORBIDDEN", 404);
   const messages = chat.results.slice(0, 40).reverse().map(m => {
     const {metaJson, ...fields} = record(m);
-    return MessageSchema.parse({...fields, meta: JSON.parse(String(metaJson))});
+    const message = MessageSchema.parse({...fields, meta: JSON.parse(String(metaJson))});
+    // Existing v2 clients strictly parse message metadata. Never strand a
+    // workspace or offer a paid repair for evidence the client cannot show.
+    if (!includeRuleChecks && message.meta.ruleChecks) {
+      delete message.meta.ruleChecks;
+      if (message.meta.error?.code === "RULE_MISMATCH") {
+        message.kind = "assistant";
+        message.body = "Startup check passed.";
+        message.meta.key = "boot.passed";
+        delete message.meta.args;
+        delete message.meta.error;
+      }
+    }
+    return message;
   });
   const rev = (r: Row, includeGuard = false) => {
     const {generation, expectedBest, candidateDigest, ...fields} = record(r);

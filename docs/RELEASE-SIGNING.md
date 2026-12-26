@@ -38,6 +38,22 @@ xcrun stapler validate "apps/desktop/release/signed/mac-arm64/VoxaGame.app"
 
 ---
 
+### Apple Silicon release preflight
+
+Keep the release in draft. Use a completed CI run for the candidate commit with `include_macos` or `run_all_platforms`. The `full_ci` switch alone covers Windows x64 and heavy checks. The verifier requires all Mac checks. If a Windows failure skipped the entire CI packaging matrix, the report lists it separately and the signed Mac smoke remains mandatory.
+
+On the release Mac, set `RUN_ID` to that run and use the configured signing team. Run from the candidate checkout with frozen dependencies cached. For a build made from `git archive`, pass the signed output directory and the matching Git checkout as the second and third arguments. The signed build itself needs no Git metadata. To check an older tagged build without switching branches, pass its local release tag as the fourth argument.
+
+```bash
+run_file="$(mktemp)"
+gh run view "$RUN_ID" --repo VoxaAILabs/VoxaGame --json url,workflowName,headSha,event,status,conclusion,jobs > "$run_file" &&
+  node apps/desktop/scripts/verify-mac-release.mjs "$run_file"
+```
+
+The verifier exports the selected commit to a temporary directory and rebuilds the unsigned staging files offline. It compares the main, preload, renderer and worker code with both signed apps, checks updater selection, hashes and signatures, and runs packaged smoke on a temporary copy from the DMG. In the single-submission flow, validate the tickets on the DMG and on the ZIP app. The app inside the sealed DMG shares the ZIP app’s signed code identity. Save the final JSON, compare the recorded hashes with the uploaded draft, then test an upgrade from the previous release and complete the offline first-launch checks below. No release is created or published by this command.
+
+---
+
 ## 2. Windows Authenticode 签名（NSIS 安装包与主程序）
 
 配置以下环境变量（或接 Azure Trusted Signing / HSM）：

@@ -1,3 +1,4 @@
+import { creationFlow } from "./creation-flow.js";
 import { validateEditableTitle } from "@pressmake/cloud-contract";
 import { StudioTransportError } from "@pressmake/studio-ui/runtime";
 import { button, node, workspaceView, visible } from "./workspace-view.js";
@@ -28,6 +29,7 @@ export interface MountCreateWorkbenchOptions {
   readonly root: HTMLElement;
   readonly projectId?: string;
   readonly templateId?: string;
+  readonly remixReleaseId?: string;
   readonly loginTo?: string;
   readonly onCreated?: (projectId: string) => void;
   readonly onAccessLost?: () => void;
@@ -173,7 +175,9 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
   const version = node(doc, "span", "vs-meta");
   const headline = node(doc, "h1"),
     remixBannerSlot = node(doc, "div"),
-    notice = node(doc, "p", "vs-notice");
+    notice = node(doc, "p", "vs-notice"),
+    banner = node(doc, "div", "vs-notice vs-draft");
+  banner.setAttribute("role", "status");
   notice.setAttribute("role", "status");
   const messages = node(doc, "div", "vs-messages"),
     progress = node(doc, "div", "vs-progress");
@@ -203,8 +207,8 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
   composerInput.value = options.initialPrompt ?? "";
   const composerBar = node(doc, "div", "vs-bar"),
     engines = node(doc, "div", "vs-engines");
-  const engine3d = button(doc, "3D", () => engine("three-3d"), "vs-btn", "engine-3d-btn");
-  const engine2d = button(doc, "2D", () => engine("phaser-2d"), "vs-btn", "engine-2d-btn");
+  const engine3d = button(doc, "3D", () => { engine("three-3d"); flow.changed(); }, "vs-btn", "engine-3d-btn");
+  const engine2d = button(doc, "2D", () => { engine("phaser-2d"); flow.changed(); }, "vs-btn", "engine-2d-btn");
   engines.appendChild(engine3d);
   engines.appendChild(engine2d);
   function engine(id: typeof selectedEngine) {
@@ -212,7 +216,7 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
     engine3d.setAttribute("aria-pressed", String(id === "three-3d"));
     engine2d.setAttribute("aria-pressed", String(id === "phaser-2d"));
   }
-  engine(templates.find((t) => t.templateId === options.templateId)?.engine ?? "three-3d");
+  engine(runtime.getSnapshot().remixProvenance?.engine ?? templates.find((t) => t.templateId === options.templateId)?.engine ?? "three-3d");
   const modelPopover = node(doc, "div", "vs-popover");
   modelPopover.setAttribute("data-testid", "model-popover");
   const modelBtn = button(
@@ -238,28 +242,35 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
   stageWrap.appendChild(compareSlot);
   const problem = node(doc, "div", "vs-problem");
   for (const el of [remixBannerSlot, messages, problem, progress, logsToggleBtn, logsPanel]) stream.appendChild(el);
-  for (const el of [headline, stream, notice, composer]) chat.appendChild(el);
+  for (const el of [headline, stream, notice, banner, composer]) chat.appendChild(el);
   workspace.appendChild(chat);
   workspace.appendChild(stageWrap);
   shell.appendChild(workspace);
   shell.appendChild(modelPopover);
   root.appendChild(shell);
-  let lostAccess = false;
-  const accessLost = () => {
+
+  const accessLost = (expired = false) => {
     if (disposed) return;
-    lostAccess = true;
+
     dispose();
-    if (options.onAccessLost) options.onAccessLost();
+    if (expired && options.onNavigate) options.onNavigate(runtime.getSnapshot().projectId
+      ? "/create/" + runtime.getSnapshot().projectId : loginTo);
+    else if (options.onAccessLost) options.onAccessLost();
     else root.textContent = translator.t("home.access");
   };
   function report(e: unknown) {
     if (disposed) return;
     if (e instanceof StudioTransportError && [401, 403].includes(e.status)) {
-      accessLost();
+      accessLost(e.status === 401);
+      return;
+    }
+    if (flow.uncertain) {
+      notice.textContent = flow.lookupOnly ? "" : translator.t("draft.uncertain");
+      flow.render();
       return;
     }
     notice.textContent = translator.t(
-      e instanceof StudioTransportError && e.status === 409 ? "publish.conflict" : "home.error",
+      e instanceof StudioTransportError && e.status === 409 ? "draft.conflict" : "home.error",
     );
     const s = runtime.getSnapshot();
     const initialLoad = options.projectId && !s.workspace;
@@ -271,7 +282,16 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
       }));
     }
   }
-  const loginTo = options.loginTo ?? "/create";
+  const loginTo = options.loginTo ?? (options.projectId ? "/create/" + options.projectId : "/create");
+  const flow = creationFlow({
+    ...options, templates, loginTo, input: composerInput, banner, notice, tr, run, report,
+    engine: () => selectedEngine, select: engine,
+    sync: syncControls, refresh: () => views.refresh(),
+    beforeEdit: () => {
+      const s = runtime.getSnapshot();
+      if (s.activePreview && !timeline.hasCapture(s.activePreview.revision)) void stage.captureCover().catch(() => {});
+    },
+  });
   const views = workspaceView({
     root,
     preview,
@@ -282,20 +302,20 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
     runtime,
     tr,
     templates,
-    compose: composerInput,
+    identify: flow.identify,
+    saveLogin: flow.saveLogin,
+    logout: flow.logout,
+    forget: flow.forget,
     navigate,
     loginTo,
     ...(options.projectId ? { projectId: options.projectId } : {}),
     onAccessLost: accessLost,
     report,
-    start: (tpl) => {
-      engine(tpl.engine);
-      void run(() => runtime.startTemplate(tpl));
-    },
+    start: flow.selectTemplate,
   });
   left.appendChild(titleInput);
   left.appendChild(version);
-  chat.appendChild(views.gallery);
+  if (!flow.remix) chat.appendChild(views.gallery);
   async function run(fn: () => Promise<unknown>) {
     if (writing || disposed || !views.allow()) return false;
     if (root.getAttribute("data-models-unavailable") === "1") {
@@ -316,13 +336,13 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
       render();
     }
   }
-  function repair(id: string, revision: number) {
+  async function repair(id: string, revision: number) {
     const s = runtime.getSnapshot();
     if (!session || !s.projectId || revision !== s.draftRevision || s.activeJob) {
-      notice.textContent = translator.t("publish.conflict");
+      notice.textContent = translator.t("draft.conflict");
       return;
     }
-    void run(async () => {
+    await run(async () => {
       await session.transport.submitRepair(
         s.projectId!,
         revision,
@@ -536,51 +556,29 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
     const s = runtime.getSnapshot();
     const job = s.activeJob ?? s.workspace?.activeJob;
     const busy = !!job && ["queued", "running", "waiting"].includes(job.status);
-    const locked = writing || (!!options.projectId && !s.projectId) || (!!session && !!s.projectId && !s.workspace);
+    const locked = writing || flow.locked || (!!options.projectId && !s.projectId) || (!!session && !!s.projectId && !s.workspace);
     // A paused question needs an answer through this same composer.
-    const answering = job?.status === "waiting" && job.stage === "waiting_decision";
+    const answering = job?.status === "waiting" && job.stage === "waiting_decision" &&
+      s.workspace?.activeJob?.jobId === job.jobId && !!s.workspace.activeJob.question;
     cancel.disabled = !!cancelling && job?.jobId === cancelling;
-    sendBtn.disabled = locked || cancel.disabled || !composerInput.value.trim() || (busy && !answering);
+    const retry = flow.retry;
+    const label = translator.t(retry ? "draft.retry" : s.projectId ? "composer.send" : "entry.startButton");
+    sendBtn.textContent = s.projectId && !retry ? "↑" : label;
+    sendBtn.setAttribute("aria-label", label);
+    sendBtn.setAttribute("data-retry", String(retry));
+    const copy = remixBannerSlot.querySelector<HTMLButtonElement>('[data-testid="remix-fork-btn"]');
+    if (copy) copy.disabled = locked || flow.uncertain;
+    sendBtn.disabled = locked || cancel.disabled || (!composerInput.value.trim() && !flow.template) || (busy && !answering);
+    engine2d.disabled = engine3d.disabled = flow.template || flow.remix;
     publishBtn.disabled = locked || busy;
   }
-  let inputVersion = 0;
   composerInput.addEventListener("input", () => {
-    inputVersion++;
+    flow.typed();
     syncControls();
   });
-  async function handleSubmitPrompt() {
+  function handleSubmitPrompt() {
     syncControls();
-    if (sendBtn.disabled) return;
-    const version = inputVersion;
-    const prompt = composerInput.value.trim();
-    const success = await run(async () => {
-      const s = runtime.getSnapshot();
-      if (s.workspace?.activeJob?.stage === "waiting_decision" && session) {
-        await session.transport.answerDecision(
-          s.workspace.activeJob.jobId,
-          prompt,
-          crypto.randomUUID(),
-          session.signal,
-        );
-        return runtime.refreshWorkspace();
-      }
-      if (!s.projectId && s.remixForkStatus === "ready") await runtime.confirmRemixFork();
-      if (runtime.getSnapshot().projectId) {
-        // Save the mounted frame locally before the next build replaces it.
-        if (s.activePreview && !timeline.hasCapture(s.activePreview.revision)) void stage.captureCover().catch(() => {});
-        return runtime.submitPrompt(prompt);
-      }
-      const tpl = templates.find((t) => t.templateId === options.templateId && t.engine === selectedEngine);
-      if (tpl) return runtime.startTemplate({ ...tpl, prompt });
-      return runtime.startBlank({ prompt, engine: selectedEngine });
-    });
-    if (success && !disposed && version === inputVersion && composerInput.value.trim() === prompt) {
-      composerInput.value = "";
-      syncControls();
-      try {
-        win?.sessionStorage.removeItem("vg-draft:" + loginTo);
-      } catch {}
-    }
+    if (!sendBtn.disabled) flow.submit();
   }
   composer.addEventListener("submit", (e) => {
     e.preventDefault();
@@ -754,7 +752,11 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
       );
       optBtn.addEventListener("click", () => {
         if (!available) return;
-        if (!selected) runtime.setModelChoice(preset.choice);
+        if (!selected || flow.choosingModel) {
+          runtime.setModelChoice(preset.choice);
+          flow.modelSelected();
+        }
+        syncControls();
         modelPopoverOpen = false;
         renderModelPopover(runtime.getSnapshot());
       });
@@ -783,6 +785,8 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
         if (button.disabled) return;
         modelPopoverOpen = false;
         runtime.setModelChoice(choice);
+        flow.modelSelected();
+        syncControls();
       });
       row.appendChild(button);
     }
@@ -829,7 +833,7 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
         translator.t("remix.startCopy"),
       );
       forkBtn.addEventListener("click", () => {
-        void run(() => runtime.confirmRemixFork());
+        flow.submit("fork");
       });
       actions.appendChild(forkBtn);
     } else if (snap.remixForkStatus === "forking") {
@@ -847,7 +851,9 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
         translator.t("remix.tryStarter"),
       );
       starterBtn.addEventListener("click", () => {
+        if (composerInput.value.trim()) { composerInput.focus(); return; }
         composerInput.value = prov.contextualPromptStarter;
+        flow.changed();
         void handleSubmitPrompt();
       });
       actions.appendChild(starterBtn);
@@ -900,18 +906,19 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
       void views.refresh();
       win?.dispatchEvent(new Event("vg-refresh"));
     }
-    if (prev?.projectId !== s.projectId && s.projectId && !options.projectId) options.onCreated?.(s.projectId);
+    if (prev?.projectId !== s.projectId && s.projectId && !options.projectId) {
+      flow.accepted(s.projectId);
+      options.onCreated?.(s.projectId);
+    }
     if (changed || prev?.workspace !== s.workspace || prev?.projectId !== s.projectId) {
       views.sync();
       visible(headline, !project && !s.remixProvenance);
-      visible(engines, !project);
+      visible(engines, !project && !flow.remix);
       visible(titleInput, project);
       visible(version, project && (!session || !!s.workspace));
       visible(publishBtn, project);
       titleInput.disabled = !!session && !s.workspace;
       composerInput.setAttribute("placeholder", t(project ? "composer.placeholder" : "home.prompt"));
-      sendBtn.textContent = project ? "↑" : t("entry.startButton");
-      sendBtn.setAttribute("aria-label", t(project ? "composer.send" : "entry.startButton"));
       publishBtn.textContent = t("nav.publish");
     }
     if (changed) {
@@ -923,6 +930,7 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
       titleInput.setAttribute("aria-label", t("title.editHint"));
       cancel.textContent = t("progress.cancel");
       if (prev) views.translate();
+      flow.render();
       stage.localize();
       publish.update();
     }
@@ -943,7 +951,8 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
       renderRemixBanner(s);
     const job = s.activeJob;
     const busy = !!job && ["queued", "running", "waiting"].includes(job.status);
-    const messagesChanged = changed || prev?.messages !== s.messages || prev?.workspace !== s.workspace;
+    const messagesChanged = changed || prev?.messages !== s.messages || prev?.workspace !== s.workspace ||
+      prev?.activePreview !== s.activePreview || prev?.activeJob?.jobId !== job?.jobId;
     const progressChanged = changed || prev?.activeJob?.stage !== job?.stage ||
       prev?.activeJob?.status !== job?.status || prev?.activeJob?.streamMode !== job?.streamMode ||
       prev?.workspace !== s.workspace;
@@ -959,6 +968,7 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
       stageLabel.textContent = job ? t(progressLabel(job)) : "";
       visible(cancel, busy);
       question.textContent = s.workspace?.activeJob?.question ?? "";
+      if (prev?.workspace !== s.workspace) flow.render();
     }
     if (changed || prev?.usageByUnit !== s.usageByUnit) {
       usage.textContent = Object.entries(s.usageByUnit)
@@ -1016,12 +1026,13 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
   doc.addEventListener("click", dismiss);
   doc.addEventListener("keydown", dismiss);
   win?.addEventListener("vg-locale", onLanguage);
+  runtime.setDocumentVisible(!doc.hidden);
   const unsubscribe = runtime.subscribe(render);
   function dispose() {
     if (disposed) return;
     disposed = true;
     unsubscribe();
-    views.dispose(lostAccess);
+    views.dispose();
     stage.dispose();
     timeline.dispose();
     publish.dispose();

@@ -10,7 +10,10 @@ import type {
 } from "@pressmake/protocol";
 import { canonicalJson, GameSnapshotSchema } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
-import { describeInteractiveSnapshotDiff, isFrameTimingKey, type InputDeliveryBoundary, type ReplayResponse } from "./core-assertions.js";
+import {
+  describeInteractiveSnapshotDiff, isClockMetricKey, isFrameTimingKey, isNonDeterministicAudioAmplitudeKey,
+  type InputDeliveryBoundary, type ReplayResponse,
+} from "./core-assertions.js";
 import { summarizeRepresentativeCadence, type BehaviorSummary } from "./frame-cadence.js";
 import { readFile } from "node:fs/promises";
 import { decodeStandardPngRgba } from "./png.js";
@@ -18,6 +21,10 @@ import type { DrainedTrajectory, QualityInputCommand } from "./assertion-primiti
 
 type BaseInput = ExperienceProbe["desktop"][number];
 type Point = Extract<BaseInput, { type: "tap" }>["at"];
+
+function gameplayMetric(name: string) {
+  return !isClockMetricKey(name) && !isFrameTimingKey(name) && !isNonDeterministicAudioAmplitudeKey(name);
+}
 
 export type ExtendedExperienceProbe = ExperienceProbe;
 
@@ -107,7 +114,7 @@ export async function replayExperience(
 
 /** Reuse the same real input engine for an explicitly scoped single-viewport inspection. */
 export async function replaySequence(
-  probe: Pick<ExperienceProbe, "action" | "expected" | "settleMs" | "metric">, sequence: readonly BaseInput[],
+  probe: Pick<ExperienceProbe, "action" | "expected" | "settleMs" | "metric" | "finalState">, sequence: readonly BaseInput[],
   view: ViewportPreset, driver: ReplayDriver, trace: InputTraceStep[],
 ): Promise<string> {
   const before = await driver.readSnapshot();
@@ -227,6 +234,17 @@ export async function replaySequence(
     }
   }
   if (!after || after.seed !== before.seed) throw new Error("Missing representative action result in the same run");
+  if (probe.metric && (!gameplayMetric(probe.metric.name) ||
+      !Object.hasOwn(before.metrics, probe.metric.name) || !Object.hasOwn(after.metrics, probe.metric.name))) {
+    throw new Error("Need a gameplay metric before and after input: " + probe.metric.name);
+  }
+  if (probe.finalState) {
+    const { name, equals } = probe.finalState;
+    if (!probe.metric || !gameplayMetric(name)) throw new Error("A gameplay metric is required");
+    if (after.metrics[name] !== equals) {
+      throw new Error(name + " final state " + JSON.stringify(after.metrics[name]) + "; required " + JSON.stringify(equals));
+    }
+  }
   if (probe.metric) {
     const { name, equals } = probe.metric;
     if (before.metrics[name] === equals || after.metrics[name] !== equals) {
@@ -476,13 +494,13 @@ export async function assessExperienceResult(params: {
   }
   const metric = params.probe.metric;
   if (metric) {
-    if (isFrameTimingKey(metric.name)) return { passed: false, message: "Frame timing cannot establish a gameplay response" };
+    if (!gameplayMetric(metric.name)) return { passed: false, message: "Timing or audio amplitude cannot establish a gameplay response" };
     const idle = new Map(params.control.points.map(p => [p.tick, p.snapshot]));
     const afterInput = params.deliveryTick;
     const observed = params.active.points.some(p => {
       const control = idle.get(p.tick);
       return p.tick >= afterInput && control && control.seed === p.snapshot.seed && control.sceneId === p.snapshot.sceneId && p.snapshot.metrics[metric.name] === metric.equals &&
-        control.metrics[metric.name] !== metric.equals;
+        Object.hasOwn(control.metrics, metric.name) && control.metrics[metric.name] !== metric.equals;
     });
     if (!observed) return { passed: false, message: "Could not distinguish the requested " + metric.name + " result from an idle run at the same tick" };
   }

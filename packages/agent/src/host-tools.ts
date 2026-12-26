@@ -1,4 +1,5 @@
 import { prepareBlenderSource, stageModelPlan, type BlenderSourceOptions } from "@pressmake/core";
+import { parseGameplayCheck, playtestFeedback, readGameplayDesign, threeStageReference } from "./authoring-help.js";
 import { createTempWorkspace } from "@pressmake/core";
 import { InteractiveInputSchema, checkInputSamples, mediaBlocked, type InteractiveInput } from "@pressmake/protocol";
 import { randomUUID } from "node:crypto";
@@ -65,6 +66,8 @@ import {
   type BlenderJobMode,
   type BlenderLibraryRecipeId,
   DesignConstraintsSchema,
+  boundGameplayContrast,
+  canonicalJson,
   EnvironmentAssetOrderSchema,
   EnvironmentLodTierSchema,
   type AssetStageReceipt,
@@ -2560,7 +2563,8 @@ async function executeHostOperation(
       if (constraints?.productionStage === "critic-verified") constraints.productionStage = "vertical-slice";
       return {
         ok: true,
-        text: JSON.stringify({ config, assets, constraints, mode: ctx.mode, engineId: ctx.engineId ?? null }, null, 2),
+        text: JSON.stringify({ config, assets, constraints, mode: ctx.mode, engineId: ctx.engineId ?? null,
+          ...threeStageReference(ctx.engineId ?? constraints?.engineId, ctx.mediaPolicy) }, null, 2),
       };
     }
 
@@ -2605,6 +2609,38 @@ async function executeHostOperation(
         }
         viewports = validated;
       }
+      if (rawArgs.gameplayCheck !== undefined) {
+        const { experienceProbe, gameplayRule, replacement } = parseGameplayCheck(rawArgs.gameplayCheck, !!viewports);
+        await ctx.ops.updateJsonFile("design-constraints.json", (raw) => {
+          const design = readGameplayDesign(raw);
+          const primary = experienceProbe ?? design.experienceProbe;
+          const existing = boundGameplayContrast(design, { acceptRevision: true });
+          if (replacement) {
+            if (!existing || gameplayRule.kind !== "contrast" || existing.action === gameplayRule.quote ||
+                !ctx.baseSourceRev || !ctx.baseRevision)
+              throw new Error("A replacement needs a locked rule, a new creator quote and the current revision.");
+            const proposed = { ...raw as object, gameplayRule, experienceProbe: primary, gameplayRuleRevision: {
+              quote: gameplayRule.quote, baseSourceRev: ctx.baseSourceRev, baseRevision: ctx.baseRevision,
+            } };
+            if (!boundGameplayContrast(DesignConstraintsSchema.parse(proposed), { acceptRevision: true }))
+              throw new Error("A replacement needs two distinct input paths with measured outcomes.");
+            return proposed;
+          }
+          if (gameplayRule.kind !== "open" && !design.creatorRequest?.includes(gameplayRule.quote) &&
+              existing?.action !== gameplayRule.quote)
+            throw new Error("Copy the rule verbatim from creatorRequest. No test has run.");
+          if (existing && (canonicalJson(primary) !== canonicalJson(design.experienceProbe) ||
+              canonicalJson(gameplayRule) !== canonicalJson(design.gameplayRule)))
+            throw new Error("Preserve the existing creator rule and primary path.");
+          const next = { ...raw as object, gameplayRule, ...(primary ? { experienceProbe: primary } : {}) };
+          DesignConstraintsSchema.parse(next);
+          return next;
+        });
+        if (replacement) {
+          const summary = "Rule replacement drafted only. Finish this edit for creator confirmation. No playtest has run and no change is approved.";
+          return { ok: true, text: summary, details: { ok: true, promotable: false, summary, passedCount: 0, totalCount: 0 } };
+        }
+      }
       const out = await ctx.callbacks.playtestCandidate({
         candidateWorkspaceDir: ctx.workspaceDir,
         ...(ctx.signal ? { signal: ctx.signal } : {}),
@@ -2623,11 +2659,10 @@ async function executeHostOperation(
         ...(out.requiredViewports ? { requiredViewports: out.requiredViewports } : {}),
         passedCount: out.passedCount,
         totalCount: out.totalCount,
-        failedAssertions: out.failedAssertions,
+        ...playtestFeedback(out.summary, out.failedAssertions),
         consoleErrors: out.consoleErrors,
         pageErrors: out.pageErrors ?? [],
         gateReasons: out.gateReasons ?? [],
-        summary: out.summary,
         qualityAssessment: out.qualityAssessment ?? null,
         ...(out.reviewContext ? { reviewContext: out.reviewContext } : {}),
         ...(out.frameTimings ? { frameTimings: out.frameTimings } : {}),

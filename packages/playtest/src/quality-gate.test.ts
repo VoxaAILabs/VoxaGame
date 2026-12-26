@@ -16,7 +16,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { GameSnapshot, PlaytestProfile, RuntimeEnvironmentInfo } from "@pressmake/protocol";
 import { chromiumPlatformArgs, chromiumRenderingArgs, resolveRunnerWebglPolicy } from "./browser.js";
 import {
-  ACTION_CONTROL_END_TICK, actionRecordingEndTick, finalizeGatedEvidence,
+  ACTION_CONTROL_END_TICK, actionRecordingEndTick, finalizeGatedEvidence, navigationFailure,
   inPageQualityInputTarget, withQualityGameplayInput,
 } from "./core-assertions.js";
 import {
@@ -1596,6 +1596,27 @@ describe("Visual Craft Pipeline Gate & Authoritative VisualAssessment in finaliz
       expect(shipped.qualityAssessment?.tier).toBe("deliverable");
       expect(shipped.visualAssessment?.verdict).toBe("ship");
       expect(shipped.visualAssessment?.subscores.motionEffects).toBeGreaterThanOrEqual(75);
+      for (const failed of [["mobile"], ["desktop"], ["desktop", "mobile"]]) {
+        const ev = finalizeGatedEvidence({
+          ...params, assertions: params.assertions.map(a =>
+            failed.includes(a.viewportId) && a.id === "boot" ? { ...a, passed: false } : a),
+        });
+        expect(ev.promotable).toBe(false);
+        expect(ev.qualityAssessment?.rejectionReasons.filter(reason => reason.includes("Functional gameplay")).sort())
+          .toEqual(failed.map(vp => vp + ": Functional gameplay verification did not pass"));
+      }
+      const stopped = navigationFailure("mobile", "control", Error("page.goto: net::ERR_HTTP2_PROTOCOL_ERROR at https://fixture.invalid/"));
+      const mixed = finalizeGatedEvidence({
+        ...params, allViewportsDetectedHook: false,
+        assertions: [...params.assertions.filter(a => a.viewportId === "desktop").map(a =>
+          a.id === "boot" ? { ...a, passed: false, message: "Startup crash" } : a), stopped],
+        contactSheetPaths: screenshots.slice(0, 1), qualityRuns: qualityRuns.slice(0, 1),
+      });
+      expect(mixed.promotable).toBe(false);
+      expect(mixed.assertions.filter(a => !a.passed).map(a => a.message)).toEqual([
+        "Startup crash", "control navigation failed: net::ERR_HTTP2_PROTOCOL_ERROR. Boot, input, restart and quality not measured.",
+      ]);
+      expect(mixed.qualityAssessment?.rejectionReasons).toEqual(["desktop: Functional gameplay verification did not pass"]);
       for (const assertions of [
         params.assertions.filter(a => a.id !== "representative_action_replayed"),
         params.assertions.filter(a => a.id !== "real_input_moves_player" || a.viewportId !== "mobile"),

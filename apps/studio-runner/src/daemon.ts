@@ -3,6 +3,7 @@ import { join, dirname } from "node:path";
 import { tmpdir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 import { canonicalJson } from "@pressmake/protocol";
+import { declaredRule, type RulePlan } from "@pressmake/cloud-contract/studio/device-rule";
 import { sha256Hex } from "@pressmake/protocol/node";
 import {
   PlayManifestSchema,
@@ -14,7 +15,7 @@ import {
   type PlayRenewalSupervisor,
   type StudioBuild,
 } from "@pressmake/cloud-contract";
-import { digest, runAuthor, runBlindVisualReview, type AuthorPolicy, type ComposeContext, type CloudRouter } from "./author/index.js";
+import { AuthorCheckpointConflict, digest, runAuthor, runBlindVisualReview, type AuthorPolicy, type ComposeContext, type CloudRouter } from "./author/index.js";
 import type { Compilation, compile } from "./build/isolated.js";
 import { verifyAndSealOutputDirectory } from "./build/isolation.js";
 import { ControlHttp, HttpAuthorControl, type PulledJob } from "./control-http.js";
@@ -46,6 +47,7 @@ export interface Runtime {
       purpose: "boot" | "play";
       profile: CheckProfile;
       challenge: string;
+      rule?: RulePlan;
     },
     signal: AbortSignal,
   ): Promise<SignedStudioCheck | CheckFailure | null>;
@@ -96,14 +98,36 @@ export async function stageFiles(attemptDir: string, play: Bundle["play"],
   await verifyFiles(attemptDir, play, signal);
 }
 
-async function upload(control: HttpAuthorControl, { bundle, attemptDir }: Winner, signal: AbortSignal): Promise<CheckInput> {
-  for (const file of bundle.play.files) {
+async function upload(control: HttpAuthorControl, { bundle, attemptDir }: Winner, signal: AbortSignal,
+  confirmed: Set<string>): Promise<CheckInput> {
+  const reused = new Map<string, Bundle["play"]["files"][number]>();
+  async function transfer(file: Bundle["play"]["files"][number], force = false) {
     signal.throwIfAborted();
     const data = await readFile(join(attemptDir, "out/artifact", file.path));
     if (data.length !== file.bytes || sha256Hex(data) !== file.digest) throw Error("INVALID_OUTPUT");
-    await control.put(data, signal);
+    if (!force && confirmed.has(file.digest)) {
+      reused.set(file.digest, file);
+      return;
+    }
+    if (await control.put(data, signal) !== file.digest) throw Error("INVALID_OUTPUT");
+    confirmed.add(file.digest);
   }
-  const build = StudioBuildSchema.parse(await control.rpc("build", bundle, signal));
+  for (const file of bundle.play.files) await transfer(file);
+  let reply = await control.rpc<unknown>("build",
+    reused.size ? {...bundle, reuse: [...reused.keys()]} : bundle, signal);
+  // Acknowledgement is a hint only. Refill just the missing bytes once,
+  // from this verified attempt, then require a normal independent seal.
+  if (reply && typeof reply === "object" && "missing" in reply) {
+    if (!Array.isArray(reply.missing) || !reply.missing.length || reply.missing.length > reused.size)
+      throw Error("INVALID_OUTPUT");
+    for (const hash of reply.missing) {
+      const file = reused.get(hash);
+      if (!file || !reused.delete(hash)) throw Error("INVALID_OUTPUT");
+      await transfer(file, true);
+    }
+    reply = await control.rpc("build", bundle, signal);
+  }
+  const build = StudioBuildSchema.parse(reply);
   if (build.artifactDigest !== bundle.play.artifactDigest || build.projectId !== control.work.job.projectId ||
       build.sourceManifestDigest !== digest(control.manifest) || build.kind !== bundle.tools.kind || build.status === "rejected")
     throw Error("INVALID_OUTPUT");
@@ -282,6 +306,8 @@ export async function runNext(runtime: Runtime, parent: AbortSignal) {
       return true;
     }
     let winner: Winner | undefined;
+    // Never shared across claims, even if a job is reclaimed by this process.
+    const confirmedOutputs = new Set<string>();
     const compileProject = async (manifestDigest: string, preview = false) => {
       winner = undefined;
       signal.throwIfAborted();
@@ -330,7 +356,7 @@ export async function runNext(runtime: Runtime, parent: AbortSignal) {
         throw error;
       }
       if (!winner) throw Error("INVALID_OUTPUT");
-      const { build } = await upload(control, winner, signal);
+      const { build } = await upload(control, winner, signal, confirmedOutputs);
       if (build.kind !== "preview" || build.status !== "sealed") throw Error("INVALID_OUTPUT");
       work.stagedPreview = {revision: build.revision, sourceManifestDigest: build.sourceManifestDigest};
       winner = undefined;
@@ -363,9 +389,18 @@ export async function runNext(runtime: Runtime, parent: AbortSignal) {
         await compileProject(work.sourceManifestDigest);
       }
       if (!winner) throw Error("OFFICIAL_BUILD_FAILED");
-      target = await upload(control, winner, signal);
+      target = await upload(control, winner, signal, confirmedOutputs);
     }
     const { build, play, attemptDir } = target;
+    // Only a fresh formal build has verified private inputs. Rechecks of
+    // published artifacts never request source files or infer missing rules.
+    const design = !work.checkTarget && control.manifest.files.find(f => f.path === "design-constraints.json");
+    let rule: ReturnType<typeof declaredRule>;
+    if (design && design.bytes <= policy.source.maxTextBytes) {
+      const bytes = await readFile(join(attemptDir, "input/source", design.path));
+      if (sha256Hex(bytes) !== design.digest) throw Error("INVALID_SOURCE");
+      rule = declaredRule(JSON.parse(new TextDecoder().decode(bytes)));
+    }
     if (work.checkScope === "static_only") {
       const signer = runtime.staticSigner;
       if (!signer || work.checkTarget || (job.kind !== "author" && job.kind !== "build") ||
@@ -397,7 +432,7 @@ export async function runNext(runtime: Runtime, parent: AbortSignal) {
       await control.rpc("staticAttestation", {signed: {
         claims, signature: signer.sign(bytes), signatureDigest: sha256Hex(bytes),
       }}, signal);
-      await control.complete(passed ? {buildId: build.buildId} : {errorCode: "INVALID_SOURCE"}, signal);
+      await control.complete(passed ? {buildId: build.buildId, ...(rule ? {ruleDeclared: true} : {})} : {errorCode: "INVALID_SOURCE"}, signal);
       return true;
     }
     let checkId: string | undefined;
@@ -412,7 +447,8 @@ export async function runNext(runtime: Runtime, parent: AbortSignal) {
         break;
       }
       const challenge = await control.rpc<string>("challenge", { buildId: build.buildId, purpose, deviceProfile: profile }, signal);
-      const input = { dir: attemptDir, jobId: job.jobId, build, play, purpose, profile, challenge };
+      const input = { dir: attemptDir, jobId: job.jobId, build, play, purpose, profile, challenge,
+        ...(purpose === "play" && rule && rule !== "pending" ? {rule} : {}) };
       const result = await runtime.check(input, signal).catch(error => {
         signal.throwIfAborted();
         if (purpose === "boot") throw error;
@@ -453,6 +489,7 @@ export async function runNext(runtime: Runtime, parent: AbortSignal) {
     }
     await control.complete({
       buildId: build.buildId,
+      ...(rule ? {ruleDeclared: true} : {}),
       ...(job.kind === "check" && checkId ? { checkId } : {}),
       ...(checks.length ? { checks } : {}),
     }, signal);
@@ -460,7 +497,12 @@ export async function runNext(runtime: Runtime, parent: AbortSignal) {
   } catch (err) {
     // Leave ambiguous transport outcomes to lease recovery. Never replay an
     // acknowledged provider submission after an expired heartbeat.
-    if (!signal.aborted && (err instanceof RepairExhausted || err instanceof BuildDiagnosticsError)) {
+    if (!signal.aborted && err instanceof AuthorCheckpointConflict) {
+      // The lease CAS fences this writer. Outstanding operations may only
+      // settle through their original receipts, even after terminal failure.
+      console.error(JSON.stringify({jobId: job.jobId, reason: err.message}));
+      await control.complete({ errorCode: err.message }, signal);
+    } else if (!signal.aborted && (err instanceof RepairExhausted || err instanceof BuildDiagnosticsError)) {
       await control.complete({
         errorCode: err instanceof RepairExhausted ? "REPAIR_EXHAUSTED" : "BUILD_DIAGNOSTICS",
         diagnostic: err.detail,

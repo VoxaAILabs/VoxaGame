@@ -4578,6 +4578,8 @@ export class StudioHost {
           ...(params.metadataOnly ? { metadataOnly: true } : {}),
           ...(params.restoreTurn ? { restoreTurn: params.restoreTurn } : {}),
           ...(params.verifyCandidateArtifact ? { verifyCandidateArtifact: params.verifyCandidateArtifact } : {}),
+          ...(params.gameplayGuard ? { gameplayGuard: params.gameplayGuard } : {}),
+          ...(params.gameplayRuleEdit ? { gameplayRuleEdit: params.gameplayRuleEdit } : {}),
           ...(params.applyReadyDirectorArtwork ? { applyReadyDirectorArtwork: params.applyReadyDirectorArtwork } : {}),
           ...(params.approvedPlanContext ? { approvedPlanContext: params.approvedPlanContext } : {}),
           ...(params.authorizedRuleChangeIds

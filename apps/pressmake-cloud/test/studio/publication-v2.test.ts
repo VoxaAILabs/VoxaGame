@@ -5,10 +5,12 @@ import {
   OFFICIAL_CERT_DOMAIN, CheckingSchema, PublishedSchema, PlayRenewalClaimSchema, type PlayRenewalClaim, STUDIO_V2_ACCEPT, type StudioBuild,
 } from "@pressmake/cloud-contract";
 import { starterManifests } from "@pressmake/cloud-contract/fixtures/web-studio-fixtures";
+import { declaredRule } from "@pressmake/cloud-contract/studio/device-rule";
+import * as protocol from "@pressmake/protocol";
 import { bytesToBase64Url, sha256Hex } from "../../src/auth/pkce.js";
 import { CloudD1Repo } from "../../src/storage/d1-repo.js";
 import { commit } from "../../src/studio/index.js";
-import { encode } from "../../src/studio/core.js";
+import { digest, encode } from "../../src/studio/core.js";
 import { store, storeJson, tenant } from "../../src/studio/sources.js";
 import { api, artifact, check, context, data, encoder, harness, hex, owner, portal, sealed, template, viewer } from "./harness.js";
 
@@ -31,12 +33,12 @@ afterEach(() => {
 const rpc = (name: string, input: object) => api(h, "/supervisor/" + name, input, token);
 
 async function signedCheck(b: StudioBuild, checkId: string, purpose: string, deviceProfile: string,
-  challenge: string, result = "passed", hours = 24) {
+  challenge: string, result = "passed", hours = 24, details: object = {}) {
   const {receiptDigest: _, ...fields} = check(h, b);
   const claims = {...fields, purpose, checkId, deviceProfile, result, challengeDigest: await sha256Hex(challenge),
     expiresAt: new Date(+h.clock.now() + hours * 3600000).toISOString()};
   const proof = {check: claims, toolchainDigest: hex("a"), outputDigest: hex("b"),
-    environment: {environmentClass: "headless_chromium", browserSandboxActive: true, gpuBackend: "software"}};
+    environment: {environmentClass: "headless_chromium", browserSandboxActive: true, gpuBackend: "software", ...details}};
   const message = encoder.encode("studio-check-receipt-v1\n" + encode(proof));
   return {...proof, check: {...claims, receiptDigest: await sha256Hex(message)},
     signature: bytesToBase64Url(new Uint8Array(await crypto.subtle.sign("Ed25519", keys.privateKey, message)))};
@@ -48,9 +50,9 @@ async function receipt(b: StudioBuild, lease: object, checkId: string, purpose: 
   return data(rpc("receipt", {lease, signed}));
 }
 
-async function project(verified = true, feed = false, dual = false) {
+async function privateBuild(design?: object) {
   const ctx = context(h);
-  const {lease, src} = await template(h);
+  const {lease, src} = await template(h, design);
   const b = await sealed(h, lease, src);
   const {publish, bytes} = await artifact();
   const play = {...starterManifests[0], projectId: b.projectId, artifactDigest: b.artifactDigest,
@@ -58,6 +60,11 @@ async function project(verified = true, feed = false, dual = false) {
       mime: f.contentType, bytes: f.bytes, estimatedTransferBytes: f.bytes, stage: "first_paint"}))};
   const hash = await storeJson(ctx, play);
   await store(ctx, tenant(ctx) + "/build/" + b.buildId + "/play", hash, await sha256Hex(hash));
+  return {ctx, lease, b, play, bytes};
+}
+
+async function project(verified = true, feed = false, dual = false) {
+  const {ctx, lease, b, play, bytes} = await privateBuild();
   if (verified) await receipt(b, lease, "boot1");
   if (feed) await receipt(b, lease, "play1", "play");
   if (dual) {
@@ -348,6 +355,128 @@ it("checks exact historical sealed bytes with a current writer, then publishes w
   expect(await data(send())).toMatchObject({state: "published", revision: 1});
   expect(await data(api(h, path))).toMatchObject({currentRevision: 2, bestRevision: null, writerJobId: null});
 });
+
+it.each(["mismatch", "matched", "wrong-plan", "pending"] as const)(
+  "keeps the signed rule observation private and independent of device eligibility (%s)", async mode => {
+    const quote = "Only one purchase";
+    const design = {schemaVersion: 1, gameTitle: "Shop", engineId: "phaser-2d", creatorRequest: quote,
+      coreFantasy: "Run a shop", coreLoop: "Buy once", keyChoices: ["Buy"], lockedRules: [],
+      visualDirection: {palette: [], camera: "fixed", readabilityHierarchy: ["coins"], uiSafeZones: "edges"},
+      audioDirection: {mood: "quiet"}, experienceProbe: {
+        action: "Buy", expected: "One item", metric: {name: "items", equals: 1},
+        desktop: [{type: "key", code: "Space"}], mobile: [{type: "tap", at: {x: 0.5, y: 0.5}}],
+      }, gameplayRule: mode === "pending" ? {kind: "pending", quote} :
+        {kind: "contrast", quote, path: "repeat", expected: "Denied", metric: {name: "denied", equals: true}}};
+    const {lease, b} = await privateBuild(design);
+    await receipt(b, lease, "boot");
+    const profile = "touch_portrait";
+    const challenge = await data(rpc("challenge", {lease, buildId: b.buildId, purpose: "play", deviceProfile: profile}));
+    const plan = declaredRule(design);
+    expect(plan).toBeDefined();
+    if (mode !== "pending" && "boundGameplayContrast" in protocol) expect(plan).not.toBe("pending");
+    const rule = {profile, sourceManifestDigest: b.sourceManifestDigest, phase: "contrast",
+      planDigest: mode === "wrong-plan" ? hex("0") : await digest(plan),
+      result: mode === "matched" ? "matched" : "mismatch"};
+    await data(rpc("receipt", {lease, signed: await signedCheck(b, "touch", "play", profile, challenge, "passed", 24, {rule})}));
+    await data(rpc("complete", {lease, buildId: b.buildId, ruleDeclared: true, checks: [
+      {purpose: "boot", profile: "desktop_pointer", result: "passed"}, {purpose: "play", profile, result: "passed"},
+    ]}));
+    const path = "/projects/" + b.projectId;
+    const load = (opt: boolean) => data(api(h, path, undefined, owner, {headers: {accept: STUDIO_V2_ACCEPT,
+      ...(opt ? {"x-studio-rule-checks": "1"} : {})}}));
+    const msg = (await load(true)).messages.items.at(-1);
+    const legacy = (await load(false)).messages.items.at(-1);
+    expect(legacy.meta.ruleChecks).toBeUndefined();
+    expect(legacy.meta.error).toBeUndefined();
+    expect(legacy.body).toBe("Startup check passed.");
+    const expected = plan === "pending" || mode === "wrong-plan" ? "unverified" : mode;
+    expect(msg.meta.ruleChecks.map((c: {result: string}) => c.result)).toEqual(["unverified", expected]);
+    expect(msg.meta.checks[1].result).toBe("passed");
+    expect(msg.kind).toBe(expected === "mismatch" ? "repair" : "assistant");
+    expect(h.db.sqlite.prepare("SELECT count(*) n FROM studio_operations").get()?.n).toBe(0);
+    if (expected === "mismatch") {
+      expect(msg.meta.error.code).toBe("RULE_MISMATCH");
+      await data(api(h, path + "/commands", {commandId: "fix", baseRevision: 1,
+        change: {kind: "repair", diagnosticId: lease.jobId}}));
+      const job = await data(rpc("claim", {}));
+      expect(job.ruleChecks).toEqual(msg.meta.ruleChecks);
+      expect(job.command.change.prompt).toContain("contrast");
+      expect(job.command.change.prompt).toContain("latest explicit creator instruction takes priority");
+      expect(job.command.change.prompt).toContain("request_decision before making changes");
+      expect(job.command.change.prompt).not.toContain("Preserve the expected outcomes");
+    }
+  });
+
+it.each(["repair", "edit", "missing", "lost-proof", "lost-note", "wrong", "expired", "rechecked", "older"] as const)(
+  "binds device diagnostics to the current checked version (%s)", async mode => {
+    const {path, b, send} = await project(false);
+    if (mode === "older") await data(api(h, path + "/commands", {
+      commandId: "restore", baseRevision: 1, change: {kind: "restore", revision: 1},
+    }));
+    expect((await send()).status).toBe(202);
+    const {job: lease} = await data(rpc("claim", {}));
+    await receipt(b, lease, "boot2");
+    await receipt(b, lease, "keyboard", "play", "desktop_pointer");
+    const profile = "touch_portrait";
+    const challenge = await data(rpc("challenge", {lease, buildId: b.buildId, purpose: "play", deviceProfile: profile}));
+    if (mode !== "missing") {
+      const signed = await signedCheck(b, "touch", "play", profile, challenge, "failed", 24,
+        {failureReason: mode === "wrong" ? "PAUSE_DRIFT" : "NO_INPUT_DELTA"});
+      await data(rpc("receipt", {lease, signed}));
+      if (mode === "lost-proof") {
+        const key = await h.bucket.get(tenant(context(h)) + "/receipt/touch");
+        await h.bucket.delete(tenant(context(h)) + "/cas/" + await key!.text());
+      }
+    }
+    const checks = [{purpose: "boot", profile: "desktop_pointer", result: "passed"},
+      {purpose: "play", profile, result: "failed", reason: "NO_INPUT_DELTA"},
+      {purpose: "play", profile: "desktop_pointer", result: "passed"}];
+    await data(rpc("complete", {lease, buildId: b.buildId, checkId: "boot2", checks}));
+    const work = await data(api(h, path, undefined, owner, {headers: {accept: STUDIO_V2_ACCEPT}}));
+    const msg = work.messages.items.at(-1);
+    expect(work.activeJob).toBeNull();
+    expect(h.db.sqlite.prepare("SELECT count(*) AS n FROM studio_operations").get()?.n).toBe(0);
+    const repair = {kind: "repair", diagnosticId: lease.jobId};
+    const submit = () => api(h, path + "/commands", {baseRevision: 1, commandId: "followup",
+      change: mode === "edit" ? {kind: "prompt", prompt: "Make it blue"} : repair});
+    if (["wrong","missing","lost-proof","older"].includes(mode)) {
+      expect(msg.meta.error?.repairable).not.toBe(true);
+      if (mode !== "older") expect(msg.meta.checks[1].result).toBe("unverifiable");
+      expect((await submit()).status).toBe(mode === "older" ? 409 : 422);
+      return;
+    }
+    expect(msg).toMatchObject({kind: "repair", revision: 1, meta: {checks,
+      error: {code: "NO_INPUT_DELTA", diagnosticId: lease.jobId, repairable: true}}});
+    expect((await api(h, path + "/commands", {baseRevision: 1, commandId: "other", change: repair}, viewer)).status).toBe(404);
+    if (mode === "lost-note") {
+      const row = h.db.sqlite.prepare("SELECT checkpoint_digest FROM studio_jobs WHERE job_id=?").get(lease.jobId)!;
+      await h.bucket.delete(tenant(context(h)) + "/cas/" + row.checkpoint_digest);
+      expect((await submit()).status).toBe(422);
+      await data(api(h, path + "/commands", {baseRevision: 1, commandId: "manual",
+        change: {kind: "prompt", prompt: "Make it blue"}}));
+      expect((await data(rpc("claim", {}))).deviceChecks).toBeUndefined();
+      return;
+    }
+    if (mode === "expired") h.clock.advanceSeconds(3601);
+    if (mode === "rechecked") {
+      await data(api(h, path + "/commands", {baseRevision: 1, commandId: "recheck", change: {kind: "check"}}));
+      const {job: again} = await data(rpc("claim", {}));
+      await receipt(b, again, "nowGood", "play", profile);
+      await data(rpc("complete", {lease: again, buildId: b.buildId, checkId: "boot2"}));
+    }
+    if (mode === "expired" || mode === "rechecked") {
+      expect((await submit()).status).toBe(422);
+      return;
+    }
+    // A play failure is not a boot failure. Never start repairs on publish.
+    expect(await data(send())).toMatchObject({state: "published"});
+    const task = await data(submit());
+    expect(await data(submit())).toEqual(task);
+    const next = await data(rpc("claim", {}));
+    expect(next.job.jobId).toBe(task.jobId);
+    expect(next.deviceChecks).toEqual(checks);
+    expect(next.command.change.prompt).toContain(mode === "repair" ? "NO_INPUT_DELTA" : "Make it blue");
+  });
 
 it("does not requeue a failed check or treat diagnostics as a receipt", async () => {
   const {send} = await project(false);

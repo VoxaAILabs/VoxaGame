@@ -106,6 +106,29 @@ it.each(starterManifests.map(m => [m.projectId, m] as const))("matches the seale
   expect(sealedArtifact(m).artifactDigestHex).toBe(m.artifactDigest);
 });
 
+it("binds supplemental rule observations to the exact inputs, source and device without changing feed eligibility", async () => {
+  const path = {desktop: [{type: "key" as const, code: "Space"}],
+    mobile: [{type: "tap" as const, at: {x: 0.5, y: 0.5}}]};
+  const rule = {primary: {...path, metric: {name: "bought", equals: 1}},
+    contrast: {desktop: [...path.desktop, ...path.desktop], mobile: [...path.mobile, ...path.mobile],
+      metric: {name: "denied", equals: true}}};
+  for (const change of ["none", "profile", "source", "plan", "absent"]) {
+    const options = harness(report => {
+      report.environment.rule = {
+        result: "mismatch", phase: "contrast", profile: change === "profile" ? "desktop_pointer" : "touch_portrait",
+        planDigest: change === "plan" ? "0".repeat(64) : sha256Hex(canonicalJson(rule)),
+        sourceManifestDigest: change === "source" ? "0".repeat(64) : build.sourceManifestDigest,
+      };
+    });
+    if (change !== "absent") options.input.rule = rule;
+    if (change === "none") {
+      const result = await runCheck(request, options);
+      expect(result).toMatchObject({result: "passed", receipt: {environment: {rule: {result: "mismatch"}}}});
+      expect(canReuseReceipt(result.receipt, binding, receiptKeys.publicKey)).toBe(true);
+    } else await expect(runCheck(request, options)).rejects.toThrow("CHECK_BINDING_MISMATCH");
+  }
+});
+
 it.each(Object.keys(checkPolicies) as CheckPolicy[])("issues a schema-compatible %s receipt", async policy => {
   const result = await runCheck(request, harness(undefined, undefined, policy));
   expect(result.result).toBe("passed");

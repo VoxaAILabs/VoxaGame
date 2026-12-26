@@ -36,6 +36,7 @@ import {
   makeTurnToken,
 } from "./state.js";
 import {
+  applyStarterPrompt,
   findCatalogTemplateBySkeleton,
   resolveDisplayedProjectName,
   resolveLocalizedTemplateName,
@@ -2602,7 +2603,11 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
           snap.project.name.trim() ||
           context.settings.t?.("stage.blankTitle") ||
           tr("从零开始创作你的游戏", "Start creating your game");
-        dom.blankStageDesc.textContent = snap.interruptedBeforeV1
+        const aiReady = context.settings.isAiReady();
+        dom.btnBlankStartAi.textContent = aiReady ? tr("编辑创意", "Edit idea") : tr("连接 AI", "Connect AI");
+        dom.blankStageDesc.textContent = !aiReady
+          ? tr("连接 AI 后发送创意，或回首页直接试玩模板。", "Connect AI to send your idea, or play a template from Home.")
+          : snap.interruptedBeforeV1
           ? tr("首版尚未完成。请在左侧对话中继续创作，验证通过后即可试玩。",
             "The first version is unfinished. Continue in chat to build and verify it before playing.")
           : context.settings.t?.("stage.blankDesc") ??
@@ -3637,12 +3642,16 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
       }
       restorePendingDraftInComposer({ focus: surfaceOk });
       emitStorageDegradationNotice(false);
-      context.stream.addNote("agent", `已创建 ${engineDisplayName(snap.project.engineId)} 项目「${snap.project.name}」。`, {
+      context.stream.addNote("agent", tr(
+        `已创建 ${engineDisplayName(snap.project.engineId)} 项目「${snap.project.name}」。`,
+        `Created the ${engineDisplayName(snap.project.engineId)} project “${snap.project.name}”.`,
+      ), {
         subtext: !aiNowReady
-          ? "你的创意、画风与参考图已保留在下方输入框。连接 AI 后按 Enter 或点击发送即可开始生成。"
+          ? tr("你的创意已保留在下方输入框。连接 AI 后按 Enter 或点击发送即可开始生成。",
+              "Your idea is in the text box below. Connect AI, then press Enter or click Send to start.")
           : snap.project.engineId === "godot-4" && !settingsState.godotStatus?.available
-            ? "当前创意指定了 Godot，配置好本机 Godot 后即可在下方发送开始生成。"
-            : "创意已保存在下方输入框，准备好后按 Enter 或点击发送即可开始生成。",
+            ? tr("当前创意指定了 Godot，配置好本机 Godot 后即可在下方发送开始生成。", "Set up Godot on this device, then send your idea below.")
+            : tr("创意已保存在下方输入框，准备好后按 Enter 或点击发送即可开始生成。", "Your idea is in the text box below. Press Enter or click Send when ready."),
       });
       return;
     }
@@ -3761,13 +3770,13 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
     const tplMeta = findCatalogTemplateBySkeleton(projectState.engineCatalog, snap.project.skeletonId);
     const label = isEnLocale
       ? (snap.project.skeletonId === "pixel-dash"
-        ? `${displayedName} (Side-Scrolling Platformer) is live! Move with A/D, jump with W/↑/Space (coyote time & jump buffering), air-dash with Shift, and tune 3C feel live with sliders.`
+        ? `${displayedName} (Side-Scrolling Platformer) is live! Move with A/D, jump with W/↑/Space (coyote time & jump buffering), air-dash with Shift.`
         : snap.project.skeletonId === "gate-rush"
           ? `${displayedName} (3-Stage Legion Campaign) is live! Switched to 9:16 portrait — swipe or press A/D to steer & shoot-charge gates, press 1 / 2 / 3 for tactical skills, and defeat bosses to forge field upgrades.`
           : snap.project.skeletonId === "reedlight-post"
             ? `${displayedName} is live. Row with ↑ or Space, steer with ← / →, reverse with ↓, or use the on-screen touch buttons.`
             : snap.project.skeletonId === "alpine-drift"
-              ? `${displayedName} (3D Alpine Ski Action) is live! Carve with A/D or Left/Right, boost with Shift, switch between 6 original riders with 1–6 or Tab, and tune physics live with sliders.`
+              ? `${displayedName} (3D Alpine Ski Action) is live! Carve with A/D or Left/Right, boost with Shift, switch between 6 original riders with 1–6 or Tab.`
               : snap.project.skeletonId === "unbound-nightline"
                   ? `${displayedName} is live. After the 3-2-1-GO launch, drive with WASD / arrows, hold Space to drift-charge nitro, press Shift to boost, C for camera, and V for free cruise.`
                   : snap.project.skeletonId === "runespire-vale"
@@ -3781,16 +3790,16 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
                           : snap.project.skeletonId === "open-world-racing"
                             ? `${displayedName} (3D Street Racing) is live! Cruise Shinmachi or launch the Shinmachi Loop race — drive with WASD / arrows, drift with Space, switch cars with C, cycle weather with T, and recover with R.`
                             : snap.project.engineId === "three-3d"
-                    ? `${displayedName} (${tplMeta?.name ?? "Three.js 3D Project"}) is live! Play now or drag sliders below to live-tune 3D feel.`
-                    : `${displayedName} playable draft is live! Play now or drag sliders below to live-tune gameplay feel.`)
+                    ? `${displayedName} (${tplMeta?.name ?? "Three.js 3D Project"}) is live!`
+                    : `${displayedName} playable draft is live!`)
       : (snap.project.skeletonId === "pixel-dash"
-        ? `${displayedName}（横版跳跃跑酷模板）已启动！A/D 移动、W/↑/空格跳跃（含土狼时间与缓冲）、Shift 空中冲刺，拖动下方滑条实时调 3C 手感。`
+        ? `${displayedName}（横版跳跃跑酷模板）已启动！A/D 移动、W/↑/空格跳跃（含土狼时间与缓冲）、Shift 空中冲刺。`
         : snap.project.skeletonId === "gate-rush"
           ? `${displayedName}（星门战团 · 3 关战役模板）已启动！已自动切到 9:16 竖屏比例，滑屏或 A/D 走位射击养门进化武器，按 1 / 2 / 3 释放三大战术技能，击败 Boss 解锁战地强化三选一。`
           : snap.project.skeletonId === "reedlight-post"
             ? `${displayedName}（苇灯邮航）已启动。按 ↑ 或空格划桨，← / → 转向，↓ 倒划。触屏可用画面下方的按钮。`
             : snap.project.skeletonId === "alpine-drift"
-              ? `${displayedName}（极雪御行 · 6 英雄 3D 滑雪模板）已启动！A/D 或左右方向键粉雪切弯、Shift 喷气冲刺、1–6 或 Tab 随时切换 6 位原创英雄与专属载具，拖动下方滑条可实时调参。`
+              ? `${displayedName}（极雪御行 · 6 英雄 3D 滑雪模板）已启动！A/D 或左右方向键粉雪切弯、Shift 喷气冲刺、1–6 或 Tab 随时切换 6 位原创英雄与专属载具。`
               : snap.project.skeletonId === "unbound-nightline"
                   ? `${displayedName}（午夜赛线）已启动。3-2-1-GO 发车后用 WASD / 方向键驾驶、空格漂移蓄氮气、Shift 爆裂氮气、C 切视角、V 切自由巡航。`
                   : snap.project.skeletonId === "runespire-vale"
@@ -3804,13 +3813,13 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
                           : snap.project.skeletonId === "open-world-racing"
                             ? `${displayedName}（开放世界赛车 · 日本新町街头竞速）已启动！可自由巡航或发起新町环线赛——WASD / 方向键驾驶、空格漂移、C 切换车辆、T 切换雨晴天气、R 回到赛道。`
                             : snap.project.engineId === "three-3d"
-                    ? `${displayedName}（${tplMeta?.nameZh ?? "Three.js 3D 项目"}）已启动！你可以立刻试玩，或拖动下方滑条实时调 3D 手感。`
-                    : `${displayedName} 试玩草稿已启动！你可以立刻试玩，或直接拖动下方滑条实时调手感。`);
+                    ? `${displayedName}（${tplMeta?.nameZh ?? "Three.js 3D 项目"}）已启动！`
+                    : `${displayedName} 试玩草稿已启动！`);
     context.stream.addNote("agent", label, {
       subtext: snap.pointers.previewRev !== null
         ? isEnLocale
-          ? `Ready as v${snap.pointers.previewRev} — play now, chat to edit, or tune live with sliders.`
-          : `已就绪为 v${snap.pointers.previewRev}，可直接试玩、对话修改或拖动下方滑条调手感。`
+          ? `Ready as v${snap.pointers.previewRev}.`
+          : `已就绪为 v${snap.pointers.previewRev}。`
         : isEnLocale
           ? "Playable immediately. Automated verification runs when you save changes or build a publishable version."
           : "可直接试玩。保存改动或主动生成可发布版本时才会运行自动验收。",
@@ -3820,6 +3829,8 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
     turnState.isBootstrapping = false;
     turnState.activeTurnPhase = null;
     shell.updateStatusChrome();
+    // The first guide may have rendered before the template iframe was attached.
+    context.stream.renderStream();
   }
 
   async function startZeroKeyQuickStart(opts?: {
@@ -3865,7 +3876,9 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
       if (opts?.remixPrompt && getSurface() === "workspace" && projectState.snapshot?.projectSessionId === snap.projectSessionId &&
           !projectState.projectSwitching && dom.composerInput.value === opts.remixPrompt) {
         context.turns.setComposerPromptText?.(opts.remixPrompt, true);
-        shell.showToast("已加载可玩模板并填入改编灵感，直接按 Enter 即可一键改编", 3400);
+        shell.showToast(context.settings.isAiReady()
+          ? tr("已填入改编灵感，按 Enter 发送。", "Remix idea ready. Press Enter to send.")
+          : tr("改编灵感已填入，连接 AI 后再发送。", "Remix idea ready. Connect AI to send it."), 3400);
       }
     } catch (err) {
       projectState.projectSwitching = false;
@@ -5018,9 +5031,12 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
       chip.addEventListener("click", () => {
         const idea = chip.dataset.blankIdea?.trim();
         if (!idea) return;
-        dom.composerInput.value = idea;
+        const value = applyStarterPrompt(dom.composerInput.value, idea,
+          Array.from(dom.blankIdeaChips.querySelectorAll<HTMLButtonElement>("[data-blank-idea]"), item => item.dataset.blankIdea ?? ""));
+        dom.composerInput.value = value;
+        dom.composerInput.dispatchEvent(new Event("input", { bubbles: true }));
         dom.composerInput.focus();
-        dom.composerInput.setSelectionRange(idea.length, idea.length);
+        dom.composerInput.setSelectionRange(value.length, value.length);
         if (!context.settings.isAiReady()) {
           shell.showToast(
             tr(

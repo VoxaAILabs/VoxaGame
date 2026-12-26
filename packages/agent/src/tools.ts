@@ -2,7 +2,8 @@ import path from "node:path";
 import { Type } from "typebox";
 import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { createRestrictedWorkspaceOps } from "@pressmake/core";
-import { GameConfigSchema } from "@pressmake/protocol";
+import { GameConfigSchema, type CreatorMediaPolicy } from "@pressmake/protocol";
+import { threeStageReference } from "./authoring-help.js";
 
 function textResult(text: string, details?: Record<string, unknown>) {
   return {
@@ -19,6 +20,7 @@ function textResult(text: string, details?: Record<string, unknown>) {
 export function createStage1WorkspaceTools(
   workspaceDir: string,
   skillFiles?: ReadonlyMap<string, string>,
+  stage?: { engineId?: string | undefined; mediaPolicy?: CreatorMediaPolicy | undefined },
 ): ToolDefinition<any, any, any>[] {
   const ops = createRestrictedWorkspaceOps(workspaceDir);
 
@@ -150,8 +152,10 @@ export function createStage1WorkspaceTools(
         readOpt("src/assets.manifest.json"),
         readOpt("design-constraints.json"),
       ]);
+      const engineId = constraints && typeof constraints === "object" && "engineId" in constraints &&
+        typeof constraints.engineId === "string" ? constraints.engineId : undefined;
       return textResult(
-        JSON.stringify({ config, assets, constraints }, null, 2),
+        JSON.stringify({ config, assets, constraints, ...threeStageReference(stage?.engineId ?? engineId, stage?.mediaPolicy) }, null, 2),
         { hasConfig: Boolean(config), hasAssets: Boolean(assets), hasConstraints: Boolean(constraints) },
       );
     },

@@ -67,7 +67,7 @@ const ICON_READY_SVG =
   '<path d="M5.6 8.2l1.6 1.6 3.2-3.4" />' +
   "</svg>";
 
-export function createInitialAppUpdateState(currentVersion = "0.3.4"): AppUpdateState {
+export function createInitialAppUpdateState(currentVersion = "0.3.5"): AppUpdateState {
   return {
     status: "idle",
     currentVersion,
@@ -101,7 +101,7 @@ export function shouldShowUpdateCapsule(
 export function createAppUpdaterController(options: AppUpdaterControllerOptions): AppUpdaterController {
   const { dom, desktop, getLocale, t, showToast } = options;
 
-  let state: AppUpdateState = createInitialAppUpdateState(options.getFallbackVersion?.() ?? "0.3.4");
+  let state: AppUpdateState = createInitialAppUpdateState(options.getFallbackVersion?.() ?? "0.3.5");
   let hiddenDownloadingVersion: string | null = null;
   let creationBusyOverride: boolean | null = null;
   let toggleBusy = false;
@@ -198,7 +198,7 @@ export function createAppUpdaterController(options: AppUpdaterControllerOptions)
   function renderSettingsCard(): void {
     const locale = getLocale();
     const busy = isCreationBusy();
-    const currentVersion = state.currentVersion || options.getFallbackVersion?.() || "0.3.4";
+    const currentVersion = state.currentVersion || options.getFallbackVersion?.() || "0.3.5";
     dom.versionBadge.textContent = `v${currentVersion}`;
 
     dom.autoCheckInput.checked = state.autoCheckUpdates;

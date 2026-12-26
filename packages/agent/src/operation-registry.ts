@@ -43,6 +43,7 @@ import {
   type MediaOperationKind,
 } from "@pressmake/protocol";
 import { AUDIO_PRESETS } from "./media-tools.js";
+import { gameplayEncoding, playtestHelp } from "./authoring-help.js";
 import type {
   CodexDynamicToolSpec,
   UnifiedHostToolCallbacks,
@@ -909,6 +910,8 @@ function formatOperationValidationHint(
   const fieldPath = details.path || (details.field ? `/${details.field}` : undefined);
   const unknown = details.unknownKeys ?? [];
   switch (invocation.operationId) {
+    case "verify.playtest_candidate":
+      return details.field === "gameplayCheck" ? gameplayEncoding : null;
     case "asset.generate_3d_model":
       return formatGenerate3dModelSchemaHint({
         surface,
@@ -1815,7 +1818,9 @@ export class OperationRegistry {
       tool, action, readOnly: op.readOnly, permission: op.permission,
       ...(route ? { route } : {}),
       description: op.unifiedActionDoc ?? op.description,
-      usage: op.action ? "Pass these fields alongside action at the top level." : "Pass these fields directly without action.",
+      ...(op.operationId === "verify.playtest_candidate" && ctx.engineId !== "godot-4" ? playtestHelp() : {
+        usage: op.action ? "Pass these fields alongside action at the top level." : "Pass these fields directly without action.",
+      }),
       parameters: structuredClone(op.inputSchema),
     };
   }
@@ -3989,6 +3994,10 @@ const CANONICAL_CORE_OPERATIONS: readonly CanonicalOperationSpecInput[] = [
         ...screenshotProperties,
         seed: { type: "number", description: "Optional deterministic seed (omit for canonical defaultSeed)." },
         sceneId: { type: "string", description: "Optional target scene ID." },
+        gameplayCheck: {
+          type: "string",
+          description: "Optional JSON string {experienceProbe?,gameplayRule} to save before replay. Use contrast with exact creator quote, path omit-first/repeat/alternative, expected and metric, or pending/open. Only to propose an explicit creator change to a locked rule, add replaceRule:true with the new quote and both checks. This stages a proposal without replay until confirmed.",
+        },
         viewports: {
           type: "array",
           minItems: 1,

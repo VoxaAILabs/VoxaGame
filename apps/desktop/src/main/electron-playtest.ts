@@ -83,6 +83,7 @@ import {
   recoverGenericControlCoverage,
   GENERIC_IDLE_REPLAY_BUDGET_MS,
   finalizeGatedEvidence,
+  navigationFailure,
   formatStoredEvidencePath,
   executeGameSelfTests,
   hostAudioProbeScript, collectExperienceReview, type ReviewSource, type TerminalProbeSession,
@@ -961,6 +962,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
     missingAssets?: string[];
     nonBlockingWarnings?: string[];
     pendingAssetChecks?: Promise<void>[];
+    pendingDocument?: () => string | undefined;
     onConsoleError?: (message: string) => void;
     onPageError?: (message: string) => void;
     activeHandles: Set<ElectronPlaytestPageHandle>;
@@ -1099,6 +1101,9 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
       ) {
         return;
       }
+      // A rejected loadURL already supplies the full-gate navigation failure.
+      // Subresources and later navigations still go through the asset checks.
+      if (details.resourceType === "mainFrame" && details.url === params.pendingDocument?.()) return;
       if (/ERR_ABORTED|ERR_BLOCKED_BY_CLIENT|NS_BINDING_ABORTED/i.test(details.error)) return;
       if (isHarmlessAssetPath(details.url)) {
         seenHarmlessFailedUrls.add(details.url);
@@ -1443,6 +1448,24 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
       viewportHeight: vp.height,
     };
     let hookDetected = false;
+    let loadingDocument: string | undefined;
+    const pendingDocument = () => loadingDocument;
+    const loadGame = async (handle: ElectronPlaytestPageHandle, phase: "control" | "input") => {
+      handle.resetPaintCache();
+      tracePt(params.startMs, handle.tag, "load game url");
+      loadingDocument = url;
+      try {
+        await navigateWithTimeout(handle, url, params.profile.bootTimeoutMs, params.signal);
+        loadingDocument = undefined;
+      } catch (err) {
+        params.signal?.throwIfAborted();
+        if (err instanceof Error && err.name === "AbortError") throw err;
+        // Electron exposes ERR_* without the net:: prefix used by Chromium.
+        const code = err instanceof Error && "code" in err ? String(err.code) : "";
+        assertions.push(navigationFailure(vp.id, phase, /^ERR_[A-Z0-9_]+$/.test(code) ? "net::" + code : err));
+        return { env, assertions, frames, consoleErrors, waivedConsoleErrors, pageErrors, trace, hookDetected };
+      }
+    };
     let startOk = false;
     let snapCtrlStart: GameSnapshot | null = null;
     let ctrlDrained: DrainedTrajectory = { points: [], violations: [] };
@@ -1467,6 +1490,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
     const ctrlHandle = await this.openIsolatedPage({
       startMs: params.startMs,
       tag: ctrlTag,
+      pendingDocument,
       viewport: vp,
       allowedOrigin,
       profile: params.profile,
@@ -1479,32 +1503,22 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
       ...(params.signal ? { signal: params.signal } : {}),
     });
     try {
+      const stopped = await loadGame(ctrlHandle, "control");
+      if (stopped) return stopped;
       let navigationError: string | undefined;
       try {
-        ctrlHandle.resetPaintCache();
-        tracePt(params.startMs, ctrlTag, `load game url`);
-        await navigateWithTimeout(ctrlHandle, url, params.profile.bootTimeoutMs, params.signal);
+        // Auto-start games can advance dozens of ticks during boot and the first screenshot.
+        // The recorder tolerates an absent hook until the first playing sample.
+        if (gameplayMode === "generic-interactive") {
+          await evalVoid(ctrlHandle, inPageInstallRecorder(gameplayMode, hasExtendedProbes), params.signal);
+        }
+        await waitForBootReady(ctrlHandle, params.profile.bootTimeoutMs, params.profile.requiresPressMakeHook, params.signal);
+        await sleep(180, params.signal);
+        tracePt(params.startMs, ctrlTag, `boot ready (paintSeq=${ctrlHandle.getPaintSeq()})`);
       } catch (err) {
         if ((err as Error).name === "AbortError") throw err;
-        navigationError = err instanceof Error ? err.message : String(err);
-        pageErrors.push(`[${vp.id}] Navigation failed: ${navigationError}`);
-      }
-
-      if (!navigationError) {
-        try {
-          // Auto-start games can advance dozens of ticks during boot and the first screenshot.
-          // The recorder tolerates an absent hook until the first playing sample.
-          if (gameplayMode === "generic-interactive") {
-            await evalVoid(ctrlHandle, inPageInstallRecorder(gameplayMode, hasExtendedProbes), params.signal);
-          }
-          await waitForBootReady(ctrlHandle, params.profile.bootTimeoutMs, params.profile.requiresPressMakeHook, params.signal);
-          await sleep(180, params.signal);
-          tracePt(params.startMs, ctrlTag, `boot ready (paintSeq=${ctrlHandle.getPaintSeq()})`);
-        } catch (err) {
-          if ((err as Error).name === "AbortError") throw err;
-          navigationError = String(err);
-          pageErrors.push(`[${vp.id}] ${navigationError}`);
-        }
+        navigationError = String(err);
+        pageErrors.push(`[${vp.id}] ${navigationError}`);
       }
 
       const probe: RuntimeProbeResult = await evalJson<RuntimeProbeResult>(
@@ -1756,6 +1770,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
     const inputHandle = await this.openIsolatedPage({
       startMs: params.startMs,
       tag: inputTag,
+      pendingDocument,
       viewport: vp,
       allowedOrigin,
       profile: params.profile,
@@ -1782,10 +1797,9 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
       let finalRestartError: string | undefined;
 
       if (startOk && hookDetected) {
+        const stopped = await loadGame(inputHandle, "input");
+        if (stopped) return stopped;
         try {
-          inputHandle.resetPaintCache();
-          tracePt(params.startMs, inputTag, "load game url");
-          await navigateWithTimeout(inputHandle, url, params.profile.bootTimeoutMs, params.signal);
           await waitForBootReady(inputHandle, params.profile.bootTimeoutMs, params.profile.requiresPressMakeHook, params.signal);
           await sleep(160, params.signal);
           await evalVoid(inputHandle, inPageInstallRecorder(gameplayMode, hasExtendedProbes), params.signal);

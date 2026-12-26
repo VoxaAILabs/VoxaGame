@@ -9,6 +9,8 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import {
   AssetCandidateSchema,
+  boundGameplayContrast,
+  MAX_REGRESSION_PROBES,
   AttemptRecordSchema,
   CreationTimingSchema,
   LiveStageProgressSnapshotSchema,
@@ -343,11 +345,18 @@ export interface FastTrackDriftStatus {
   consecutiveFastTweaks: number;
 }
 
+type ProbeDesign = Pick<DesignConstraints, "experienceProbe" | "regressionProbes" | "terminalPlaytest" |
+  "gameplayRule" | "gameplayRuleRevision" | "creatorRequest">;
+
 export function buildPlaytestProfileWithDesignProbes(
   profile: PlaytestProfile,
-  design?: Pick<DesignConstraints, "experienceProbe" | "regressionProbes" | "terminalPlaytest"> | null,
+  design?: ProbeDesign | null,
 ): PlaytestProfile {
-  const regressionProbes = design?.regressionProbes?.length ? design.regressionProbes : undefined;
+  const existing = design?.regressionProbes?.length ? design.regressionProbes : profile.regressionProbes;
+  const contrast = design && boundGameplayContrast(design, { acceptRevision: true });
+  const regressionProbes = contrast && (existing?.length ?? 0) < MAX_REGRESSION_PROBES &&
+    !existing?.some(p => canonicalJson(p) === canonicalJson(contrast))
+    ? [...(existing ?? []), contrast] : existing;
   const designTerminal = design?.terminalPlaytest;
   // The candidate can supply a contract when the engine has no bound finite policy.
   const terminalPlaytest = profile.terminalPlaytest?.kind === "finite" ? profile.terminalPlaytest : designTerminal;
@@ -361,13 +370,15 @@ export function buildPlaytestProfileWithDesignProbes(
 }
 
 export function canReuseParentEvidenceForDesignProbes(
-  candidate?: Pick<DesignConstraints, "experienceProbe" | "regressionProbes" | "terminalPlaytest"> | null,
-  baseline?: Pick<DesignConstraints, "experienceProbe" | "regressionProbes" | "terminalPlaytest"> | null,
+  candidate?: ProbeDesign | null,
+  baseline?: ProbeDesign | null,
 ): boolean {
   return (
     canonicalJson(candidate && "actionProbes" in candidate ? candidate.actionProbes ?? [] : []) ===
       canonicalJson(baseline && "actionProbes" in baseline ? baseline.actionProbes ?? [] : []) &&
     canonicalJson(candidate?.experienceProbe ?? null) === canonicalJson(baseline?.experienceProbe ?? null) &&
+    canonicalJson(candidate?.gameplayRule ?? null) === canonicalJson(baseline?.gameplayRule ?? null) &&
+    canonicalJson(candidate?.gameplayRuleRevision ?? null) === canonicalJson(baseline?.gameplayRuleRevision ?? null) &&
     canonicalJson(candidate?.regressionProbes ?? []) === canonicalJson(baseline?.regressionProbes ?? []) &&
     canonicalJson(candidate?.terminalPlaytest ?? null) === canonicalJson(baseline?.terminalPlaytest ?? null)
   );
@@ -2319,6 +2330,17 @@ export class LocalLedger {
       JOIN author_recovery next ON next.generation=newer.generation
       WHERE prior.project_id=? AND prior.attempt_id=? AND newer.base_revision=prior.base_revision
         AND newer.cas_version=prior.cas_version LIMIT 1`).get(projectId, attemptId));
+  }
+
+  /** A gameplay amendment can be authorized only on its original, most recent
+   * visible edit. Check before entering the confirmation attempt. */
+  isCurrentRuleRequest(projectId: string, attemptId: string, prompt: string): boolean {
+    return Boolean(this.db.prepare(`SELECT 1 FROM attempts a JOIN author_writers w
+      ON w.project_id=a.project_id AND w.attempt_id=a.attempt_id
+      JOIN author_recovery r ON r.generation=w.generation
+      WHERE a.project_id=? AND a.attempt_id=? AND a.kind='edit' AND a.status='failed'
+        AND a.error_code='LOCKED_RULE_VIOLATION' AND r.original_request=? AND r.approved_plan IS NULL
+        AND a.rowid=(SELECT MAX(rowid) FROM attempts WHERE project_id=a.project_id)`).get(projectId, attemptId, prompt));
   }
 
   beginOrReplayAttempt(rawCommand: TurnCommand, attemptId: string, resumeAttemptId?: string): BeginOrReplayResult {

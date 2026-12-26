@@ -1,5 +1,5 @@
 import type { BuiltArtifact } from "@pressmake/protocol";
-import type { Browser, Page } from "playwright-core";
+import type { Browser, Frame, Page } from "playwright-core";
 import { startSealedArtifactServer } from "../server.js";
 import { probePlan } from "./plans.js";
 import { deliver, waitForStart } from "./input.js";
@@ -105,15 +105,13 @@ async function lifecycle(page: Page, game: Mount, input: ProbeInput, audio: Awai
   };
 }
 
-// This function returns measurements only. Browser creation, OS sandbox proof,
-// isolation enforcement and receipt issuance belong to the independent runner.
-export async function collectVoxaPlayEvidence(
-  browser: Browser, artifact: BuiltArtifact, input: ProbeInput, inspectRenderer?: () => Promise<void>,
-  diagnostics?: Diagnostics,
-): Promise<ProbeEvidence> {
+type Visit = <T>(run: (page: Page, game: Mount, audio: Awaited<ReturnType<typeof monitorBrowser>>) => Promise<T>) => Promise<T>;
+
+async function withVisits<T>(browser: Browser, artifact: BuiltArtifact, input: ProbeInput,
+  inspectRenderer: (() => Promise<void>) | undefined, run: (visit: Visit) => Promise<T>) {
   checkCapabilities(input);
   requireProbe(input.artifactDigest === artifact.artifactDigestHex, "ARTIFACT_MISMATCH");
-  const { width, height, purpose, deviceProfile } = checkPolicies[input.policy];
+  const { width, height, deviceProfile } = checkPolicies[input.policy];
   const mobile = deviceProfile !== "desktop_pointer";
   const faults = { pageErrors: 0, missingAssets: 0, blockedRequests: 0 };
   const server = await startSealedArtifactServer(artifact, { mode: "playtest", bindHost: "127.0.0.1", trackArtifactChanges: true });
@@ -146,6 +144,37 @@ export async function collectVoxaPlayEvidence(
   }
 
   try {
+    const result = await run(visit);
+    faults.blockedRequests += server.getBlockedEgress().length;
+    return {result, faults};
+  } finally {
+    await server.close();
+  }
+}
+
+// Private diagnostics use a fresh context and the same sealed mount, observers,
+// actual start gesture and sandbox inspection. Never reuse their measurements
+// for the independent feed comparison.
+export async function withStartedVoxaPlayGame<T>(browser: Browser, artifact: BuiltArtifact, input: ProbeInput,
+  inspectRenderer: () => Promise<void>, run: (page: Page, child: Frame) => Promise<T>) {
+  const {result, faults} = await withVisits(browser, artifact, input, inspectRenderer, visit =>
+    visit(async (page, game) => {
+      const start = await exercise(page, game, input, "start", true);
+      requireProbe(start.hitTarget && start.inputObserved, "BLOCKED_INPUT");
+      return withDeadline(run(page, game.child), renderTimeout(input), "TIMEOUT_SNAPSHOT");
+    }));
+  requireProbe(!faults.pageErrors && !faults.missingAssets && !faults.blockedRequests, "PAGE_OR_RESOURCE_ERROR");
+  return result;
+}
+
+// This function returns measurements only. Browser creation, OS sandbox proof,
+// isolation enforcement and receipt issuance belong to the independent runner.
+export async function collectVoxaPlayEvidence(
+  browser: Browser, artifact: BuiltArtifact, input: ProbeInput, inspectRenderer?: () => Promise<void>,
+  diagnostics?: Diagnostics,
+): Promise<ProbeEvidence> {
+  const { purpose } = checkPolicies[input.policy];
+  const {result, faults} = await withVisits(browser, artifact, input, inspectRenderer, async visit => {
     const startControl = purpose === "play" ? await visit(async (page, game) => {
       await capture(page, game.child, input);
       return exercise(page, game, input, "start", false);
@@ -173,11 +202,9 @@ export async function collectVoxaPlayEvidence(
       }
       return { viewport: first.viewport, reported: game.reported, frameDigest: first.digest, nonBlank: true };
     });
-    faults.blockedRequests += server.getBlockedEgress().length;
-    const evidence = { boot, ...(feed ? { feed } : {}), ...faults };
-    verifyEvidence(input, evidence);
-    return evidence;
-  } finally {
-    await server.close();
-  }
+    return { boot, ...(feed ? { feed } : {}) };
+  });
+  const evidence = { ...result, ...faults };
+  verifyEvidence(input, evidence);
+  return evidence;
 }

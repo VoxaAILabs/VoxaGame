@@ -35,6 +35,28 @@ function driver(crossesGate: boolean) {
 }
 
 describe("bounded native-input replay", () => {
+  it("does not infer a transition from absent starting values or wall-clock telemetry", async () => {
+    for (const name of ["newMetric", "frameMs", "timer", "audioRms"]) {
+      const run = driver(true);
+      const check = { ...probe, metric: { name, equals: 1 } };
+      await expect(replayExperience(check, view, { ...run, readSnapshot: async () => {
+        const state = await run.readSnapshot();
+        if (name !== "newMetric" || state.tick > 0) state.metrics[name] = state.metrics.gates!;
+        return state;
+      } }, [])).rejects.toThrow(/gameplay metric/);
+    }
+  });
+  it("rejects a changing display without the requested transition or the protected final state", async () => {
+    const display = driver(true);
+    const changing = { ...display, readSnapshot: async () => {
+      const state = await display.readSnapshot();
+      return { ...state, metrics: { ...state.metrics, denied: false, balance: -1, animation: state.tick } };
+    } };
+    const check = { ...probe, metric: { name: "denied", equals: true } };
+    await expect(replayExperience(check, view, changing, [])).rejects.toThrow(/denied transitioned/);
+    await expect(replayExperience({ ...probe, finalState: { name: "balance", equals: 0 } }, view, changing, []))
+      .rejects.toThrow(/balance final state -1/);
+  });
   it("pairs the exact viewport, seed, input and idle ticks, isolating timing jitter", () => {
     const point = (tick: number, selected: boolean, frameMs: number) => ({
       tick, snapshot: { schemaVersion: 1 as const, seed: 7, sceneId: "board", phase: "playing" as const, tick,

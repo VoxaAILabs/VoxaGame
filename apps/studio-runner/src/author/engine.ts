@@ -1,7 +1,7 @@
 import { z } from "zod";
 import {
   ModelRouteRequestSchema, StudioJobSchema, StudioProjectSchema, StudioRevisionSchema, scanTextForSecrets,
-  isAllowedContentTypeForPath,
+  ChecksSchema, RuleChecksSchema, isAllowedContentTypeForPath,
   type ModelRouteRequest, type SourceManifest, type StudioRevision,
 } from "@pressmake/cloud-contract";
 import { canonicalJson } from "@pressmake/protocol";
@@ -54,6 +54,12 @@ function canRepair(checkpoint: Checkpoint, tool: AuthorTool) {
     : checkpoint.manifest.files.some(f => f.path === tool.path && f.usage === "code");
 }
 
+// Only local, deterministic checkpoint conflicts can close a claimed job.
+// A transport conflict could instead be an ambiguous acknowledgement.
+export class AuthorCheckpointConflict extends Error {
+  constructor() { super("OPERATION_CONFLICT"); }
+}
+
 function verifyLease(lease: AuthorLease) {
   const project = StudioProjectSchema.parse(lease.project);
   const job = StudioJobSchema.parse(lease.job);
@@ -81,7 +87,7 @@ function verifyLease(lease: AuthorLease) {
     start, edit ?? null, lease.sourceManifestDigest, project.bestRevision, policy]);
   if (job.checkpointDigest === null ? lease.checkpoint !== undefined : (!lease.checkpoint ||
     lease.checkpoint.version !== 1 || lease.checkpoint.identity !== identity ||
-    digest(lease.checkpoint) !== job.checkpointDigest)) throw Error("OPERATION_CONFLICT");
+    digest(lease.checkpoint) !== job.checkpointDigest)) throw new AuthorCheckpointConflict();
   // Hash the original v1 bytes before interpreting absent counters as zero.
   const cp = lease.checkpoint;
   // Resuming a paid v1 checkpoint must reproduce its exact original input.
@@ -89,12 +95,12 @@ function verifyLease(lease: AuthorLease) {
   const priorEdits = cp && !cp.priorEditsDigest ? [] :
     z.array(z.union([z.string().min(1).max(128_000), decisionSchema])).parse(lease.priorEdits ?? []);
   const priorEditsDigest = priorEdits.length ? digest(priorEdits) : undefined;
-  if (cp && cp.priorEditsDigest !== priorEditsDigest) throw Error("OPERATION_CONFLICT");
+  if (cp && cp.priorEditsDigest !== priorEditsDigest) throw new AuthorCheckpointConflict();
   if (priorEdits.some(edit => scanTextForSecrets(JSON.stringify(edit)).length)) throw Error("INVALID_SOURCE");
   if (cp && (!z.number().int().min(0).max(maxRepairCycles).safeParse(cp.repairCycles ?? 0).success ||
       !z.number().int().min(0).max(maxRepairTurns).safeParse(cp.repairTextTurns ?? 0).success ||
       (cp.repairCycles && (!PlayDigestSchema.safeParse(cp.failedManifest).success ||
-        !PlayDigestSchema.safeParse(cp.lastDiagnosticHash).success)))) throw Error("OPERATION_CONFLICT");
+        !PlayDigestSchema.safeParse(cp.lastDiagnosticHash).success)))) throw new AuthorCheckpointConflict();
   const fence: Fence = { projectId: job.projectId, userId: job.userId, jobId: job.jobId,
     baseRevision: job.baseRevision, generation: job.generation, leaseOwner: job.leaseOwner,
     expectedCheckpoint: job.checkpointDigest };
@@ -221,9 +227,11 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
       if (item.turn !== turn && (bytes > 128_000 || checkpoint.history.length - i > 48)) {
         // Keep the current failure available for both recovery and exhaustion
         // even after a large read has used up the observation window.
+        const diagnostics = checkpoint.history.slice(0, i + 1).filter(item => item.tool === "device_checks");
         const failure = checkpoint.history.findLast(item => item.tool === "build_diagnostics");
         checkpoint.history.splice(0, i + 1);
         if (failure && !checkpoint.history.includes(failure)) checkpoint.history.unshift(failure);
+        checkpoint.history.unshift(...diagnostics);
         break;
       }
     }
@@ -239,7 +247,7 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
   };
   const baseFiles = new Map(lease.source.files.map(file => [file.path, file.digest]));
   const composer = runtime.composeContext ?? defaultComposeContext;
-  const composePhase = () => composer({
+  const composeInput = () => ({
     brief: start.prompt, edit: edit?.prompt ?? null, engine: checkpoint.manifest.engine,
     ...(priorEdits.length ? { priorEdits } : {}),
     ...(checkpoint.decisions.length ? { decisions: checkpoint.decisions.map(raw => decisionSchema.parse(JSON.parse(raw))) } : {}),
@@ -247,7 +255,15 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
     ...(policy.mediaLicense ? { mediaLicense: policy.mediaLicense } : {}),
     locks: start.constraints, mediaPolicy: policy.allowExternalAssets ? policy.media : {},
     phase: checkpoint.repairCycles ? "repair" : edit ? "edit" : "create", capabilities: policy.permittedProviders,
-  });
+  } satisfies Parameters<typeof composer>[0]);
+  const composePhase = () => {
+    const input = composeInput();
+    const composed = composer === defaultComposeContext
+      ? defaultComposeContext(input, checkpoint.policyDigest) : composer(input);
+    if (checkpoint.policyDigest !== undefined && composed.policyDigest !== checkpoint.policyDigest)
+      throw new AuthorCheckpointConflict();
+    return composed;
+  };
   // The built-in shared composer depends on immutable lease inputs, the
   // current phase and the append-only decisions. Tool results belong to
   // the separate observation layer. Custom composers can be dynamic.
@@ -283,8 +299,7 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
           ? "Continue from the latest results above. Implement the next change or request a playtest when ready."
           : "Begin the requested game.";
     const policyDigest = PlayDigestSchema.parse(composed.policyDigest);
-    if (!composed.system.trim() || (checkpoint.policyDigest && checkpoint.policyDigest !== policyDigest))
-      throw Error("OPERATION_CONFLICT");
+    if (!composed.system.trim()) throw new AuthorCheckpointConflict();
     checkpoint.policyDigest = policyDigest;
     const recent = checkpoint.history.map(entry => projected && entry.tool === "request_decision"
       && typeof entry.result === "string" ? { ...entry, result: { answered: true } } : entry);
@@ -396,6 +411,8 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
   };
   let resume = lease.resume;
   await guard();
+  if (lease.checkpoint && checkpoint.policyDigest !== undefined && composer === defaultComposeContext)
+    compose();
   for (;;) {
     signal.throwIfAborted();
     const phase = checkpoint.phase;
@@ -404,6 +421,16 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
       case "editing": {
         if ((checkpoint.repairTextTurns ?? 0) >= maxRepairTurns) throw lastFailure(checkpoint);
         if ((checkpoint.repeatedReads ?? 0) >= 3) throw Error("MODEL_NO_PROGRESS");
+        if (!lease.checkpoint && checkpoint.step === 0 && edit && lease.deviceChecks?.length) {
+          // Read only the sealed base, before any tool writes. A declaration
+          // is an observation, never a creator edit or media authorization.
+          const checks = ChecksSchema.parse(lease.deviceChecks);
+          const ruleChecks = RuleChecksSchema.optional().parse(lease.ruleChecks);
+          const rule = ruleChecks?.some(c => c.result === "mismatch") ? (await vfs.savedRule(signal))?.gameplayRule : undefined;
+          record("device_checks", {revision: job.baseRevision, checks, ...(ruleChecks ? {ruleChecks} : {}),
+            ...(rule?.kind === "contrast" ? {previousDeclaration: {quote: rule.quote, expected: rule.expected}} : {}),
+            scope: "Previous observations only. Follow the latest creator request and answers. Preserve working controls. Boot does not verify gameplay rules."});
+        }
         const input = prompt();
         const result = await submit({ kind: "text", operation: await prepare(input) }, input.input);
         if (result.stage !== "reply") return result;
@@ -420,8 +447,11 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
           resume.requestDigest !== route.requestDigest) throw Error("OPERATION_CONFLICT");
         const { result } = resume;
         resume = undefined;
+        const replay = result === "not_executed" && submission.kind === "text" ? prompt() : undefined;
+        if (replay && (replay.requestDigest !== route.requestDigest || replay.requestDigest !== request.requestDigest))
+          throw new AuthorCheckpointConflict();
         if (result === "not_executed") await router.resolve(request, signal, route);
-        const next = result === "not_executed" ? await submit(submission) : await acknowledge(submission, result);
+        const next = result === "not_executed" ? await submit(submission, replay?.input) : await acknowledge(submission, result);
         if (next.stage !== "reply") return next;
         break;
       }

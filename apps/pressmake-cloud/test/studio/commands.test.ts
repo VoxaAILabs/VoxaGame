@@ -45,6 +45,31 @@ it("creates one immutable root and command under simultaneous retries, preservin
   expect(() => h.db.sqlite.exec("UPDATE studio_revisions SET brief_digest='forged'")).toThrow(/append-only/);
 });
 
+it("recovers a lost creation reply only in the expected active account", async () => {
+  const input = studioStarts[0];
+  const path = "/commands/" + input.commandId;
+  const asOwner = {headers: {"x-studio-owner": owner}};
+  expect((await api(h, path)).status).toBe(404);
+  const j = await queued(h, input);
+  const reply = await api(h, path, undefined, owner, asOwner);
+  expect(reply.headers.get("cache-control")).toContain("no-store");
+  expect((await reply.json() as {data: unknown}).data).toEqual({
+    jobId: j.jobId, projectId: j.projectId, userId: owner, commandId: input.commandId,
+  });
+  expect((await api(h, path, undefined, viewer)).status).toBe(404);
+  for (const endpoint of [path, "/me", "/projects", "/publish", "/projects/" + j.projectId + "/publish"]) {
+    const body = [path, "/me"].includes(endpoint) ? undefined : input;
+    expect((await api(h, endpoint, body, viewer, asOwner)).status).toBe(403);
+  }
+  expect((await api(h, path, undefined, viewer)).status).toBe(404);
+  const other = await queued(h, input, viewer);
+  expect(await data(api(h, path, undefined, viewer))).toEqual({
+    jobId: other.jobId, projectId: other.projectId, userId: viewer, commandId: input.commandId,
+  });
+  expect((await api(h, "/projects/" + j.projectId, undefined, owner, {method: "DELETE"})).status).toBe(200);
+  expect((await api(h, path)).status).toBe(404);
+});
+
 it("rejects project, revision, command, events and cancellation across owners", async () => {
   const {j} = await template(h);
   const path = "/projects/" + j.projectId;
@@ -169,6 +194,35 @@ it("retains the exact reply checkpoint when an object read fails during reclaim"
   const resumed = await data(pull());
   expect(resumed.job.jobId).toBe(j.jobId);
   expect(resumed.checkpoint).toEqual(checkpoint);
+});
+
+it("binds answers to a particular question even for identical text and protects legacy retries", async () => {
+  const j = await queued(h);
+  const token = "r".repeat(40);
+  Object.assign(h.env, {STUDIO_RUNNER_TOKEN: token});
+  const rpc = (action: string, payload: object) => api(h, "/supervisor/" + action, payload, token);
+  const ask = async (step: number) => {
+    const work = await data(rpc("claim", {}));
+    const checkpoint = {step, manifest: work.source, phase: {stage: "waiting_decision", question: "Allow?"}};
+    await data(rpc("author", {lease: work.job, expectedCheckpoint: work.job.checkpointDigest,
+      update: {checkpoint, checkpointDigest: await digest(checkpoint), status: "waiting"}}));
+    return (await data(api(h, "/projects/" + j.projectId, undefined, owner,
+      {headers: {accept: "application/vnd.voxa.studio.v2+json"}}))).activeJob;
+  };
+  const first = await ask(1);
+  const path = "/jobs/" + j.jobId + "/answer";
+  const reply = {commandId: "first", answer: "No", decisionSeq: first.lastSeq};
+  await data(api(h, path, reply));
+  const second = await ask(2);
+  expect(second.question).toBe(first.question);
+  expect(second.lastSeq).toBeGreaterThan(first.lastSeq);
+  expect(await data(api(h, path, reply))).toMatchObject({stage: "waiting_decision"});
+  expect((await api(h, path, {...reply, decisionSeq: second.lastSeq})).status).toBe(409);
+  expect((await api(h, path, {...reply, commandId: "stale", answer: "Yes"})).status).toBe(409);
+  expect((await api(h, path, {commandId: "legacy", answer: "Yes"})).status).toBe(409);
+  expect(h.db.sqlite.prepare("SELECT * FROM studio_messages WHERE body='Yes'").all()).toHaveLength(0);
+  await data(api(h, path, {commandId: "new", answer: "Yes", decisionSeq: second.lastSeq}));
+  expect((await data(rpc("claim", {}))).resume).toEqual({kind: "decision", answer: "Yes"});
 });
 
 it("answers a waiting decision once, survives a lost lease and consumes resume on save", async () => {

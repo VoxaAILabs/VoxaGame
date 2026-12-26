@@ -22,6 +22,7 @@ import {
   type WorkspaceError,
 } from "@pressmake/cloud-contract";
 import { RuntimeFaultSchema, type RuntimeFault, type StudioModelChoice } from "@pressmake/protocol/studio";
+import { PlayIdSchema } from "@pressmake/protocol/play";
 import type { WorkspaceCursor, CoverTarget } from "./workspace.js";
 import {
   RemixProvenanceSchema,
@@ -179,6 +180,8 @@ export async function* parseSseStream(
 
 export interface CloudStudioTransport extends StudioTransport {
   readonly mode: "cloud";
+  bindOwner?(id: string): void;
+  findCommand?(commandId: string, signal: AbortSignal): Promise<Pick<StudioJob, "commandId" | "userId" | "projectId" | "jobId"> | null>;
   fetchMe(signal: AbortSignal, returnTo?: string): Promise<Me>;
   listProjects(signal: AbortSignal, cursor?: string): Promise<Page<Summary>>;
   loadWorkspace(projectId: string, signal: AbortSignal, cursors?: WorkspaceCursor): Promise<Workspace>;
@@ -208,7 +211,7 @@ export interface CloudStudioTransport extends StudioTransport {
     signal: AbortSignal,
     modelChoice?: StudioModelChoice,
   ): Promise<StudioJob>;
-  answerDecision(jobId: string, answer: string, commandId: string, signal: AbortSignal): Promise<StudioJob>;
+  answerDecision(jobId: string, answer: string, commandId: string, signal: AbortSignal, decisionSeq?: number): Promise<StudioJob>;
   saveRuntimeFault(fault: RuntimeFault, signal: AbortSignal): Promise<string>;
   publishProject(projectId: string, input: Publish, signal: AbortSignal): Promise<Published | Checking>;
   uploadCover(projectId: string, target: CoverTarget, blob: Blob, signal: AbortSignal): Promise<string>;
@@ -255,6 +258,7 @@ export function createCloudStudioTransport(options: CloudStudioTransportOptions 
   const playApiPrefix = (options.playApiPrefix ?? WEB_STUDIO_ROUTES.playApi).replace(/\/+$/, "");
   const baseOrigin = options.baseOrigin ? options.baseOrigin.replace(/\/+$/, "") : "";
   const fetchFn = options.fetchImpl ?? globalThis.fetch;
+  let owner: string | undefined;
 
   const urlFor = (path: string): string => `${baseOrigin}${path}`;
 
@@ -274,7 +278,10 @@ export function createCloudStudioTransport(options: CloudStudioTransportOptions 
     const response = await fetchFn(urlFor(path), {
       credentials: "same-origin",
       ...init,
-      headers: jsonHeaders(init.headers as Record<string, string> | undefined),
+      headers: jsonHeaders({
+        ...(init.headers as Record<string, string> | undefined),
+        ...(owner && !path.startsWith(apiPrefix + "/me?") ? { "x-studio-owner": owner } : {}),
+      }),
     });
     const text = await response.text();
     let parsed: unknown = null;
@@ -319,6 +326,20 @@ export function createCloudStudioTransport(options: CloudStudioTransportOptions 
   };
   return {
     mode: "cloud",
+    bindOwner(id) {
+      owner = id;
+    },
+    async findCommand(commandId, signal) {
+      try {
+        const job = await v2("/commands/" + encodeURIComponent(commandId), signal) as Partial<StudioJob> | null;
+        if (!owner || job?.commandId !== commandId || job.userId !== owner)
+          throw new StudioTransportError("Command identity mismatch", { status: 403, code: "FORBIDDEN" });
+        return { commandId, userId: owner, projectId: PlayIdSchema.parse(job.projectId), jobId: PlayIdSchema.parse(job.jobId) };
+      } catch (error) {
+        if (error instanceof StudioTransportError && error.status === 404) return null;
+        throw error;
+      }
+    },
     async fetchMe(signal, returnTo = "/create") {
       return MeSchema.parse(await v2("/me?return_to=" + encodeURIComponent(returnTo), signal));
     },
@@ -329,7 +350,9 @@ export function createCloudStudioTransport(options: CloudStudioTransportOptions 
     },
     async loadWorkspace(id, signal, cursors = {}) {
       const query = new URLSearchParams({ ...cursors }).toString();
-      return WorkspaceSchema.parse(await v2(projectPath(id) + (query ? "?" + query : ""), signal));
+      return WorkspaceSchema.parse(await requestJson(apiPrefix + projectPath(id) + (query ? "?" + query : ""), {
+        signal, method: "GET", cache: "no-store", headers: { accept: STUDIO_V2_ACCEPT, "x-studio-rule-checks": "1" },
+      }));
     },
     async renameProject(id, title, ifMetadataVersion, signal) {
       return SummarySchema.parse(
@@ -363,13 +386,13 @@ export function createCloudStudioTransport(options: CloudStudioTransportOptions 
         await v2(projectPath(id) + "/commands", signal, "POST", { baseRevision, commandId, change }),
       );
     },
-    async answerDecision(jobId, answer, commandId, signal) {
+    async answerDecision(jobId, answer, commandId, signal, decisionSeq) {
       return StudioJobSchema.parse(
         await v2(
           "/jobs/" + encodeURIComponent(jobId) + "/answer",
           signal,
           "POST",
-          AnswerSchema.parse({ answer, commandId }),
+          AnswerSchema.parse({ answer, commandId, decisionSeq }),
         ),
       );
     },
@@ -476,6 +499,7 @@ export function createCloudStudioTransport(options: CloudStudioTransportOptions 
         signal,
         headers: {
           accept: "text/event-stream, application/json",
+          ...(owner ? { "x-studio-owner": owner } : {}),
           ...(afterSeq > 0 ? { "last-event-id": String(afterSeq) } : {}),
           ...(options.headers ? options.headers() : {}),
         },

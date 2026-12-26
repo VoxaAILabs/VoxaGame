@@ -55,7 +55,7 @@ it("never guesses bindings, another viewport, a trailing wait or an ambiguous le
   }
 });
 
-it("uses real Chromium events, isolated idle controls and native 2D poses, including a non-ticking board", async () => {
+it.each(["controls", "batches"])("uses real Chromium events, isolated idle controls and native 2D poses, including a non-ticking board (%s)", async part => {
   const root = await mkdtemp(path.join(os.tmpdir(), "action-review-"));
   const { executablePath } = await resolveChromiumBinary();
   const browser = await chromium.launch({ headless: true, chromiumSandbox: true, ...(executablePath ? { executablePath } : {}) });
@@ -125,6 +125,24 @@ it("uses real Chromium events, isolated idle controls and native 2D poses, inclu
     experienceReviewRequest: { audio: "unavailable", intent: "Unfold and place", actionProbes, actionBatches },
   }, [source(false), source(true)], [], []);
   try {
+    if (part === "batches") {
+      const cells = Array.from({ length: 7 }, (_, i): ActionProbe => ({
+        id: "cell-" + i, action: "Place " + i, expected: "Cell is painted", mode: "discrete",
+        desktop: [{ type: "key", code: "Digit" + (i + 1), holdMs: 20 }], outcome: eq("pose", i+1), observeMs: 100,
+      }));
+      const first = cells.slice(0,6);
+      expect(await inspect(cells)).toBeUndefined(); // oversized direct request
+      expect(pages).toBe(0);
+      const batched = await inspect(first, undefined, false, [[cells[6]!, { ...cells[0]!, id: "duplicate" }]]);
+      expect(batched?.actions?.filter(a => a.status === "observed").map(a => a.id)).toEqual(cells.map(c => c.id));
+      expect(batched?.actions?.at(-1)).toMatchObject({ id: "duplicate", status: "unavailable", captures: 0 });
+      expect(pages).toBe(14);
+      cancelAfterFirstBatch = new AbortController();
+      await expect(inspect(first, cancelAfterFirstBatch.signal, false, [[cells[6]!]])).rejects.toMatchObject({ name: "AbortError" });
+      expect(batchCloses).toBe(12);
+      expect(browser.contexts()).toHaveLength(0);
+      return;
+    }
     expect(await inspect([tap], undefined, true)).toBeUndefined();
     expect(pages).toBe(0);
     const held: ActionProbe = { ...delayed, id: "hold", desktop: [{ type: "key", code: "KeyH", holdMs: 450 }],
@@ -181,22 +199,6 @@ it("uses real Chromium events, isolated idle controls and native 2D poses, inclu
     setTimeout(() => cancel.abort(), 150);
     await expect(pending).rejects.toMatchObject({ name: "AbortError" });
     expect(browser.contexts()).toHaveLength(0);
-    const cells = Array.from({ length: 7 }, (_, i): ActionProbe => ({
-      id: "cell-" + i, action: "Place " + i, expected: "Cell is painted", mode: "discrete",
-      desktop: [{ type: "key", code: "Digit" + (i + 1), holdMs: 20 }], outcome: eq("pose", i+1), observeMs: 100,
-    }));
-    const first = cells.slice(0,6);
-    const startPages = pages;
-    expect(await inspect(cells)).toBeUndefined(); // oversized direct request
-    expect(pages).toBe(startPages);
-    const batched = await inspect(first, undefined, false, [[cells[6]!, { ...cells[0]!, id: "duplicate" }]]);
-    expect(batched?.actions?.filter(a => a.status === "observed").map(a => a.id)).toEqual(cells.map(c => c.id));
-    expect(batched?.actions?.at(-1)).toMatchObject({ id: "duplicate", status: "unavailable", captures: 0 });
-    expect(pages - startPages).toBe(14);
-    cancelAfterFirstBatch = new AbortController();
-    await expect(inspect(first, cancelAfterFirstBatch.signal, false, [[cells[6]!]])).rejects.toMatchObject({ name: "AbortError" });
-    expect(batchCloses).toBe(12);
-    expect(browser.contexts()).toHaveLength(0);
   } finally {
     await browser.close();
     await rm(root, { recursive: true, force: true });
@@ -220,7 +222,7 @@ it("distinguishes cyclic, reversible, self-reported and discrete-snap 2D actions
       // Strong continuous sweeping background scanner across the entire canvas
       ctx.fillStyle = "#141d28";
       ctx.fillRect(0, 0, 320, 240);
-      const beamX = ((now - t0) * 0.22) % 360 - 40;
+      const beamX = window.fixtureBeamX ?? ((now - t0) * 0.22) % 360 - 40;
       const g = ctx.createLinearGradient(beamX, 0, beamX + 70, 0);
       g.addColorStop(0, "rgba(255,210,120,0)");
       g.addColorStop(0.5, "rgba(255,220,140,0.85)");
@@ -323,6 +325,39 @@ it("distinguishes cyclic, reversible, self-reported and discrete-snap 2D actions
       status: "insufficient",
       diagnostics: { outcome: "confirmed", transition: "indistinct", result: "distinct", contactVisibility: "unverified" },
     });
+    // Reproduce a high-noise end frame deterministically. Only the scanner
+    // is phase-locked. The lamp must still respond to trusted native input.
+    let opened = 0;
+    const fixed: ReviewSource = { ...source, open: async mode => {
+      const session = await source.open(mode);
+      const beam = opened++ < 2 ? 250 : 228;
+      let first = true;
+      return { ...session, sendCdp: async (method, args) => {
+        if (method === "Page.captureScreenshot") {
+          await session.evaluate(`new Promise(done => {
+            window.fixtureBeamX = ${first ? -10 : beam};
+            requestAnimationFrame(() => requestAnimationFrame(() => done(true)));
+          })`);
+          first = false;
+        }
+        return session.sendCdp(method, args);
+      } };
+    } };
+    const result = await collectExperienceReview({
+      artifact: { artifactDigestHex: "c".repeat(64), builtFromSourceRev: "d".repeat(64) },
+      seed: 7, startSceneId: "crane", evidenceOutputDir: root,
+      profile: { viewports: [desktop], mandatoryAssertions: [] } as unknown as import("@pressmake/protocol").PlaytestProfile,
+      experienceReviewRequest: { audio: "unavailable", intent: "Toggle a lamp", actionProbes: [
+        { id: "switch", action: "Toggle lamp", expected: "Lamp turns green", mode: "discrete",
+          desktop: [{ type: "key", code: "KeyQ", holdMs: 40 }], outcome: eq("snapped", 1), observeMs: 450 },
+        { id: "fake", action: "Fake claim", expected: "No light", mode: "discrete",
+          desktop: [{ type: "key", code: "KeyF", holdMs: 40 }], outcome: eq("fake", 1), observeMs: 450 },
+      ] },
+    }, [fixed], [], []);
+    expect(result?.actions).toMatchObject([
+      { id: "switch", captures: 8, status: "observed", diagnostics: { outcome: "confirmed", transition: "not_applicable", result: "distinct" } },
+      { id: "fake", captures: 4, status: "insufficient", diagnostics: { outcome: "confirmed", result: "indistinct" } },
+    ]);
     for (const action of review.actions!) {
       await readActionMedia(root, action, new AbortController().signal);
     }

@@ -111,6 +111,56 @@ function wire(config: TextDeployment, input: TextInput, effort: string, key: str
 
 const payloadLimit = 8 * 1024 * 1024;
 
+// Per upstream request, never a wall clock on a project, lease or author turn.
+// Reasoning models can be silent before the first visible token. Leave more
+// room there than between deltas, especially for maximum reasoning.
+export function outputWindows(model: string, effort: string) {
+  const preset = STUDIO_TEXT_MODELS.find(p => p.model === model);
+  const silent = !preset || preset.provider === "codex" || preset.provider === "gemini";
+  const factor = effort === "medium" ? 1 : effort === "high" ? 2 : 3;
+  return {first: (silent ? 180_000 : 120_000) * factor, gap: (silent ? 90_000 : 60_000) * factor};
+}
+
+// Only response data counts. Comments, role announcements, empty deltas,
+// usage-only packets and provider pings cannot keep the execution slot.
+function outputWatch(parent: AbortSignal, windows: ReturnType<typeof outputWindows>) {
+  const idle = new AbortController();
+  const signal = AbortSignal.any([parent, idle.signal]);
+  let first = true;
+  const stall = () => idle.abort(new AmbiguousSubmission(first ? "FIRST_OUTPUT_STALLED" : "OUTPUT_STALLED"));
+  let timer = setTimeout(stall, windows.first);
+  return {
+    signal,
+    progress() {
+      if (first) {
+        first = false;
+        clearTimeout(timer);
+        timer = setTimeout(stall, windows.gap);
+      } else timer.refresh();
+    },
+    stop() { clearTimeout(timer); },
+  };
+}
+
+// An abort normally rejects fetch. Do not depend on an adapter settling its
+// promise (or a late response body closing) before returning the lease.
+async function receiveHeaders(request: Promise<Response>, signal: AbortSignal) {
+  let reject!: (reason: unknown) => void;
+  const interrupted = new Promise<never>((_, fail) => { reject = fail; });
+  const cancel = () => reject(signal.reason);
+  signal.addEventListener("abort", cancel, {once: true});
+  try {
+    if (signal.aborted) cancel();
+    return await Promise.race([interrupted, request.then(response => {
+      if (signal.aborted) void response.body?.cancel().catch(() => {});
+      signal.throwIfAborted();
+      return response;
+    })]);
+  } finally {
+    signal.removeEventListener("abort", cancel);
+  }
+}
+
 async function* events(response: Response, signal: AbortSignal, maxOutputTokens: number) {
   // Token-by-token streams repeat the SSE envelope and provider metadata.
   // Bound transport overhead separately from the actual retained tool data.
@@ -120,42 +170,65 @@ async function* events(response: Response, signal: AbortSignal, maxOutputTokens:
   const reader = response.body.getReader();
   const cancel = () => { void reader.cancel().catch(() => {}); };
   signal.addEventListener("abort", cancel, { once: true });
-  let pending = "";
-  let received = 0;
+  let line = "", block = "", received = 0, blockBytes = 0;
+  let afterCR = false;
+  const dataOf = (text: string) => text.split("\n").filter(part => part.startsWith("data:"))
+    .map(part => part.slice(5).trimStart()).join("\n");
   try {
     for (;;) {
       signal.throwIfAborted();
       const { done, value } = await reader.read();
       signal.throwIfAborted();
       if (done) break;
-      if ((received += value.length) > wireLimit) throw Error("RESPONSE_LIMIT");
-      pending += decoder.decode(value, { stream: true });
-      const blocks = pending.split(/\r?\n\r?\n/);
-      pending = blocks.pop()!;
-      if (pending.length > payloadLimit) throw Error("RESPONSE_LIMIT");
-      for (const block of blocks) {
-        if (Buffer.byteLength(block) > payloadLimit) throw Error("RESPONSE_LIMIT");
-        const data = block.split(/\r?\n/).filter(line => line.startsWith("data:"))
-          .map(line => line.slice(5).trimStart()).join("\n");
+      // Decode up to each line ending. An invalid byte after a complete event
+      // must not invalidate it just because fetch coalesced the two chunks.
+      let start = 0;
+      for (let i = 0; i <= value.length; i++) {
+        const byte = value[i];
+        if (afterCR && byte !== undefined) {
+          afterCR = false;
+          if (byte === 10) { start++; received++; continue; }
+        }
+        const end = i === value.length;
+        if (!end && byte !== 10 && byte !== 13) continue;
+        const size = i - start + (end ? 0 : 1);
+        received += size;
+        blockBytes += size;
+        if (received > wireLimit || blockBytes > payloadLimit + 4) throw Error("RESPONSE_LIMIT");
+        if (i > start) line += decoder.decode(value.subarray(start, i), { stream: true });
+        if (end) break;
+        line += decoder.decode();
+        afterCR = byte === 13;
+        start = i + 1;
+        if (line) {
+          block += line + "\n";
+          line = "";
+          continue;
+        }
+        const data = dataOf(block);
+        block = "";
+        blockBytes = 0;
         if (data === "[DONE]") return;
-        if (data) yield data;
+        if (data) yield { data, complete: true };
       }
     }
-    const trailing = (pending + decoder.decode()).trim();
-    if (trailing && trailing !== "data: [DONE]") {
-      // A missing event delimiter must not discard a complete usage object.
-      if (trailing.startsWith("data:")) yield trailing.slice(5).trimStart();
-      throw Error("INCOMPLETE_STREAM");
-    }
+    const trailing = dataOf(block + line + decoder.decode());
+    // Preserve the existing EOF accounting fallback, never dispatch a tool
+    // from a frame that lacked its terminating blank line.
+    if (trailing && trailing !== "[DONE]") yield { data: trailing, complete: false };
   } finally {
     signal.removeEventListener("abort", cancel);
-    await reader.cancel().catch(() => {});
+    cancel();
   }
 }
 
 const count = z.number().int().safe().nonnegative();
+const deepseekEnvelope = z.object({
+  choices: z.array(z.object({ finish_reason: z.string().nullish() })).max(1),
+});
 const deepseek = z.object({
   choices: z.array(z.object({ finish_reason: z.string().nullish(), delta: z.object({
+    content: z.string().nullish(), reasoning_content: z.string().nullish(),
     tool_calls: z.array(z.object({ index: count, function: z.object({
       name: z.string().nullish(), arguments: z.string().nullish(),
     }) })).nullish(),
@@ -166,7 +239,7 @@ const geminiEnvelope = z.object({
 });
 const gemini = z.object({
   candidates: z.array(z.object({ finishReason: z.string().optional(), content: z.object({
-    parts: z.array(z.object({ functionCall: z.object({ name: z.string(), args: z.unknown() }).optional() })),
+    parts: z.array(z.object({ text: z.string().optional(), functionCall: z.object({ name: z.string(), args: z.unknown() }).optional() })),
   }).optional() })).max(1).optional(),
 });
 const totals = z.object({ usage: z.object({ total_tokens: count }) });
@@ -197,12 +270,14 @@ function parseCall({ name, args }: Call, key: string) {
 
 // Metering and tool validation are independent. Drain malformed frames so a
 // later usage-only event can still settle the original paid submission.
-async function decode({ provider, maxOutputTokens }: TextDeployment, response: Response, key: string, signal: AbortSignal, critic: boolean): Promise<TextResult | CriticResult> {
+async function decode({ provider, maxOutputTokens }: TextDeployment, response: Response, key: string,
+  { signal, progress }: ReturnType<typeof outputWatch>, critic: boolean): Promise<TextResult | CriticResult> {
   const calls = new Map<number, Call>();
   let usage: number | undefined;
+  let compatibilityUsage: number | undefined;
   let inputTokens: number | undefined;
   let finished = false;
-  let geminiTerminal = false;
+  let terminal = false;
   let repair: Repair | undefined;
   let retained = 0;
   function append(index: number, name: string, args: string) {
@@ -213,6 +288,7 @@ async function decode({ provider, maxOutputTokens }: TextDeployment, response: R
       return;
     }
     const call = calls.get(index) ?? { name: "", args: "" };
+    if ((name && !call.name) || args) progress();
     if (name && call.name && name !== call.name) repair = "INVALID_TOOL";
     if (name) call.name = name;
     call.args += args;
@@ -223,8 +299,22 @@ async function decode({ provider, maxOutputTokens }: TextDeployment, response: R
     if (error || type === "error") repair = "INVALID_STREAM";
     switch (provider) {
       case "deepseek": {
-        usage = totals.safeParse(raw).data?.usage.total_tokens ?? usage;
+        // Running token estimates on a non-terminal delta cannot settle a call.
+        // A malformed tool on the terminal page must not discard its receipt.
+        const page = deepseekEnvelope.safeParse(raw).data;
+        const empty = page?.choices.length === 0;
+        const ended = !!page?.choices[0]?.finish_reason?.trim();
+        const failed = empty && z.object({message: z.string().min(1)}).safeParse(error).success;
+        if (ended || failed) terminal = true;
+        if (empty || ended) {
+          const total = totals.safeParse(raw).data?.usage.total_tokens;
+          // A bare compatibility page is conclusive only after a finish
+          // marker or at clean EOF. Never carry it into a later choice.
+          if (terminal) usage = total;
+          else compatibilityUsage = total;
+        }
         const choice = deepseek.parse(raw).choices[0];
+        if (choice?.delta?.content || choice?.delta?.reasoning_content) progress();
         for (const { index, function: fn } of choice?.delta?.tool_calls ?? []) {
           append(index, fn.name ?? "", fn.arguments ?? "");
         }
@@ -233,8 +323,12 @@ async function decode({ provider, maxOutputTokens }: TextDeployment, response: R
         break;
       }
       case "codex": {
+        if (typeof type === "string" && ["response.output_text.delta", "response.function_call_arguments.delta",
+          "response.reasoning_text.delta", "response.reasoning_summary_text.delta"].includes(type) &&
+          z.object({delta: z.string().min(1)}).safeParse(raw).success) progress();
         if (type !== "response.completed" && type !== "response.incomplete" && type !== "response.failed") break;
         const { response } = z.object({ response: totals.passthrough() }).parse(raw);
+        terminal = true;
         usage = response.usage.total_tokens;
         if (type === "response.incomplete") repair = "MAX_TOKENS";
         const output = z.array(z.object({ type: z.string() }).passthrough()).parse(response.output);
@@ -261,7 +355,9 @@ async function decode({ provider, maxOutputTokens }: TextDeployment, response: R
               block.input && Object.keys(block.input).length ? JSON.stringify(block.input) : "");
           }
         } else if (type === "content_block_delta") {
-          const { index, delta } = blockIndex.extend({ delta: z.object({ partial_json: z.string().optional() }) }).parse(raw);
+          const { index, delta } = blockIndex.extend({ delta: z.object({ partial_json: z.string().optional(),
+            text: z.string().optional(), thinking: z.string().optional() }) }).parse(raw);
+          if (delta.thinking || delta.text) progress();
           if (delta.partial_json !== undefined) {
             const call = calls.get(index);
             if (!call) repair = "INVALID_STREAM";
@@ -272,8 +368,10 @@ async function decode({ provider, maxOutputTokens }: TextDeployment, response: R
           const call = calls.get(index);
           if (call && !call.args) append(index, "", "{}");
         } else if (type === "message_delta" && inputTokens !== undefined) {
+          const reason = z.object({ delta: z.object({ stop_reason: z.string().nullish() }) }).parse(raw).delta.stop_reason;
+          if (!reason) break;
+          terminal = true;
           usage = count.parse(inputTokens + z.object({ usage: z.object({ output_tokens: count }) }).parse(raw).usage.output_tokens);
-          const reason = z.object({ delta: z.object({ stop_reason: z.string() }) }).parse(raw).delta.stop_reason;
           if (reason === "max_tokens") repair = "MAX_TOKENS";
           finished = reason === "tool_use";
         }
@@ -282,11 +380,12 @@ async function decode({ provider, maxOutputTokens }: TextDeployment, response: R
       case "gemini": {
         // A malformed tool payload does not invalidate an independent terminal receipt.
         const reason = geminiEnvelope.safeParse(raw).data?.candidates?.[0]?.finishReason;
-        if (reason && reason !== "FINISH_REASON_UNSPECIFIED") geminiTerminal = true;
+        if (reason && reason !== "FINISH_REASON_UNSPECIFIED") terminal = true;
         // Only the terminal frame or a later usage page can settle this call.
-        if (geminiTerminal) usage = metadata.safeParse(raw).data?.usageMetadata.totalTokenCount ?? usage;
+        if (terminal) usage = metadata.safeParse(raw).data?.usageMetadata.totalTokenCount ?? usage;
         const candidate = gemini.parse(raw).candidates?.[0];
-        for (const { functionCall } of candidate?.content?.parts ?? []) {
+        for (const { functionCall, text } of candidate?.content?.parts ?? []) {
+          if (text) progress();
           if (functionCall) append(calls.size, functionCall.name, JSON.stringify(functionCall.args));
         }
         if (candidate?.finishReason === "MAX_TOKENS") repair = "MAX_TOKENS";
@@ -296,14 +395,21 @@ async function decode({ provider, maxOutputTokens }: TextDeployment, response: R
     }
   }
   try {
-    for await (const data of events(response, signal, maxOutputTokens)) {
+    for await (const {data, complete} of events(response, signal, maxOutputTokens)) {
+      compatibilityUsage = undefined;
+      if (!complete) repair = "INVALID_STREAM";
       try {
         consume(JSON.parse(data));
       } catch {
         repair = "INVALID_STREAM";
       }
+      // Some transports keep the SSE connection open past a complete reply.
+      // Retain the terminal receipt independently of tool validation.
+      if (terminal && usage !== undefined) break;
     }
+    usage ??= compatibilityUsage;
   } catch (error) {
+    if (signal.reason instanceof AmbiguousSubmission) throw signal.reason;
     if (usage === undefined) {
       throw new AmbiguousSubmission(error instanceof Error && error.message === "RESPONSE_LIMIT" ? "RESPONSE_LIMIT" : "TRANSPORT");
     }
@@ -363,18 +469,23 @@ export function textAdapter(config: TextDeployment): CloudAdapter {
         ? "PROVIDER_REQUEST_BLOCKED" : "INVALID_ADAPTER", usage: 0 };
     }
     signal.throwIfAborted();
-    const response = await (pinned.fetchImpl ?? fetch)(url, {
-      method: "POST", headers, body: data, signal, redirect: "error", credentials: "omit",
-    });
-    if (!response.ok) {
-      const { status } = response;
-      void response.body?.cancel().catch(() => {});
-      if (status >= 400 && status < 500 && status !== 408 && status !== 499) {
-        return { rejected: "PROVIDER_REQUEST_REJECTED", status, usage: 0 };
+    const watch = outputWatch(signal, outputWindows(model, route.effort));
+    try {
+      const response = await receiveHeaders((pinned.fetchImpl ?? fetch)(url, {
+        method: "POST", headers, body: data, signal: watch.signal, redirect: "error", credentials: "omit",
+      }), watch.signal);
+      if (!response.ok) {
+        const { status } = response;
+        void response.body?.cancel().catch(() => {});
+        if (status >= 400 && status < 500 && status !== 408 && status !== 499) {
+          return { rejected: "PROVIDER_REQUEST_REJECTED", status, usage: 0 };
+        }
+        throw new AmbiguousSubmission("HTTP", status);
       }
-      throw new AmbiguousSubmission("HTTP", status);
+      return await decode(pinned, response, key, watch, critic);
+    } finally {
+      watch.stop();
     }
-    return decode(pinned, response, key, signal, critic);
   }
   return {
     capabilities: { provider, model, efforts: [...efforts], contextTokens: contextTokens - pinned.maxOutputTokens, channel: "cloud_api",

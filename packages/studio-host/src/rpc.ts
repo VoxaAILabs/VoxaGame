@@ -548,6 +548,7 @@ export const SubmitAgentTurnRequestSchema = z
     titlePosterCandidateId: z.string().uuid().optional(),
     expectedRevision: z.number().int().nonnegative(),
     expectedCasVersion: SafeNonNegativeIntSchema,
+    gameplayRepairSourceRev: z.string().regex(/^[0-9a-f]{64}$/).optional(),
     selectedObject: StableObjectRefSchema.optional(),
     stageScreenshotDataUrl: z.string().max(MAX_REFERENCE_IMAGE_DATA_URL_CHARS).optional(),
     userAttachments: z.array(UserPromptImageAttachmentSchema).max(MAX_REFERENCE_IMAGE_ATTACHMENTS).optional(),

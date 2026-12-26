@@ -2,11 +2,58 @@ import { describe, expect, it, vi } from "vitest";
 import { SourceManifestSchema, StudioRevisionSchema } from "@pressmake/cloud-contract";
 import { failureFixtures, studioStarts } from "@pressmake/cloud-contract/fixtures/web-studio-fixtures";
 import { sha256Hex } from "@pressmake/protocol/node";
+import * as protocol from "@pressmake/protocol";
 import { encodePngRgba } from "@pressmake/core";
 import { digest, mediaAdapter, runAuthor, runAuthorLease } from "../../src/author/index.js";
 import { deployment, harness, patch, pin, play, secret, stream, write } from "./support.js";
 
 describe("one author loop", () => {
+  it.runIf("boundGameplayContrast" in protocol)("keeps the prior rule separate from creator intent and pauses for clarification", async () => {
+    const h = harness();
+    const quote = "Buy only once";
+    const current = "Make the purchase limit more flexible";
+    const bytes = Buffer.from(JSON.stringify({schemaVersion: 1, gameTitle: "Shop", engineId: "phaser-2d",
+      creatorRequest: quote, coreFantasy: "Run a shop", coreLoop: "Buy once", keyChoices: ["Buy"], lockedRules: [],
+      visualDirection: {palette: [], camera: "fixed", readabilityHierarchy: ["coins"], uiSafeZones: "edges"},
+      audioDirection: {mood: "quiet"}, gameplayRule: {kind: "contrast", quote, path: "repeat",
+        expected: "Denied", metric: {name: "denied", equals: true}}}));
+    const hash = sha256Hex(bytes);
+    h.blobs.set(hash, bytes);
+    h.lease.source.files.push({path: "design-constraints.json", digest: hash, usage: "config", bytes: bytes.length});
+    h.lease.sourceManifestDigest = digest(h.lease.source);
+    h.lease.priorEdits = [current];
+    h.lease.edit = {commandId: h.lease.job.commandId, prompt: "Check this version"};
+    h.lease.deviceChecks = [{purpose: "play", profile: "desktop_pointer", result: "passed", reason: null}];
+    h.lease.ruleChecks = [{profile: "desktop_pointer", result: "mismatch", phase: "contrast"}];
+    h.commands.push({name: "request_decision", question: "Remove the limit or raise it?"});
+    expect((await runAuthorLease(h.launcher, h.runtime(), h.snapshot())).stage).toBe("waiting_decision");
+    expect(h.requests).toHaveLength(1);
+    const prompt = JSON.parse(JSON.parse(h.requests[0]!.body).messages.at(-1).content);
+    expect(prompt.recent[0].result.previousDeclaration).toEqual({quote, expected: "Denied"});
+    expect(prompt.context).toContain(current);
+    expect(prompt.context).not.toContain(quote);
+    expect(h.commits.some(c => c.change || c.seal)).toBe(false);
+  });
+
+  it("keeps current-version device failures in the observation layer through a lease reclaim", async () => {
+    const h = harness();
+    h.lease.edit = {commandId: h.lease.job.commandId, prompt: "Keep the blue sky"};
+    h.lease.deviceChecks = [{purpose: "play", profile: "touch_portrait", result: "failed", reason: "NO_INPUT_DELTA"}];
+    h.lease.ruleChecks = [{profile: "desktop_pointer", result: "mismatch", phase: "contrast"}];
+    h.commands.push(write, play);
+    h.state.crashAfter = "reply";
+    await expect(runAuthorLease(h.launcher, h.runtime(), h.snapshot())).rejects.toThrow("SIMULATED_CRASH");
+    delete h.lease.deviceChecks;
+    delete h.lease.ruleChecks;
+    await runAuthorLease(h.launcher, h.runtime(), h.reclaim());
+    expect(h.requests).toHaveLength(2);
+    for (const {body} of h.requests) {
+      expect(body).toContain("NO_INPUT_DELTA");
+      expect(body).toContain("contrast");
+      expect(body).toContain("Keep the blue sky");
+    }
+  });
+
   it("resumes v1 checkpoints without adding defaults before hash verification", async () => {
     const h = harness();
     h.commands.push(write, play);

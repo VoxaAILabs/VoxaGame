@@ -812,7 +812,8 @@ export function evaluateSameTickDifferential(
   if (matchedTickSet.size < 2) {
     return {
       ok: false,
-      reason: `Insufficient distinct exact matching simulation ticks between control and input runs (matchedDistinct=${matchedTickSet.size})`,
+      reason: `Insufficient evidence: need two distinct exact matching simulation ticks at or after tick ${minPostInputTick} ` +
+        `(matchedDistinct=${matchedTickSet.size}). Increase the observation budget before judging input response.`,
     };
   }
 
@@ -1192,6 +1193,22 @@ export function formatStoredEvidencePath(absPath: string, evidenceBaseDir?: stri
   return rel.split(path.sep).join("/");
 }
 
+/** A failed navigation never ran the game checks that depend on that document. */
+export function navigationFailure(
+  viewportId: AssertionResult["viewportId"], phase: "control" | "input", error: unknown,
+): AssertionResult {
+  const detail = error instanceof Error ? error.message : String(error);
+  // Playwright appends URLs, query parameters and a multi-line call log.
+  const cause = detail.match(/net::ERR_[A-Z0-9_]+/)?.[0] ??
+    detail.split(/[\r\n]/, 1)[0]!.replace(/\b\w+:\/\/\S+/g, "[url]").slice(0, 240);
+  return {
+    id: "playtest_navigation", viewportId, name: "Load the sealed " + phase + " page",
+    mandatory: true, passed: false,
+    message: `${phase} navigation failed: ${cause || "unknown navigation error"}. ` +
+      (phase === "control" ? "Boot, input, restart and quality not measured." : "Input, restart and quality not measured."),
+  };
+}
+
 /**
  * Shared final evidence builder & authoritative `evaluatePromotionGate` runner used by
  * BOTH PlaywrightPlaytestRunner and ElectronPlaytestRunner!
@@ -1255,7 +1272,8 @@ export function finalizeGatedEvidence(params: {
       }
     }
   }
-  const gameplayAssertionsPassed = !assertions.some(a => a.mandatory && !a.passed);
+  const gameplayFailures = assertions.filter(a => a.mandatory && !a.passed);
+  const interrupted = new Set(gameplayFailures.filter(a => a.id === "playtest_navigation").map(a => a.viewportId));
   for (const run of qualityRuns) {
     const uiAudit = run.uiLayoutAudit ?? run.runtime.uiLayoutAudit;
     if (uiAudit?.dimensions && params.environments.some(env => env.viewportId === run.viewport)) {
@@ -1321,7 +1339,11 @@ export function finalizeGatedEvidence(params: {
   const isVisualReviewV2 = visualGateMode === "visual-review-v2";
 
   const qualityAssessment = assessViewportQuality(params.artifactDigestHex, params.suiteVersion, params.profile,
-    params.environments, qualityRuns, hookDetected && !hasErrors && !missingEvidenceFrames && gameplayAssertionsPassed);
+    params.environments, qualityRuns, {
+      complete: hookDetected && !hasErrors && !missingEvidenceFrames,
+      failed: new Set(gameplayFailures.map(a => a.viewportId)),
+      interrupted,
+    });
   const measuredVisual = assessVisualCraft(
     params.profile,
     qualityAssessment,
@@ -1564,6 +1586,8 @@ export const IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN = `(() => {
   const visibleDraws = new WeakSet();
   const drawSequence = new WeakMap();
   const pendingCaptures = new WeakMap();
+  const clearedSurfaces = new WeakMap();
+  let nextSurfaceId = 0;
   const captureIdentity = () => {
     const s = window.__PRESSMAKE__?.getSnapshot?.();
     return s && { phase: s.phase, seed: s.seed, sceneId: s.sceneId, tick: s.tick };
@@ -1708,7 +1732,18 @@ export const IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN = `(() => {
   });
   for (const proto of [window.WebGLRenderingContext?.prototype, window.WebGL2RenderingContext?.prototype]) {
     for (const method of ["clear", "clearBufferfv", "clearBufferiv", "clearBufferuiv", "clearBufferfi", "blitFramebuffer"]) {
-      wrap(proto, method, gl => { unusedHidden.delete(gl); });
+      wrap(proto, method, (gl, args) => {
+        unusedHidden.delete(gl);
+        // Only a color clear on the display buffer after a fresh draw can erase
+        // the sampled scene. A later draw advances the sequence, a blit replaces it.
+        const pending = pendingCaptures.get(gl);
+        if (!pending?.observed || framebuffers.get(gl)) return;
+        if (method === "blitFramebuffer") {
+          if (args[8] & gl.COLOR_BUFFER_BIT) pending.clearedDraw = undefined;
+        } else if (method === "clear" ? args[0] & gl.COLOR_BUFFER_BIT : args[0] === gl.COLOR) {
+          pending.clearedDraw = drawSequence.get(gl);
+        }
+      });
     }
     wrap(proto, "getShaderParameter", (gl, [shader, status], value) => {
       if (status === gl.COMPILE_STATUS && value === false) {
@@ -2035,7 +2070,10 @@ export const IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN = `(() => {
             return finish(null);
           }
           rememberMaterialSlots(entry);
-          finish({ ...identity, png, audit, timestampMs: performance.now() });
+          const cleared = pending.clearedDraw === sequence;
+          if (cleared && !clearedSurfaces.has(context)) clearedSurfaces.set(context, ++nextSurfaceId);
+          finish({ ...identity, png, audit, timestampMs: performance.now(),
+            ...(cleared ? { clearedSurface: clearedSurfaces.get(context) } : {}) });
         } catch { finish(null); }
       };
       // A WebGPU swap texture may be discarded before the following rAF.

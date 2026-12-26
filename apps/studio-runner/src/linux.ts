@@ -329,7 +329,7 @@ export function linuxWorkers(
         signal.throwIfAborted();
       }
     },
-    async check({ jobId, dir, play, build, purpose, challenge, profile }, signal) {
+    async check({ jobId, dir, play, build, purpose, challenge, profile, rule }, signal) {
       const route = checkRoute(purpose, profile);
       const input = join(dir, route.input);
       const output = join(dir, route.output);
@@ -352,6 +352,7 @@ export function linuxWorkers(
             manifest: play,
             policy: route.policy,
             policyVersion: build.policyVersion,
+            ...(rule ? {rule} : {}),
           },
           supervisor: {
             async stageCheck(plan, bytes) {

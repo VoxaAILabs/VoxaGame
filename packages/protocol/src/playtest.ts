@@ -919,6 +919,16 @@ export const PlaytestEvidenceSchema = z
     experienceProbe: ExperienceProbeSchema.optional(),
     /** Advisory only. No experience finding participates in promotion or publishing. */
     experienceReview: ExperienceReviewSchema.optional(),
+    /** Host-only display projection when reading a revision. Never used by a gate. */
+    gameplayRuleCheck: z.object({
+      sourceRev: z.string().refine(isValidSha256Hex),
+      artifactDigestHex: z.string().refine(isValidSha256Hex),
+      evidenceId: z.string().min(1),
+      summary: z.object({
+        status: z.enum(["pending", "open", "passed", "failed"]),
+        quote: z.string().max(320).optional(), detail: z.string().max(600),
+      }).strict(),
+    }).strict().optional(),
     /** Locked regression probes replayed per viewport to catch regressions across turns. */
     regressionProbes: z.array(ExperienceProbeSchema).max(MAX_REGRESSION_PROBES).optional(),
     /** Terminal playtest contract executed for this evidence bundle. */

@@ -27,7 +27,7 @@ import {
   evaluateDeliverableQuality,
   type ViewportQuality,
 } from "./quality-gate.js";
-import { finalizeGatedEvidence } from "./core-assertions.js";
+import { finalizeGatedEvidence, IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN } from "./core-assertions.js";
 
 const DIGEST = "a".repeat(64);
 
@@ -387,6 +387,103 @@ describe("Batch 2B Item 62 — Dual-viewport UI layout, touch safe-area & pure c
     } finally {
       await browser.close();
     }
+  });
+
+  it("confirms a post-draw WebGL clear across a representative action without treating the HUD as the scene", async () => {
+    const { executablePath } = await resolveChromiumBinary();
+    const browser = await chromium.launch({
+      headless: true, chromiumSandbox: true, ...(executablePath ? { executablePath } : {}),
+      args: chromiumRenderingArgs(true, false),
+    });
+    try {
+      const page = await browser.newPage({ viewport: { width: 320, height: 180 } });
+      await page.evaluate(IN_PAGE_INSTALL_DELIVERY_HEALTH_PROBE_FN);
+      await page.evaluate(IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN);
+      await page.setContent(`<canvas width="320" height="180" style="position:fixed;inset:0"></canvas>
+        <button style="position:fixed;top:8px;left:8px;width:96px;height:48px">Start</button>`);
+      await page.evaluate(`(() => {
+        const canvas = document.querySelector("canvas");
+        const gl = canvas.getContext("webgl2", { alpha: false, preserveDrawingBuffer: true });
+        const program = gl.createProgram();
+        for (const [stage, source] of [
+          [gl.VERTEX_SHADER, "uniform float x; void main(){gl_Position=vec4(x,0.,0.,1.);gl_PointSize=26.;}"],
+          [gl.FRAGMENT_SHADER, "precision mediump float;void main(){gl_FragColor=vec4(.1,.25,.5,1.);}"],
+        ]) {
+          const shader = gl.createShader(stage);
+          gl.shaderSource(shader, source);
+          gl.compileShader(shader);
+          gl.attachShader(program, shader);
+        }
+        gl.linkProgram(program);
+        gl.useProgram(program);
+        window.__PRESSMAKE_SCENE_PROBE__ = { scene: {}, camera: {}, renderer: { domElement: canvas, getContext: () => gl } };
+        window.__PRESSMAKE__ = { getSnapshot: () => ({
+          schemaVersion: 1, phase: "playing", seed: 42, sceneId: "main", tick: window.tick,
+          metrics: {}, objects: [], recentEvents: [],
+        }) };
+        window.paint = mode => {
+          window.tick++;
+          gl.clearColor(0, 0, 0, 1);
+          gl.clear(gl.COLOR_BUFFER_BIT);
+          gl.uniform1f(gl.getUniformLocation(program, "x"), window.tick < 20 ? -0.2 : 0.2);
+          gl.drawArrays(gl.POINTS, 0, 1);
+          if (mode === "depth") gl.clear(gl.DEPTH_BUFFER_BIT);
+          else if (mode !== "night") gl.clear(gl.COLOR_BUFFER_BIT);
+          if (mode === "redraw") gl.drawArrays(gl.POINTS, 0, 1);
+          if (gl.getError() !== gl.NO_ERROR) throw Error("Invalid test render");
+        };
+      })()`);
+      const run = async (sequence: string[]) => {
+        await page.evaluate(`window.tick = 1; document.querySelector("button").style.background = "white"`);
+        let captures = 0;
+        const quality = await collectViewportQuality({
+          viewport: "desktop", seed: 42, profile: {
+            engineId: "three-3d", skeletonId: "blank", visualGateMode: "visual-review-v2",
+            viewports: [{ id: "desktop", width: 320, height: 180, isMobile: false, hasTouch: false }],
+            mandatoryAssertions: [], defaultSceneId: "main", defaultSeed: 42, bootTimeoutMs: 5000,
+            requiresWebGL: true, requiresPressMakeHook: true, requireAudioResponse: false,
+            experienceProbe: { action: "Start", expected: "Scene appears",
+              desktop: [{ type: "key", code: "Space" }], mobile: [{ type: "tap", at: { target: "start" } }] },
+          },
+          capture: () => page.screenshot(),
+          evaluate: async script => {
+            if (!script.startsWith("window.__pmCaptureGameplayAuditFrame?.(")) return page.evaluate(script);
+            const mode = sequence[captures++];
+            if (mode === "missing") return null;
+            if (mode === "read-error") throw new Error("Confirmation unavailable");
+            return page.evaluate(`(() => { const frame = ${script}; window.paint(${JSON.stringify(mode)}); return frame; })()`);
+          },
+          replayRepresentativeAction: async () => {
+            await page.evaluate(`window.tick += 30; document.querySelector("button").style.background = "orange"`);
+          },
+        });
+        expect(captures).toBe(sequence.length);
+        return quality;
+      };
+      const audit = (quality: ViewportQuality) => evaluateDeliverableQuality({
+        artifactDigestHex: DIGEST, suiteVersion: "1.1.0", visualGateMode: "visual-review-v2",
+        archetypeId: "custom-3d-runtime", requireHardwareBackend: false, requireAudioResponse: false,
+        frames: quality.frames, runtime: { ...quality.runtime, rendererBackend: "webgl2" },
+      }).checks.find(check => check.id === "visual_scene_craft_audit");
+      const erased = await run(["clear", "clear", "clear"]);
+      expect(audit(erased)).toMatchObject({ passed: false, detail: expect.stringContaining("final render pass") });
+      expect(erased.uiLayoutFixHints).toMatchObject([{
+        code: "CANVAS_BLACK_OR_FROZEN", recurrence: 3, severity: "blocking",
+        hint: expect.stringContaining("cleared to black after drawing"),
+      }]);
+      expect(erased.frames.actionFrameIncludesDom).toBe(false);
+      expect(analyzePureCanvasFrame(erased.frames.actionPng!).opaqueBlack).toBe(true);
+      for (const sequence of [["clear", "night"], ["clear", "clear", "redraw"], ["clear", "clear", "missing"],
+        ["clear", "clear", "read-error"], ["depth", "night"], ["redraw", "night"], ["missing", "missing"]]) {
+        const runResult = await run(sequence);
+        expect(runResult.uiLayoutAudit?.passed, sequence.join("/")).toBe(true);
+        expect(runResult.uiLayoutFixHints).toBeUndefined();
+        const check = audit(runResult);
+        expect(check?.passed, sequence.join("/") + ": " + check?.detail).toBe(true);
+        if (sequence[0] === "clear") expect(check?.detail).toContain("not confirmed");
+        if (sequence[0] === "missing") expect(check?.detail).toContain("lacks a matched pair");
+      }
+    } finally { await browser.close(); }
   });
 
   describe("Positive fixtures (MUST PASS without false positives)", () => {

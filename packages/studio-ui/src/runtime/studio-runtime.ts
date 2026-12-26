@@ -253,11 +253,11 @@ export class StudioRuntimeController {
   private disposed = false;
   readonly session?: WorkspaceSession;
 
-  async hydrate(projectId: string, cursors: WorkspaceCursor = {}) {
+  async hydrate(projectId: string, cursors: WorkspaceCursor = {}, guard?: AbortSignal) {
     const session = this.session;
     if (!session || this.disposed || (this.state.projectId && this.state.projectId !== projectId)) return;
-    const page = await session.loadWorkspace(projectId, cursors);
-    if (!page || this.disposed) return;
+    const page = await session.loadWorkspace(projectId, cursors, guard);
+    if (!page || this.disposed || guard?.aborted) return;
     const priorRef = this.state.workspace?.preview;
     const current = this.state.activeJob;
     const writer = page.activeJob;
@@ -266,7 +266,9 @@ export class StudioRuntimeController {
       (current?.jobId !== writer.jobId ||
         writer.lastSeq > current.lastSeq ||
         current.status !== writer.status ||
-        (current.streamMode === "idle" && writer.status !== "waiting"));
+        current.stage !== writer.stage ||
+        (current.streamMode === "idle" && (writer.status !== "waiting" ||
+          (writer.stage === "pending_reconciliation" && !this.streamAbort))));
     if (!writer && current) this.stopProgressStream();
     this.update({ ...workspacePatch(page, this.state), ...(!writer ? { activeJob: null } : {}) });
     if (resume && writer) {
@@ -300,10 +302,10 @@ export class StudioRuntimeController {
     }
   }
 
-  async refreshWorkspace() {
+  async refreshWorkspace(guard?: AbortSignal) {
     if (!this.session || !this.state.projectId || this.disposed) return;
     try {
-      await this.hydrate(this.state.projectId);
+      await this.hydrate(this.state.projectId, {}, guard);
     } catch (error) {
       if (this.disposed) return;
       const status = (error as { status?: number }).status;
@@ -522,6 +524,30 @@ export class StudioRuntimeController {
       documentVisible: visible,
       diagnosticState: this.diagnostics.getState(),
     });
+    this.watchSettlement();
+  }
+
+  private settlement: AbortController | undefined;
+  private watchSettlement() {
+    const job = this.state.activeJob;
+    if (!this.session || this.disposed || !this.state.documentVisible ||
+        job?.status !== "waiting" || job.stage !== "pending_reconciliation" || !this.streamAbort) {
+      this.settlement?.abort();
+      this.settlement = undefined;
+      return;
+    }
+    if (this.settlement) return;
+    const controller = this.settlement = new AbortController();
+    const { signal } = controller;
+    // A parked job has no live event stream. Read only, with one request in
+    // flight and a capped backoff. Hydration owns the transition back to SSE.
+    void (async () => {
+      for (let ms = 2000; !signal.aborted; ms = Math.min(ms * 2, 30000)) {
+        await delay(ms, signal);
+        if (signal.aborted) return;
+        await this.refreshWorkspace(AbortSignal.any([signal, AbortSignal.timeout(15000)]));
+      }
+    })();
   }
 
   private assertModelChoiceValid(override?: StudioModelChoice): StudioModelChoice {
@@ -861,10 +887,16 @@ export class StudioRuntimeController {
   private async executeStartCommand(input: StudioStart, signal?: AbortSignal): Promise<StudioJob> {
     const controller = new AbortController();
     const job = await this.options.transport.start(input, signal ?? this.session?.signal ?? controller.signal);
-    this.update({ projectId: job.projectId });
+    this.update({ projectId: job.projectId, ...(input.kind === "remix" ? { remixForkStatus: "forked" } : {}) });
     if (this.session) await this.refreshWorkspace();
     else await this.attachToJob(job);
     return job;
+  }
+
+  async recoverCommand(projectId: string, remix = false): Promise<void> {
+    if (!this.session || this.disposed || (this.state.projectId && this.state.projectId !== projectId)) return;
+    this.update({ projectId, ...(remix ? { originKind: "remix", remixForkStatus: "forked" } : {}), notice: null });
+    await this.refreshWorkspace();
   }
 
   /**
@@ -906,6 +938,7 @@ export class StudioRuntimeController {
     }
 
     if (pauseProgress(job)) {
+      this.watchSettlement();
       this.appendTechnicalLog({
         at: nowIso,
         jobId: job.jobId,
@@ -933,6 +966,8 @@ export class StudioRuntimeController {
   }
 
   private stopProgressStream(): void {
+    this.settlement?.abort();
+    this.settlement = undefined;
     this.streamGeneration += 1;
     this.streamAbort?.abort();
     this.streamAbort = null;

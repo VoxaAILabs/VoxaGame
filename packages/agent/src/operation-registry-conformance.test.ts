@@ -392,6 +392,22 @@ describe("Canonical OperationRegistry Authoritative Schemas & Multi-Transport Co
       const callBody = (await callRes.json()) as { result: { isError?: boolean; content: Array<{ text: string }> } };
       expect(callBody.result.isError).not.toBe(true);
       expect(callBody.result.content[0]?.text).toContain('"speed": 8');
+      const ctx = { workspaceDir: ws, ops, mode: "execute" as const, toolSurface: "unified" as const, engineId: "three-3d", callbacks };
+      const pi = createUnifiedPiHostTools(ctx).find(t => t.name === "pressmake_context")!;
+      for (const args of [{ action: "stage_context" },
+        { action: "describe_action", tool: "pressmake_verify", targetAction: "playtest_candidate" }]) {
+        const direct = await executeUnifiedHostTool(ctx, "pressmake_context", args);
+        const projected = await pi.execute("lookup", args, undefined, undefined, {} as never);
+        expect(projected.content[0]).toEqual({ type: "text", text: direct.text });
+        const mcp = await fetch(bridge.url, {
+          method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + bridge.authToken },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/call",
+            params: { name: "pressmake_context", arguments: args } }),
+        });
+        const body = (await mcp.json()) as typeof callBody;
+        expect(body.result.content[0]?.text).toBe(direct.text);
+      }
+      expect(callbacks.playtestCandidate).not.toHaveBeenCalled();
     } finally {
       await bridge.close();
     }

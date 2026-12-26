@@ -5,17 +5,17 @@ exports[`shared authoring policy > 'kart' / 'en' preserves the brief through edi
   [
     "create",
     "game-studio three-3d-creator 3d-asset-pipeline visual-juice-vfx game-ui-frontend game-playtest-qa",
-    "authoring-v1-d8ea8ea4d29b13c2",
+    "authoring-v1-5f6b998067b1a8f6",
   ],
   [
     "edit",
     "game-studio three-3d-creator 3d-asset-pipeline visual-juice-vfx game-ui-frontend game-playtest-qa",
-    "authoring-v1-539466b83e8824aa",
+    "authoring-v1-6b3f01110fa2bb88",
   ],
   [
     "repair",
     "game-studio three-3d-creator 3d-asset-pipeline visual-juice-vfx game-ui-frontend game-playtest-qa",
-    "authoring-v1-0b6c3daa1ca06b52",
+    "authoring-v1-8321d636a7faa520",
   ],
 ]
 `;
@@ -25,17 +25,17 @@ exports[`shared authoring policy > 'kart' / 'zh' preserves the brief through edi
   [
     "create",
     "game-studio three-3d-creator 3d-asset-pipeline visual-juice-vfx game-ui-frontend game-playtest-qa",
-    "authoring-v1-bfa5f79f6dece552",
+    "authoring-v1-049a0f4f44c082de",
   ],
   [
     "edit",
     "game-studio three-3d-creator 3d-asset-pipeline visual-juice-vfx game-ui-frontend game-playtest-qa",
-    "authoring-v1-54d8f0c3350cb55a",
+    "authoring-v1-a781e2c61dce3be2",
   ],
   [
     "repair",
     "game-studio three-3d-creator 3d-asset-pipeline visual-juice-vfx game-ui-frontend game-playtest-qa",
-    "authoring-v1-90916e8d0daed822",
+    "authoring-v1-a4fc8e518f8fd51a",
   ],
 ]
 `;
@@ -45,17 +45,17 @@ exports[`shared authoring policy > 'original' / 'en' preserves the brief through
   [
     "create",
     "game-studio three-3d-creator 3d-asset-pipeline game-ui-frontend game-playtest-qa",
-    "authoring-v1-e4b061c532134a4a",
+    "authoring-v1-271f254129cb0440",
   ],
   [
     "edit",
     "game-studio three-3d-creator 3d-asset-pipeline game-ui-frontend game-playtest-qa",
-    "authoring-v1-4474a9f149a7ebec",
+    "authoring-v1-8fd5f0894be84946",
   ],
   [
     "repair",
     "game-studio three-3d-creator 3d-asset-pipeline game-ui-frontend game-playtest-qa",
-    "authoring-v1-b565cd775b48e680",
+    "authoring-v1-ddc7719f5d1fecea",
   ],
 ]
 `;
@@ -65,17 +65,17 @@ exports[`shared authoring policy > 'original' / 'zh' preserves the brief through
   [
     "create",
     "game-studio three-3d-creator 3d-asset-pipeline game-ui-frontend game-playtest-qa",
-    "authoring-v1-0f9b289932c6ff90",
+    "authoring-v1-8e5ee41ededc3fce",
   ],
   [
     "edit",
     "game-studio three-3d-creator 3d-asset-pipeline game-ui-frontend game-playtest-qa",
-    "authoring-v1-c940cf6e8e810a61",
+    "authoring-v1-a32489f6ff466241",
   ],
   [
     "repair",
     "game-studio three-3d-creator 3d-asset-pipeline game-ui-frontend game-playtest-qa",
-    "authoring-v1-338ca27d53df0ef5",
+    "authoring-v1-2397f4fccf208795",
   ],
 ]
 `;
@@ -85,17 +85,17 @@ exports[`shared authoring policy > 'platformer' / 'en' preserves the brief throu
   [
     "create",
     "game-studio phaser-2d platformer-3c sprite-2d-pipeline game-ui-frontend game-playtest-qa",
-    "authoring-v1-38a0d809e8557b23",
+    "authoring-v1-f93209dcfd6a9715",
   ],
   [
     "edit",
     "game-studio phaser-2d platformer-3c sprite-2d-pipeline game-ui-frontend game-playtest-qa",
-    "authoring-v1-641d1af98118e883",
+    "authoring-v1-01ff158a9217f19d",
   ],
   [
     "repair",
     "game-studio phaser-2d platformer-3c sprite-2d-pipeline game-ui-frontend game-playtest-qa",
-    "authoring-v1-b3cdf8014c6836b1",
+    "authoring-v1-a596aadb7c0a4b93",
   ],
 ]
 `;
@@ -105,17 +105,17 @@ exports[`shared authoring policy > 'platformer' / 'zh' preserves the brief throu
   [
     "create",
     "game-studio phaser-2d platformer-3c sprite-2d-pipeline game-ui-frontend game-playtest-qa",
-    "authoring-v1-90a3d6f6c6bd20a9",
+    "authoring-v1-4408547b23d970eb",
   ],
   [
     "edit",
     "game-studio phaser-2d platformer-3c sprite-2d-pipeline game-ui-frontend game-playtest-qa",
-    "authoring-v1-ece909cad4b12044",
+    "authoring-v1-ef00551b48ad653c",
   ],
   [
     "repair",
     "game-studio phaser-2d platformer-3c sprite-2d-pipeline game-ui-frontend game-playtest-qa",
-    "authoring-v1-408b53e60938c21e",
+    "authoring-v1-e2a8a640602952be",
   ],
 ]
 `;
@@ -125,17 +125,17 @@ exports[`shared authoring policy > 'puzzle' / 'en' preserves the brief through e
   [
     "create",
     "game-studio phaser-2d sprite-2d-pipeline game-juice-tuning game-ui-frontend game-playtest-qa",
-    "authoring-v1-00bc50d962a2e8f7",
+    "authoring-v1-5a3ef59a93190013",
   ],
   [
     "edit",
     "game-studio phaser-2d sprite-2d-pipeline game-juice-tuning game-ui-frontend game-playtest-qa",
-    "authoring-v1-0008312ad80ccd81",
+    "authoring-v1-7d14c4d8b7a62ba1",
   ],
   [
     "repair",
     "game-studio phaser-2d sprite-2d-pipeline game-juice-tuning game-ui-frontend game-playtest-qa",
-    "authoring-v1-8e5f52a355e31a1b",
+    "authoring-v1-e2ef43a324df2fd3",
   ],
 ]
 `;
@@ -145,17 +145,17 @@ exports[`shared authoring policy > 'puzzle' / 'zh' preserves the brief through e
   [
     "create",
     "game-studio phaser-2d sprite-2d-pipeline game-juice-tuning game-ui-frontend game-playtest-qa",
-    "authoring-v1-50ef45041334ab93",
+    "authoring-v1-c5f6ece5d2ec899f",
   ],
   [
     "edit",
     "game-studio phaser-2d sprite-2d-pipeline game-juice-tuning game-ui-frontend game-playtest-qa",
-    "authoring-v1-29758232687221d3",
+    "authoring-v1-5adb07b70ca5f073",
   ],
   [
     "repair",
     "game-studio phaser-2d sprite-2d-pipeline game-juice-tuning game-ui-frontend game-playtest-qa",
-    "authoring-v1-2185ded688647b55",
+    "authoring-v1-62dc4db00183817d",
   ],
 ]
 `;

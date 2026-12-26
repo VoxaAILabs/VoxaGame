@@ -697,7 +697,7 @@ export function createStudioAndGodotPanelController(
     const rows: Array<[string, string]> = [
       [
         tr("VoxaGame 版本", "VoxaGame Version"),
-        `v${info?.appVersion ?? "0.3.4"}${info?.isPackaged ? tr(" (打包版)", " (Packaged)") : tr(" (开发版)", " (Dev)")}`,
+        `v${info?.appVersion ?? "0.3.5"}${info?.isPackaged ? tr(" (打包版)", " (Packaged)") : tr(" (开发版)", " (Dev)")}`,
       ],
       ["Electron / Chromium", `${info?.electronVersion ?? "--"} / ${info?.chromiumVersion ?? "--"}`],
       [tr("Node.js / 系统架构", "Node.js / OS Arch"), `${info?.nodeVersion ?? "--"} · ${info?.platform ?? "--"} (${info?.arch ?? "--"})`],

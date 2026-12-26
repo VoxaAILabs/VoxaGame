@@ -1,3 +1,4 @@
+import { gameplayCandidate, gameplayFeedback, repairUsage } from "./live-growth/gameplay-feedback.js";
 import {
   resolveVisualDeliveryStatus,
   resolveVisualGateMode,
@@ -1668,6 +1669,13 @@ export function createStreamView(context: StreamViewContext) {
     statusLine.className = "proof-visual-status";
     statusLine.textContent = proof.label;
     drawer.appendChild(statusLine);
+    const rule = gameplayFeedback(rev, cached.evidence);
+    if (rule) {
+      const result = document.createElement("p");
+      result.className = "proof-visual-meta";
+      result.textContent = rule;
+      drawer.appendChild(result);
+    }
     const reviewManifest = cached.evidence.visualReviewEvidence ?? cached.evidence.visualAssessment?.visualReviewEvidence;
     if (reviewManifest) {
       const manifestMeta = document.createElement("p");
@@ -1820,6 +1828,8 @@ export function createStreamView(context: StreamViewContext) {
     const isDuplicateReceipt = Boolean(
       previous?.jobId === progress.jobId &&
       previous.bestRevision === progress.bestRevision &&
+      previous.casVersion === progress.casVersion &&
+      previous.gameplayRepair?.sourceRev === progress.gameplayRepair?.sourceRev &&
       previous.evidenceId === progress.evidenceId &&
       previous.terminal === progress.terminal &&
       previous.artifactDigestHex === progress.artifactDigestHex &&
@@ -2104,6 +2114,46 @@ export function createStreamView(context: StreamViewContext) {
       hint.textContent = gap;
       card.appendChild(hint);
     }
+    const candidate = gameplayCandidate(snap, progress);
+    const gameplay = gameplayFeedback(rev, ev) ??
+      (candidate && tr(`待验证 · ${candidate.quote}`, `Not yet verified · ${candidate.quote}`));
+    if (gameplay) {
+      const line = document.createElement("div");
+      line.className = "stream-result-gap";
+      line.textContent = gameplay;
+      card.appendChild(line);
+    }
+    if (candidate && progress) {
+      const info = document.createElement("div");
+      info.className = "stream-result-gap";
+      const usage = repairUsage(settingsState.aiSettings);
+      info.textContent = tr(`当前仍是 ${version}。`, `Still on ${version}. `) + usage;
+      const resume = document.createElement("button");
+      resume.type = "button";
+      resume.className = "outline-btn";
+      resume.dataset.action = "repair-gameplay";
+      resume.textContent = tr("从修复稿继续并重测", "Continue from repair draft and retest");
+      resume.disabled = !isCurrent() || !!stage.getAbState()?.active;
+      resume.addEventListener("click", () => {
+        if (resume.disabled || !isCurrent() || progress !== settledProgress ||
+            !projectState.snapshot || gameplayCandidate(projectState.snapshot, progress) !== candidate) return;
+        if (!context.settings.isAiReady()) {
+          void context.settings.openAiSettingsModal();
+          return;
+        }
+        if (usage !== repairUsage(settingsState.aiSettings)) { renderStream(); return; }
+        resume.disabled = true;
+        void context.turns.runAiAgentTurn(tr(
+          `请从私有修复稿继续，保留其他玩法，修正并重新验证这条规则「${candidate.quote}」。`,
+          `Continue from the private repair draft. Preserve other gameplay and fix and retest this rule: “${candidate.quote}”.`,
+        ), {
+          gameplayRepair: { progress, projectSessionId: snap.projectSessionId },
+          disableAutoRetry: true,
+          initialPhaseLabel: tr("修复玩法并重新验收", "Repairing gameplay and retesting"),
+        });
+      });
+      card.append(info, resume);
+    }
     if (feedback && progress && isolationBlocked(progress) && progress.resumable) {
       const runId = isolationRetryRun(progress);
       const retry = document.createElement("button");
@@ -2167,9 +2217,10 @@ export function createStreamView(context: StreamViewContext) {
       button.addEventListener("click", () => { if (isCurrent()) run(); });
       row.appendChild(button);
     }
-    if (latest) {
-      addControl(tr("调手感", "Tune"), () => void play("tuning"));
-      addControl(tr("指点画面", "Point & Edit"), () => void play("point"));
+    if (latest && !snap.needsRepair && !stage.getAbState()?.active) {
+      if (snap.config?.specs.length) addControl(tr("调手感", "Tune"), () => void play("tuning"));
+      if (dom.btnStagePointEdit && !dom.btnStagePointEdit.disabled)
+        addControl(tr("指点画面", "Point & Edit"), () => void play("point"));
     }
 
     const diffBtn = document.createElement("button");
@@ -2975,14 +3026,25 @@ export function createStreamView(context: StreamViewContext) {
       guide.className = "chat-guide-card";
       const guideTitle = document.createElement("div");
       guideTitle.className = "chat-guide-title";
-      guideTitle.textContent = tr("怎么修改这个游戏？", "How do I edit this game?");
+      const mounted = mountedRevision(snap) !== null;
+      const ready = context.settings.isAiReady();
+      guideTitle.textContent = mounted
+        ? tr("怎么修改这个游戏？", "How do I edit this game?")
+        : tr("下一步", "Next step");
       const guideList = document.createElement("div");
       guideList.className = "chat-guide-list";
-      for (const tip of [
-        tr("右侧直接试玩，点击顶部「调手感」边玩边微调参数", "Play on the right, or click Tuning above to adjust game feel live"),
-        tr("点顶部「指点画面」可直接选角色或画圈标注", "Click Point & Edit above to pick characters or annotate the stage"),
-        tr("连接 AI 后用中文提需求，试玩验好再保存", "Connect AI to describe changes in plain language, verify, and save"),
-      ]) {
+      const tips: string[] = [];
+      if (mounted) {
+        tips.push(tr("点击右侧游戏画面开始试玩", "Click the game on the right to play."));
+        if (snap.config?.specs.length && !snap.needsRepair && !stage.getAbState()?.active && !stageState.aiPreviewPending)
+          tips.push(tr("点击「调手感」调整游戏参数", "Open Tuning to adjust gameplay."));
+        if (dom.btnStagePointEdit && !dom.btnStagePointEdit.disabled)
+          tips.push(tr("用画面上的标注工具选中要改的位置", "Mark the area to change with the stage annotation tool."));
+      } else if (!ready && snap.project.skeletonId === "blank" && snap.pointers.previewRev === null) {
+        tips.push(tr("也可回到首页直接试玩模板，无需连接 AI。", "You can play a template from Home without connecting AI."));
+      }
+      if (ready) tips.push(tr("在下方写下想法，按 Enter 发送", "Describe your idea below and press Enter to send."));
+      for (const tip of tips) {
         const row = document.createElement("div");
         row.className = "chat-guide-row";
         const dot = document.createElement("span");
@@ -2997,7 +3059,7 @@ export function createStreamView(context: StreamViewContext) {
         const nudge = document.createElement("div");
         nudge.className = "chat-ai-nudge";
         const nudgeText = document.createElement("span");
-        nudgeText.textContent = tr("还没连接 AI？接入后即可用中文改游戏", "No AI connected yet? Connect to edit games with prompts");
+        nudgeText.textContent = tr("连接 AI 后即可发送创意", "Connect AI to send your idea.");
         const nudgeBtn = document.createElement("button");
         nudgeBtn.type = "button";
         nudgeBtn.className = "primary-btn pm-craft-action-btn";

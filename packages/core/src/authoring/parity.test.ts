@@ -35,6 +35,13 @@ describe("shared authoring policy", () => {
       expect(desktop.system).toContain("pressmake_verify");
       expect(cloud.system).toContain("request_playtest");
       expect(cloud.system).toContain("request_decision");
+      expect(cloud.system).toContain("update gameplayRule to open");
+      expect(cloud.system).not.toContain("replaceRule");
+      expect(desktop.system).toContain("creator confirmation before replay");
+      if (phase !== "create") {
+        expect(cloud.system).toContain("explicit new creator request");
+        expect(cloud.system).toContain("update the rule, controls and both checks");
+      }
       expect(cloud.system).toContain("First playable slice");
       expect(cloud.system).toContain("Leave design-constraints.json intact");
       expect(cloud.system).toContain("visualDirection, experienceProbe and regressionProbes");

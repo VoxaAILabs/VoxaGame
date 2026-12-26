@@ -701,6 +701,15 @@ describe("plan-ci-matrix", () => {
     }
   });
 
+  it("keeps browser jobs on the native ARM64 Edge provisioned for the Windows worker", () => {
+    const workflow = readFileSync(".github/workflows/ci.yml", "utf8");
+    expect(workflow).toContain("- &native-edge");
+    const browser = workflow.slice(workflow.indexOf("  browser-gates:"), workflow.indexOf("  pr-package-and-smoke-candidate:"));
+    expect(browser).toContain("- *native-edge");
+    expect(browser).toContain("if: runner.os != 'Windows' || runner.arch != 'ARM64'");
+    expect(browser).not.toContain("--only-shell || true");
+  });
+
   it("wires Windows x64 host-core 4-sharding and isolated studio-host guard in ci.yml", () => {
     const workflow = readFileSync(".github/workflows/ci.yml", "utf8");
     const browserGates = workflow.slice(

@@ -108,6 +108,29 @@ const PASSING_GATES = {
 const PASSING_PERF = assessRefinementPerformance(makePerf(), makePerf(), []);
 
 describe("refinement-decision pure state machine", () => {
+  it("retains a measured gameplay repair privately on a visual tie or win without granting publication", () => {
+    const baseline = makeVerdict({ overallScore: 87 });
+    const candidate = makeVerdict({ artifactDigestHex: "c".repeat(64), overallScore: 87, pairwise: {
+      candidateAId: "rev-1", candidateBId: "working-head", presentedOrder: ["A", "B"],
+      winner: "tie", scoreDelta: 0, rationale: "Equal appearance.",
+    } });
+    const options = { isWorkingHead: true, authorRound: 0, configuredMaxRounds: 1, canInvokeAuthor: true,
+      canRepairBaseline: false, baselineVerdict: baseline, candidateVerdict: candidate, performance: PASSING_PERF,
+      hardGates: PASSING_GATES, history: [baseline], gameplayRepair: "No overdraft" };
+    expect(decideAfterCandidateReview(options)).toMatchObject({
+      action: "seal_private_draft", draftKind: "gameplay_repair", continueLoop: false,
+    });
+    expect(decideAfterCandidateReview({ ...options, candidateVerdict: {
+      ...candidate, pairwise: { ...candidate.pairwise!, winner: "B", scoreDelta: 1 },
+    } })).toMatchObject({ action: "seal_private_draft", draftKind: "gameplay_repair" });
+    for (const override of [{ hardGates: { ...PASSING_GATES, gameplayHardGatePassed: false } },
+      { hardGates: { ...PASSING_GATES, hardConstraintsRegressed: true } },
+      { candidateVerdict: { ...candidate, dimensionScores: candidate.dimensionScores.map((d, i) =>
+        i === 2 ? { ...d, score: d.score - 1 } : d) } },
+      { candidateVerdict: { ...candidate, overallScore: 55 } }]) {
+      expect(decideAfterCandidateReview({ ...options, ...override }).action).toBe("reject_and_stop");
+    }
+  });
   it("decouples pending working-head review from author edit rounds and respects 0-round and 6-round deep budgets", () => {
     // Working head review consumes 0 author rounds even when maxRounds = 0.
     expect(

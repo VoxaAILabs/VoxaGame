@@ -92,6 +92,15 @@ export const CheckResultSchema = z.object({
 export type CheckResult = z.infer<typeof CheckResultSchema>;
 export const ChecksSchema = z.array(CheckResultSchema).max(4).refine(checks =>
   new Set(checks.map(c => c.purpose + "/" + c.profile)).size === checks.length);
+// Private observations of declared game metrics, never feed/boot credentials.
+export const RuleCheckSchema = z.object({
+  profile: z.enum(["desktop_pointer", "touch_portrait"]),
+  result: z.enum(["matched", "mismatch", "unverified"]),
+  phase: z.enum(["primary", "contrast"]).optional(),
+}).strict();
+export type RuleCheck = z.infer<typeof RuleCheckSchema>;
+export const RuleChecksSchema = z.array(RuleCheckSchema).min(1).max(2).refine(items =>
+  new Set(items.map(i => i.profile)).size === items.length);
 export const CheckTargetSchema = z.object({targetRevision: revision, targetBuildId: id}).strict();
 export type CheckTarget = z.infer<typeof CheckTargetSchema>;
 
@@ -102,7 +111,7 @@ export const MessageMetaSchema = z.object({
   beforeRevision: revision.optional(), afterRevision: revision.optional(),
   files: z.array(z.object({path, op: z.enum(["add", "edit", "delete"])}).strict()).max(12).optional(),
   omitted: count.optional(), error: z.object({code, repairable: z.boolean(), diagnosticId: id.optional()}).strict().optional(),
-  releaseId: release.optional(), checks: ChecksSchema.optional(),
+  releaseId: release.optional(), checks: ChecksSchema.optional(), ruleChecks: RuleChecksSchema.optional(),
 }).strict().refine(m => bytes(JSON.stringify(m)) <= 4096);
 export type MessageMeta = z.infer<typeof MessageMetaSchema>;
 export const MessageSchema = z.object({
@@ -151,6 +160,9 @@ export const RepairSchema = z.object({
   kind: z.literal("repair"), diagnosticId: id, modelChoice: StudioModelChoiceSchema.optional(),
 }).strict();
 export const AnswerSchema = z.object({
+  // The workspace already carries the monotonic sequence for this job.
+  // Omitted only by clients predating decision binding.
+  decisionSeq: count.optional(),
   commandId: id, answer: z.string().max(2000).refine(s => !!s.trim() && !scanTextForSecrets(s).length),
 }).strict();
 export const PublishSchema = z.object({

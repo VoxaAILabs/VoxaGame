@@ -474,6 +474,7 @@ export interface TurnExecutionResult {
   workspaceSyncPending?: boolean;
   sqlCommitMs?: number;
   violatedRuleIds?: string[];
+  gameplayRuleChange?: { from: string; to: string };
   lockedRuleCandidate?: FailedCandidateBaseline & { candidateSourceRev: string };
   resumableCandidate?: FailedCandidateBaseline & { candidateSourceRev: string };
   repairAttempts?: number;
@@ -1085,6 +1086,7 @@ export interface PressMakeDesktopBridge extends Partial<PressMakeCloudDesktopBri
     selectedObject?: StableObjectRef;
     stageScreenshotDataUrl?: string;
     userAttachments?: UserPromptImageAttachment[];
+    gameplayRepairSourceRev?: string;
     resumeFromCandidateSourceRev?: string;
     resumeCandidateBaseline?: FailedCandidateBaseline;
     resumeFailureContext?: {

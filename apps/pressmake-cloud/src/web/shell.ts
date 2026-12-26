@@ -117,8 +117,21 @@ export function renderShell(active: "play" | "community" | "create", locale: Loc
     </div></header><script defer src="/assets/vg-shell-v2.js"></script>`;
 }
 
+// Explicit sign-out also works outside /create. Leave other accounts,
+// unrelated keys and drafts awaiting reauthentication untouched.
+export const clearCreatorDrafts = `function clearCreatorDrafts(owner){
+  if(!owner)return;
+  try{
+    const prefix='vg-create-v1:['+JSON.stringify(owner)+',';
+    for(const key of Object.keys(window.localStorage)){
+      if(key.startsWith(prefix))window.localStorage.removeItem(key);
+    }
+  }catch{}
+}`;
+
 // Static, same-origin code only. No request data or identity is interpolated into the script.
 export const shellScript = `(()=>{
+ ${clearCreatorDrafts}
  const bar=document.querySelector('[data-vg-shell="2"]');
  if(!bar)return;
  const find=s=>bar.querySelector(s), avatar=find('.vg-avatar'), menu=find('.vg-account'), login=find('.vg-login');
@@ -194,7 +207,11 @@ export const shellScript = `(()=>{
    document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!menu.hidden){e.preventDefault();toggle(false);avatar.focus()}});
    find('[data-label="6"]').onclick=async()=>{
      const result=await fetch('/api/v1/auth/logout',{method:'POST'}).catch(()=>null);
-     if(result?.ok){window.dispatchEvent(new Event('vg-logout'));location.replace('/')}
+     if(result?.ok){
+       clearCreatorDrafts(me?.user?.id);
+       window.dispatchEvent(new Event('vg-logout'));
+       location.replace('/');
+     }
    };
  }
  addEventListener('vg-logout',()=>{++seq;me=null;paint()});
