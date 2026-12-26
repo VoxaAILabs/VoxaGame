@@ -400,6 +400,33 @@ describe("Provider Registry (provider-registry.ts)", () => {
 });
 
 describe("Protocol Media Adapters (media-adapters.ts)", () => {
+  it("preserves ordered reference bytes on the selected image endpoint and never retries without them", async () => {
+    const first = makeTinyPng().toString("base64");
+    const second = encodePngRgba({ width: 2, height: 2, rgba: new Uint8Array(16).fill(92) }).toString("base64");
+    const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({ data: [{ b64_json: first }] }));
+    const req = {
+      protocol: "openai-images" as const, providerId: "studio-fixture", baseUrl: "https://offline.invalid/custom",
+      model: "gpt-image-2.6", prompt: "Match the two outfits", transparentBackground: true, aspectRatio: "9:16" as const,
+      referenceImages: [{ dataBase64: first }, { bytesBase64: "data:image/png;base64," + second }], fetchImpl,
+    };
+    const res = await generateImageViaProtocol(req);
+    expect(res.model).toBe(req.model);
+    const [url, init] = fetchImpl.mock.calls[0]!;
+    expect(url).toBe(req.baseUrl + "/images/edits");
+    expect(JSON.parse(String(init?.body))).toMatchObject({
+      model: req.model, prompt: expect.stringContaining(req.prompt), size: "1024x1536", background: "transparent",
+      images: [first, second].map(data => ({ image_url: "data:image/png;base64," + data })),
+    });
+    fetchImpl.mockResolvedValueOnce(Response.json({ error: { message: "unsupported edits" } }, { status: 400 }));
+    await expect(generateImageViaProtocol(req)).rejects.toThrow(/unsupported edits/);
+    for (const bad of [
+      { model: "dall-e-3" }, { referenceImages: [{ dataBase64: "broken!" }] },
+      { protocol: "openrouter-chat-image" as const, providerId: "openrouter", model: "openai/gpt-image-2.6" },
+      { protocol: "codex-cli" as const, referenceImages: Array(5).fill({ dataBase64: first }), codexImageImpl: vi.fn() },
+    ]) await expect(generateImageViaProtocol({ ...req, ...bad })).rejects.toThrow(/reference|参考图/i);
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
   it("generates images via OpenAI-compat /images/generations (b64_json, size mapping, transparent background, keyless loopback, URL download & redaction)", async () => {
     const png = makeTinyPng();
     const jpeg = makeFakeJpeg();

@@ -1146,6 +1146,43 @@ describe("Host Multimodal Blind Visual Critic (Wave 2D)", () => {
     return { baseDir, manifest, base64ByIndex, specs };
   }
 
+  it("sends original action pixels on all three devices ahead of passive or alternate views", async () => {
+    const { manifest, baseDir, base64ByIndex } = await createDual16FrameFixture("d".repeat(64), 5);
+    const original = [...manifest.frames];
+    // Unrelated names and interleaving must not determine which pixels reach the model.
+    const order = [2, 3, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 4, 5, 0, 1];
+    manifest.frames = order.map(i => original[i]!);
+    for (const [index, kind, cameraLabel] of [[8, "clean_frame", "gameplay-action"], [9, "hud_frame", "hud-action"]] as const) {
+      Object.assign(original[index]!, { id: "mobile-landscape-view-" + index, kind, cameraLabel });
+    }
+    const requests: string[] = [];
+    const adapter = createOpenAiCompatibleVisualCriticAdapter({
+      modelId: "fixture", apiKey: "fixture", baseUrl: "https://offline.invalid/v1",
+      fetchImpl: async (_url, init) => {
+        requests.push(String(init?.body));
+        return Response.json({ choices: [{ message: { content: JSON.stringify({
+          dimensionScores: makeAllDimensionScores(91), overallScore: 91, minCriticalScore: 91, decision: "visual_passed",
+          confidence: 0.93, defects: [], unmetUserRequirements: [],
+        }) } }] });
+      },
+    });
+    const input = { manifest, evidenceBaseDir: baseDir, originalPrompt: "Shape a vase", adapter, maxFrames: 6,
+      requiredActionViews: ["desktop", "mobile", "mobile-landscape"] as const };
+    expect((await evaluateBlindVisualCritic(input)).gatePassed).toBe(true);
+    const parts = JSON.parse(requests[0]!).messages[1].content;
+    const sent = parts.flatMap((p: { image_url?: { url: string } }) => p.image_url ? [p.image_url.url.split(",")[1]] : []);
+    expect(new Set(sent)).toEqual(new Set([0, 1, 4, 5, 8, 9].map(i => base64ByIndex[i])));
+    expect(parts[0].text).toContain("mobile-landscape");
+    for (const bad of [
+      { ...input, manifest: { ...manifest, frames: [original[0]!] } },
+      { ...input, manifest: { ...manifest, frames: [original[2]!, original[3]!] } },
+      { ...input, experience: { artifactDigestHex: "b".repeat(64) } as CheckedExperience },
+    ]) {
+      expect((await evaluateBlindVisualCritic(bad)).verdict.decision).toBe("pending_visual_review");
+    }
+    expect(requests).toHaveLength(1);
+  });
+
   it.each([
     ["mobile HUD", 5], ["mobile clean", 1], ["desktop HUD", 4], ["desktop clean", 0],
     ["landscape", 5], ["same images", -1],
@@ -1204,14 +1241,16 @@ describe("Host Multimodal Blind Visual Critic (Wave 2D)", () => {
       mobile: [{ type: "tap" as const, at: { x: 0.3, y: 0.5 } }],
     } };
     let calls = 0;
-    const compare = () => compareCandidatesBlindAB({
-      candidateAId: "a", candidateBId: "b", playback: [plan, structuredClone(plan)],
+    const compare = (binding: { seed?: number; artifactDigestHex?: string } = {}) => compareCandidatesBlindAB({
+      candidateAId: "a", candidateBId: "b", playback: [plan, { ...plan, ...binding }],
       manifestA: a.manifest, manifestB: b.manifest, evidenceBaseDirA: a.baseDir, evidenceBaseDirB: b.baseDir,
       originalPrompt: "An interactive scene", adapter: { modelId: "judge", async evaluateBlindFrames() { return {}; },
         async compareBlindPairwise() { calls++; return { winner: "tie", scoreDelta: 0, rationale: "Similar" }; } },
     });
     b.manifest.frames[5]!.tick++;
     expect((await compare()).ok).toBe(true);
+    expect((await compare({ artifactDigestHex: a.manifest.artifactDigestHex })).ok).toBe(false);
+    expect((await compare({ seed: b.manifest.seed + 1 })).ok).toBe(false);
     b.manifest.frames[8]!.tick++;
     expect((await compare()).ok).toBe(false);
     b.manifest.frames[8]!.tick--;

@@ -25,6 +25,7 @@ import {
   inspectGlbTextureAudit,
   synthesizeProceduralWavBuffer,
 } from "@pressmake/core";
+import { buildVoxa52BoneHumanoidGlb } from "@pressmake/core/test-fixtures";
 import { sha256Hex } from "@pressmake/protocol/node";
 import {
   buildCodexDynamicToolSpecs,
@@ -304,6 +305,34 @@ it("reports provider-disabled separately and keeps a resumable operation without
     expect(generation).toHaveBeenCalledTimes(1);
     await expect(readFile(path.join(workspaceDir,args.outputPath))).rejects.toMatchObject({code:"ENOENT"});
   } finally {await rm(workspaceDir,{recursive:true,force:true});}
+});
+
+it("checks cloud rig and named clip claims against the collected GLB on both submit and resume", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "pressmake-rig-claims-"));
+  try {
+    for (const kind of ["static", "rig", "animated"]) {
+      const bytes = kind === "static" ? generateProceduralGlbBuffer({ preset: "crate" }).glbBuffer :
+        buildVoxa52BoneHumanoidGlb({ includeAnimations: kind === "animated" });
+      const result = { outcome: "completed", provider: "fixture", model: "fixture", mediaType: "model/gltf-binary",
+        bytes, rigged: true, animationClipMap: { idle: "idle", missing: "nonexistent" }, animationPresetApplied: "idle" } as const;
+      const ctx = { workspaceDir: root, ops: createRestrictedWorkspaceOps(root), mode: "execute" as const,
+        callbacks: { generateModel3d: async () => result,
+          resumeMediaOperation: async (_: string, operationId: string) => ({ kind: "model3d", operationId, result } as const) } };
+      for (const resume of [false, true]) {
+        const outputPath = "art-source/" + kind + Number(resume) + ".glb";
+        const args = { operationId: "model-" + kind, outputPath, assetUsage: "source" };
+        const response = await executeUnifiedHostTool(ctx, "pressmake_asset", resume ?
+          { ...args, action: "resume_media", kind: "model3d" } : { ...args, action: "generate_3d_model", prompt: "Character" });
+        expect(response.ok, response.text).toBe(true);
+        expect(await readFile(path.join(root, outputPath))).toEqual(bytes);
+        expect(response.details?.rigged).toBe(kind !== "static");
+        expect(response.details?.rigOutcome).toBe(kind === "static" ? "unverified" : "verified");
+        expect(response.details?.clipMap).toEqual(kind === "animated" ? { idle: "idle" } : undefined);
+        expect(response.details?.animationPresetApplied).toEqual(kind === "animated" ? "idle" : undefined);
+        expect(response.details?.unverifiedClipSlots).toContain("missing");
+      }
+    }
+  } finally { await rm(root, { recursive: true, force: true }); }
 });
 
 it("rejects a role mismatch before adopting a small model, and salvages the exact receipt without paying again", async () => {

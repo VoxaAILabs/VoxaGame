@@ -369,6 +369,7 @@ export function reviewManifestForEvidence(
   requireDual = false,
 ) {
   const primary = ev.visualReviewEvidence ?? ev.visualAssessment?.visualReviewEvidence;
+  if (primary && (primary.artifactDigestHex !== ev.artifactDigestHex || primary.seed !== ev.seed)) return undefined;
   const captures = ev.visualReviewManifests;
   if (!captures?.length) return requireDual ? undefined : primary;
   const desktop = captures.find(m => m.viewport.id === "desktop");

@@ -183,6 +183,8 @@ interface GameplayFrames {
   actionDomPng?: Buffer;
   inputExercised?: boolean;
   localizedInputExercised?: boolean;
+  /** Keep failed HUD attempts as diagnostics without claiming a completed action. */
+  representativeActionFailed?: boolean;
 }
 
 export interface QualityGateInput extends SceneAuditCameraContext {
@@ -1745,7 +1747,13 @@ export async function collectViewportQuality(options: {
   if (!template && !isCustom3D && !isCustom2DOrGodot) return { viewport, frames, runtime };
   const hook = "window.__PRESSMAKE__";
   const read = async () => GameSnapshotSchema.safeParse(await evaluate(hook + "?.getSnapshot?.()")).data;
-  const replay = template?.archetypeId === "slope-glide-3d";
+  const tuningTemplate = template?.archetypeId === "slope-glide-3d" ? template : undefined;
+  const probe = profile.experienceProbe;
+  const v2 = profile.visualGateMode === "visual-review-v2";
+  // Run the declared input in the quality window itself. Ambient motion (including
+  // a countdown after restart) says nothing about which action was exercised.
+  const representative = probe ? options.replayRepresentativeAction : undefined;
+  const replay = tuningTemplate && !representative;
   const seed = JSON.stringify(options.seed);
   const inputs = { right: true, throttle: true };
   const step = (ticks: number, boost: boolean) => hook + ".step?.(" + ticks + "," + JSON.stringify({ ...inputs, boost }) + ")";
@@ -1816,7 +1824,7 @@ export async function collectViewportQuality(options: {
   try {
     if (replay) await evaluate(hook + ".setAutomaticStep?.(false);" + reset + step(32, false));
     let playing = await read();
-    if (isCustom3D && (!playing || playing.phase !== "playing" || playing.tick >= 16)) {
+    if (isCustom3D && (representative || !playing || playing.phase !== "playing" || playing.tick >= 16)) {
       await evaluate(hook + "?.restart?.(" + seed + ",true)");
       playing = await read();
     } else if (isCustom2DOrGodot && (!playing || playing.phase !== "playing")) {
@@ -1827,11 +1835,9 @@ export async function collectViewportQuality(options: {
       await options.startGameplay();
       playing = await read();
     }
-    if (playing?.phase !== "playing") return { viewport, frames, runtime };
-    // Restart also restarts any countdown. Align both quality frames with the
-    // template's declared input window, so a transition cannot stand in for play.
-    if (template && !replay && options.withGameplayInput && profile.experienceProbe) {
-      const probe = profile.experienceProbe;
+    if (playing?.phase !== "playing" || playing.seed !== options.seed) return { viewport, frames, runtime };
+    // Without a replay driver, align the generic gesture with any leading waits.
+    if (template && !replay && !representative && options.withGameplayInput && probe) {
       const sequence = viewport === "mobile-landscape" ? probe[viewport] ?? probe.mobile : probe[viewport];
       for (const input of sequence) {
         if (input.type !== "wait") break;
@@ -1841,7 +1847,7 @@ export async function collectViewportQuality(options: {
           signal: options.signal,
           readSnapshot: async () => {
             const state = await read();
-            if (!state || state.phase !== "playing" || state.sceneId !== initial.sceneId || state.tick < lastTick) {
+            if (!state || state.phase !== "playing" || state.seed !== initial.seed || state.sceneId !== initial.sceneId || state.tick < lastTick) {
               throw new Error("Gameplay changed while waiting for the quality input window");
             }
             lastTick = state.tick;
@@ -1856,21 +1862,19 @@ export async function collectViewportQuality(options: {
     const hasAuditCapturer = profile.engineId === "three-3d" &&
       await evaluate("typeof window.__pmCaptureGameplayAuditFrame === 'function'") === true;
     let automaticStepDisabled = false;
-    let supportsAutomaticStep = false;
     // Capture playing frame before disabling automatic stepping so live-rAF games render naturally,
     // and fall back to a 1-tick armed step for step-driven renderers that only draw inside step().
     let canvasStart = hasAuditCapturer ? await captureAuditFrame(false) : undefined;
-    if (!canvasStart && hasAuditCapturer && (replay || hasStep)) {
+    if (!canvasStart && hasAuditCapturer && !representative && (replay || hasStep)) {
       canvasStart = await captureAuditFrame(false, step(1, false));
     }
     if (!canvasStart) {
       await samplePureCanvasDom(false);
     }
-    if (hasStep) {
+    if (hasStep && !representative) {
       automaticStepDisabled = await evaluate(
         "typeof " + hook + ".setAutomaticStep === 'function' && (" + hook + ".setAutomaticStep(false), true)",
       ) === true;
-      supportsAutomaticStep = automaticStepDisabled;
     }
     const canvasCapture = canvasStart?.seed === playing.seed && canvasStart?.sceneId === playing.sceneId &&
       canvasStart.tick >= playing.tick ? canvasStart : undefined;
@@ -1925,7 +1929,7 @@ export async function collectViewportQuality(options: {
         }
         const second = (canvasCapture ? atomic?.png : undefined) ?? await capture("action");
         const afterCapture = await read();
-        if (!samePlayingRun(afterCapture)) return false;
+        if (!samePlayingRun(afterCapture) || afterCapture.tick < action.tick) return false;
         if (!second) return true;
         const motion = first ? computeViewportFrameMotion(first, second) : 0;
         if (motion >= bestMotion) {
@@ -1947,7 +1951,7 @@ export async function collectViewportQuality(options: {
           }
           await options.observeGameplayCanvas?.();
           frames.actionPng = second;
-          frames.actionTick = (canvasCapture ? atomic?.tick : undefined) ?? action.tick;
+          frames.actionTick = (canvasCapture ? atomic?.tick : undefined) ?? (representative ? afterCapture.tick : action.tick);
           if (canvasCapture && atomic?.timestampMs !== undefined) frames.actionTimestampMs = Math.round(atomic.timestampMs);
           if (canvasCapture) frames.actionFrameIncludesDom = false;
           else if (afterCapture.tick === action.tick) frames.actionFrameIncludesDom = true;
@@ -2000,7 +2004,15 @@ export async function collectViewportQuality(options: {
       : undefined;
     await evaluate("(" + recordQualityWindow.toString() + ")()");
     try {
-      if (replay || hasStep) {
+      if (representative && probe) {
+        try {
+          await representative(probe);
+        } catch (err) {
+          if (!options.verifiedCombatInput) frames.representativeActionFailed = true;
+          throw err;
+        }
+        await observe(true, true);
+      } else if (replay || hasStep) {
         let stepped = 0;
         const target = replay ? 34 : 28;
         while (stepped < target) {
@@ -2021,7 +2033,7 @@ export async function collectViewportQuality(options: {
           await waitFrame();
         }
       }
-      if (!frames.inputExercised && options.withGameplayInput) {
+      if (!representative && !frames.inputExercised && options.withGameplayInput) {
         if (automaticStepDisabled) {
           await evaluate(hook + ".setAutomaticStep(true)");
           automaticStepDisabled = false;
@@ -2055,7 +2067,7 @@ export async function collectViewportQuality(options: {
             await waitFrame();
           }
         });
-      } else if (!replay && !isCustom3D && !hasStep) {
+      } else if (!representative && !replay && !isCustom3D && !hasStep) {
         await evaluate("new Promise(resolve => setTimeout(resolve, 120))");
         if (await observe(true) && pureCanvasSamples.length >= 2) {
           await evaluate("new Promise(resolve => setTimeout(resolve, 120))");
@@ -2100,129 +2112,8 @@ export async function collectViewportQuality(options: {
       });
       refreshUiLayoutAudit();
     }
-    const probe = profile.experienceProbe;
-    const v2 = profile.visualGateMode === "visual-review-v2";
-    // A DOM-inclusive replay also covers quiet canvases with local UI feedback.
-    // The independent pure-canvas black/context-loss checks still apply.
-    const captureReplayFrame = async (action: boolean) => {
-      if (isCustom3D) return captureAuditFrame(action, undefined, action);
-      const start = await read();
-      if (start?.phase !== "playing" || start.seed !== baseline.seed || start.sceneId !== baseline.sceneId) return;
-      const png = await capture(action ? "action" : "playing");
-      const end = await read();
-      if (!png || end?.phase !== "playing" || end.seed !== start.seed || end.sceneId !== start.sceneId ||
-          end.tick < start.tick) return;
-      return { png, tick: end.tick, seed: end.seed, sceneId: end.sceneId, audit: undefined, timestampMs: undefined };
-    };
-    if (((isCustom3D && hasAuditCapturer) || (v2 && isCustom2DOrGodot)) && probe?.metric && options.replayRepresentativeAction &&
-        (v2 || profile.gameplayMode === "generic-interactive" || profile.gameplayMode === "sandbox-pointer") &&
-        ((v2 && isCustom2DOrGodot && profile.gameplayMode !== "action") || !frames.playingPng || !frames.actionPng ||
-          !hasGameplayMotion(computeViewportFrameMotionStats(frames.playingPng, frames.actionPng)))) {
-      if (automaticStepDisabled) {
-        await evaluate(hook + ".setAutomaticStep(true)");
-        automaticStepDisabled = false;
-      }
-      await evaluate(reset);
-      const before = await captureReplayFrame(false);
-      if (before && before.seed === baseline.seed && before.sceneId === baseline.sceneId) {
-        await options.replayRepresentativeAction(probe);
-        const action = await captureReplayFrame(true);
-        if (action && action.tick > before.tick && action.seed === before.seed && action.sceneId === before.sceneId) {
-          const audit = parseSceneAuditViewportReport(
-            action.audit,
-            viewport,
-            profile.lookPreset,
-            profile.sceneAuditPolicy,
-            sceneAuditCameraContextForProfile(profile),
-            profile.visualGateMode ? { mode: profile.visualGateMode } : undefined,
-          );
-          if (!isCustom3D || (audit?.probeDetected && audit.worldLuminanceSpreadP95P10 !== undefined)) {
-            const normalMotion = hasGameplayMotion(computeViewportFrameMotionStats(before.png, action.png));
-            let localizedMotion = false;
-            let idlePng: Buffer | undefined;
-            if (v2 || !normalMotion) {
-              let idle: Awaited<ReturnType<typeof captureReplayFrame>>;
-              if (isCustom3D && hasStep && supportsAutomaticStep && action.tick >= 1 && action.tick <= 900) {
-                // Step deterministically to action.tick when supported so slow/virtualized GPUs
-                // that advance multiple fixed ticks per rAF do not overshoot the +-5 tick match window.
-                await evaluate(reset + hook + ".setAutomaticStep(false);");
-                try {
-                  if (action.tick > 1) {
-                    await evaluate(hook + ".step?.(" + (action.tick - 1) + ")");
-                  }
-                  idle = await captureAuditFrame(false, hook + ".step?.(1)");
-                } finally {
-                  await evaluate(hook + ".setAutomaticStep(true)").catch(() => {});
-                }
-                if (idle && (idle.seed !== action.seed || idle.sceneId !== action.sceneId || Math.abs(idle.tick - action.tick) > 5)) {
-                  idle = undefined;
-                }
-              }
-              if (!idle) {
-                await evaluate(reset);
-                // Sample the same seeded playing state with no input, near the action frame's tick.
-                const targetTick = Math.max(0, action.tick - 2);
-                const probeSequence = viewport === "mobile-landscape"
-                  ? probe["mobile-landscape"] ?? probe.mobile
-                  : probe[viewport];
-                const declaredWaitMs = probeSequence.reduce(
-                  (sum, stepItem) => sum + ("until" in stepItem && stepItem.until ? stepItem.until.timeoutMs : 0),
-                  0,
-                );
-                const idleDeadlineMs = Math.max(3500, Math.min(14_000, declaredWaitMs + 1500));
-                const reached = await evaluate(`new Promise(resolve => {
-                  const deadline = performance.now() + ${idleDeadlineMs};
-                  function check() {
-                    const state = window.__PRESSMAKE__?.getSnapshot?.();
-                    if (!state || state.phase !== "playing" || performance.now() > deadline) return resolve(false);
-                    if (state.tick >= ${targetTick}) return resolve(true);
-                    requestAnimationFrame(check);
-                  }
-                  check();
-                })`);
-                idle = reached === true ? await captureReplayFrame(false) : undefined;
-              }
-              if (idle && idle.seed === action.seed && idle.sceneId === action.sceneId && Math.abs(idle.tick - action.tick) <= 5) {
-                idlePng = idle.png;
-                const motionStats = measureMotionAgainstIdle(before.png, action.png, idle.png, v2);
-                localizedMotion = motionStats !== undefined && (motionStats.localResponse || isFocusedLocalizedInteraction({
-                  inputExercised: true,
-                  localizedInteractionVerified: true,
-                  gameplayMode: profile.gameplayMode,
-                  motionStats,
-                  minDistinctColorBins: Math.min(
-                    analyzePngVisualMetrics(before.png).distinctColorBins,
-                    analyzePngVisualMetrics(action.png).distinctColorBins,
-                  ),
-                  allowLowColorPalette: v2,
-                }));
-              }
-            }
-            if (v2 ? idlePng !== undefined : normalMotion || localizedMotion) {
-              frames.playingPng = before.png;
-              frames.playingTick = before.tick;
-              frames.playingFrameIncludesDom = !isCustom3D;
-              if (v2 && idlePng) frames.idlePng = idlePng;
-              frames.actionPng = action.png;
-              frames.actionTick = action.tick;
-              if (action.timestampMs !== undefined) frames.actionTimestampMs = Math.round(action.timestampMs);
-              if (before.timestampMs !== undefined) frames.playingTimestampMs = Math.round(before.timestampMs);
-              frames.actionFrameIncludesDom = !isCustom3D;
-              frames.inputExercised = true;
-              if (localizedMotion) frames.localizedInputExercised = true;
-              if (audit) {
-                runtime.renderObservation = parseRenderObservation(action.audit);
-                runtime.sceneAudit = { ...audit, actionFrame: { tick: action.tick, sha256Hex: sha256Hex(action.png) } };
-              }
-              await options.observeGameplayCanvas?.();
-              refreshUiLayoutAudit();
-            }
-          }
-        }
-      }
-    }
-    // The optional close-up is additional evidence. Keep the gameplay audit, its
-    // input window and its hash tied to the original camera.
+    // Capture an alternate view before any idle reset. The audit and action
+    // hash stay tied to the original gameplay camera.
     if (hasAuditCapturer && profile.visualGateMode === "visual-review-v2" && runtime.sceneAudit?.actionFrame &&
         await evaluate("typeof " + hook + ".setReviewCamera === 'function'") === true) {
       try {
@@ -2235,9 +2126,88 @@ export async function collectViewportQuality(options: {
         await evaluate(hook + ".setReviewCamera(null)");
       }
     }
-    if (replay) {
+    // Compare quiet interactions to a same-tick idle control. Keep the original
+    // action bytes, audit, telemetry and timestamp together throughout.
+    const pure = frames.actionFrameIncludesDom === false;
+    if (representative && probe?.metric && first && frames.actionPng && frames.actionTick !== undefined &&
+        ((isCustom3D && pure) || (v2 && isCustom2DOrGodot)) &&
+        (v2 || profile.gameplayMode === "generic-interactive" || profile.gameplayMode === "sandbox-pointer") &&
+        ((v2 && isCustom2DOrGodot && profile.gameplayMode !== "action") ||
+          !hasGameplayMotion(computeViewportFrameMotionStats(first, frames.actionPng)))) {
+      const action = { tick: frames.actionTick, png: frames.actionPng };
+      let idle: { seed?: unknown; sceneId?: unknown; tick: number; png: Buffer } | undefined;
+      if (pure && hasStep && action.tick >= 1 && action.tick <= 900 &&
+          await evaluate("typeof " + hook + ".setAutomaticStep === 'function'") === true) {
+        // Step deterministically to action.tick when supported so slow/virtualized GPUs
+        // that advance multiple fixed ticks per rAF do not overshoot the +-5 tick match window.
+        await evaluate(reset + hook + ".setAutomaticStep(false);");
+        try {
+          if (action.tick > 1) {
+            await evaluate(hook + ".step?.(" + (action.tick - 1) + ")");
+          }
+          idle = await captureAuditFrame(false, hook + ".step?.(1)");
+        } finally {
+          await evaluate(hook + ".setAutomaticStep(true)").catch(() => {});
+        }
+        if (idle && (idle.seed !== baseline.seed || idle.sceneId !== baseline.sceneId || Math.abs(idle.tick - action.tick) > 5)) {
+          idle = undefined;
+        }
+      }
+      if (!idle) {
+        await evaluate(reset);
+        // Sample the same seeded playing state with no input, near the action frame's tick.
+        const targetTick = Math.max(0, action.tick - 2);
+        const probeSequence = viewport === "mobile-landscape"
+          ? probe["mobile-landscape"] ?? probe.mobile
+          : probe[viewport];
+        const declaredWaitMs = probeSequence.reduce(
+          (sum, stepItem) => sum + ("until" in stepItem && stepItem.until ? stepItem.until.timeoutMs : 0),
+          0,
+        );
+        const idleDeadlineMs = Math.max(3500, Math.min(14_000, declaredWaitMs + 1500));
+        const reached = await evaluate(`new Promise(resolve => {
+          const deadline = performance.now() + ${idleDeadlineMs};
+          function check() {
+            const state = window.__PRESSMAKE__?.getSnapshot?.();
+            if (!state || state.phase !== "playing" || performance.now() > deadline) return resolve(false);
+            if (state.tick >= ${targetTick}) return resolve(true);
+            requestAnimationFrame(check);
+          }
+          check();
+        })`);
+        if (reached === true) {
+          if (pure) idle = await captureAuditFrame(false);
+          else {
+            const start = await read();
+            const png = await capture("playing");
+            const end = await read();
+            if (png && start?.phase === "playing" && end?.phase === "playing" && end.tick >= start.tick &&
+                start.seed === end.seed && start.sceneId === end.sceneId) idle = { ...end, png };
+          }
+        }
+      }
+      if (idle && idle.seed === baseline.seed && idle.sceneId === baseline.sceneId && Math.abs(idle.tick - action.tick) <= 5) {
+        if (v2) frames.idlePng = idle.png;
+        const motionStats = measureMotionAgainstIdle(first, action.png, idle.png, v2);
+        if (motionStats && (motionStats.localResponse || isFocusedLocalizedInteraction({
+          inputExercised: true,
+          localizedInteractionVerified: true,
+          gameplayMode: profile.gameplayMode,
+          motionStats,
+          minDistinctColorBins: Math.min(
+            analyzePngVisualMetrics(first).distinctColorBins,
+            analyzePngVisualMetrics(action.png).distinctColorBins,
+          ),
+          allowLowColorPalette: v2,
+        }))) {
+          frames.localizedInputExercised = true;
+          refreshUiLayoutAudit();
+        }
+      }
+    }
+    if (tuningTemplate) {
       runtime.tuningDeltas = {};
-      const controls = slopeControls(template.skeletonId);
+      const controls = slopeControls(tuningTemplate.skeletonId);
       const initial = await evaluate(hook + ".applyConfigPatch?.({})") as Record<string, unknown> | undefined;
       const baseline: Record<string, ProbeValue> = {};
       for (const { key } of controls) {

@@ -1647,7 +1647,7 @@ describe("Visual Craft Pipeline Gate & Authoritative VisualAssessment in finaliz
               audit: { probeDetected: true, worldLuminanceSpreadP95P10: 0.3 } };
           }
           if (script === "window.__PRESSMAKE__?.getSnapshot?.()") return {
-            schemaVersion: 1, phase: "playing", seed: 42, sceneId: "main", tick: 2,
+            schemaVersion: 1, phase: "playing", seed: 42, sceneId: "main", tick: acted ? 40 : 2,
             metrics: { ...craftRuntime }, recentEvents: [], objects: [],
           };
           if (script.includes("const deadline = performance.now()")) return true;
@@ -2468,6 +2468,54 @@ describe("Wave 1B — visual-review-v2 Honest Gate (No Fake-100 Visual Ship, No 
     expect(forgedEvidence.visualDeliveryStatus).toBe("pending_visual_review");
     expect(forgedEvidence.visualAssessment?.verdict).not.toBe("ship");
     expect(isVisuallyDeliverable(forgedEvidence, v2Profile)).toBe(false);
+  });
+
+  it.each(["desktop", "mobile"] as const)("samples the declared action on %s even when ambient motion passes", async viewport => {
+    const before = makeFlatGrayboxPng(), after = makeRichScenePng(12);
+    const ambient = makeRichScenePng(0);
+    const probe = {
+      action: "Shape the clay", expected: "The vessel widens",
+      desktop: [{ type: "key" as const, code: "KeyQ" }],
+      mobile: [{ type: "tap" as const, at: { target: "sculpt" } }],
+      metric: { name: "widened", equals: true },
+    };
+    for (const outcome of ["success", "failed", "reset", "no probe"]) {
+      let tick = 1, seed = 42, acted = false, generic = 0, replays = 0;
+      const run = await collectViewportQuality({
+        viewport, seed,
+        profile: { ...BLANK_PROFILE, ...(outcome === "no probe" ? {} : { experienceProbe: probe }) },
+        evaluate: async script => {
+          if (script === "window.__PRESSMAKE__?.getSnapshot?.()") return {
+            schemaVersion: 1, phase: "playing", seed, sceneId: "main", tick,
+            metrics: { widened: acted }, recentEvents: [], objects: [],
+          };
+          return null;
+        },
+        capture: async label => label === "playing" ? before : acted ? after : ambient,
+        withGameplayInput: async observe => { generic++; tick = 17; await observe(); },
+        replayRepresentativeAction: async declared => {
+          expect(declared).toEqual(probe);
+          replays++;
+          if (outcome === "failed") throw Error("No state transition");
+          if (outcome === "reset") seed++;
+          acted = true;
+          tick = 140;
+        },
+      });
+      if (outcome === "no probe") {
+        expect([generic, replays]).toEqual([1, 0]);
+        expect(run.frames.actionPng).toBe(ambient);
+      } else {
+        expect([generic, replays]).toEqual([0, 1]);
+        if (outcome === "success") {
+          expect(run.frames.actionPng).toBe(after);
+          expect(run.frames.actionTick).toBe(140);
+        } else {
+          expect(run.frames.actionPng).toBeUndefined();
+          expect(run.frames.inputExercised).toBeFalsy();
+        }
+      }
+    }
   });
 
   it("collects a matched idle frame for a quiet action on a static 2D surface", async () => {

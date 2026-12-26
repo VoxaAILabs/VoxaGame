@@ -627,6 +627,51 @@ it("commits 3D locally in queued state for instant 0-wait return, rejects finger
   }
 });
 
+it("pins private reference bytes to a chosen image provider before creating any job", async () => {
+  const { openRuntime, job } = await fixture();
+  const png = encodePngRgba({ width: 2, height: 2, rgba: new Uint8Array(16).fill(89) }).toString("base64");
+  const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({ data: [{ b64_json: png }] }));
+  const runtime = openRuntime(fetchImpl);
+  const request = { projectId, prompt: "A seedling", referenceImages: [{ dataBase64: png }] };
+  const operation = (idempotencyKey: string, extra: Partial<Parameters<typeof runtime.generateImageOperation>[0]> = {}) =>
+    runtime.generateImageOperation({ ...request, idempotencyKey, ...extra }, signal);
+  const deny = async (id: string, args: Parameters<typeof operation>[1], reason: RegExp) => {
+    await expect(operation(id, args)).rejects.toThrow(reason);
+    expect(job("image", id, args?.projectId ?? projectId)).toBeFalsy();
+    expect(fetchImpl).not.toHaveBeenCalled();
+  };
+  await deny("no-choice", {}, /参考图/);
+  await deny("unlisted", { modelId: "unlisted" }, /接收服务商/);
+  await deny("retired", { providerId: "openai", modelId: "dall-e-3" }, /不支持参考图/);
+  await deny("bad-image", { providerId: "openai", referenceImages: [{ dataBase64: "AAAA" }] }, /reference|参考图/i);
+  await runtime.saveSettings({ ...(await runtime.getSettings()), providers: { openai: { enabled: false } },
+    mediaDefaults: { image: { providerId: "openai", modelId: DEFAULT_OPENAI_UI_IMAGE_MODEL } },
+    customProviders: [{
+      id: "local-gallery", displayName: "Local Gallery", enabled: true, baseUrl: "http://127.0.0.1:9455/v1",
+      capabilities: ["image"], llmProtocol: "openai-completions", imageProtocol: "openai-images",
+      llmModels: [], imageModels: ["custom-image", DEFAULT_OPENAI_UI_IMAGE_MODEL], speechModels: [],
+    }] });
+  await deny("disabled", {}, /停用|未连接/);
+  await deny("disabled-model", { modelId: DEFAULT_OPENAI_UI_IMAGE_MODEL }, /停用|未连接/);
+  await runtime.saveSettings({ ...(await runtime.getSettings()),
+    mediaDefaults: { image: { providerId: "local-gallery", modelId: "custom-image" } } });
+  await deny("ambiguous", { modelId: DEFAULT_OPENAI_UI_IMAGE_MODEL }, /接收服务商/);
+  runtime.bindCreatorMediaPolicy("no-refs", creatorMediaPolicy("No reference images"));
+  await deny("policy", { projectId: "no-refs" }, /CREATOR_MEDIA_RESTRICTED/);
+  await expect(operation("custom")).resolves.toMatchObject({ outcome: "completed", model: "custom-image" });
+  expect(fetchImpl).toHaveBeenCalledTimes(1);
+  const [url, init] = fetchImpl.mock.calls[0]!;
+  expect(url).toBe("http://127.0.0.1:9455/v1/images/edits");
+  expect(JSON.parse(String(init!.body))).toMatchObject({ model: "custom-image",
+    images: [{ image_url: "data:image/png;base64," + png }] });
+  fetchImpl.mockResolvedValueOnce(Response.json({ error: { message: "unsupported edits" } }, { status: 400 }));
+  await expect(operation("rejected", { modelId: "custom-image" })).resolves.toMatchObject({ outcome: "failed" });
+  expect(fetchImpl).toHaveBeenCalledTimes(2);
+  expect(job("image", "rejected")?.status).toBe("failed");
+  await expect(operation("plain", { referenceImages: [] })).resolves.toMatchObject({ outcome: "completed" });
+  expect(fetchImpl.mock.calls[2]![0]).toBe("http://127.0.0.1:9455/v1/images/generations");
+});
+
 it("journals async image and speech operations with reference-byte fingerprinting, 0-wait queuing, and restart resume", async () => {
   const { openRuntime, job } = await fixture();
   const pngBytes = encodePngRgba({
@@ -634,8 +679,8 @@ it("journals async image and speech operations with reference-byte fingerprintin
     height: 2,
     rgba: new Uint8Array(2 * 2 * 4).fill(180),
   });
-  const refA = Buffer.from([1, 2, 3, 4]).toString("base64");
-  const refB = Buffer.from([9, 8, 7, 6]).toString("base64");
+  const refA = encodePngRgba({ width: 2, height: 2, rgba: new Uint8Array(16).fill(23) }).toString("base64");
+  const refB = encodePngRgba({ width: 2, height: 2, rgba: new Uint8Array(16).fill(53) }).toString("base64");
   const wavBytes = synthesizeProceduralWavBuffer({ preset: "coin" }).wavBuffer;
 
   let releaseImage!: () => void;
@@ -710,6 +755,10 @@ it("journals async image and speech operations with reference-byte fingerprintin
       result: { outcome: "completed", bytesBase64: pngBytes.toString("base64") },
     });
     expect(job("image", "op-img-async-1")?.status).toBe("completed");
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchImpl.mock.calls[0]!;
+    expect(url).toBe("https://api.openai.com/v1/images/edits");
+    expect(JSON.parse(String(init?.body)).images).toEqual([{ image_url: "data:image/png;base64," + refA }]);
 
     // Journaled speech operation
     const ttsDone = await runtime.generateTtsOperation(
