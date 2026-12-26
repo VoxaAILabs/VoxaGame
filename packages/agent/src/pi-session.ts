@@ -354,7 +354,8 @@ export class PiCodingSession implements CodingSession {
 
       const skillReadFiles = stagedSkills && new Map([...stagedSkills.files, ...stagedSkills.referenceFiles]);
       const stage1Tools =
-        mode === "text" ? [] : createStage1WorkspaceTools(request.workspaceDir, skillReadFiles ?? undefined);
+        mode === "text" ? [] : createStage1WorkspaceTools(request.workspaceDir, skillReadFiles ?? undefined,
+          { engineId: this.options.engineId, mediaPolicy: request.mediaPolicy });
       const filteredStage1Tools =
         mode === "plan"
           ? stage1Tools.filter((t) => READ_ONLY_TOOLS.has(t.name))

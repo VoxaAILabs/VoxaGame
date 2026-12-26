@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
+import { threeStageReference } from "./authoring-help.js";
 import { describe, expect, it } from "vitest";
 import { REGISTERED_PRESSMAKE_TOOLS, auditSkillMarkdownConsistency, resolveArchetypeSkills } from "./skill-registry.js";
 
@@ -43,6 +44,8 @@ it("typechecks the skill Markdown examples against the shipped Three.js runtime 
   ];
   const normalizeTsPath = (file: string) => file.replace(/\\/g, "/");
   const fixtures = new Map<string, string>();
+  fixtures.set(normalizeTsPath(path.join(engine, "stage-context-example.mts")),
+    "declare const container: HTMLElement, title: string;\n" + threeStageReference("three-3d").runtimeApi + "\ngame.dispose();");
   for (const doc of docs) {
     const markdown = await readFile(doc, "utf8");
     const snippets = [...markdown.matchAll(/^```ts\r?\n([\s\S]*?)^```/gm)];

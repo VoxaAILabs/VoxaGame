@@ -43,6 +43,7 @@ import {
   type MediaOperationKind,
 } from "@pressmake/protocol";
 import { AUDIO_PRESETS } from "./media-tools.js";
+import { gameplayEncoding, playtestHelp } from "./authoring-help.js";
 import type {
   CodexDynamicToolSpec,
   UnifiedHostToolCallbacks,
@@ -909,6 +910,8 @@ function formatOperationValidationHint(
   const fieldPath = details.path || (details.field ? `/${details.field}` : undefined);
   const unknown = details.unknownKeys ?? [];
   switch (invocation.operationId) {
+    case "verify.playtest_candidate":
+      return details.field === "gameplayCheck" ? gameplayEncoding : null;
     case "asset.generate_3d_model":
       return formatGenerate3dModelSchemaHint({
         surface,
@@ -1815,7 +1818,9 @@ export class OperationRegistry {
       tool, action, readOnly: op.readOnly, permission: op.permission,
       ...(route ? { route } : {}),
       description: op.unifiedActionDoc ?? op.description,
-      usage: op.action ? "Pass these fields alongside action at the top level." : "Pass these fields directly without action.",
+      ...(op.operationId === "verify.playtest_candidate" && ctx.engineId !== "godot-4" ? playtestHelp() : {
+        usage: op.action ? "Pass these fields alongside action at the top level." : "Pass these fields directly without action.",
+      }),
       parameters: structuredClone(op.inputSchema),
     };
   }
