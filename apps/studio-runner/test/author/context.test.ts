@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { cp, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -160,3 +161,25 @@ it("loads every reviewed skill and reference using only compiled deployment file
     await rm(root, { recursive: true, force: true });
   }
 }, 30_000);
+
+it("reproduces only an exact v0.3.4 cloud policy for a checkpoint and never for a new job", () => {
+  const input = {brief: "Make a garden with two gates", engine: "three-3d" as const, edit: null,
+    locks: [], capabilities: ["deepseek" as const], phase: "create" as const, mediaPolicy: {}};
+  // Captured by running the v0.3.4 author composer for these exact inputs.
+  const pinned = "e5cab9042f76bf75ca2532da796e9dc7a394bb691c616d12c3f2044811d0134f";
+  const current = defaultComposeContext(input);
+  expect(current.policyDigest).not.toBe(pinned);
+  expect(current.system).toContain("gameplayRule");
+  for (const phase of ["create", "repair"] as const) {
+    const previous = defaultComposeContext({...input, phase}, pinned);
+    expect(previous.policyDigest).toBe(pinned);
+    expect(createHash("sha256").update(previous.system).digest("hex")).toBe(phase === "create"
+      ? "0a77c4430e214145bdfff63e85bce3d8f18d3b1dd722363332de75b51294a546"
+      : "bf33117b919fc9b86209a3c0056a01f34b6693e5859e23c71981d474505dd06c");
+  }
+  const answer = defaultComposeContext({...input, decisions: [{question: "Blue?", answer: "Blue please"}]}, pinned);
+  expect(answer.policyDigest).toBe(pinned);
+  expect(answer.context).toContain("Blue please");
+  expect(answer.system).not.toContain("exclusivity");
+  expect(defaultComposeContext({...input, locks: ["No audio"]}, pinned).policyDigest).not.toBe(pinned);
+});

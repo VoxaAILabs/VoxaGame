@@ -162,3 +162,28 @@ it.each([
     await rm(dir, {recursive: true, force: true});
   }
 });
+
+it("closes a mismatched deployment checkpoint without replaying the settled operation or retaining the writer", async () => {
+  const send = vi.fn(async () => stream("deepseek", {name: "request_decision", question: "Blue?"}));
+  const {h, runtime} = await fixture(send);
+  try {
+    const a = await queued(h, {kind: "blank", engine: "three-3d", commandId: "first",
+      prompt: "Make a garden", constraints: [], modelChoice: pin});
+    await runNext(runtime, signal);
+    await data(api(h, "/jobs/" + a.jobId + "/answer", {commandId: "answer", answer: "Yes"}));
+    const prior = runtime.providers;
+    const changed: Runtime = {...runtime, providers(work) {
+      const {policy, router} = prior(work);
+      return {router, policy: {...policy, text: {...policy.text, budget: 999}}};
+    }};
+    await expect(runNext(changed, signal)).rejects.toThrow("OPERATION_CONFLICT");
+    const db = h.db.sqlite;
+    expect(db.prepare("SELECT writer_job_id FROM studio_projects WHERE project_id=?").get(a.projectId)?.writer_job_id).toBeNull();
+    expect(db.prepare("SELECT stage FROM studio_jobs WHERE job_id=?").get(a.jobId)?.stage).toBe("failed");
+    expect(db.prepare("SELECT payload_json FROM studio_events WHERE job_id=? ORDER BY seq DESC").get(a.jobId)?.payload_json)
+      .toContain("OPERATION_CONFLICT");
+    expect(db.prepare("SELECT actual FROM studio_operations").all()).toEqual([{actual: 57}]);
+    expect(await runNext(runtime, signal)).toBe(false);
+    expect(send).toHaveBeenCalledOnce();
+  } finally { h.close(); }
+});

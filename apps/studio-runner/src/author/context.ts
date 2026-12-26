@@ -15,7 +15,18 @@ const host = [
   "Private review frames are device diagnostics. Only the independent checker can certify boot or play.",
 ].join("\n");
 
-export function defaultComposeContext(input: Parameters<ComposeContext>[0]) {
+export function defaultComposeContext(input: Parameters<ComposeContext>[0], pinned?: string) {
+  const current = compose(input);
+  if (pinned && pinned !== current.policyDigest) {
+    const previous = compose(input, "cloud-v0.3.4");
+    if (previous.policyDigest === pinned) return previous;
+  }
+  // The engine compares the full digest before using the result, including
+  // for custom composers. An unknown policy never falls back to a new one.
+  return current;
+}
+
+function compose(input: Parameters<ComposeContext>[0], recovery?: "cloud-v0.3.4") {
   const availableMedia = Object.entries(input.mediaPolicy).flatMap(([kind, route]) =>
     route.choice.mode === "explicit" && input.capabilities.includes(route.choice.provider) ? [kind] : []);
   const edits = [...(input.priorEdits ?? []), ...(input.edit !== null ? [input.edit] : [])];
@@ -29,22 +40,22 @@ export function defaultComposeContext(input: Parameters<ComposeContext>[0]) {
     // The router enforces the full serialized request budget, including long briefs.
     maxTokens: 64_000,
   };
-  const compose = (phase: NonNullable<AuthorContextInput["phase"]>) =>
-    composeAuthorContext({ ...common, phase, availableMedia: phase === "repair" ? [] : availableMedia }, "cloud");
+  const forPhase = (phase: NonNullable<AuthorContextInput["phase"]>) =>
+    composeAuthorContext({ ...common, phase, availableMedia: phase === "repair" ? [] : availableMedia }, "cloud", recovery);
   // Pin both legal phases up front. A compiler repair changes the prompt but
   // must not let a reclaimed job silently switch its policy or deployed routes.
-  const initial = compose(input.edit === null ? "create" : "edit");
-  const repair = compose("repair");
+  const initial = forPhase(input.edit === null ? "create" : "edit");
+  const repair = forPhase("repair");
   // Decisions are already bound by the checkpoint digest. Reapply the
   // creator's answers to the shared permission policy, never model questions.
   // Keep the original deployment fingerprint stable across a decision.
   const current = input.decisions?.length ? composeAuthorContext({
     ...common, phase: input.phase, edit: [...edits, ...input.decisions],
     availableMedia: input.phase === "repair" ? [] : availableMedia,
-  }, "cloud") : input.phase === "repair" ? repair : initial;
+  }, "cloud", recovery) : input.phase === "repair" ? repair : initial;
   // Add the shared rule instructions once. Keep the host policy stable for
   // outstanding author leases. The request digest binds the actual prompt.
-  const guidance = ruleGuidance ? [
+  const guidance = ruleGuidance && !recovery ? [
     current.system.includes(ruleGuidance) || current.context.includes(ruleGuidance) ? "" : ruleGuidance,
     "Cloud rule diagnostics support key and tap sequences. Expose scalar metrics in getSnapshot().metrics before and after input. Boot and device motion alone cannot verify a gameplay rule.",
   ].filter(Boolean) : [];

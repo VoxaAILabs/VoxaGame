@@ -15,7 +15,7 @@ import {
   type PlayRenewalSupervisor,
   type StudioBuild,
 } from "@pressmake/cloud-contract";
-import { digest, runAuthor, runBlindVisualReview, type AuthorPolicy, type ComposeContext, type CloudRouter } from "./author/index.js";
+import { AuthorCheckpointConflict, digest, runAuthor, runBlindVisualReview, type AuthorPolicy, type ComposeContext, type CloudRouter } from "./author/index.js";
 import type { Compilation, compile } from "./build/isolated.js";
 import { verifyAndSealOutputDirectory } from "./build/isolation.js";
 import { ControlHttp, HttpAuthorControl, type PulledJob } from "./control-http.js";
@@ -497,7 +497,12 @@ export async function runNext(runtime: Runtime, parent: AbortSignal) {
   } catch (err) {
     // Leave ambiguous transport outcomes to lease recovery. Never replay an
     // acknowledged provider submission after an expired heartbeat.
-    if (!signal.aborted && (err instanceof RepairExhausted || err instanceof BuildDiagnosticsError)) {
+    if (!signal.aborted && err instanceof AuthorCheckpointConflict) {
+      // The lease CAS fences this writer. Outstanding operations may only
+      // settle through their original receipts, even after terminal failure.
+      console.error(JSON.stringify({jobId: job.jobId, reason: err.message}));
+      await control.complete({ errorCode: err.message }, signal);
+    } else if (!signal.aborted && (err instanceof RepairExhausted || err instanceof BuildDiagnosticsError)) {
       await control.complete({
         errorCode: err instanceof RepairExhausted ? "REPAIR_EXHAUSTED" : "BUILD_DIAGNOSTICS",
         diagnostic: err.detail,

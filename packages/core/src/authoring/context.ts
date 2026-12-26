@@ -37,14 +37,14 @@ export interface AuthorContextInput {
   maxTokens?: number;
 }
 
-function cloudTools(media: CreatorMediaPolicy, available?: readonly string[]) {
+function cloudTools(media: CreatorMediaPolicy, available?: readonly string[], legacy = false) {
   const kinds = ["model3d", "rig", "animation", "image", "sfx", "music", "speech"] as const;
   const allowed = kinds.filter(kind => (!available || available.includes(kind)) && !mediaBlocked(media, kind === "rig" || kind === "animation" ? "model3d" : kind));
   const text = [
     "Use only the Cloud VFS and the tools offered for this job. Use approved modules and relative project paths.",
     allowed.length ? "Use request_media only when authorized and available. Eligible kinds: " + allowed.join(", ") + "." : "",
     "Use request_playtest for real desktop and touch checks. Use request_decision for conflicts or missing authorization.",
-    "For an explicit removal of exclusivity, update gameplayRule to open.",
+    !legacy && "For an explicit removal of exclusivity, update gameplayRule to open.",
   ].filter(Boolean).join("\n");
   return { allowed, text };
 }
@@ -136,7 +136,10 @@ function policyFingerprint(text: string) {
   return "authoring-v1-" + hash.toString(16).padStart(16, "0");
 }
 
-export function composeAuthorContext(input: AuthorContextInput, surface: HostSurface) {
+export function composeAuthorContext(input: AuthorContextInput, surface: HostSurface, recovery?: "cloud-v0.3.4") {
+  // The old cloud system, context, budget and policy fingerprint must all
+  // come from the same projection when resuming a sealed checkpoint.
+  const legacy = surface === "cloud" && recovery === "cloud-v0.3.4";
   const capabilities = HostCapabilitiesSchema.parse(input.capabilities);
   const portable = surface === "cloud" || capabilities.surface === "cloud" ||
     !capabilities.local3d.available || !capabilities.localProject.available;
@@ -173,7 +176,7 @@ export function composeAuthorContext(input: AuthorContextInput, surface: HostSur
     "First playable slice: input → visible goal feedback → success or failure → replay. Seal a reversible checkpoint without waiting for slow media.",
     "A draft preview is unverified. Require real desktop and touch play, visible outcomes and repeated restarts before marking it playable.",
     milestone.verification, milestone.presentation, ASSET_PRIORITY,
-    engineId !== "godot-4" && (turn === "create" ? GAMEPLAY_RULE_GUIDANCE :
+    !legacy && engineId !== "godot-4" && (turn === "create" ? GAMEPLAY_RULE_GUIDANCE :
       "Keep gameplayRule through unrelated edits and refinements. Only for an explicit new creator request, update the rule, controls and both checks together. Ask if ambiguous. Replay and flag unverified outcomes."),
     "Keep media requests asynchronous. Reuse operation IDs. Verify provenance, loading and actual scene use before replacing a placeholder.",
     milestone.finish,
@@ -200,7 +203,7 @@ export function composeAuthorContext(input: AuthorContextInput, surface: HostSur
       "\nCreator answer:\n" + item.answer),
   ].join(""));
   const context = instructions + userPrompt;
-  const { text: cloud, allowed: availableMedia } = cloudTools(media, input.availableMedia);
+  const { text: cloud, allowed: availableMedia } = cloudTools(media, input.availableMedia, legacy);
   const desktop = desktopTools(input.toolSurface ?? "unified", three, media);
   // Reserve the larger tool layer on both surfaces so quotas cannot drift.
   const maxTokens = input.maxTokens ?? 16_384;
