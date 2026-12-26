@@ -106,7 +106,8 @@ export {
 
 function startWorkbench(): void {
   const dom = bindWorkbenchDom();
-  const account = observeDraftAccount(window.pressmakeDesktop, () => {
+  const desktop = window.pressmakeDesktop;
+  const cloudBridge = observeDraftAccount(desktop, () => {
     projects.cancelWelcomePreparation();
     turns.clearPromptQueueAndRetry("account_change");
     state.project.drafts.clear();
@@ -114,7 +115,6 @@ function startWorkbench(): void {
     dom.inpWelcomeHeroIdea.value = "";
     turns.onProjectDraftChanged();
   });
-  const desktop = { ...window.pressmakeDesktop, ...account };
   const stage = new SingleStageController();
   const state = createWorkbenchState();
 
@@ -339,7 +339,7 @@ function startWorkbench(): void {
   };
   const skills = createSkillsStudio(context);
   const revisions = createCodeDiff(context);
-  const exporter = createExportPopover(context, () => studioUx.shareFeedbackPanel.generateShareBundle("lan_qr"));
+  const exporter = createExportPopover(context, () => studioUx.shareFeedbackPanel.generateShareBundle("lan_qr"), cloudBridge);
   const stream = createStreamView(context);
   const turns = createTurnController(context);
   const settings = createSettingsModal({
@@ -637,7 +637,7 @@ function startWorkbench(): void {
   const communityGallery = createCloudCommunityGalleryView({
     container: dom.cloudCommunityOverlay,
     accountSlot: dom.tbCommunityAccountSlot,
-    bridge: desktop,
+    bridge: cloudBridge,
     t: (key, params) => settings.t(key, params),
     onSelectCard: (card) => {
       communityGallery.closeActivePopovers();

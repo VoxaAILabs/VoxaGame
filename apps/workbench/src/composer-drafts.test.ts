@@ -94,4 +94,21 @@ describe("window-local project drafts", () => {
     expect(clear).toHaveBeenCalledTimes(3);
     expect(store.workspace.attachments).toEqual([]);
   });
+
+  it("observes a frozen preload without taking a snapshot of unrelated methods", async () => {
+    const clear = vi.fn();
+    let reads = 0;
+    let version = 1;
+    const preload = Object.freeze({
+      cloudLogout: vi.fn(async () => ({ ok: true as const })),
+      get currentVersion() { reads++; return version; },
+    });
+    const observed = observeDraftAccount(preload, clear);
+    expect(reads).toBe(0);
+    version++;
+    expect(observed.currentVersion).toBe(2);
+    await observed.cloudLogout();
+    expect(clear).toHaveBeenCalledOnce();
+    expect(preload.cloudLogout).toHaveBeenCalledOnce();
+  });
 });

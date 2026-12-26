@@ -98,7 +98,7 @@ export class ComposerDrafts {
 // Observe the existing community and publish calls. Do not poll the account service for local drafts.
 type AccountBridge = Pick<PressMakeDesktopBridge, "cloudGetAuthStatus" | "cloudCompleteDesktopLogin" | "cloudLogout">;
 
-export function observeDraftAccount(bridge: AccountBridge, clear: () => void): AccountBridge {
+export function observeDraftAccount<T extends AccountBridge>(bridge: T, clear: () => void): T & AccountBridge {
   let account: string | null | undefined;
   let generation = 0;
   function update(status: CloudDesktopAuthStatus | null, explicit: boolean) {
@@ -106,7 +106,7 @@ export function observeDraftAccount(bridge: AccountBridge, clear: () => void): A
     if (account !== next && (explicit || account !== undefined)) clear();
     account = next;
   }
-  return {
+  const observed: AccountBridge = {
     ...(bridge.cloudGetAuthStatus && { cloudGetAuthStatus: async () => {
       const request = ++generation;
       const status = await bridge.cloudGetAuthStatus!();
@@ -126,4 +126,7 @@ export function observeDraftAccount(bridge: AccountBridge, clear: () => void): A
       return result;
     } }),
   };
+  // Electron can freeze the preload bridge. Shadow just the observed methods
+  // without modifying it or snapshotting the other live methods.
+  return Object.create(bridge, Object.getOwnPropertyDescriptors(observed));
 }
