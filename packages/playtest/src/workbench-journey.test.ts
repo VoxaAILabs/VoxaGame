@@ -24,7 +24,9 @@ async function launchJourneyBrowser() {
 }
 
 const workbenchDist = createBuiltWorkbenchDistLoader();
-const WORKBENCH_ORIGIN = "http://workbench.journey";
+// Separate loopback ports keep the browser's same-origin policy active while
+// avoiding cross-site process swaps on each about:blank preview remount.
+const WORKBENCH_ORIGIN = "http://127.0.0.1:43126";
 const STAGE_ORIGIN = "http://127.0.0.1:43127";
 const REFERENCE_PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j7ioAAAAASUVORK5CYII=",
@@ -655,6 +657,8 @@ it("completes a creator journey through the built Workbench using Chromium UI an
         button.click(),
       ]);
       await frame.waitForLoadState("load");
+      expect(await frame.evaluate(() => location.origin)).toBe(STAGE_ORIGIN);
+      expect(await page.locator("#stage-frame").evaluate(el => (el as HTMLIFrameElement).contentDocument === null)).toBe(true);
       await expect.poll(() => stage.locator("#game-revision").textContent()).toBe("Revision " + revision);
       await expect.poll(() => stage.locator("#game-run").textContent()).toBe("menu / moves: 0");
     };

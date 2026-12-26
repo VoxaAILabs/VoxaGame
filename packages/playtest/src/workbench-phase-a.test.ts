@@ -10,7 +10,9 @@ import {
 } from "./workbench-dist-fixture.js";
 
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j7ioAAAAASUVORK5CYII=";
-const WORKBENCH_ORIGIN = "http://workbench.fixture";
+// Separate loopback ports keep the browser's same-origin policy active while
+// avoiding cross-site process swaps on each about:blank preview remount.
+const WORKBENCH_ORIGIN = "http://127.0.0.1:43126";
 const SESSION = "fixture-session";
 const workbenchDist = createBuiltWorkbenchDistLoader();
 
@@ -769,6 +771,8 @@ async function mountAfter(action: () => Promise<void>) {
     action(),
   ]);
   await frame.waitForLoadState("load");
+  expect(await frame.evaluate(() => location.origin)).toBe(GAME_ORIGIN);
+  expect(await page.locator("#stage-frame").evaluate(el => (el as HTMLIFrameElement).contentDocument === null)).toBe(true);
   await frame.waitForFunction(() => typeof (window as FixtureGameWindow).qaGame?.phase === "function");
   await page.waitForFunction(() => {
     const state = (window as FixtureWindow).__PM_WORKBENCH_TEST__.getState();
