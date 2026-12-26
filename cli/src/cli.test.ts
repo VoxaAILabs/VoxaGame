@@ -32,6 +32,53 @@ describe("@pressmake/cli — local zero-cloud-compute workflow, repeat-init guar
   const runCli = (args: string[], timeoutMs = 120_000) =>
     spawnSync(process.execPath, [cliBin, ...args], { encoding: "utf8", timeout: timeoutMs });
 
+  it("keeps browser tooling out of help, init and status but requires it for verification", () => {
+    const guard = `import { registerHooks } from "node:module";
+      registerHooks({ resolve(id, context, next) {
+        if (id === "@pressmake/playtest" || id === "playwright-core") {
+          throw new Error("Browser runner requested");
+        }
+        if (process.argv[2] === "--help" && id === "@pressmake/studio-host") {
+          throw new Error("Full StudioHost requested for help");
+        }
+        return next(id, context);
+      }});`;
+    const run = (...args: string[]) => spawnSync(process.execPath, [
+      "--import", "data:text/javascript," + encodeURIComponent(guard), cliBin, ...args,
+    ], { encoding: "utf8" });
+    const dir = path.join(tmpDir, "offline");
+    for (const args of [["--help"], ["init", dir, "--skeleton", "pixel-dash"], ["status", dir]]) {
+      const result = run(...args);
+      expect(result.status, result.stderr).toBe(0);
+    }
+    const result = run("playtest", dir, "--json");
+    expect(result.status).toBe(1);
+    expect(JSON.parse(result.stdout)).toMatchObject({ ok: false, error: "Browser runner requested" });
+  });
+
+  it("rejects ambiguous command arguments before project recovery and never substitutes an invalid seed", async () => {
+    const absent = path.join(tmpDir, "absent");
+    for (const args of [
+      ["status", absent, "extra"], ["build", absent, "--bad"],
+      ["commit", absent, "--message"], ["commit", absent, "--message=one", "--message", "two"],
+      ["tune", absent, "runSpeed="], ["tune", absent, "runSpeed=300", "extra"],
+      ["tune", absent, "runSpeed=300=1"], ["tune", absent, "runSpeed=300", "runSpeed=310"],
+      ["publish", absent, "--target=byo-zip", "--target", "byo-zip"],
+      ["rollback", "", "1"], ["mcp", "--workspace="], ["mcp", "--workspce", absent], ["mcp", absent, "extra"],
+    ]) {
+      const res = await runCliCommand(args);
+      expect(res.exitCode, args.join(" ")).toBe(1);
+      expect(res.stderr).toMatch(/argument|requires|duplicate|expected|unknown/i);
+    }
+    for (const raw of ["1.5", "not-a-seed", "9007199254740992"]) {
+      const res = await runCliCommand(["playtest", absent, "--seed", raw, "--json"]);
+      expect(res.exitCode).toBe(1);
+      expect(JSON.parse(res.stdout)).toMatchObject({ ok: false, error: "--seed requires a safe integer" });
+    }
+    expect((await runCliCommand(["mcp", "--help"])).stdout).toMatch(/Usage: pressmake mcp/);
+    expect(await readdir(tmpDir)).toEqual([]);
+  });
+
   it("rejects malformed prompt, quality, and JSON options before accessing a workspace", async () => {
     const absent = path.join(tmpDir, "absent");
     for (const args of [[], [""], ["  "], ["--name", "Example"], ["-h"], ["--prompt=-h"]]) {

@@ -20,9 +20,10 @@ export function parseMcpEntryArgs(argv: readonly string[]): {
     if (arg === "--help" || arg === "-h") {
       return { help: true, workspaceDir: workspaceDir ?? "." };
     }
+    if (workspaceDir !== undefined) throw new Error("Expected a single MCP workspace directory");
     if (arg === "--workspace") {
       const next = argv[i + 1];
-      if (!next || next.startsWith("--")) {
+      if (!next?.trim() || next.startsWith("--")) {
         throw new Error("--workspace requires a project directory path");
       }
       workspaceDir = next;
@@ -30,16 +31,16 @@ export function parseMcpEntryArgs(argv: readonly string[]): {
       continue;
     }
     if (arg.startsWith("--workspace=")) {
-      const value = arg.slice("--workspace=".length).trim();
-      if (!value) {
+      const value = arg.slice("--workspace=".length);
+      if (!value.trim()) {
         throw new Error("--workspace requires a non-empty project directory path");
       }
       workspaceDir = value;
       continue;
     }
-    if (!arg.startsWith("--") && workspaceDir === undefined) {
-      workspaceDir = arg;
-    }
+    if (arg.startsWith("--")) throw new Error("Unknown MCP option: " + arg);
+    if (!arg.trim()) throw new Error("Expected a non-empty MCP workspace directory");
+    workspaceDir = arg;
   }
   return { help: false, workspaceDir: workspaceDir ?? "." };
 }

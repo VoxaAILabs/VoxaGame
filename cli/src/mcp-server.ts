@@ -1,4 +1,3 @@
-import { PlaywrightPlaytestRunner, runMultiSeedSimulation } from "@pressmake/playtest";
 import {
   createMcpStudioSession as createCoreMcpStudioSession,
   type CreateMcpStudioSessionOptions,
@@ -27,10 +26,12 @@ export async function createMcpStudioSession(
   workspaceDir: string,
   opts?: CreateMcpStudioSessionOptions,
 ): Promise<McpStudioSession> {
-  if (opts?.host) {
+  if (opts?.host || (opts?.playtestRunner && opts.simulateRunner)) {
     return createCoreMcpStudioSession(workspaceDir, opts);
   }
+  const { PlaywrightPlaytestRunner, runMultiSeedSimulation } = await import("@pressmake/playtest");
   return createCoreMcpStudioSession(workspaceDir, {
+    ...opts,
     playtestRunner: opts?.playtestRunner ?? new PlaywrightPlaytestRunner(),
     simulateRunner: opts?.simulateRunner ?? runMultiSeedSimulation,
   });
