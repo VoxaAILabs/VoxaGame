@@ -761,6 +761,17 @@ function gameFrame() {
   return page.frames().find((frame) => frame.url().startsWith(GAME_ORIGIN))!;
 }
 
+async function mountAfter(action: () => Promise<void>) {
+  // A preview request can be recorded while the iframe is still on about:blank.
+  // Subscribe before clicking so neither the old bridge nor a fast navigation wins.
+  const [frame] = await Promise.all([
+    page.waitForEvent("framenavigated", next => next.url().startsWith(GAME_ORIGIN)),
+    action(),
+  ]);
+  await frame.waitForFunction(() => typeof (window as FixtureGameWindow).qaGame?.phase === "function");
+  return frame;
+}
+
 async function setGamePhase(phase: "playing" | "menu" | "failed"): Promise<void> {
   await gameFrame().evaluate((next) => (window as FixtureGameWindow).qaGame.phase(next), phase);
   await page.waitForFunction((expected) => (window as FixtureWindow).__PM_WORKBENCH_TEST__.getLastProjection()?.phase === expected, phase);
@@ -980,16 +991,16 @@ describe("Phase B — Quiet Workbench and creator flow", () => {
     expect(await page.locator("#chat-scroll").textContent()).toContain("\u5df2\u4fdd\u7559\u6ed1\u6761\u8349\u7a3f");
 
     if (choice === "play") {
-      await actions.getByRole("button", { name: "\u8bd5\u73a9 v2" }).click();
+      const played = await mountAfter(() => actions.getByRole("button", { name: "\u8bd5\u73a9 v2" }).click());
       await page.waitForFunction(() => (window as FixtureWindow).__PM_WORKBENCH_TEST__.getState().currentPreview?.revision === 2);
-      await gameFrame().waitForFunction(() => (window as FixtureGameWindow).qaGame.tuning.runSpeed === 200);
+      await played.waitForFunction(() => (window as FixtureGameWindow).qaGame.tuning.runSpeed === 200);
     } else if (choice === "compare") {
-      await actions.getByRole("button", { name: "\u540c\u8d77\u70b9\u5bf9\u6bd4" }).click();
+      await mountAfter(() => actions.getByRole("button", { name: "\u540c\u8d77\u70b9\u5bf9\u6bd4" }).click());
       await page.waitForFunction(() => {
         const { qa, __PM_WORKBENCH_TEST__: app } = window as FixtureWindow;
-        return qa.previewRequests.length === 2 && app.getState().abState?.active === true;
+        return qa.previewRequests.length === 2 && app.getState().abState?.active === true &&
+          app.getState().currentPreview?.revision === 1;
       });
-      await gameFrame().waitForFunction(() => typeof (window as FixtureGameWindow).qaGame?.phase === "function");
       const sideA = page.locator("#btn-ab-a");
       const sideB = page.locator("#btn-ab-b");
       await expect.poll(() => sideA.getAttribute("aria-pressed")).toBe("true");
@@ -1004,7 +1015,7 @@ describe("Phase B — Quiet Workbench and creator flow", () => {
       await sideA.focus();
       await page.keyboard.press("Tab");
       expect(await sideB.evaluate(el => el === document.activeElement)).toBe(true);
-      await page.keyboard.press("Enter");
+      await mountAfter(() => page.keyboard.press("Enter"));
       await page.waitForFunction(() => (window as FixtureWindow).__PM_WORKBENCH_TEST__.getState().currentPreview?.revision === 2);
       await expect.poll(() => sideB.getAttribute("aria-pressed")).toBe("true");
       expect(await sideA.getAttribute("aria-pressed")).toBe("false");

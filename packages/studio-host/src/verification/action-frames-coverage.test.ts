@@ -696,13 +696,24 @@ describe("Host action frame selection, diagnostics explanations and contact cove
     expect(wrongSource.verdict.decision).toBe("pending_visual_review");
     expect(wrongSource.verdict.blindIsolationVerified).toBe(false);
 
-    // Artifact digest mismatch strips experience frames & clues completely!
+    // Never send even the originals when the attached replay is for a different build.
+    const wrongArtifact = await evaluateBlindVisualCritic({
+      manifest, evidenceBaseDir: baseDir, originalPrompt: prompt,
+      intent: { sourceRev },
+      experience: makeChecked([clueRun], { artifactDigestHex: "9".repeat(64), sourceRev }),
+      adapter: { modelId: "blind", async evaluateBlindFrames() { calls++; return passingVerdictBase; } },
+    });
+    expect(calls).toBe(0);
+    expect(wrongArtifact.gatePassed).toBe(false);
+    expect(wrongArtifact.verdict.decision).toBe("pending_visual_review");
+    expect(wrongArtifact.verdict.blindIsolationVerified).toBe(false);
+
+    // A review with no attached replay still sends exactly the verified originals.
     let receivedFrames = 0;
     let receivedPrompt = "";
     await evaluateBlindVisualCritic({
       manifest, evidenceBaseDir: baseDir, originalPrompt: prompt,
       intent: { sourceRev },
-      experience: makeChecked([clueRun], { artifactDigestHex: "9".repeat(64), sourceRev }),
       adapter: {
         modelId: "blind",
         async evaluateBlindFrames(packet) {
