@@ -100,11 +100,7 @@ function verifyLease(lease: AuthorLease) {
     expectedCheckpoint: job.checkpointDigest };
   const initial: Checkpoint = { version: 1, identity, step: 0, manifest: source,
     ...(priorEditsDigest ? { priorEditsDigest } : {}),
-    history: edit && !cp && lease.deviceChecks?.length ? [{
-      tool: "device_checks", result: { revision: job.baseRevision, checks: ChecksSchema.parse(lease.deviceChecks),
-        ...(lease.ruleChecks ? {ruleChecks: RuleChecksSchema.parse(lease.ruleChecks)} : {}),
-        scope: "Previous device observations only. Follow the current request, preserve working controls and do not expand the scope. Boot does not verify gameplay rules." },
-    }] : [], decisions: [], phase: { stage: "editing" } };
+    history: [], decisions: [], phase: { stage: "editing" } };
   return { fence, start, edit, priorEdits, job, project, checkpoint: structuredClone(lease.checkpoint ?? initial) };
 }
 
@@ -225,9 +221,11 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
       if (item.turn !== turn && (bytes > 128_000 || checkpoint.history.length - i > 48)) {
         // Keep the current failure available for both recovery and exhaustion
         // even after a large read has used up the observation window.
+        const diagnostics = checkpoint.history.slice(0, i + 1).filter(item => item.tool === "device_checks");
         const failure = checkpoint.history.findLast(item => item.tool === "build_diagnostics");
         checkpoint.history.splice(0, i + 1);
         if (failure && !checkpoint.history.includes(failure)) checkpoint.history.unshift(failure);
+        checkpoint.history.unshift(...diagnostics);
         break;
       }
     }
@@ -408,6 +406,16 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
       case "editing": {
         if ((checkpoint.repairTextTurns ?? 0) >= maxRepairTurns) throw lastFailure(checkpoint);
         if ((checkpoint.repeatedReads ?? 0) >= 3) throw Error("MODEL_NO_PROGRESS");
+        if (!lease.checkpoint && checkpoint.step === 0 && edit && lease.deviceChecks?.length) {
+          // Read only the sealed base, before any tool writes. A declaration
+          // is an observation, never a creator edit or media authorization.
+          const checks = ChecksSchema.parse(lease.deviceChecks);
+          const ruleChecks = RuleChecksSchema.optional().parse(lease.ruleChecks);
+          const rule = ruleChecks?.some(c => c.result === "mismatch") ? (await vfs.savedRule(signal))?.gameplayRule : undefined;
+          record("device_checks", {revision: job.baseRevision, checks, ...(ruleChecks ? {ruleChecks} : {}),
+            ...(rule?.kind === "contrast" ? {previousDeclaration: {quote: rule.quote, expected: rule.expected}} : {}),
+            scope: "Previous observations only. Follow the latest creator request and answers. Preserve working controls. Boot does not verify gameplay rules."});
+        }
         const input = prompt();
         const result = await submit({ kind: "text", operation: await prepare(input) }, input.input);
         if (result.stage !== "reply") return result;

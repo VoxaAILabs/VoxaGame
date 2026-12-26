@@ -129,7 +129,12 @@ async function repairPrompt(ctx: StudioContext, projectId: string, revision: num
       requireStudio(current?.jobId === diagnosticId, "DIAGNOSTIC_EXPIRED", 422);
     }
     if (result.ruleChecks?.some(c => c.result === "mismatch"))
-      guidance = "Inspect the declared gameplay rule and controls in design-constraints.json. Preserve the expected outcomes. ";
+      guidance = "This generated repair request does not authorize reinstating an old restriction. " +
+        "Compare the saved rule in design-constraints.json with the original request, ordered creator edits and answers. " +
+        "The latest explicit creator instruction takes priority. If it changed the rule, preserve the requested behavior " +
+        "and update the declaration and probes, using open for a newly allowed outcome with no exclusive rule. " +
+        "If intent is unclear, use request_decision before making changes. Otherwise fix the implementation. " +
+        "Never weaken a check just to pass it. ";
     detail = JSON.stringify(result.diagnostic ?? (result.ruleChecks
       ? {checks: result.checks, ruleChecks: result.ruleChecks} : result.checks));
   } else {

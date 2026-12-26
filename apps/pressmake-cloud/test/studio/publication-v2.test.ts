@@ -401,6 +401,9 @@ it.each(["mismatch", "matched", "wrong-plan", "pending"] as const)(
       const job = await data(rpc("claim", {}));
       expect(job.ruleChecks).toEqual(msg.meta.ruleChecks);
       expect(job.command.change.prompt).toContain("contrast");
+      expect(job.command.change.prompt).toContain("latest explicit creator instruction takes priority");
+      expect(job.command.change.prompt).toContain("request_decision before making changes");
+      expect(job.command.change.prompt).not.toContain("Preserve the expected outcomes");
     }
   });
 
