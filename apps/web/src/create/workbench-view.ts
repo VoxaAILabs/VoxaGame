@@ -558,7 +558,8 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
     const busy = !!job && ["queued", "running", "waiting"].includes(job.status);
     const locked = writing || flow.locked || (!!options.projectId && !s.projectId) || (!!session && !!s.projectId && !s.workspace);
     // A paused question needs an answer through this same composer.
-    const answering = job?.status === "waiting" && job.stage === "waiting_decision";
+    const answering = job?.status === "waiting" && job.stage === "waiting_decision" &&
+      s.workspace?.activeJob?.jobId === job.jobId && !!s.workspace.activeJob.question;
     cancel.disabled = !!cancelling && job?.jobId === cancelling;
     const retry = flow.retry;
     const label = translator.t(retry ? "draft.retry" : s.projectId ? "composer.send" : "entry.startButton");
@@ -572,7 +573,7 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
     publishBtn.disabled = locked || busy;
   }
   composerInput.addEventListener("input", () => {
-    flow.changed();
+    flow.typed();
     syncControls();
   });
   function handleSubmitPrompt() {
@@ -967,6 +968,7 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
       stageLabel.textContent = job ? t(progressLabel(job)) : "";
       visible(cancel, busy);
       question.textContent = s.workspace?.activeJob?.question ?? "";
+      if (prev?.workspace !== s.workspace) flow.render();
     }
     if (changed || prev?.usageByUnit !== s.usageByUnit) {
       usage.textContent = Object.entries(s.usageByUnit)

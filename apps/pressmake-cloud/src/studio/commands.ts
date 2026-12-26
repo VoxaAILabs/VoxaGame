@@ -247,23 +247,29 @@ export function cancel(ctx: StudioContext, jobId: string, commandId: string) {
 }
 
 export async function answer(ctx: StudioContext, jobId: string, raw: unknown) {
-  const {commandId, answer} = parse(AnswerSchema, raw);
-  const input = {kind: "answer", jobId, commandId, answer};
+  const {commandId, answer, decisionSeq} = parse(AnswerSchema, raw);
+  const input = {kind: "answer", jobId, commandId, answer, ...(decisionSeq === undefined ? {} : {decisionSeq})};
   await command(ctx, commandId, input, async payloadDigest => {
     const j = await job(ctx, jobId);
     const {projectId, baseRevision, checkpointDigest} = j;
     requireStudio(j.kind === "author" && j.status === "waiting" && j.stage === "waiting_decision"
-      && checkpointDigest, "REVISION_CONFLICT", 409);
+      && checkpointDigest && (decisionSeq === undefined || decisionSeq === j.lastSeq), "REVISION_CONFLICT", 409);
     const cp = await readJson(ctx, tenant(ctx) + "/cas/" + checkpointDigest, checkpointDigest) as {phase?: {stage?: string}};
     requireStudio(cp.phase?.stage === "waiting_decision", "REVISION_CONFLICT", 409);
     await storeJson(ctx, input);
     const auditId = generateOpaqueId("job");
+    // A legacy client can only answer the first question. Once any answer
+    // has committed, an unbound request could be a delayed copy of that answer.
+    // command() still replays the original receipt before these checks.
+    const legacyGuard = decisionSeq === undefined ? `AND NOT EXISTS (
+      SELECT 1 FROM studio_messages m WHERE m.project_id=studio_jobs.project_id AND m.job_id=studio_jobs.job_id
+        AND instr(m.dedupe_key, studio_jobs.job_id || ':decision:')=1)` : "";
     await atomic(ctx, "REVISION_CONFLICT",
       sql(ctx, `UPDATE studio_jobs SET status='queued',stage='queued',claimable_at=?
         WHERE job_id=? AND user_id=? AND status='waiting' AND stage='waiting_decision' AND checkpoint_digest=?
-        AND cancelled_at IS NULL AND generation=? AND EXISTS (SELECT 1 FROM studio_projects
+        AND last_seq=? ${legacyGuard} AND cancelled_at IS NULL AND generation=? AND EXISTS (SELECT 1 FROM studio_projects
           WHERE owner_id=? AND project_id=? AND writer_job_id=? AND generation=? AND archived_at IS NULL)`,
-        ctx.now().toISOString(), jobId, ctx.ownerId, checkpointDigest, j.generation,
+        ctx.now().toISOString(), jobId, ctx.ownerId, checkpointDigest, j.lastSeq, j.generation,
         ctx.ownerId, projectId, jobId, j.generation),
       insertJob(ctx, {projectId, baseRevision, jobId: auditId, commandId, payloadDigest, kind: j.kind}, "answer"),
       message(ctx, projectId, jobId, baseRevision, "decision:" + checkpointDigest, "user", answer, {v: 1}),

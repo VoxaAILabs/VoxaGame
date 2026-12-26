@@ -6,7 +6,7 @@ export type Engine = "phaser-2d" | "three-3d";
 type Command = (StudioStart & { modelChoice: StudioModelChoice }) |
   { kind: "fork"; commandId: string; releaseId: string; expectedManifestDigest: string } |
   { kind: "edit"; commandId: string; projectId: string; baseRevision: number; prompt: string; modelChoice: StudioModelChoice } |
-  { kind: "answer"; commandId: string; projectId: string; jobId: string; answer: string };
+  { kind: "answer"; commandId: string; projectId: string; jobId: string; decisionSeq?: number; answer: string };
 
 export type Pending = {
   command: Command;
@@ -20,6 +20,7 @@ export type CreationDraft = {
   model: StudioModelChoice;
   templateId: string | null;
   pending: Pending | null;
+  replyTo?: string | null;
 };
 
 const prefix = "vg-create-v1:";
@@ -34,7 +35,8 @@ function valid(command: Command, projectId?: string): boolean {
     return command.kind === "edit"
       ? Number.isSafeInteger(command.baseRevision) && command.baseRevision > 0 &&
         typeof command.prompt === "string" && StudioModelChoiceSchema.safeParse(command.modelChoice).success
-      : PlayIdSchema.safeParse(command.jobId).success && typeof command.answer === "string";
+      : PlayIdSchema.safeParse(command.jobId).success && typeof command.answer === "string" &&
+          (command.decisionSeq === undefined || (Number.isSafeInteger(command.decisionSeq) && command.decisionSeq >= 0));
   }
   if (projectId) return false;
   if (command.kind === "fork") {

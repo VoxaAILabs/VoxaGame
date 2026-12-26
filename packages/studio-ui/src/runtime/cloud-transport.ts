@@ -211,7 +211,7 @@ export interface CloudStudioTransport extends StudioTransport {
     signal: AbortSignal,
     modelChoice?: StudioModelChoice,
   ): Promise<StudioJob>;
-  answerDecision(jobId: string, answer: string, commandId: string, signal: AbortSignal): Promise<StudioJob>;
+  answerDecision(jobId: string, answer: string, commandId: string, signal: AbortSignal, decisionSeq?: number): Promise<StudioJob>;
   saveRuntimeFault(fault: RuntimeFault, signal: AbortSignal): Promise<string>;
   publishProject(projectId: string, input: Publish, signal: AbortSignal): Promise<Published | Checking>;
   uploadCover(projectId: string, target: CoverTarget, blob: Blob, signal: AbortSignal): Promise<string>;
@@ -386,13 +386,13 @@ export function createCloudStudioTransport(options: CloudStudioTransportOptions 
         await v2(projectPath(id) + "/commands", signal, "POST", { baseRevision, commandId, change }),
       );
     },
-    async answerDecision(jobId, answer, commandId, signal) {
+    async answerDecision(jobId, answer, commandId, signal, decisionSeq) {
       return StudioJobSchema.parse(
         await v2(
           "/jobs/" + encodeURIComponent(jobId) + "/answer",
           signal,
           "POST",
-          AnswerSchema.parse({ answer, commandId }),
+          AnswerSchema.parse({ answer, commandId, decisionSeq }),
         ),
       );
     },

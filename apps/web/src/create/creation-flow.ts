@@ -33,6 +33,13 @@ export function creationFlow(options: {
   let project = options.projectId;
   let slot: ReturnType<typeof drafts.open> | undefined;
   let pending: Pending | null = null;
+  let replyTo: string | null = null;
+  function question() {
+    const job = runtime.getSnapshot().workspace?.activeJob;
+    return job?.stage === "waiting_decision" && job.status === "waiting" && job.question
+      ? job.jobId + ":" + job.lastSeq : null;
+  }
+  const answerChanged = () => !!project && !!input.value.trim() && replyTo !== question();
   let template = options.templateId ?? null;
   let unavailable: StudioModelChoice | undefined;
   let generation: string = crypto.randomUUID();
@@ -46,7 +53,7 @@ export function creationFlow(options: {
   function save(login = false) {
     if (!slot || !active()) return;
     if (!slot.save({ text: input.value, engine: options.engine(), generation, templateId: template,
-      model: unavailable ?? runtime.getSnapshot().modelChoice, pending }, login)) stale = true;
+      model: unavailable ?? runtime.getSnapshot().modelChoice, pending, replyTo }, login)) stale = true;
   }
   function changed() {
     touched = true;
@@ -72,6 +79,7 @@ export function creationFlow(options: {
       pending = prior.pending;
       if (!touched) {
         input.value = prior.text;
+        replyTo = prior.replyTo ?? null;
         generation = prior.generation;
         template = prior.templateId;
         options.select(prior.engine);
@@ -94,6 +102,7 @@ export function creationFlow(options: {
       banner.appendChild(node(doc, "span", "", t("draft.stale")));
       return;
     }
+    if (answerChanged()) banner.appendChild(node(doc, "span", "", t("draft.questionChanged")));
     if (unavailable) banner.appendChild(node(doc, "span", "", t("draft.model")));
     if (pending && (!submitting || checking)) {
       if (checking || !options.notice.textContent)
@@ -131,7 +140,10 @@ export function creationFlow(options: {
   function complete(item: Pending, projectId: string) {
     if (!active() || pending !== item) return;
     pending = null;
-    if (item.submitted === generation) input.value = "";
+    if (item.submitted === generation) {
+      input.value = "";
+      replyTo = null;
+    }
     if (!project && projectId) {
       slot?.save(null);
       project = projectId;
@@ -160,7 +172,14 @@ export function creationFlow(options: {
       const cmd = item.command;
       const job = await session.transport.findCommand(cmd.commandId,
         AbortSignal.any([session.signal, AbortSignal.timeout(8000)]));
-      if (!job || !active() || item !== pending) return false;
+      if (!active() || item !== pending) return false;
+      if (!job) {
+        if (cmd.kind === "answer" && (cmd.decisionSeq === undefined || question() !== cmd.jobId + ":" + cmd.decisionSeq)) {
+          pending = null;
+          save();
+        }
+        return false;
+      }
       if (job.userId !== owner || job.commandId !== cmd.commandId || (project && project !== job.projectId))
         throw Error("Command scope mismatch");
       complete(item, job.projectId);
@@ -186,7 +205,11 @@ export function creationFlow(options: {
     if ("projectId" in c && runtime.getSnapshot().projectId !== c.projectId) throw Error("Project changed");
     switch (c.kind) {
       case "answer":
-        await session!.transport.answerDecision(c.jobId, c.answer, c.commandId, session!.signal);
+        // A pre-upgrade draft can recover a committed command, but cannot
+        // safely send an unbound answer to a later question.
+        if (c.decisionSeq === undefined || question() !== c.jobId + ":" + c.decisionSeq)
+          throw new StudioTransportError("Question changed", { status: 409, code: "REVISION_CONFLICT" });
+        await session!.transport.answerDecision(c.jobId, c.answer, c.commandId, session!.signal, c.decisionSeq);
         await runtime.refreshWorkspace();
         return c.projectId;
       case "edit":
@@ -242,6 +265,10 @@ export function creationFlow(options: {
               ![408, 429].includes(error.status)) {
             pending = null;
             save();
+            if (error.status === 409 && item.command.kind === "answer") {
+              await runtime.refreshWorkspace();
+              if (answerChanged()) return;
+            }
             throw error;
           }
           // A dropped response may already have committed. Never infer success
@@ -275,7 +302,9 @@ export function creationFlow(options: {
     if (s.projectId) {
       const job = s.workspace?.activeJob;
       if (job?.stage === "waiting_decision" && session) {
-        void send({ submitted, command: { kind: "answer", projectId: s.projectId, jobId: job.jobId, commandId, answer: prompt } });
+        if (!question() || answerChanged()) return;
+        void send({ submitted, command: { kind: "answer", projectId: s.projectId, jobId: job.jobId,
+          decisionSeq: job.lastSeq, commandId, answer: prompt } });
       } else {
         void send({ submitted, command: { kind: "edit", projectId: s.projectId,
           baseRevision: s.draftRevision ?? s.bestRevisionId ?? 1, prompt, commandId, modelChoice } });
@@ -294,6 +323,7 @@ export function creationFlow(options: {
   }
   return {
     submit, identify, render, changed,
+    typed() { replyTo = question(); changed(); },
     get uncertain() { return !!pending; },
     get retry() { return retryFromComposer() && !checking && !submitting && !stale; },
     logout() { drafts.clearMemory(owner ?? null); },
@@ -303,7 +333,7 @@ export function creationFlow(options: {
     },
     get template() { return !!template && !runtime.getSnapshot().projectId; },
     get remix() { return isRemix(); },
-    get locked() { return checking || !!unavailable || stale ||
+    get locked() { return checking || !!unavailable || stale || answerChanged() ||
       (!!pending && !retryFromComposer()) ||
       (!!template && !templateFor(template)) ||
       (!!session && owner === undefined) || (isRemix() && (!source()?.allowed || !source()?.editableSnapshot)); },

@@ -160,6 +160,9 @@ export const RepairSchema = z.object({
   kind: z.literal("repair"), diagnosticId: id, modelChoice: StudioModelChoiceSchema.optional(),
 }).strict();
 export const AnswerSchema = z.object({
+  // The workspace already carries the monotonic sequence for this job.
+  // Omitted only by clients predating decision binding.
+  decisionSeq: count.optional(),
   commandId: id, answer: z.string().max(2000).refine(s => !!s.trim() && !scanTextForSecrets(s).length),
 }).strict();
 export const PublishSchema = z.object({

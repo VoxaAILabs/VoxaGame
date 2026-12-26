@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { createCloudStudioTransport, createStudioRuntime, type StudioRuntimeSnapshot } from "@pressmake/studio-ui/runtime";
+import { StudioTransportError, createCloudStudioTransport, createStudioRuntime, type StudioRuntimeSnapshot } from "@pressmake/studio-ui/runtime";
 import type { Workspace, StudioJob } from "@pressmake/cloud-contract";
 import { createMockDomEnvironment } from "./dom-harness.js";
 import { mountCreateWorkbench } from "../../src/create/workbench-view.js";
@@ -107,6 +107,37 @@ it("never sends an abandoned request when another tab changes intent during look
   expect(transport.start).toHaveBeenCalledTimes(1);
   expect(creationDrafts(env.asRoot, null).open("owner", "/create").draft?.text).toBe("Another draft");
   view.dispose();
+});
+
+it("refreshes an obsolete decision and never rebinds a saved answer to a new question", async () => {
+  const {ws, transport, mount, find, type, send} = setup();
+  const waiting = {jobId: "job", baseRevision: 1, kind: "author", status: "waiting",
+    stage: "waiting_decision", lastSeq: 3, question: "Blue?"} as const;
+  ws.activeJob = waiting;
+  transport.answerDecision = vi.fn().mockImplementationOnce(async () => {
+    transport.loadWorkspace = vi.fn().mockResolvedValue({...ws, activeJob: {...waiting, lastSeq: 6, question: "Open?"}});
+    throw new StudioTransportError("stale", {status:409, code:"REVISION_CONFLICT"});
+  }).mockResolvedValue({});
+  const view = mount("draft");
+  await vi.waitFor(() => expect(transport.listProjects).toHaveBeenCalled());
+  type("Yes");
+  send();
+  await vi.waitFor(() => expect(view.runtime.getSnapshot().workspace?.activeJob?.question).toBe("Open?"));
+  expect(transport.answerDecision).toHaveBeenCalledWith("job", "Yes", expect.any(String), expect.any(AbortSignal), 3);
+  expect(find("composer-input").value).toBe("Yes");
+  expect(find("composer-submit").disabled).toBe(true);
+  view.dispose();
+  vi.mocked(transport.listProjects).mockClear();
+  const next = mount("draft");
+  await vi.waitFor(() => expect(transport.listProjects).toHaveBeenCalled());
+  expect(find("composer-input").value).toBe("Yes");
+  send();
+  expect(transport.answerDecision).toHaveBeenCalledTimes(1);
+  type("No");
+  send();
+  await vi.waitFor(() => expect(transport.answerDecision).toHaveBeenLastCalledWith(
+    "job", "No", expect.any(String), expect.any(AbortSignal), 6));
+  next.dispose();
 });
 
 it("does not turn a revoked or unknown remix into a blank start", async () => {
