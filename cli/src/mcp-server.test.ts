@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { encodePngRgba, type PlaytestExecutor } from "@pressmake/core";
 import { PlaytestEvidenceSchema } from "@pressmake/protocol";
 import { StudioHost } from "@pressmake/studio-host";
-import { createMcpStudioSession, servePressMakeMcpStdio, type McpStudioSession } from "./mcp-server.js";
+import { createMcpStudioSession, dispatchMcpStudioTool, servePressMakeMcpStdio, type McpStudioSession } from "./mcp-server.js";
 
 function makePassingPlaytest(): PlaytestExecutor {
   const png1x1 = encodePngRgba({ width: 1, height: 1, rgba: new Uint8Array([0, 120, 255, 255]) });
@@ -326,6 +326,22 @@ function fakeStdio() {
   return { input, lines, getSnapshot, readWorkspaceFile, close, server };
 }
 
+it("applies the stdio argument schema to direct dispatch before reading project state", async () => {
+  const getSnapshot = vi.fn();
+  const session = { getSnapshot } as unknown as McpStudioSession;
+  for (const rev of ["1", true, 1.25, -1, 0, Number.MAX_SAFE_INTEGER + 1]) {
+    for (const [name, args] of [
+      ["pressmake_rollback", { targetRevision: rev }],
+      ["pressmake_revision_diff", { revision: 2, compareToRevision: rev }],
+      ["pressmake_export_zip", { revision: rev, outPath: "a.zip" }],
+      ["pressmake_export_html", { revision: rev, outPath: "a.html" }],
+    ] as const) {
+      expect((await dispatchMcpStudioTool(session, name, args)).isError).toBe(true);
+    }
+  }
+  expect(getSnapshot).not.toHaveBeenCalled();
+});
+
 it("validates envelopes and every advertised tool shape before opening the host, and preserves split UTF-8", async () => {
   const { input, lines, getSnapshot, readWorkspaceFile, close, server } = fakeStdio();
   const request = (id: unknown, method = "ping", params?: unknown) =>
@@ -345,6 +361,9 @@ it("validates envelopes and every advertised tool shape before opening the host,
     ["pressmake_write_and_verify", { edits: [{ path: "src/main.ts", content: "text", extra: 1 }] }],
     ["pressmake_playtest", { seed: "42" }], ["pressmake_revision_history", []],
     ["pressmake_revision_diff", { revision: 1.5 }], ["pressmake_rollback", { targetRevision: 0 }],
+    ["pressmake_rollback", { targetRevision: Number.MAX_SAFE_INTEGER + 1 }],
+    ["pressmake_export_zip", { revision: Number.MAX_SAFE_INTEGER + 1, outPath: "a.zip" }],
+    ["pressmake_export_html", { revision: "1", outPath: "a.html" }],
     ["pressmake_check_pixel_art", { path: 1 }], ["pressmake_image_process", { op: "invalid", inputPath: "sprite.png" }],
     ["pressmake_generate_sfx", { preset: "click", outputPath: "click.wav", durationSec: -1 }],
     ["pressmake_export_zip", { revision: 1 }], ["pressmake_export_html", { outPath: false }],

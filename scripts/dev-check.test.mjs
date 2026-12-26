@@ -12,6 +12,8 @@ const comparator = "evals/generation/compare.mjs";
 const lockfile = "pnpm-lock.yaml";
 const providerAdapter = "packages/studio-host/src/deploy/cloudflare-pages.ts";
 const sharedAudit = "packages/studio-host/src/deploy/audit.ts";
+const gallery = "apps/workbench/src/welcome-remix.ts";
+const journey = "packages/playtest/src/workbench-journey.test.ts";
 function makeRepo(t) {
   const root = mkdtempSync(path.join(os.tmpdir(), "pressmake-dev-check-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -22,7 +24,10 @@ function makeRepo(t) {
   };
   mkdirSync(path.join(root, "evals/generation"), { recursive: true });
   mkdirSync(path.join(root, "packages/studio-host/src/deploy"), { recursive: true });
+  mkdirSync(path.dirname(path.join(root, gallery)), { recursive: true });
+  mkdirSync(path.dirname(path.join(root, journey)), { recursive: true });
   for (const [f, contents] of [[runner, "// runner\n"], [comparator, "// comparator\n"], [lockfile, "LOCK\n"],
+    [gallery, "// gallery\n"], [journey, "// journey\n"],
     [providerAdapter, "// provider-specific logic\n"], [sharedAudit, "// shared release audit\n"]]) {
     writeFileSync(path.join(root, f), contents);
   }
@@ -51,9 +56,22 @@ test("clean gets no plan; three change layers retain all focused checks through 
   const result = plan();
   assert.equal(result.status, "focused");
   assert.deepEqual(result.changes.map(({ layer }) => layer), ["committed", "staged", "unstaged"]);
-  assert.equal(result.commands.length, 3);
+  assert.equal(result.commands.length, 4);
+  assert.ok(result.commands.some((c) => c.join(" ") === "node --test evals/generation/phase2-eval-harness.test.mjs"));
   assert.ok(result.commands.some((c) => c.join(" ") === "pnpm exec vitest run evals/generation/compare.test.ts"));
   assert.ok(result.commands.some((c) => c.join(" ") === "node --test evals/generation/run-measurement.test.mjs"));
+});
+
+test("gallery and browser edits rebuild and check the Workbench once, retaining full fallback for shared inputs", (t) => {
+  const { edit, plan, git } = makeRepo(t);
+  edit(gallery);
+  git("add", gallery);
+  edit(journey);
+  const result = plan();
+  assert.equal(result.status, "focused");
+  assert.deepEqual(result.commands, [["pnpm", "check:workbench"]]);
+  edit(lockfile);
+  assert.equal(plan().status, "full");
 });
 
 test("direct provider edit gets real local tests; a simultaneous shared-audit edit upgrades to full", (t) => {

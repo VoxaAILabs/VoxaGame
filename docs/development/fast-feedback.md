@@ -13,7 +13,30 @@ node scripts/dev-check.mjs --base HEAD --plan
 node scripts/dev-check.mjs --base HEAD --apply
 ```
 
-Use `--base HEAD` for current uncommitted changes, or the agreed base commit for the whole feature. The planner reads committed, staged, unstaged and untracked paths. It returns `none`, `focused` or `full`. Start from an installed/built checkout for targeted tests that import workspace build outputs. A focused pass is a local first check, not an approval to merge. Only exact known standalone tools and the isolated Cloudflare adapter/select test were allowlisted initially; unknown, shared and structural changes go to `full`. Running full local checks requires the explicit `--apply --allow-full` flag and does not replace installer CI.
+Use `--base HEAD` for current uncommitted changes, or the agreed base commit for the whole feature. The planner reads committed, staged, unstaged and untracked paths. It returns `none`, `focused` or `full`. Known gallery and browser fixture edits use `check:workbench`. Standalone tools and the Cloudflare adapter have separate checks. Unknown, shared and structural changes go to `full`, which requires `--apply --allow-full`. Keep installer and release CI as separate acceptance steps.
+
+## Check the built Workbench
+
+From the root, install dependencies with `pnpm install --frozen-lockfile` and Chromium with `pnpm --filter @pressmake/playtest exec playwright-core install chromium`. For the gallery and creator journey, run the short check below. Check the Vitest summary for the five gallery tests and both browser tests. A name filter can skip tests after a rename.
+
+```sh
+pnpm check:workbench -t "Welcome Remix-First Playable Gallery|completes a creator journey|renders borderless"
+```
+
+Run `pnpm check:workbench` without the filter for all Workbench browser files and the gallery unit suite. Both commands rebuild the pnpm dependency graph rooted at `@pressmake/workbench`, then verify the source cover hashes and test the resulting renderer. The browser tests intercept desktop IPC and preview routes. They exercise real Chromium, including image decoding. The tests for the complete template wall keep checking covers even when a template leaves the four featured slots.
+
+Calling Vitest directly after a UI edit can exercise stale files in `apps/workbench/dist`. Rebuild after changing a package with `dist` exports, including protocol and engine adapters. The wider Workbench unit suite imports built Game SDK and Studio Host fixtures. Use a full build for those tests and the CI shard.
+
+```sh
+pnpm build && pnpm typecheck:after-build
+pnpm exec vitest run apps/workbench/
+pnpm test:ci:workbench-cli --no-file-parallelism
+pnpm test:node
+```
+
+The build already runs TypeScript for most packages. The extra checks cover the broader Studio Host test config, the esbuild Workbench and the Electron preload. The preload gets a separate no-emit check so its CJS bundle stays unchanged. Use `pnpm typecheck` for all package checks when the source has changed since the build.
+
+Both `pnpm test` and `pnpm test:unit` run the Node suites under `scripts/` and the generation measurement tests. The cloud seed and limit tests use local fixtures and loopback servers. The Vitest suite in `evals/generation/phase2-eval-harness.test.ts` already runs the matching Node file in the Workbench and CLI shard.
 
 ## Replay a frozen browser artifact
 

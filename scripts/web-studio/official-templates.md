@@ -8,6 +8,8 @@ Edit `packages/protocol/src/official-templates.ts` once for web membership, engi
 
 For artwork, replace the 1280 by 720 WebP named `tpl-<id>.webp` under `apps/workbench/src/rail-templates-craft/covers/` or its existing `apps/workbench/src/media/` location. Keep one bundled copy. Run `pnpm templates:sync` and commit the generated cloud-contract cover hashes alongside the art. Both Create and the Worker read that manifest. `pnpm templates:sync --check` detects drift without writing or compiling games.
 
+Before finalizing a rank or cover change, run the [built Workbench gallery check](../../docs/development/fast-feedback.md#check-the-built-workbench). It exercises both the four featured slots and the full template wall in Chromium.
+
 ## Refresh a changed game
 
 Build the adapter dependencies with `pnpm build` on a fresh checkout or after toolchain changes. Review the game and its controls, then run `pnpm templates:sync --digests`. This also syncs covers. It compiles the real adapter output for every flagship, verifies the PlayManifest digest, and moves superseded or retired pins to the historical lookup in `packages/playtest/src/voxa-play/flagship-digests.json`. Review every pin change before committing. A digest change alone cannot certify gameplay.

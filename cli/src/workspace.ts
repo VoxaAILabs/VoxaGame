@@ -4,6 +4,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import {
   buildPlayOriginUrl,
+  PLAYTEST_SUITE_VERSION,
   resolvePromptStart,
   QualityTierSchema,
   type CodingSession,
@@ -31,19 +32,32 @@ import {
   STUDIO_TEMPLATE_CATALOG,
   assertStrictHttpsUrl,
   criticalPublishAssetPaths,
-  createStudioEngineAdapter,
   findStudioTemplate,
-  initStudioProject,
-  recoverProjectConfig,
   redactSecrets,
   type DeployProviderId,
   type DeployReceipt,
   type DeployTargetInput,
-} from "@pressmake/studio-host";
-import { PlaywrightPlaytestRunner } from "@pressmake/playtest";
+} from "@pressmake/studio-host/main";
+import type { PlaywrightPlaytestRunner } from "@pressmake/playtest";
 import { createMcpStudioSession, servePressMakeMcpStdio } from "./mcp-server.js";
+import { parseMcpEntryArgs } from "./mcp-entry.js";
 
-export interface LocalProjectContext {
+type CliPlaytest = Pick<PlaywrightPlaytestRunner, "run" | "probeBoot" | "suiteVersion">;
+
+// Commands such as status and rollback can recover a project without loading
+// browser tooling. Actual verification still uses the full runner and fails
+// through the normal command receipt if it cannot be loaded.
+function commandPlaytest(): CliPlaytest {
+  let runner: Promise<PlaywrightPlaytestRunner> | undefined;
+  const load = () => runner ??= import("@pressmake/playtest").then(m => new m.PlaywrightPlaytestRunner());
+  return {
+    suiteVersion: PLAYTEST_SUITE_VERSION,
+    async run(input) { return (await load()).run(input); },
+    async probeBoot(input) { return (await load()).probeBoot(input); },
+  };
+}
+
+export interface LocalProjectContext<T extends CliPlaytest = PlaywrightPlaytestRunner> {
   workspaceDir: string;
   metaDir: string;
   workspaceBackupDir?: string;
@@ -51,7 +65,7 @@ export interface LocalProjectContext {
   ledger: LocalLedger;
   store: LocalCasStore;
   engine: EngineAdapter;
-  playtest: PlaywrightPlaytestRunner;
+  playtest: T;
 }
 
 const META_DIR_NAME = ".pressmake";
@@ -63,22 +77,35 @@ export async function initLocalProject(params: {
   skeletonId?: string;
   initialPrompt?: string;
 }): Promise<{ project: ProjectMeta; workspaceDir: string }> {
+  if (!params.targetDir.trim()) throw new Error("Expected a non-empty project directory");
   const skeletonId = params.skeletonId?.trim();
   if (skeletonId === "") throw new Error("--skeleton requires a non-empty template ID");
   if (skeletonId && skeletonId !== "blank" && !findStudioTemplate(skeletonId)) {
     throw new Error('Unknown skeleton "' + skeletonId + '". Run pressmake --help for available templates.');
   }
+  const { initStudioProject } = await import("@pressmake/studio-host");
   return initStudioProject({
     ...params,
     ...(skeletonId ? { skeletonId } : {}),
-    playtestSuiteVersion: new PlaywrightPlaytestRunner().suiteVersion,
+    playtestSuiteVersion: PLAYTEST_SUITE_VERSION,
   });
 }
 
-export async function openLocalProject(
-  targetDir: string,
-  opts?: { recoverOnOpen?: boolean; requireSyncedInput?: boolean; onWorkspace?: (workspace: string) => void },
-): Promise<LocalProjectContext> {
+interface OpenOptions {
+  recoverOnOpen?: boolean;
+  requireSyncedInput?: boolean;
+  onWorkspace?: (workspace: string) => void;
+}
+
+export async function openLocalProject(targetDir: string, opts?: OpenOptions): Promise<LocalProjectContext> {
+  const { PlaywrightPlaytestRunner } = await import("@pressmake/playtest");
+  return openWithPlaytest(targetDir, new PlaywrightPlaytestRunner(), opts);
+}
+
+async function openWithPlaytest<T extends CliPlaytest>(
+  targetDir: string, playtest: T, opts?: OpenOptions,
+): Promise<LocalProjectContext<T>> {
+  if (!targetDir.trim()) throw new Error("Expected a non-empty project directory");
   const requestedDir = await assertLocalNonNetworkRootAsync(targetDir);
   await assertNoSymlinkPath(requestedDir, { leaf: "directory" });
   const workspaceDir = await realpath(requestedDir);
@@ -95,8 +122,8 @@ export async function openLocalProject(
     const store = new LocalCasStore(path.join(metaDir, "cas"));
     await store.init();
 
+    const { createStudioEngineAdapter, recoverProjectConfig } = await import("@pressmake/studio-host");
     const engine = createStudioEngineAdapter(project.engineId);
-    const playtest = new PlaywrightPlaytestRunner();
 
     // P1-1: Unified crash recovery on cold CLI process open (fences dead worker & reconciles pending sync!)
     let workspaceBackupDir: string | undefined;
@@ -188,7 +215,7 @@ export interface RunCliCommandOptions {
   fetchImpl?: typeof fetch;
 }
 
-function publicationReceipt(ctx: LocalProjectContext, res: TurnExecutionResult, success: string) {
+function publicationReceipt(ctx: LocalProjectContext<CliPlaytest>, res: TurnExecutionResult, success: string) {
   const sync = ctx.ledger.getProjectSyncState(ctx.project.projectId)!;
   const published = res.publication;
   const superseded = res.workspaceSyncSuperseded || (published &&
@@ -217,7 +244,7 @@ export async function runCliCommand(
   let workspace: string | undefined;
   let recovered: string | undefined;
   const result = await executeCliCommand(argv, opts, async (dir, options) => {
-    const ctx = await openLocalProject(dir, { ...options, onWorkspace: name => { workspace = name; } });
+    const ctx = await openWithPlaytest(dir, commandPlaytest(), { ...options, onWorkspace: name => { workspace = name; } });
     recovered = ctx.workspaceBackupDir;
     return ctx;
   });
@@ -227,7 +254,7 @@ export async function runCliCommand(
 async function executeCliCommand(
   argv: readonly string[],
   opts: RunCliCommandOptions | undefined,
-  openProject: typeof openLocalProject,
+  openProject: (dir: string, opts?: OpenOptions) => Promise<LocalProjectContext<CliPlaytest>>,
 ): Promise<CliReceipt> {
   const env = opts?.env ?? process.env;
   const activeSecrets = [
@@ -292,7 +319,7 @@ async function executeCliCommand(
     }
 
     if (cmd === "status") {
-      const ctx = await openProject(rest[0] ?? ".");
+      const ctx = await openProject(parseProjectArgs(rest, []).dir);
       try {
         const proj = ctx.ledger.getProject(ctx.project.projectId)!;
         const revs = ctx.ledger.listRevisions(ctx.project.projectId);
@@ -317,7 +344,7 @@ async function executeCliCommand(
     }
 
     if (cmd === "build") {
-      const ctx = await openProject(rest[0] ?? ".");
+      const ctx = await openProject(parseProjectArgs(rest, []).dir);
       try {
         const { sourceRev } = await ctx.store.snapshotSource(ctx.workspaceDir);
         const staging = await ctx.store.createIsolatedStagingFromSourceRev(sourceRev);
@@ -385,11 +412,10 @@ async function executeCliCommand(
       playtestJson = asJson;
       const minimumTier = requireQuality?.data;
       const rawSeed = values.get("--seed");
-      const parsedSeed =
-        rawSeed !== undefined && /^-?\d+$/.test(rawSeed.trim())
-          ? Number.parseInt(rawSeed.trim(), 10)
-          : 42;
-      const seed = Number.isSafeInteger(parsedSeed) ? parsedSeed : 42;
+      const seed = rawSeed === undefined ? 42 : Number(rawSeed);
+      if (!Number.isSafeInteger(seed) || (rawSeed !== undefined && !/^-?\d+$/.test(rawSeed))) {
+        throw new Error("--seed requires a safe integer");
+      }
 
       const ctx = await openProject(dir);
       try {
@@ -509,8 +535,8 @@ async function executeCliCommand(
     }
 
     if (cmd === "commit") {
-      const dir = rest[0] && !rest[0].startsWith("--") ? rest[0] : ".";
-      const summary = readFlag(rest, "--message") ?? "Commit verified workspace revision";
+      const { dir, values } = parseProjectArgs(rest, ["--message"]);
+      const summary = values.get("--message") ?? "Commit verified workspace revision";
       const ctx = await openProject(dir, { requireSyncedInput: true });
       try {
         // A concurrent publisher may have advanced between the opening read
@@ -598,15 +624,19 @@ async function executeCliCommand(
     }
 
     if (cmd === "tune") {
-      const dir = rest[0] && !rest[0].includes("=") ? rest[0] : ".";
-      const kvArgs = rest.filter((a) => a.includes("="));
+      const hasDir = rest[0] !== undefined && !rest[0].includes("=");
+      const dir = hasDir ? rest[0]! : ".";
+      const kvArgs = hasDir ? rest.slice(1) : rest;
       if (kvArgs.length === 0) {
         return { exitCode: 1, stdout: "", stderr: "Usage: pressmake tune [dir] key=value..." };
       }
-      const patch: Record<string, number | boolean> = {};
+      const patch: Record<string, number | boolean> = Object.create(null);
       for (const kv of kvArgs) {
-        const [k, rawVal] = kv.split("=");
-        if (!k || rawVal === undefined) continue;
+        const [k, rawVal, extra] = kv.split("=");
+        if (!k?.trim() || !rawVal?.trim() || extra !== undefined) {
+          throw new Error("Expected tuning key=value");
+        }
+        if (Object.hasOwn(patch, k)) throw new Error(`Duplicate tuning key: ${k}`);
         if (rawVal === "true" || rawVal === "false") {
           patch[k] = rawVal === "true";
         } else {
@@ -686,7 +716,7 @@ async function executeCliCommand(
       if (!/^\d+$/.test(rawExpectedRev)) {
         throw new Error(`Invalid --expected-revision "${rawExpectedRev}": must be a non-negative integer`);
       }
-      const expectedRevision = Number.parseInt(rawExpectedRev, 10);
+      const expectedRevision = Number(rawExpectedRev);
       if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0) {
         throw new Error(`Invalid --expected-revision "${rawExpectedRev}": must be a non-negative integer`);
       }
@@ -734,10 +764,7 @@ async function executeCliCommand(
     }
 
     if (cmd === "rollback") {
-      const hasDir = rest.length >= 2 && !/^\d+$/.test(rest[0]!);
-      const dir = hasDir ? rest[0]! : ".";
-      const targetRev = Number.parseInt(hasDir ? rest[1]! : rest[0]!, 10);
-      if (!Number.isInteger(targetRev) || targetRev <= 0) {
+      if (rest.length !== 1 && rest.length !== 2) {
         return {
           exitCode: 1,
           stdout: "",
@@ -745,6 +772,8 @@ async function executeCliCommand(
         };
       }
 
+      const targetRev = parseRevision(rest.at(-1)!);
+      const dir = rest.length === 2 ? rest[0]! : ".";
       const ctx = await openProject(dir);
       try {
         const proj = ctx.ledger.getProject(ctx.project.projectId)!;
@@ -954,10 +983,9 @@ async function executeCliCommand(
     }
 
     if (cmd === "mcp") {
-      const workspaceFlag = readFlag(rest, "--workspace");
-      const positionalDir = rest.find((a, idx) => !a.startsWith("--") && rest[idx - 1] !== "--workspace");
-      const targetDir = workspaceFlag ?? positionalDir ?? ".";
-      const session = await createMcpStudioSession(targetDir);
+      const { help, workspaceDir } = parseMcpEntryArgs(rest);
+      if (help) return { exitCode: 0, stdout: "Usage: pressmake mcp [--workspace <projectDir>] [projectDir]", stderr: "" };
+      const session = await createMcpStudioSession(workspaceDir);
       await servePressMakeMcpStdio({ session }).done;
       return { exitCode: 0, stdout: "", stderr: "" };
     }
@@ -1002,7 +1030,8 @@ function parseProjectArgs(args: readonly string[], valueFlags: readonly string[]
     if (values.has(flag)) throw new Error(`Duplicate option: ${flag}`);
     const rawValue = eq === -1 ? args[++i] : arg.slice(eq + 1);
     const value = rawValue?.trim();
-    if (!value || (value.startsWith("-") && !(flag === "--seed" && /^-\d+$/.test(value)))) {
+    const negativeNumber = (flag === "--seed" || flag === "--expected-revision") && /^-\d+$/.test(value ?? "");
+    if (!value || (value.startsWith("-") && !negativeNumber)) {
       throw new Error(`${flag} requires a non-empty value`);
     }
     values.set(flag, value);
@@ -1010,12 +1039,12 @@ function parseProjectArgs(args: readonly string[], valueFlags: readonly string[]
   return { dir, values, asJson, enabledFlags };
 }
 
-function readFlag(args: readonly string[], flag: string): string | undefined {
-  const idx = args.indexOf(flag);
-  if (idx >= 0 && idx + 1 < args.length) {
-    return args[idx + 1];
+function parseRevision(raw: string): number {
+  const revision = Number(raw);
+  if (!/^\d+$/.test(raw) || !Number.isSafeInteger(revision) || revision < 1) {
+    throw new Error(`Invalid revision number: ${raw}. Expected a positive safe integer.`);
   }
-  return undefined;
+  return revision;
 }
 
 interface ParsedPublishArgs {
@@ -1083,14 +1112,16 @@ function parsePublishArgs(args: readonly string[]): ParsedPublishArgs {
       const flag = token.slice(0, eqIdx);
       const val = token.slice(eqIdx + 1);
       if (!val.trim()) throw new Error(`${flag} requires a non-empty value`);
+      if (values.has(flag)) throw new Error(`Duplicate option: ${flag}`);
       values.set(flag, val);
       continue;
     }
     if (PUBLISH_VALUE_FLAGS.has(token)) {
       const next = args[i + 1];
-      if (next === undefined || next.startsWith("--")) {
+      if (!next?.trim() || next.startsWith("--")) {
         throw new Error(`${token} requires a value`);
       }
+      if (values.has(token)) throw new Error(`Duplicate option: ${token}`);
       values.set(token, next);
       i += 1;
       continue;
@@ -1105,16 +1136,15 @@ function parsePublishArgs(args: readonly string[]): ParsedPublishArgs {
   let revision: number | undefined;
   if (positionals.length === 1) {
     if (/^\d+$/.test(positionals[0]!)) {
-      revision = Number.parseInt(positionals[0]!, 10);
+      revision = parseRevision(positionals[0]!);
     } else {
       dir = positionals[0]!;
     }
-  } else if (positionals.length >= 2) {
+  } else if (positionals.length === 2) {
     dir = positionals[0]!;
-    if (!/^\d+$/.test(positionals[1]!)) {
-      throw new Error(`Invalid revision number: ${positionals[1]}`);
-    }
-    revision = Number.parseInt(positionals[1]!, 10);
+    revision = parseRevision(positionals[1]!);
+  } else if (positionals.length > 2) {
+    throw new Error("Usage: pressmake publish [dir] [revision] [options]");
   }
 
   return {
