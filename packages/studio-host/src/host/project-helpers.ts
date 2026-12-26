@@ -2,6 +2,8 @@ import { existsSync, lstatSync, renameSync } from "node:fs";
 import { lstat, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { summarizeGameplayRule } from "@pressmake/protocol";
+import { readDesignConstraintsFromSourceRev } from "@pressmake/core";
 import type {
   ChatHistoryItem,
   CodingSession,
@@ -935,6 +937,16 @@ export async function getRevisionEvidenceOp(
   }
 
   host.assertNotClosing(ctx);
+  // UI-only projection. Do not mutate the evidence whose digest the ledger owns.
+  const design = await readDesignConstraintsFromSourceRev(ctx.store, rev.sourceRev).catch(() => null);
+  const policy = ctx.ledger.getProjectPolicy(rev.projectId);
+  if (policy && design && (design.gameplayRule || (design.creatorRequest && design.experienceProbe))) {
+    const summary = summarizeGameplayRule(evidence, { design, sourceRev: rev.sourceRev,
+      artifactDigestHex: rev.artifactDigestHex, viewports: policy.profile.viewports.map(v => v.id) });
+    return { revision: rev, evidence: { ...evidence, gameplayRuleCheck: {
+      summary, sourceRev: rev.sourceRev, artifactDigestHex: rev.artifactDigestHex, evidenceId: rev.evidenceId,
+    } }, resolvedFramePaths, auditedActionFrames };
+  }
   return { revision: rev, evidence, resolvedFramePaths, auditedActionFrames };
 }
 

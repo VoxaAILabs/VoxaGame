@@ -1,5 +1,5 @@
 import {
-  ASSET_PRIORITY, ArtDirectionSchema, ArtRecipeSchema, HostCapabilitiesSchema, LockedRuleSchema,
+  ASSET_PRIORITY, GAMEPLAY_RULE_GUIDANCE, ArtDirectionSchema, ArtRecipeSchema, HostCapabilitiesSchema, LockedRuleSchema,
   LookSpecSchema, VisualCriticDefectSchema, canonicalJson, creationMediaPolicy, firstPlayablePolicy, formatCreatorMediaLimits,
   mediaBlocked, playableCheckRule, projectArtRecipeToLookSpec, projectMediaPolicy, readCreatorMediaLimits,
   resolve3dAssetIntent, resolveArtRecipeForPrompt, resolveDecoupledLookSpecForPrompt, restrictCreationMediaPolicy,
@@ -171,6 +171,8 @@ export function composeAuthorContext(input: AuthorContextInput, surface: HostSur
     "First playable slice: input → visible goal feedback → success or failure → replay. Seal a reversible checkpoint without waiting for slow media.",
     "A draft preview is unverified. Require real desktop and touch play, visible outcomes and repeated restarts before marking it playable.",
     milestone.verification, milestone.presentation, ASSET_PRIORITY,
+    engineId !== "godot-4" && (turn === "create" ? GAMEPLAY_RULE_GUIDANCE :
+      "Preserve gameplayRule. Recheck both paths and report any unverified rule."),
     "Keep media requests asynchronous. Reuse operation IDs. Verify provenance, loading and actual scene use before replacing a placeholder.",
     milestone.finish,
   ].filter(Boolean).join("\n");

@@ -241,7 +241,8 @@ export const CreationJobReceiptSchema = z
     }).strict().optional(),
     /** Retention only. Neither a playable revision nor authority to sign or publish a build. */
     refinementDraft: z.object({
-      kind: z.enum(["visual_improvement", "perf_repair"]),
+      kind: z.enum(["visual_improvement", "perf_repair", "gameplay_repair"]),
+      ruleQuote: z.string().min(1).max(320).optional(),
       baselineRevision: SafeNonNegativeIntSchema, casVersion: SafeNonNegativeIntSchema,
       baselineSourceRev: z.string().refine(isValidSha256Hex),
       baselineArtifactDigestHex: z.string().refine(isValidSha256Hex),

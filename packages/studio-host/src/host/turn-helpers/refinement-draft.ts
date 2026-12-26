@@ -8,7 +8,7 @@ import {
 import { buildBlindVisualCriticPacket, type BlindVisualCriticFrame } from "../../verification/visual-critic.js";
 import type { OpenProjectSession } from "../types.js";
 
-export type RefinementDraftKind = "visual_improvement" | "perf_repair";
+export type RefinementDraftKind = "visual_improvement" | "perf_repair" | "gameplay_repair";
 
 /**
  * Short-lived verified author handoff for an unpromoted improvement.

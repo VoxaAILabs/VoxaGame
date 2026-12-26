@@ -3989,6 +3989,10 @@ const CANONICAL_CORE_OPERATIONS: readonly CanonicalOperationSpecInput[] = [
         ...screenshotProperties,
         seed: { type: "number", description: "Optional deterministic seed (omit for canonical defaultSeed)." },
         sceneId: { type: "string", description: "Optional target scene ID." },
+        gameplayCheck: {
+          type: "string",
+          description: "Optional JSON string {experienceProbe?,gameplayRule} to save in the draft before replay. Use kind contrast with an exact creator quote, path omit-first/repeat/alternative, expected and a changing metric, or pending/open.",
+        },
         viewports: {
           type: "array",
           minItems: 1,

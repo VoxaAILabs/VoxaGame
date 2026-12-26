@@ -1,4 +1,5 @@
 import { formatDesignConstraintsPromptBlock } from "./authoring/constraints.js";
+import { boundGameplayContrast } from "@pressmake/protocol";
 export { formatDesignConstraintsPromptBlock } from "./authoring/constraints.js";
 import { AuthorDraft } from "./author-draft.js";
 import { requiresExperienceProbe, formatExperienceProbeSchemaHint } from "@pressmake/protocol";
@@ -497,7 +498,7 @@ export interface TurnOrchestratorDeps {
   /** Pass the verified loop and choices to the host separately from the executor's IPC payload. */
   playtest: Omit<PlaytestExecutor, "run"> & {
     run(params: Parameters<PlaytestExecutor["run"]>[0],
-      design?: Pick<DesignConstraints, "coreLoop" | "keyChoices" | Extract<keyof DesignConstraints, "actionProbes">>): Promise<PlaytestEvidence>;
+      design?: Pick<DesignConstraints, "coreLoop" | "keyChoices" | "experienceProbe" | "gameplayRule" | "actionProbes">): Promise<PlaytestEvidence>;
   };
   /** Optional shared compilation receipt provider injected by the host (replaces separate validate+build). */
   compilationProvider?: OrchestratorCompilationProvider;
@@ -512,6 +513,8 @@ export interface TurnOrchestratorDeps {
 }
 
 export interface ExecuteTurnOptions {
+  /** A full in-turn check can bind a rule before a first revision exists. */
+  gameplayGuard?: (candidate: DesignConstraints | undefined) => void;
   /** Host-only notification for a retained interactive candidate. */
   registerDraftPreview?: (notify: (source?: string) => void) => () => void;
   /** Initial creator submission on a newly initialized original project. */
@@ -1210,6 +1213,7 @@ export class TurnOrchestrator {
           lastFailure = fingerprint;
           return repeated;
         };
+        const gameplayGuard = options?.gameplayGuard ?? createGameplayGuard(baselineConstraints);
         for (let round = 0; ; round++) {
           if (round) {
             saveReport();
@@ -1552,6 +1556,7 @@ export class TurnOrchestrator {
             throw error;
           });
 
+          if (!designError && !options?.restoreTurn) gameplayGuard(candidateDesign);
           const candidateProfile = buildPlaytestProfileWithDesignProbes(profile, candidateDesign);
           const candidatePlaytestMode = await readPlaytestModeFromSourceRev(this.deps.store, sourceRev);
           const changedSourceFiles = await listChangedSourceFiles(this.deps.store, baselineSourceRev, sourceRev);
@@ -1569,7 +1574,8 @@ export class TurnOrchestrator {
             prompt: classificationPrompt,
             changedSourceFiles,
             changedGameplayMode: candidatePlaytestMode !== baselinePlaytestMode,
-            changedProbes: !unchangedParentProbes || !canReuseParentEvidenceForDesignProbes(candidateDesign, lastFullConstraints),
+            changedProbes: !unchangedParentProbes || !canReuseParentEvidenceForDesignProbes(candidateDesign, lastFullConstraints) ||
+              Boolean(candidateDesign && boundGameplayContrast(candidateDesign) && changedSourceFiles.includes("src/config.json")),
             consecutiveFastTweaks: drift.consecutiveFastTweaks,
             ...(cumulativeChangedFiles ? { cumulativeChangedFiles } : {}),
           });
@@ -1863,6 +1869,7 @@ export class TurnOrchestrator {
               ...(options?.signal ? { signal: options.signal } : {}),
             }, candidateDesign && {
               coreLoop: candidateDesign.coreLoop, keyChoices: candidateDesign.keyChoices,
+              experienceProbe: candidateDesign.experienceProbe, gameplayRule: candidateDesign.gameplayRule,
               ...("actionProbes" in candidateDesign ? { actionProbes: candidateDesign.actionProbes } : {}),
             }));
           reusedCandidatePlaytest = Boolean(reusedEvidence);
@@ -2719,6 +2726,26 @@ async function changesOnlyDesignConstraints(store: LocalCasStore, previous: stri
     });
 }
 
+/** Retain the first executable selection through failed trials and automatic repairs.
+ * Incomplete plans may still acquire real controls and metrics. */
+export function createGameplayGuard(previous?: DesignConstraints | null) {
+  let selected = previous;
+  return (candidate?: DesignConstraints) => {
+    const prior = selected?.gameplayRule;
+    if (selected && prior && prior.kind !== "open" && selected.creatorRequest?.includes(prior.quote)) {
+      const current = candidate?.gameplayRule;
+      if (!candidate || !current || current.kind === "open" || current.quote !== prior.quote ||
+          (boundGameplayContrast(selected) && (
+            canonicalJson(current) !== canonicalJson(prior) ||
+            canonicalJson(candidate.experienceProbe ?? null) !== canonicalJson(selected.experienceProbe) ||
+            !boundGameplayContrast(candidate)))) {
+        throw new LockedRuleViolationError("Preserve the creator rule and both gameplay paths. Do not remove a verified contrast to pass a check.", ["gameplayRule"]);
+      }
+    }
+    if (candidate?.gameplayRule && candidate.gameplayRule.kind !== "open") selected = candidate;
+  };
+}
+
 export async function verifyDesignConstraintsPreserved(params: {
   store: LocalCasStore;
   sourceRev: string;
@@ -2760,6 +2787,7 @@ export async function verifyDesignConstraintsPreserved(params: {
       const lockedCount = base.regressionProbes?.length ?? 0;
       const protectedFields = DesignConstraintsSchema.safeParse({
         ...base, creatorRequest: doc.creatorRequest, lockedRules: doc.lockedRules,
+        ...(boundGameplayContrast(base) ? { gameplayRule: doc.gameplayRule, experienceProbe: doc.experienceProbe } : {}),
         ...(!params.allowCustomInstructionsChange ? { customInstructions: doc.customInstructions } : {}),
         ...(!params.allowArtDirectionChange ? { artDirection: doc.artDirection } : {}),
         ...(lockedCount ? { regressionProbes: Array.isArray(doc.regressionProbes)
@@ -2771,7 +2799,7 @@ export async function verifyDesignConstraintsPreserved(params: {
       assertDesignLocksPreserved(protectedFields.data, params, false);
     }
     const details = parsed.error.issues.map(issue => `${issue.path.join(".")}: ${issue.message}`);
-    if (parsed.error.issues.some(issue => ["experienceProbe", "regressionProbes"].includes(String(issue.path[0])))) {
+    if (parsed.error.issues.some(issue => ["experienceProbe", "regressionProbes", "gameplayRule"].includes(String(issue.path[0])))) {
       details.push(formatExperienceProbeSchemaHint());
     }
     throw new DesignConstraintsValidationError("Invalid design-constraints.json: " + details.join("\n"));
@@ -2839,6 +2867,7 @@ function assertDesignLocksPreserved(
   }
 
   const ruleViolationCount = violatedIds.length;
+  createGameplayGuard(params.baseline)(candidate);
   const baseRegressionProbes = params.baseline.regressionProbes ?? [];
   if (baseRegressionProbes.length > 0) {
     const candidateRegressionProbes = candidate.regressionProbes ?? [];
