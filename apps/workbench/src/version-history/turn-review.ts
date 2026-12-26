@@ -2,6 +2,7 @@ import { scrubCredentialPatterns } from "@pressmake/protocol";
 import { sanitizeLocalPathsForDisplay } from "../markdown.js";
 import type { WorkbenchLocale } from "../i18n.js";
 import { tr } from "../i18n/runtime-locale.js";
+import { revisionDiagnostics, revisionTitle } from "./presentation.js";
 import { splitStreamText } from "../creator-craft/stream-chrome.js";
 import type { TurnChanges } from "./turn-changes.js";
 import type { TurnRestoreConflict, TurnRestorePlan } from "../types.js";
@@ -54,7 +55,7 @@ export function renderChangeList(list: HTMLElement, changes: TurnChanges, locale
   } else {
     line(t("仅显示该版本的修改，无法确认完整轮次。", "Only this version can be compared. Turn history is incomplete."));
   }
-  const description = clean(splitStreamText(tip.summary).prose).trim();
+  const description = clean(splitStreamText(revisionTitle(tip, locale)).prose).trim();
   if (description && !(editing && plan?.direction === "redo")) line(description);
 
   const previous = summary.previousRevision;
@@ -104,5 +105,6 @@ export function renderChangeList(list: HTMLElement, changes: TurnChanges, locale
   } else if (!plan) {
     line(t("没有可用的文件对比。", "File comparison unavailable."));
   }
+  section.appendChild(revisionDiagnostics(tip, locale));
   list.appendChild(section);
 }
