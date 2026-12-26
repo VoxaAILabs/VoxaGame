@@ -788,6 +788,7 @@ export interface CachedVerifiedCandidatePlaytest {
 }
 
 export interface RunOrchestratedTurnParams {
+  gameplayGuard?: ExecuteTurnOptions["gameplayGuard"];
   ctx: OpenProjectSession;
   kind: TurnCommandKind;
   turnToken: string | undefined;

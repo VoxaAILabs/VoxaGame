@@ -9,6 +9,8 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import {
   AssetCandidateSchema,
+  boundGameplayContrast,
+  MAX_REGRESSION_PROBES,
   AttemptRecordSchema,
   CreationTimingSchema,
   LiveStageProgressSnapshotSchema,
@@ -343,11 +345,18 @@ export interface FastTrackDriftStatus {
   consecutiveFastTweaks: number;
 }
 
+type ProbeDesign = Pick<DesignConstraints, "experienceProbe" | "regressionProbes" | "terminalPlaytest" |
+  "gameplayRule" | "creatorRequest">;
+
 export function buildPlaytestProfileWithDesignProbes(
   profile: PlaytestProfile,
-  design?: Pick<DesignConstraints, "experienceProbe" | "regressionProbes" | "terminalPlaytest"> | null,
+  design?: ProbeDesign | null,
 ): PlaytestProfile {
-  const regressionProbes = design?.regressionProbes?.length ? design.regressionProbes : undefined;
+  const existing = design?.regressionProbes?.length ? design.regressionProbes : profile.regressionProbes;
+  const contrast = design && boundGameplayContrast(design);
+  const regressionProbes = contrast && (existing?.length ?? 0) < MAX_REGRESSION_PROBES &&
+    !existing?.some(p => canonicalJson(p) === canonicalJson(contrast))
+    ? [...(existing ?? []), contrast] : existing;
   const designTerminal = design?.terminalPlaytest;
   // The candidate can supply a contract when the engine has no bound finite policy.
   const terminalPlaytest = profile.terminalPlaytest?.kind === "finite" ? profile.terminalPlaytest : designTerminal;
@@ -361,13 +370,14 @@ export function buildPlaytestProfileWithDesignProbes(
 }
 
 export function canReuseParentEvidenceForDesignProbes(
-  candidate?: Pick<DesignConstraints, "experienceProbe" | "regressionProbes" | "terminalPlaytest"> | null,
-  baseline?: Pick<DesignConstraints, "experienceProbe" | "regressionProbes" | "terminalPlaytest"> | null,
+  candidate?: ProbeDesign | null,
+  baseline?: ProbeDesign | null,
 ): boolean {
   return (
     canonicalJson(candidate && "actionProbes" in candidate ? candidate.actionProbes ?? [] : []) ===
       canonicalJson(baseline && "actionProbes" in baseline ? baseline.actionProbes ?? [] : []) &&
     canonicalJson(candidate?.experienceProbe ?? null) === canonicalJson(baseline?.experienceProbe ?? null) &&
+    canonicalJson(candidate?.gameplayRule ?? null) === canonicalJson(baseline?.gameplayRule ?? null) &&
     canonicalJson(candidate?.regressionProbes ?? []) === canonicalJson(baseline?.regressionProbes ?? []) &&
     canonicalJson(candidate?.terminalPlaytest ?? null) === canonicalJson(baseline?.terminalPlaytest ?? null)
   );

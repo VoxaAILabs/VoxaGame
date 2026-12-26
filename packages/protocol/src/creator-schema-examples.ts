@@ -248,7 +248,7 @@ function capSchemaHint(hint: string): string {
 // Only schema-defined fields and array indices can occur in hint paths.
 const HINT_FIELDS = new Set([
   "actionProbes", "precondition", "contact", "outcome", "anchor", "peakMs", "observeMs",
-  "experienceProbe", "regressionProbes", "action", "expected", "metric", "name", "equals", "settleMs",
+  "experienceProbe", "regressionProbes", "gameplayRule", "finalState", "action", "expected", "metric", "name", "equals", "settleMs",
   "desktop", "mobile", "mobile-landscape", "type", "at", "from", "to", "points", "target", "x", "y",
   "holdMs", "durationMs", "steps", "cancel", "code", "codes", "until", "condition", "operator", "value",
   "downMs", "upMs", "concurrent", "heldCode", "actionCode", "heldMetric",

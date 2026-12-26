@@ -246,6 +246,10 @@ export const LiveStageProgressSnapshotSchema = z
     terminal: z.boolean().optional(),
     waitingFor: z.enum(["entry", "verification", "assets", "frames", "review", "refinement", "commit"]).optional(),
     bestRevision: SafeNonNegativeIntSchema.optional(),
+    gameplayRepair: z.object({
+      sourceRev: z.string().refine(isValidSha256Hex),
+      baselineRevision: SafeNonNegativeIntSchema, quote: z.string().min(1).max(320),
+    }).strict().optional(),
     deliverableRevision: SafeNonNegativeIntSchema.optional(),
     approvedRevision: SafeNonNegativeIntSchema.nullable().optional(),
     artifactDigestHex: z.string().refine(isValidSha256Hex).optional(),

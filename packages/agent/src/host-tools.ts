@@ -65,6 +65,10 @@ import {
   type BlenderJobMode,
   type BlenderLibraryRecipeId,
   DesignConstraintsSchema,
+  GameplayRuleSchema,
+  ExperienceProbeSchema,
+  boundGameplayContrast,
+  canonicalJson,
   EnvironmentAssetOrderSchema,
   EnvironmentLodTierSchema,
   type AssetStageReceipt,
@@ -2604,6 +2608,25 @@ async function executeHostOperation(
           if (!validated.includes(parsedVp.data)) validated.push(parsedVp.data);
         }
         viewports = validated;
+      }
+      if (rawArgs.gameplayCheck !== undefined) {
+        if (typeof rawArgs.gameplayCheck !== "string" || rawArgs.gameplayCheck.length > 16_384 || viewports)
+          throw new Error("Supply gameplayCheck as bounded JSON on a full playtest only.");
+        const selection = JSON.parse(rawArgs.gameplayCheck);
+        const gameplayRule = GameplayRuleSchema.parse(selection?.gameplayRule);
+        await ctx.ops.updateJsonFile("design-constraints.json", (raw) => {
+          const design = DesignConstraintsSchema.parse(raw);
+          const primary = selection.experienceProbe === undefined ? design.experienceProbe :
+            ExperienceProbeSchema.parse(selection.experienceProbe);
+          if (gameplayRule.kind !== "open" && !design.creatorRequest?.includes(gameplayRule.quote))
+            throw new Error("Copy the rule verbatim from creatorRequest. No test has run.");
+          if (boundGameplayContrast(design) && (canonicalJson(primary) !== canonicalJson(design.experienceProbe) ||
+              canonicalJson(gameplayRule) !== canonicalJson(design.gameplayRule)))
+            throw new Error("Preserve the existing creator rule and primary path.");
+          const next = { ...raw as object, gameplayRule, ...(primary ? { experienceProbe: primary } : {}) };
+          DesignConstraintsSchema.parse(next);
+          return next;
+        });
       }
       const out = await ctx.callbacks.playtestCandidate({
         candidateWorkspaceDir: ctx.workspaceDir,

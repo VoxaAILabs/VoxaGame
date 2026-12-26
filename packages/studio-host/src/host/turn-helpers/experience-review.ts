@@ -65,29 +65,35 @@ export function selectActionBatches(catalog: readonly ActionProbe[], intent: str
 
 /** Only a current project can authorize a diagnostic replay. The author and cached requests cannot.
  * Local measurements of game output are sufficient. Neither input devices nor recorded audio are requested. */
-export function experienceReviewOptions(ctx: ReviewContext, design?: Pick<DesignConstraints, "coreLoop" | "keyChoices" | "actionProbes"> | null,
+export function experienceReviewOptions(ctx: ReviewContext, design?: Pick<DesignConstraints,
+  "coreLoop" | "keyChoices" | "actionProbes" | "experienceProbe" | "gameplayRule"> | null,
   requestedIds?: readonly string[]): {
   experienceReviewRequest?: ExperienceReviewRequest;
 } {
   const entry = ctx.activeCreationJob;
   const receipt = entry?.manager.getReceipt();
+  const policy = ctx.project.mediaPolicy;
+  const local = policy && !mediaBlocked(policy, "local");
+  // A small original may have only a representative action. Its repeat and
+  // omitted-input comparison don't require a visual action catalog.
+  const checkUnresolved = local && design?.experienceProbe?.metric &&
+    (!design.gameplayRule || design.gameplayRule.kind === "pending");
   if (!entry || !receipt || entry.pauseRequested || receipt.paused || receipt.projectId !== ctx.project.projectId ||
       receipt.depthMode === "fast-prototype" || (!receipt.iterationPlan && receipt.depthMode !== "deep-aaa" &&
-        !(receipt.depthMode === "auto-refine" && design?.actionProbes?.length))) return {};
-  const policy = ctx.project.mediaPolicy;
+        !(receipt.depthMode === "auto-refine" && (design?.actionProbes?.length || checkUnresolved)))) return {};
   const mute = policy && mediaBlocked(policy, "procedural-music") && mediaBlocked(policy, "procedural-sfx") &&
     mediaBlocked(policy, "speech");
   const audio = !policy || mediaBlocked(policy, "local") ? "unavailable" : mute ? "silent-intent" :
     mediaBlocked(policy, "procedural-sfx") || mediaBlocked(policy, "procedural-music") ? "unavailable" : "measure";
   const loop = design?.coreLoop ?? receipt.iterationPlan?.coreLoop;
   const choices = design?.keyChoices ?? receipt.iterationPlan?.keyChoices;
-  const local = policy && !mediaBlocked(policy, "local");
   const selected = local && design ? selectActionBatches(design.actionProbes ?? [], receipt.originalPrompt,
     receipt.iterationPlan as ReviewTargets | undefined, requestedIds) : undefined;
   if (requestedIds && !selected?.actionProbes?.length) return {};
   return { experienceReviewRequest: {
     audio, intent: receipt.originalPrompt, ...(loop ? { coreLoop: loop } : {}), ...(choices ? { keyChoices: choices } : {}),
-    ...(local ? { discoverActions: !requestedIds, ...selected } : {}),
+    ...(local && (!checkUnresolved || design?.actionProbes?.length || receipt.iterationPlan || receipt.depthMode === "deep-aaa")
+      ? { discoverActions: !requestedIds, ...selected } : {}),
   } };
 }
 

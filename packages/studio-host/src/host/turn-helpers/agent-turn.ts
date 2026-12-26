@@ -1,5 +1,5 @@
 import { createRestrictedWorkspaceOps, mediaPermissionDigest, modelScope, stageModelVisible } from "@pressmake/core";
-import { firstPlayablePolicy, lightingGaps, requiresExperienceProbe, requiresRealisticLighting } from "@pressmake/protocol";
+import { GAMEPLAY_RULE_GUIDANCE, boundGameplayContrast, firstPlayablePolicy, lightingGaps, requiresExperienceProbe, requiresRealisticLighting } from "@pressmake/protocol";
 import { resolveHealthyTempDir } from "@pressmake/core";
 import { creationMediaPolicy, projectMediaPolicy } from "@pressmake/protocol";
 import { randomUUID } from "node:crypto";
@@ -49,6 +49,8 @@ import {
 } from "@pressmake/protocol";
 import {
   copyTrackedWorkspace,
+  createGameplayGuard,
+  verifyDesignConstraintsPreserved,
   computeProjectPolicyHash,
   hasAuthorChanges,
   buildPlaytestProfileWithDesignProbes,
@@ -119,6 +121,7 @@ import {
   type StageExecutionOutcome,
 } from "./refinement-decision.js";
 import { refinementTools } from "./refinement-tools.js";
+import { replayGameplayRepair } from "./gameplay-repair.js";
 import { formatArtDirectionHint } from "../../project-lifecycle.js";
 import {
   SubmitAgentTurnRequestSchema,
@@ -429,6 +432,9 @@ export async function submitAgentTurnOp(
   const agentAcceptedWallMs = Date.now();
   const toolSurface = resolveHostToolSurface(turnOpts?.toolSurface);
   const req = SubmitAgentTurnRequestSchema.parse(rawReq);
+  if (req.gameplayRepairSourceRev && (req.resumeCandidateBaseline || req.resumeFromCandidateSourceRev ||
+      req.approvedPlanId || req.authorizedRuleChangeIds?.length || req.resumeFailureContext || req.titlePosterCandidateId))
+    throw new LedgerConflictError("Select the gameplay repair in a separate edit.");
   if (req.approvedPlanId && !host.getActiveProject()) throw new PlanStaleError();
   const ctx = host.requireProject();
   host.assertNotClosing(ctx);
@@ -492,6 +498,26 @@ export async function submitAgentTurnOp(
         : undefined;
     const currentBase = host.resolveCurrentSourceRev(ctx);
     const sealedConstraints = await readDesignConstraintsFromSourceRev(ctx.store, currentBase.sourceRev);
+    const gameplayGuard = createGameplayGuard(sealedConstraints);
+    let chosenRepair: string | undefined;
+    if (req.gameplayRepairSourceRev) {
+      const saved = (await CreationJobManager.load(ctx.canonicalWorkspaceDir))?.getReceipt();
+      const pin = saved?.refinementDraft;
+      const revision = ctx.ledger.getRevision(ctx.project.projectId, req.expectedRevision);
+      if (!revision || !sealedConstraints || saved?.projectId !== ctx.project.projectId ||
+          !isTerminalCreationJob(saved) || pin?.kind !== "gameplay_repair" || !pin.ruleQuote ||
+          pin.sourceRev !== req.gameplayRepairSourceRev || pin.baselineRevision !== req.expectedRevision ||
+          pin.casVersion !== req.expectedCasVersion || pin.baselineArtifactDigestHex !== revision.artifactDigestHex ||
+          pin.baselineSourceRev !== currentBase.sourceRev || pin.casVersion !== currentBase.casVersion ||
+          currentBase.revision !== pin.baselineRevision)
+        throw new LedgerConflictError("The selected gameplay repair no longer belongs to the current revision.");
+      const selected = await verifyDesignConstraintsPreserved({ store: ctx.store, sourceRev: pin.sourceRev,
+        baseline: sealedConstraints, allowArtDirectionChange: false, allowCustomInstructionsChange: false });
+      if (!selected || boundGameplayContrast(selected)?.action !== pin.ruleQuote)
+        throw new LedgerConflictError("The selected gameplay repair is missing its verified rule.");
+      gameplayGuard(selected);
+      chosenRepair = pin.sourceRev;
+    }
     const recovery = req.resumeCandidateBaseline && req.resumeFromCandidateSourceRev
       ? ctx.ledger.authorRecovery(ctx.project.projectId, req.resumeCandidateBaseline.attemptId, req.resumeFromCandidateSourceRev)
       : null;
@@ -936,6 +962,9 @@ export async function submitAgentTurnOp(
           ...(opts?.viewports ? { viewports: opts.viewports } : {}),
           ...(turnToken ? { turnToken } : {}),
           trustedCreatorRequest: sealedConstraints?.creatorRequest ?? originalCreateRequest,
+          // A follow-on private head may add a check without retroactively
+          // changing the source already selected for the first checkpoint.
+          ...(!isBlankOriginalCreate || checkpointLease ? { gameplayGuard } : {}),
           probeRequired: requiresExperienceProbe({ originalCreate: isBlankOriginalCreate, visibleTurn: true,
             baselineHasProbe: Boolean(sealedConstraints?.experienceProbe) }),
           ...(initialApproved?.plan.directorSpec?.verificationChecklist?.length
@@ -1078,6 +1107,21 @@ export async function submitAgentTurnOp(
         async run(input, onEvent) {
           activeWatcher?.fence();
           const attemptWorkDir = input.workspaceDir;
+          if (chosenRepair) {
+            if (!attemptWorkDir || attemptWorkDir === ctx.canonicalWorkspaceDir || input.repairFeedback)
+              throw new LedgerConflictError("Gameplay repair requires a fresh isolated edit.");
+            const source = chosenRepair;
+            chosenRepair = undefined;
+            const staged = await ctx.store.createIsolatedStagingFromSourceRev(source, { signal: abortController.signal });
+            try {
+              await syncIsolatedCandidateToWorkspace(staged.stagingWorkspace, attemptWorkDir, abortController.signal);
+              await ctx.store.verifyWorkspaceMatchesSourceRev(attemptWorkDir, source);
+            } finally {
+              await staged.cleanup();
+            }
+            input = { ...input, userPrompt: input.userPrompt +
+              "\nThe creator selected a private logic repair. Read design-constraints.json from this workspace and preserve its gameplayRule. Recheck both paths. Visual approval does not transfer." };
+          }
           if (req.titlePosterCandidateId) {
             const instruction = await stageTitlePoster(ctx, req, attemptWorkDir, abortController.signal);
             input = { ...input, userPrompt: input.userPrompt + "\n" + instruction };
@@ -1162,6 +1206,10 @@ export async function submitAgentTurnOp(
               : input;
             lastRequest = input;
             stageState.current?.beginRun();
+            if (isBlankOriginalCreate && ctx.project.engineId !== "godot-4" && !input.repairFeedback) {
+              stageInput.userPrompt += "\n" + GAMEPLAY_RULE_GUIDANCE +
+                "\nOn playtest_candidate you can supply gameplayCheck as a JSON string containing {experienceProbe,gameplayRule}. It records both in the current draft and runs the check.";
+            }
             const iteration = stageState.current?.manager.getReceipt().iterationPlan;
             if (iteration && isBlankOriginalCreate && !input.repairFeedback) {
               stageInput.userPrompt += "\n" + iterationBrief(iteration);
@@ -1303,10 +1351,12 @@ export async function submitAgentTurnOp(
         turnToken,
         abortController,
         sessionOverride: wrappedSession,
+        gameplayGuard,
         recordVisibleChat: true,
         ...(originalCreateRequest !== turnPrompt ? { visibleUserPrompt: originalCreateRequest } : {}),
         ...(req.effortMode ? { effortMode: req.effortMode } : {}),
-        ...(req.verificationTrack ? { verificationTrack: req.verificationTrack } : {}),
+        ...(req.gameplayRepairSourceRev ? { verificationTrack: "full_gate" as const }
+          : req.verificationTrack ? { verificationTrack: req.verificationTrack } : {}),
         toolSurface,
         verifyCandidateArtifact: (_artifact, sourceRev) => { formalSourceRev = sourceRev; },
         tryReuseVerifiedEvidence: async (reuseReq) => {
@@ -1838,6 +1888,7 @@ async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSess
           coreLoop: design.coreLoop, keyChoices: design.keyChoices,
           signatureMoment: design.signatureMoment, visualDirection: design.visualDirection,
           lockedRules: design.lockedRules, userHardConstraints: design.userHardConstraints,
+          gameplayRule: design.gameplayRule, experienceProbe: design.experienceProbe,
           instructions: design.customInstructions, approvedPlan: design.directorSpecApproved ? design.directorSpec : undefined,
         },
         ...(receipt.iterationPlan?.observation?.sourceRev === resumeSource &&
@@ -2309,7 +2360,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
             const design = await readDesignConstraintsFromSourceRev(ctx.store, sourceRev);
             const experience = await readSourceExperience(ev, root, experienceReviewOptions(ctx, design).experienceReviewRequest,
               abortController.signal, sourceRev);
-            return { experience, catalog: design?.actionProbes?.map(p => ({
+            return { experience, gameplayRule: design?.gameplayRule, catalog: design?.actionProbes?.map(p => ({
               quote: p.action, mode: p.mode ?? "motion", views: ev.environments.flatMap(env => p[env.viewportId] ? [env.viewportId] : []),
             })) };
           };
@@ -2453,8 +2504,14 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
           for (const gap of baselineFrameRateGaps) {
             if (!initialGaps.includes(gap.message)) initialGaps.push(gap.message);
           }
-          const canRepairBaseline =
-            canInvokeAuthor && (bestVerdict.decision === "needs_targeted_refinement" || initialGaps.length > 0);
+          // A skip is a question, not proof of a bug. Let the existing author
+          // resolve it once within the configured budget. Never veto a legal shortcut.
+          const revisitRule = (!baselineReview?.gameplayRule || baselineReview.gameplayRule.kind === "pending") && baselineExperience?.views.some(v =>
+            v.findings.some(f => f.aspect === "skip" && f.status === "concern")) &&
+            canInvokeAuthor && canCompareAB && configuredMaxRounds > 0 && !receipt.refinementRoundsCompleted &&
+            !baselineEval.unavailableReason && bestVerdict.blindIsolationVerified && bestVerdict.decision !== "pending_visual_review";
+          const needsRefinement = bestVerdict.decision === "needs_targeted_refinement" || initialGaps.length > 0;
+          const canRepairBaseline = canInvokeAuthor && (needsRefinement || !!revisitRule);
           const compareHead = !draft && !!head && canCompareAB && !baselineEval.unavailableReason &&
             bestVerdict.blindIsolationVerified && bestVerdict.decision !== "pending_visual_review";
           const continueDraft = !!draft && canCompareAB && canInvokeAuthor &&
@@ -2481,7 +2538,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
             if (attached) {
               bestEvidence = attached.evidence;
             }
-            if (compareHead || continueDraft) fallbackVerdict = bestVerdict;
+            if (compareHead || continueDraft || revisitRule) fallbackVerdict = bestVerdict;
             if (baselineFrameRateGaps.length > 0 || lightingRequired) {
               const currentUnmet = ownedJob.getReceipt().unmetRequirements;
               const mergedUnmet = [...new Set([...reconcileLighting(currentUnmet), ...baselineFrameRateGaps.map(g => g.message)])];
@@ -2494,7 +2551,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
               await ownedJob.checkpoint({ iterationPlan: observeIteration(iteration, {
                 sourceRev: bestSourceRev, evidence: bestEvidence, verdict: bestVerdict, gaps: initialGaps,
                 findings: baselineExperience?.issues,
-                complete: !compareHead && bestVerdict.decision === "visual_passed" && !initialGaps.length,
+                complete: !compareHead && !revisitRule && bestVerdict.decision === "visual_passed" && !initialGaps.length,
               }) });
             }
             return ownedJob.recordVisualCriticVerdict(
@@ -2506,7 +2563,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                 deliverableRevision: bestRevision,
                 refinementRoundsCompleted: receipt.refinementRoundsCompleted ?? 0,
                 criticUnavailable: Boolean(baselineEval.unavailableReason),
-                pendingComparison: compareHead || continueDraft,
+                pendingComparison: compareHead || continueDraft || !!revisitRule,
                 casGuard: makeGuard,
               },
             );
@@ -2539,7 +2596,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                 completedAuthorRounds,
                 configuredMaxRounds,
                 canInvokeAuthor,
-                canRepairBaseline,
+                canRepairBaseline: canRepairBaseline && (needsRefinement || !completedAuthorRounds),
                 hasPrivateDraft: Boolean(draft),
               });
               if (step.action === "stop" || !makeGuard() || !remaining()) break;
@@ -2578,6 +2635,12 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                 roundIndex: Math.max(1, authorRound),
                 maxRounds: Math.max(1, configuredMaxRounds),
               });
+              if (revisitRule && !reviewSource && !completedAuthorRounds) {
+                plan.fixPromptDirectives = [
+                  'Omitting a control still reached the outcome. Check the actual brief. Preserve allowed shortcuts. If it violates an explicit rule, repair the logic and set gameplayRule in design-constraints.json to {kind:"contrast",quote:<exact creator words>,path:"omit-first",expected:<distinct outcome>,metric:{name,equals}}. Keep the original experienceProbe.',
+                  ...plan.fixPromptDirectives,
+                ].slice(0, 16);
+              }
               if (!reviewSource && feedbackEvidence) {
                 const perfDiagnostic = assessRefinementPerformance(bestEvidence, feedbackEvidence, performanceConstraints);
                 if (perfDiagnostic.feedback) {
@@ -3104,6 +3167,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                     }
                   });
                 };
+                let gameplayRepair: Awaited<ReturnType<typeof replayGameplayRepair>>;
                 if (effectiveHardGates.performanceHardGatePassed) {
                   // A newly promoted revision owns its own pixels. Never carry a
                   // prior manifest across a missing or changed baseline capture.
@@ -3113,19 +3177,27 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                     await rejectCandidate("Missing or changed comparison baseline.", "evidence_invalid");
                     break;
                   }
+                  const anchor = ctx.ledger.getRevision(projectId, bestRevision);
+                  if (bestEvidence && anchor && !draft && roundCacheRoot && !releaseGaps.length) {
+                    gameplayRepair = await replayGameplayRepair(host, ctx, {
+                      baseline: anchor, previous: bestEvidence, candidate: capturedCandidate.evidence,
+                      candidateSource: expectedSourceRev, workspace: reviewWorkspace(), cacheDir: roundCacheRoot,
+                      signal: abortController.signal, current: () => makeGuard() && remaining() > 0,
+                    });
+                  }
                   const pairwiseRes = await compareCandidatesBlindAB({
                     current: () => makeGuard() && remaining() > 0,
-                    ...(bestEvidence ? { playback: [bestEvidence, capturedCandidate.evidence] as const } : {}),
-                    ...(!candEval.secondReadUsed && comparisonExperience && candidateExperience ? { actions: {
+                    ...(bestEvidence ? { playback: [gameplayRepair?.evidence ?? bestEvidence, capturedCandidate.evidence] as const } : {}),
+                    ...(!gameplayRepair && !candEval.secondReadUsed && comparisonExperience && candidateExperience ? { actions: {
                       baseline: comparisonExperience, candidate: candidateExperience,
                       quotes: evaluatedVerdict.coverage?.items.filter(t => t.kind === "action").map(t => t.quote) ?? [],
                       authorized: () => makeGuard() && remaining() > 0,
                     } } : {}),
                     candidateAId: `rev-${bestRevision}`,
                     maxFramesPerCandidate: 4,
-                    manifestA: bestManifest,
-                    evidenceBaseDirA: bestBaseDir,
-                    fallbackEvidenceDirA: bestFallbackDir,
+                    manifestA: gameplayRepair?.manifest ?? bestManifest,
+                    evidenceBaseDirA: gameplayRepair?.root ?? bestBaseDir,
+                    ...(gameplayRepair ? {} : { fallbackEvidenceDirA: bestFallbackDir }),
                     candidateBId: reviewSource ? "working-head" : `round-${authorRound}`,
                     manifestB: candManifest,
                     evidenceBaseDirB: capturedCandidate.evidenceBaseDir,
@@ -3180,6 +3252,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                   candEval.reviewedActionQuotes,
                 );
                 const reviewDecision = decideAfterCandidateReview({
+                  ...(gameplayRepair ? { gameplayRepair: gameplayRepair.quote } : {}),
                   isWorkingHead: Boolean(reviewSource),
                   authorRound,
                   configuredMaxRounds,
@@ -3237,7 +3310,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                   roundDisposition = "sealed_draft";
                   if (!makeGuard() || !remaining()) break;
                   loopStopReason = reviewDecision.stopReason;
-                  const nextPlan = configuredMaxRounds > 0
+                  const nextPlan = configuredMaxRounds > 0 && reviewDecision.draftKind !== "gameplay_repair"
                     ? buildTargetedRefinementPlan({
                         verdict: draft?.verdict ?? evaluatedVerdict,
                         machineGaps: feedbackGaps(),
@@ -3260,6 +3333,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                       ...(nextPlan ? { targetedRefinementPlan: nextPlan } : {}),
                       ...(reviewDecision.replaceDraft && draft ? { refinementDraft: {
                         kind: draft.kind, sourceRev: draft.sourceRev, artifactDigestHex: draft.artifactDigestHex, authorRound,
+                        ...(gameplayRepair ? { ruleQuote: gameplayRepair.quote } : {}),
                         baselineRevision: bestRevision, casVersion: bestCasVersion, baselineSourceRev: bestSourceRev,
                         baselineArtifactDigestHex: bestArtifactDigestHex,
                       }, ...confirmedRun(draft.artifactDigestHex) } : {}),

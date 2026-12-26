@@ -57,7 +57,7 @@ function chooseAlternative(ctx: ReviewContext, viewport: ViewportPreset, request
   // Remove the first choice, preserving the downstream controls. Do not treat
   // this shorter path as an authored strategy or a proof of a skip exploit.
   const rest = sequence.slice(sequence.indexOf(actions[0]!) + 1);
-  const { metric: _, ...base } = probe;
+  const { metric: _, finalState: _state, ...base } = probe;
   return { probe: { ...base, action: "Omit first control and attempt the remaining inputs", [viewport.id]: rest },
     omitted: true };
 }
@@ -135,7 +135,7 @@ async function play(source: ReviewSource, ctx: ReviewContext, probe: ExperienceP
     const sequence = resolveExperienceProbeSequence(probe, viewport);
     const firstControl = sequence.findIndex(step => step.type !== "wait");
     const replay = async (repeat: boolean) => {
-      const { metric: _, ...withoutMetric } = probe;
+      const { metric: _, finalState: _state, ...withoutMetric } = probe;
       let done = false;
       // At most one real compositor read in flight. Never delay key release or
       // touch end for a screenshot, and never substitute a cached paint.

@@ -817,6 +817,8 @@ export function decideOnPairwiseComparisonFailure(
 }
 
 export interface CandidateReviewDecisionInput {
+  /** Host-confirmed outcome change on the same inputs. Private retention only. */
+  readonly gameplayRepair?: string;
   readonly isWorkingHead: boolean;
   readonly authorRound: number;
   readonly configuredMaxRounds: number;
@@ -869,7 +871,7 @@ function shouldReplacePrivateDraft(
  * public baseline anchor):
  * - Slow playable working head: never adopted/promoted; sealed privately for perf optimization
  *   only when independent critique is valid and author budget remains.
- * - Blind A/B loss/tie or hard-gate failure: never sealed as a private draft; working head
+ * - Blind A/B loss/tie or hard-gate failure without a measured rule repair: working head
  *   falls back to public baseline only if repairable, author rounds keep existing draft/baseline
  *   and apply the 2-consecutive-round <3pt plateau / maxRounds stop criteria.
  * - Blind A/B win + hard gates passed + independent visual gate passed: promote ONCE publicly.
@@ -939,6 +941,32 @@ export function decideAfterCandidateReview(
       outcome: perfOutcome,
       reason: perfReason,
     };
+  }
+
+  // This comparison used extra paired replay evidence. Never publish from it,
+  // even if the visual comparison also preferred the repaired source.
+  if (input.gameplayRepair) {
+    const pair = candidateVerdict.pairwise;
+    const eligible = !currentDraftVerdict && performance.status === "passed" &&
+      hardGates.gameplayHardGatePassed && !hardGates.hardConstraintsRegressed &&
+      baselineVerdict.artifactDigestHex !== candidateVerdict.artifactDigestHex &&
+      pair && pair.candidateAId !== pair.candidateBId &&
+      ((pair.winner === "tie" && pair.scoreDelta === 0) || (pair.winner === "B" && pair.scoreDelta > 0)) &&
+      [baselineVerdict, candidateVerdict].every(v => v.blindIsolationVerified &&
+        v.confidence >= MIN_VISUAL_CRITIC_CONFIDENCE &&
+        v.decision !== "pending_visual_review" && v.decision !== "rejected_regression") &&
+      candidateVerdict.overallScore >= baselineVerdict.overallScore &&
+      candidateVerdict.minCriticalScore >= baselineVerdict.minCriticalScore &&
+      baselineVerdict.dimensionScores.every(a => candidateVerdict.dimensionScores.some(b =>
+        b.dimension === a.dimension && b.score >= a.score)) &&
+      !visualRegressionReason(baselineVerdict, candidateVerdict, candidateActionEvidence, minCriticalScore);
+    if (eligible) return {
+      action: "seal_private_draft", draftKind: "gameplay_repair", replaceDraft: true, continueLoop: false,
+      outcome: pair.winner === "tie" ? "comparison_tied" : "needs_targeted_refinement",
+      reason: "Private gameplay repair verified: " + input.gameplayRepair, nextHistory: history,
+    };
+    return { action: "reject_and_stop", recordInHistory: false, nextHistory: history,
+      outcome: "refinement_regressed", reason: "Rule improved but comparison did not preserve the baseline: " + input.gameplayRepair };
   }
 
   // 2. Relative adoption gate anchored against the public baseline (A).
