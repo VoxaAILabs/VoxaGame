@@ -1182,6 +1182,7 @@ export class PlaywrightPlaytestRunner {
       ...(params.softwareWebgl ? { softwareWebgl: true } : {}),
     });
     const ctrlPendingAssetChecks: Promise<void>[] = [];
+    const observeStartup = params.softwareWebgl && hasExtendedProbes && gameplayMode === "generic-interactive";
     try {
       const page = await this.openObservedPage({
         context: ctrlContext,
@@ -1203,10 +1204,12 @@ export class PlaywrightPlaytestRunner {
         pageErrors.push(`[${vp.id}] Navigation failed: ${navigationError}`);
       }
 
+      const startup: ReadySnapshotCapture = { signal: params.signal };
       if (!navigationError) {
         try {
-          await waitForPlaytestBootReady(page, params.profile.requiresPressMakeHook, effectiveBootTimeoutMs);
-          await page.waitForTimeout(180);
+          await waitForPlaytestBootReady(page, params.profile.requiresPressMakeHook, effectiveBootTimeoutMs,
+            observeStartup ? startup : undefined);
+          if (startup.snapshot?.phase !== "playing") await page.waitForTimeout(180);
         } catch (err) {
           if (params.signal?.aborted) throw err;
           navigationError = String(err);
@@ -1229,8 +1232,8 @@ export class PlaywrightPlaytestRunner {
       // A software WebGL query and the boot screenshot can consume several
       // gameplay seconds. For auto-starting games deliver the same real start
       // gesture as the input arm before those costs shift the audio baseline.
-      const earlySnapshot = !navigationError && params.softwareWebgl && hasExtendedProbes &&
-        gameplayMode === "generic-interactive" ? await readCheckpoint(page) : null;
+      const earlySnapshot = startup.snapshot ? { ok: true as const, snapshot: startup.snapshot } :
+        !navigationError && observeStartup ? await readCheckpoint(page) : null;
       const autoStart = earlySnapshot?.ok && earlySnapshot.snapshot.phase === "playing";
       const earlyControl = autoStart ? await startControl(true) : null;
 
@@ -1572,8 +1575,9 @@ export class PlaywrightPlaytestRunner {
       if (startOk && hookDetected) {
         try {
           await page.goto(url, { waitUntil: "domcontentloaded", timeout: effectiveBootTimeoutMs });
-          await waitForPlaytestBootReady(page, true, effectiveBootTimeoutMs);
-          await page.waitForTimeout(160);
+          const startup: ReadySnapshotCapture = { signal: params.signal };
+          await waitForPlaytestBootReady(page, true, effectiveBootTimeoutMs, observeStartup ? startup : undefined);
+          if (!startup.snapshot) await page.waitForTimeout(160);
           await page.evaluate(inPageInstallRecorder(gameplayMode, hasExtendedProbes));
 
           // Use the same real start interaction as the control run.
@@ -3283,22 +3287,40 @@ interface BootReadyAsyncProbe {
   ready: boolean;
 }
 
+interface ReadySnapshotCapture {
+  snapshot?: GameSnapshot;
+  signal?: AbortSignal | undefined;
+}
+
 export async function waitForPlaytestBootReady(
   page: Pick<Page, "waitForFunction">,
   requireHook: boolean,
   timeoutMs: number,
+  startup?: ReadySnapshotCapture,
 ): Promise<void> {
   const probeId = ++bootReadyProbeSeq;
   try {
     // Playwright's waitForFunction checks predicate() truthiness synchronously (`if (predicate()) fulfill(...)`):
     // passing an `async` callback returns a truthy Promise on poll #1 and silently bypasses isReady()/awaitAssetsReady.
     const handle = await page.waitForFunction(
-      ({ needsHook, probeId: id }: { needsHook: boolean; probeId: number }) => {
+      ({ needsHook, probeId: id, observe }: { needsHook: boolean; probeId: number; observe: boolean }) => {
         const win = window as unknown as {
           __PRESSMAKE__?: { isReady?: () => boolean | Promise<boolean>; getSnapshot?: unknown };
           __pmBootReadyProbe?: BootReadyAsyncProbe;
         };
         const hook = win.__PRESSMAKE__;
+        // A separate CDP round-trip can sit behind the next WebGL upload
+        // for several seconds. Return a primitive with the ready response,
+        // before an auto-running game can miss its first audio gesture.
+        const ready = () => {
+          if (!observe || typeof hook?.getSnapshot !== "function") return true;
+          try {
+            const sample = hook.getSnapshot();
+            if (sample?.then) void Promise.resolve(sample).catch(() => {});
+            else if (sample?.phase === "playing") return JSON.stringify(sample) || true;
+          } catch { /* Optional. The normal bounded checkpoint still validates the hook. */ }
+          return true;
+        };
         if (hook && typeof hook.isReady === "function") {
           const isReadyFn = hook.isReady;
           const existing = win.__pmBootReadyProbe;
@@ -3308,7 +3330,7 @@ export async function waitForPlaytestBootReady(
               const hookReady = typeof hook.getSnapshot === "function";
               const fallbackReady = !needsHook && Boolean(document.querySelector("canvas"));
               delete win.__pmBootReadyProbe;
-              return hookReady || fallbackReady;
+              return hookReady ? ready() : fallbackReady;
             }
           }
           const result = isReadyFn.call(hook);
@@ -3342,14 +3364,25 @@ export async function waitForPlaytestBootReady(
             return false;
           }
         }
-        if (hook && typeof hook.getSnapshot === "function") return true;
+        if (hook && typeof hook.getSnapshot === "function") return ready();
         return !needsHook && Boolean(document.querySelector("canvas"));
       },
-      { needsHook: requireHook, probeId },
+      { needsHook: requireHook, probeId, observe: Boolean(startup) },
       { timeout: timeoutMs },
     );
-    await handle.dispose();
+    try {
+      if (startup) {
+        const data = await readWithin({ readSnapshot: () => handle.jsonValue(), signal: startup.signal }, 5000);
+        if (typeof data === "string") {
+          const result = GameSnapshotSchema.safeParse(JSON.parse(data));
+          if (result.success && result.data.phase === "playing") startup.snapshot = result.data;
+        }
+      }
+    } finally {
+      await handle.dispose();
+    }
   } catch (cause) {
+    startup?.signal?.throwIfAborted();
     throw new Error(`Game did not become ready within the ${timeoutMs} ms boot budget`, { cause });
   }
 }

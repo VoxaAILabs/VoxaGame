@@ -150,3 +150,30 @@ it("fails the readiness check when the boot budget expires", async () => {
     cause,
   });
 });
+
+it("captures the first playing snapshot with readiness without advancing menus or waiting on asynchronous telemetry", async () => {
+  const { executablePath } = await resolveChromiumBinary();
+  const browser = await chromium.launch({ headless: true, chromiumSandbox: true, ...(executablePath ? { executablePath } : {}) });
+  try {
+    const page = await browser.newPage();
+    for (const mode of ["playing", "menu", "pending", "malformed"]) {
+      await page.setContent(`<canvas></canvas><script>
+        window.reads = 0;
+        window.__PRESSMAKE__ = {
+          isReady: async () => true,
+          getSnapshot() {
+            const tick = window.reads++;
+            if ("${mode}" === "pending") return new Promise(() => {});
+            if ("${mode}" === "malformed") return {phase:"playing"};
+            return {schemaVersion:1,seed:42,sceneId:"room",tick,phase:"${mode}",objects:[],metrics:{},recentEvents:[]};
+          },
+        };
+      </script>`);
+      const startup: NonNullable<Parameters<typeof waitForPlaytestBootReady>[3]> = {};
+      await waitForPlaytestBootReady(page, true, 2000, startup);
+      expect(await page.evaluate("window.reads")).toBe(1);
+      if (mode === "playing") expect(startup.snapshot).toMatchObject({ phase: "playing", tick: 0, seed: 42 });
+      else expect(startup.snapshot).toBeUndefined();
+    }
+  } finally { await browser.close(); }
+});
