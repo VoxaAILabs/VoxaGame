@@ -947,6 +947,17 @@ export class AcpCodingSession implements CodingSession {
       let lastThinkingEmitAt = 0;
       let contextInputTokens: number | undefined;
       let currentChoices: AcpChoices = {};
+      const updateChoices = (payload: Record<string, unknown>) => {
+        const next = parseAcpChoices(payload);
+        if (!Array.isArray(payload.configOptions)) return { ...currentChoices, ...next };
+        // The returned option list replaces the previous list. Keep only
+        // independent legacy session/models and session/modes selections.
+        for (const key of ["model", "mode"] as const) {
+          const prior = currentChoices[key];
+          if (prior && !prior.configId && !next[key]) next[key] = prior;
+        }
+        return next;
+      };
 
       const emitThinking = (ts: string, force = false) => {
         const now = Date.now();
@@ -1068,7 +1079,7 @@ export class AcpCodingSession implements CodingSession {
             if (!update) return;
 
             if (update.sessionUpdate === "config_option_update") {
-              currentChoices = { ...currentChoices, ...parseAcpChoices(update) };
+              currentChoices = updateChoices(update);
               return;
             }
             if (
@@ -1407,7 +1418,7 @@ export class AcpCodingSession implements CodingSession {
             15_000,
           );
           if (Array.isArray(answer?.configOptions)) {
-            currentChoices = { ...currentChoices, ...parseAcpChoices(answer) };
+            currentChoices = updateChoices(answer);
             if (currentChoices[key]?.current !== value) return false;
           } else if (currentChoices[key]) {
             currentChoices[key]!.current = value;

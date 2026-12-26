@@ -334,7 +334,9 @@ async function handleMessage(msg) {
     }
     const sid = "sess-" + Math.random().toString(36).slice(2, 8);
     sessions.set(sid, { cwd: params.cwd, mcpServers: params.mcpServers || [], meta: params._meta });
-    send({ jsonrpc: "2.0", id, result: { sessionId: sid, ...buildSessionMeta() } });
+    const meta = buildSessionMeta();
+    if (scenario === "dropped-effort") meta.configOptions.find(option => option.id === "mode").type = "select";
+    send({ jsonrpc: "2.0", id, result: { sessionId: sid, ...meta } });
     return;
   }
 
@@ -354,6 +356,11 @@ async function handleMessage(msg) {
   }
 
   if (method === "session/set_config_option" || method === "session/set_mode") {
+    if (scenario === "dropped-effort" && params.configId === "mode") {
+      const mode = buildSessionMeta().configOptions.find(option => option.id === "mode");
+      send({ jsonrpc: "2.0", id, result: { configOptions: [{ ...mode, type: "select", currentValue: params.value }] } });
+      return;
+    }
     if (scenario === "ignored-effort" && params.configId === "thought_level") {
       send({ jsonrpc: "2.0", id, result: { configOptions: buildSessionMeta().configOptions } });
       return;
@@ -1174,6 +1181,7 @@ describe("AcpCodingSession end-to-end lifecycle (execute, stdio relay, fork/fall
     ["missing-model", "unknown-model", "high", "model"],
     ["missing-effort", "gemini-4-neon", "unknown-tier", "effort"],
     ["ignored-effort", "gemini-4-neon", "xhigh", "effort"],
+    ["dropped-effort", "gemini-4-neon", "high", "effort"],
   ] as const)("refuses %s before prompting on an unintended model or effort", async (scenario, modelId, effort, reason) => {
     const dir = await makeTempDir("pressmake-acp-choice-");
     const { scriptPath } = await createFakeAcpExecutable(dir);
