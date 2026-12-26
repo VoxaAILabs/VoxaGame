@@ -7,7 +7,8 @@ import { sha256Hex } from "@pressmake/protocol/node";
 import { checkPolicies, type ProbeEvidence } from "@pressmake/playtest/voxa-play";
 import { PlayFeedPageSchema } from "@pressmake/cloud-contract";
 import { api, context, data, harness, owner, portal, viewer } from "../../pressmake-cloud/test/studio/harness.js";
-import { openAccount, sealCatalogSource } from "../../pressmake-cloud/src/studio/index.js";
+import { readJson, storeJson, tenant } from "../../pressmake-cloud/src/studio/sources.js";
+import { openAccount, reclaimExpired, sealCatalogSource } from "../../pressmake-cloud/src/studio/index.js";
 import { verifyReceipt } from "../../pressmake-cloud/src/studio/receipts.js";
 import { buildFileKey } from "../../pressmake-cloud/src/studio/builds.js";
 import { compile } from "../src/build/isolated.js";
@@ -1148,6 +1149,85 @@ it("keeps a single job heartbeat in flight while a slow renewal is pending", asy
     expect(beats).toBe(1);
   } finally { release(); vi.useRealTimers(); h.close(); }
 }, 30000);
+
+it.each(["usage-first", "reply-first", "queued", "invalid", "authorization", "legacy-corrupt", "cancelled"])(
+  "binds the exact paid turn across recovery (%s)", async scenario => {
+    const { h, runtime, initial, transport } = await setup();
+    const db = h.db.sqlite;
+    const t = transport(owner);
+    const ctx = context(h);
+    const service = "accounting-service-token".repeat(2);
+    Object.assign(h.env, { STUDIO_RECONCILE_TOKEN: service });
+    try {
+      await openAccount(ctx, "tokens", 1000);
+      const job = await t.edit({ projectId: initial.build.projectId, commandId: "one-turn", baseRevision: 1,
+        change: {kind: "prompt", prompt: "Speed up", modelChoice: pin} }, signal);
+      const tool = { name: "request_decision", question: "Red or green?" } as const;
+      const reply = { tool, usage: 57 };
+      const state = () => db.prepare("SELECT stage,checkpoint_digest FROM studio_jobs WHERE job_id=?").get(job.jobId)!;
+      const balance = () => db.prepare("SELECT available,reserved FROM studio_accounts").get();
+      const receipt = (text?: unknown) => {
+        const op = db.prepare("SELECT * FROM studio_operations").get()!;
+        return { operationId: op.operation_id, requestDigest: op.request_digest,
+          outcome: { actual: 57, receiptDigest: digest(text ?? "usage") }, ...(text ? {reply: text} : {}) };
+      };
+      const deliver = (body: unknown) => api(h, "/supervisor/reconcile", body, service);
+      const send = vi.fn(async () => {
+        if (scenario === "usage-first") await data(deliver(receipt()));
+        if (scenario === "queued" || scenario === "legacy-corrupt") h.clock.advanceSeconds(61);
+        if (scenario === "cancelled") await data(api(h, "/jobs/" + job.jobId + "/cancel", { commandId: "halt" }));
+        if (scenario === "invalid") {
+          expect((await deliver(receipt({ tools: [], usage: 57 }))).status).toBe(400);
+          expect(balance()).toEqual({ available: 920, reserved: 80 });
+          expect(state().stage).toBe("submitted");
+        }
+        return stream("deepseek", tool);
+      });
+      const run = () => runNext({ ...runtime, providers: work => ({ ...runtime.providers(work),
+        router: new CloudRouter([deployment(send)]) }) }, signal);
+      if (scenario === "authorization") {
+        db.exec(`CREATE TRIGGER fail_begin BEFORE UPDATE OF status ON studio_operations
+          WHEN NEW.status='submitted' BEGIN SELECT RAISE(ABORT,'injected authorization failure'); END`);
+        await expect(run()).rejects.toThrow();
+        db.exec("DROP TRIGGER fail_begin");
+        expect(state().checkpoint_digest).toBeNull();
+        expect(balance()).toEqual({ available: 1000, reserved: 0 });
+        expect(send).not.toHaveBeenCalled();
+        h.clock.advanceSeconds(61);
+      }
+      if (["queued", "legacy-corrupt", "cancelled"].includes(scenario)) {
+        await expect(run()).rejects.toThrow("STALE_LEASE");
+        if (scenario === "queued") await reclaimExpired(ctx, job.jobId);
+        await Promise.all([data(deliver(receipt(reply))), data(deliver(receipt(reply)))]);
+        if (scenario === "legacy-corrupt") {
+          const hash = String(state().checkpoint_digest);
+          const cp = await readJson(ctx, tenant(ctx) + "/cas/" + hash, hash) as object;
+          const corrupt = await storeJson(ctx, { ...cp, phase: { stage: "reply", reply: { tools: [], usage: 57 } } });
+          db.prepare("UPDATE studio_jobs SET checkpoint_digest=? WHERE job_id=?").run(corrupt, job.jobId);
+          await expect(run()).rejects.toThrow("MODEL_TOOL_PROTOCOL_ERROR");
+          expect((await t.project(job.projectId, signal)).writerJobId).toBeNull();
+        }
+      }
+      await run();
+      const expected = scenario === "legacy-corrupt" ? "failed" : scenario === "cancelled" ? "cancelled" : "waiting_decision";
+      expect(state().stage).toBe(expected);
+      const before = state();
+      await data(deliver(receipt()));
+      await data(deliver(receipt(reply)));
+      for (const conflict of [
+        { ...receipt(), requestDigest: digest("another turn") },
+        { ...receipt(), operationId: digest("another operation") },
+        { ...receipt(), outcome: { actual: 58, receiptDigest: digest("usage") } },
+        { ...receipt(), outcome: { actual: 57, receiptDigest: digest("different statement") } },
+        { ...receipt(), outcome: { refund: true, receiptDigest: digest("refund") } },
+        receipt({ ...reply, tool: { ...tool, question: "A different reply?" } }),
+      ]) expect((await deliver(conflict)).status).toBe(409);
+      expect(state()).toEqual(before);
+      expect(send).toHaveBeenCalledOnce();
+      expect(balance()).toEqual({ available: 943, reserved: 0 });
+      expect(db.prepare("SELECT kind FROM studio_ledger WHERE kind='settle'").all()).toHaveLength(1);
+    } finally { h.close(); }
+  }, 30000);
 
 it.each([true, false])("rolls back settlement with a failed reply checkpoint (reclaimed first: %s)", async reclaimed => {
   const { h, runtime, transport, initial, queue } = await setup();

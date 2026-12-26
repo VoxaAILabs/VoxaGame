@@ -30,6 +30,14 @@ async function decode(provider: TextDeployment["provider"], response: Response) 
     operationId: "op", requestDigest: "a".repeat(64), estimate: 80 }, { prompt: "Build" }, signal);
 }
 
+it.each([true, false])("retains final Gemini metering with missing parts (separate usage: %s)", async late => {
+  const frame = { candidates: [{ finishReason: "MAX_TOKENS", content: { role: "model" } }] };
+  const total = { usageMetadata: { totalTokenCount: 57 } };
+  expect(await decode("gemini", late ? sse(frame, total) : sse({ ...frame, ...total })))
+    .toEqual({ repair: "INVALID_STREAM", usage: 57 });
+  await expect(decode("gemini", sse(total, frame))).rejects.toThrow("RECONCILIATION_REQUIRED");
+});
+
 it("joins four interleaved DeepSeek argument streams by index and consumes the empty usage page", async () => {
   const tools = [read, write, { name: "list_dir" }, play] satisfies AuthorTool[];
   expect(await decode("deepseek", batch(...tools))).toEqual({ tools, usage: 73 });

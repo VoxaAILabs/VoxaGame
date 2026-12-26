@@ -24,6 +24,10 @@ Use `POST /publish` with a project ID, revision, build ID, title and stable comm
 
 ## Worker integration
 
+Apply migration 0012 before deploying the authoring Worker. A text submission binds one usage statement
+and one validated reply to the same operation. Their digests can differ, but the charged amount must agree.
+The first receipt stays visible to old readers. Operations without a text binding retain strict digest matching.
+
 - Give the trusted supervisor a scoped job and owner binding. Call `claim`, `restoreInputs`, `heartbeat` and `commit` inside the Worker. A lease lasts 60 seconds. Reclaim expired work with `reclaimExpired` or another conditional claim. Only the Worker holds D1 and bucket access.
 - Use `sealCatalogSource` during approved template ingestion or after the separate editable snapshot has passed review. The release publisher binds that snapshot digest and license to the release and mirrors the digest in `play_profiles`. The Play card manifest digest and the editable snapshot digest have different purposes. A runtime upload alone supplies no editable source.
 - Call `sealBuild` for a build lease. Supply normalized protocol artifact bytes and the complete toolchain. Inject the independent verifier into `appendTrustedCheck` to authenticate the checker, challenge, receipt and build. Invoke `validateManagedPublish` at publish initiation, commit, visibility changes and restoration. Use the returned manifest and bindings, and compare the actual uploaded bytes against that manifest.

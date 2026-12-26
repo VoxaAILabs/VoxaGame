@@ -161,6 +161,9 @@ const deepseek = z.object({
     }) })).nullish(),
   }).optional() })).max(1),
 });
+const geminiEnvelope = z.object({
+  candidates: z.array(z.object({ finishReason: z.string().optional() })).max(1).optional(),
+});
 const gemini = z.object({
   candidates: z.array(z.object({ finishReason: z.string().optional(), content: z.object({
     parts: z.array(z.object({ functionCall: z.object({ name: z.string(), args: z.unknown() }).optional() })),
@@ -277,10 +280,12 @@ async function decode({ provider, maxOutputTokens }: TextDeployment, response: R
         break;
       }
       case "gemini": {
-        const candidate = gemini.parse(raw).candidates?.[0];
-        if (candidate?.finishReason && candidate.finishReason !== "FINISH_REASON_UNSPECIFIED") geminiTerminal = true;
+        // A malformed tool payload does not invalidate an independent terminal receipt.
+        const reason = geminiEnvelope.safeParse(raw).data?.candidates?.[0]?.finishReason;
+        if (reason && reason !== "FINISH_REASON_UNSPECIFIED") geminiTerminal = true;
         // Only the terminal frame or a later usage page can settle this call.
         if (geminiTerminal) usage = metadata.safeParse(raw).data?.usageMetadata.totalTokenCount ?? usage;
+        const candidate = gemini.parse(raw).candidates?.[0];
         for (const { functionCall } of candidate?.content?.parts ?? []) {
           if (functionCall) append(calls.size, functionCall.name, JSON.stringify(functionCall.args));
         }

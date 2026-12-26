@@ -31,7 +31,7 @@ function seed() {
 it("applies all eleven migrations including the workspace message index", () => {
   const db = h.db.sqlite;
   expect(h.db.appliedMigrations).toHaveLength(11);
-  expect(h.db.appliedMigrations.at(-1)).toBe("0011_play_trials_official.sql");
+  expect(h.db.appliedMigrations.at(-1)).toBe("0012_studio_text_receipts.sql");
   expect(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all()).toHaveLength(48);
   expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
   for (const [name, columns] of [

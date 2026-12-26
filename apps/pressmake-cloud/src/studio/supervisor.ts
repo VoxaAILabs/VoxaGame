@@ -7,6 +7,7 @@ import {
   PlayDeviceProfileSchema,
   SourceManifestSchema,
   StudioCheckTargetSchema,
+  TextResultSchema,
   isValidSha256Hex,
   type SourceManifest,
   type StudioJob,
@@ -42,7 +43,7 @@ import {
   restoreInputs,
   type StudioLease,
 } from "./leases.js";
-import { beginSubmission, commitSettlement, operation, pendingReconciliation, reconcile, reserve } from "./ledger.js";
+import { commitSettlement, operation, pendingReconciliation, reserve } from "./ledger.js";
 import {
   insertRevision,
   loadSource,
@@ -243,6 +244,22 @@ async function author(ctx: StudioContext, lease: StudioLease, j: StudioJob, body
   }
   const hash = await storeJson(ctx, cp);
   const stage = id(phase.stage);
+  const waiting = update.status === "waiting";
+  const waitStatus = stage === "waiting_media" ? "queued" : "waiting";
+  const checkpoint = [
+    sql(
+      ctx,
+      `UPDATE studio_jobs SET checkpoint_digest=?,stage=?
+      ${waiting ? ` ,status='${waitStatus}',lease_owner=NULL,lease_expires_at=NULL,claimable_at=?` : ""}
+      WHERE ${activeLease} AND checkpoint_digest IS ?`,
+      hash,
+      stage,
+      ...(waiting ? [new Date(+ctx.now() + (stage === "waiting_media" ? 5000 : 0)).toISOString()] : []),
+      ...leaseArgs(ctx, lease),
+      j.checkpointDigest,
+    ),
+    event(ctx, j.jobId, "checkpoint"),
+  ];
   if (update.reserve) {
     const op = object(update.reserve);
     const request = parse(ModelRouteRequestSchema, op.request);
@@ -263,25 +280,11 @@ async function author(ctx: StudioContext, lease: StudioLease, j: StudioJob, body
     ).first<string>("account_id");
     requireStudio(accountId, "BUDGET_EXCEEDED", 409);
     const { estimate, ...binding } = route;
-    await reserve(ctx, lease, { ...binding, accountId, reserved: estimate });
-  }
-  const waiting = update.status === "waiting";
-  const waitStatus = stage === "waiting_media" ? "queued" : "waiting";
-  const checkpoint = [
-    sql(
-      ctx,
-      `UPDATE studio_jobs SET checkpoint_digest=?,stage=?
-      ${waiting ? ` ,status='${waitStatus}',lease_owner=NULL,lease_expires_at=NULL,claimable_at=?` : ""}
-      WHERE ${activeLease} AND checkpoint_digest IS ?`,
-      hash,
-      stage,
-      ...(waiting ? [new Date(+ctx.now() + (stage === "waiting_media" ? 5000 : 0)).toISOString()] : []),
-      ...leaseArgs(ctx, lease),
-      j.checkpointDigest,
-    ),
-    event(ctx, j.jobId, "checkpoint"),
-  ];
-  if (stage === "pending_reconciliation") {
+    const submission = object(phase.submission);
+    requireStudio(!waiting && !update.settle && (submission.kind === "text" || submission.kind === "media") &&
+      (await digest(submission.operation)) === (await digest(op)));
+    await reserve(ctx, lease, { ...binding, accountId, reserved: estimate }, { text: submission.kind === "text", checkpoint });
+  } else if (stage === "pending_reconciliation") {
     const op = await operation(ctx, id(object(object(object(phase.submission).operation).route).operationId));
     requireStudio(op.jobId === j.jobId && waiting && !update.settle);
     // A usage-only receipt can settle a live submission before its transport
@@ -293,15 +296,27 @@ async function author(ctx: StudioContext, lease: StudioLease, j: StudioJob, body
     }
   } else if (update.settle) {
     const settlement = object(update.settle);
-    const op = await operation(ctx, id(object(object(settlement.operation).route).operationId));
-    requireStudio(
-      op.jobId === j.jobId && typeof settlement.usage === "number" && typeof settlement.receiptDigest === "string",
-    );
-    await commitSettlement(ctx, op, { actual: settlement.usage, receiptDigest: settlement.receiptDigest }, checkpoint);
+    const route = object(object(settlement.operation).route);
+    const op = await operation(ctx, id(route.operationId));
+    requireStudio(op.jobId === j.jobId && route.requestDigest === op.requestDigest && j.checkpointDigest &&
+      typeof settlement.usage === "number" && typeof settlement.receiptDigest === "string");
+    const prior = object(await readJson(ctx, cas(ctx, j.checkpointDigest), j.checkpointDigest));
+    const previous = object(prior.phase);
+    if (stage === "reply") {
+      const submission = object(previous.submission);
+      const reply = parse(TextResultSchema, phase.reply);
+      requireStudio((previous.stage === "submitted" || previous.stage === "pending_reconciliation") &&
+        submission.kind === "text" && await digest(submission.operation) === await digest(settlement.operation) &&
+        reply.usage === settlement.usage && await digest(reply) === settlement.receiptDigest, "OPERATION_CONFLICT", 409);
+    } else {
+      requireStudio(previous.stage === "waiting_media" &&
+        await digest(previous.operation) === await digest(settlement.operation), "OPERATION_CONFLICT", 409);
+    }
+    await commitSettlement(ctx, op, { actual: settlement.usage, receiptDigest: settlement.receiptDigest },
+      checkpoint, stage === "reply" ? "reply" : undefined);
   } else {
     await atomic(ctx, "STALE_LEASE", ...checkpoint);
   }
-  if (update.reserve) await beginSubmission(ctx, lease, id(object(object(update.reserve).route).operationId));
   return true;
 }
 
@@ -662,7 +677,7 @@ async function reconcileProvider(req: FeatureRequest, body: Body, recheck = true
   const operationId = id(body.operationId);
   const row = await req.repository
     .prepare(
-      `SELECT j.user_id,j.job_id,j.checkpoint_digest,j.status,j.stage,j.kind,j.lease_expires_at,j.generation
+      `SELECT j.user_id,j.job_id,j.checkpoint_digest,j.status,j.stage,j.kind,j.generation
     FROM studio_operations o JOIN studio_jobs j USING(job_id)
     WHERE o.operation_id=? AND o.request_digest=? AND o.status IN ('submitted','reconciling','settled','refunded')`,
     )
@@ -672,34 +687,41 @@ async function reconcileProvider(req: FeatureRequest, body: Body, recheck = true
   const ctx: StudioContext = { ...req, ownerId: id(row.user_id) };
   const result = object(body.outcome);
   const receiptDigest = String(result.receiptDigest);
-  requireStudio(isValidSha256Hex(receiptDigest) && (result.refund === true || typeof result.actual === "number"));
+  requireStudio(isValidSha256Hex(receiptDigest) &&
+    (result.refund === true ? result.actual === undefined : typeof result.actual === "number"));
   const outcome = result.refund === true ? { refund: true as const, receiptDigest } : { actual: Number(result.actual), receiptDigest };
-  const independent = () => reconcile(ctx, operationId, outcome);
+  // Validate before any write, including duplicate deliveries and closed jobs.
+  const reply = body.reply === undefined ? undefined : parse(TextResultSchema, body.reply);
+  if (reply) requireStudio("actual" in outcome && reply.usage === outcome.actual &&
+    await digest(reply) === receiptDigest, "OPERATION_CONFLICT", 409);
+  const op = await operation(ctx, operationId);
+  const evidence = reply ? "reply" : "usage";
+  const independent = () => commitSettlement(ctx, op, outcome, [], evidence);
   // A verified reply may arrive before the expired worker is reclaimed.
   // Only resume the matching submission. A previous receipt can be replayed
   // even when another call in the same job is now awaiting reconciliation.
-  const expired = row.status === "running" && typeof row.lease_expires_at === "string" &&
-    row.lease_expires_at <= ctx.now().toISOString();
-  if (row.kind === "author" && row.status === "running" && !expired && !body.reply) {
+  if (row.kind === "author" && !reply && "actual" in outcome &&
+      (row.status === "running" || row.status === "queued")) {
     // Leave a live worker free to deliver the matching result. If it parked
     // while accounting was committing, finish that waiting job too.
     const settled = await independent();
     return recheck ? reconcileProvider(req, body, false) : settled;
   }
   if (row.kind === "author" && row.checkpoint_digest &&
-      ((row.status === "waiting" && row.stage === "pending_reconciliation") || expired ||
-        (row.status === "running" && body.reply))) {
+      ((row.status === "waiting" && row.stage === "pending_reconciliation") ||
+        row.status === "queued" || row.status === "running")) {
     const checkpoint = id(row.checkpoint_digest);
     const jobId = id(row.job_id);
     const cp = object(await readJson(ctx, cas(ctx, checkpoint), checkpoint));
     const phase = object(cp.phase);
     if (phase.stage !== "submitted" && phase.stage !== "pending_reconciliation") return independent();
     const submission = object(phase.submission);
-    if (object(object(submission.operation).route).operationId !== operationId) return independent();
-    const op = await operation(ctx, operationId);
+    const route = object(object(submission.operation).route);
+    if (route.operationId !== operationId) return independent();
+    requireStudio(route.requestDigest === op.requestDigest, "OPERATION_CONFLICT", 409);
     const settle = async (writes: Parameters<typeof commitSettlement>[3]) => {
       try {
-        return await commitSettlement(ctx, op, outcome, writes);
+        return await commitSettlement(ctx, op, outcome, writes, evidence);
       } catch (error) {
         // Another delivery or cancellation can win the checkpoint CAS.
         // Re-read once and validate the same receipt against the new state.
@@ -711,11 +733,8 @@ async function reconcileProvider(req: FeatureRequest, body: Body, recheck = true
     const current = `job_id=? AND user_id=? AND status=? AND generation=? AND checkpoint_digest=?
       AND EXISTS (SELECT 1 FROM studio_projects p WHERE p.writer_job_id=studio_jobs.job_id AND p.archived_at IS NULL)`;
     const args = [jobId, ctx.ownerId, row.status, row.generation, checkpoint];
-    if ("actual" in outcome && body.reply) {
-      const reply = object(body.reply);
-      requireStudio(
-        submission.kind === "text" && reply.usage === outcome.actual && (await digest(reply)) === receiptDigest,
-      );
+    if (reply) {
+      requireStudio(submission.kind === "text");
       const hash = await storeJson(ctx, { ...cp, phase: { stage: "reply", reply } });
       return settle([
         sql(

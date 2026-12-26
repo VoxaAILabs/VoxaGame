@@ -71,13 +71,20 @@ function entries(ctx: StudioContext, a: StudioAccount, o: StudioOperation, kind:
 type Reservation = Pick<StudioOperation, "operationId" | "accountId" | "provider" | "model" | "effort"
   | "requestDigest" | "reserved">;
 
-export async function reserve(ctx: StudioContext, lease: StudioLease, request: Reservation) {
+type Submission = { text: boolean; checkpoint: D1PreparedStatement[] };
+
+export async function reserve(ctx: StudioContext, lease: StudioLease, request: Reservation, submission?: Submission) {
   const o = parse(StudioOperationSchema, {...request, jobId: lease.jobId, externalJobId: null,
     status: "reserved", actual: null, receiptDigest: null});
-  function replay(prior: StudioOperation) {
+  async function replay(prior: StudioOperation) {
     requireStudio(prior.jobId === o.jobId && prior.accountId === o.accountId && prior.provider === o.provider
       && prior.model === o.model && prior.effort === o.effort && prior.requestDigest === o.requestDigest
       && prior.reserved === o.reserved, "OPERATION_CONFLICT", 409);
+    // Never turn a replay of a successful authorization into a second send.
+    if (submission) {
+      await beginSubmission(ctx, lease, o.operationId, submission);
+      return { ...prior, status: "submitted" as const };
+    }
     return prior;
   }
   const prior = await lookup(ctx, o.operationId);
@@ -89,8 +96,9 @@ export async function reserve(ctx: StudioContext, lease: StudioLease, request: R
       sql(ctx, `INSERT INTO studio_operations(operation_id,account_id,job_id,provider,model,effort,
         request_digest,reserved,status) SELECT ?,?,job_id,?,?,?,?,?,'reserved' FROM studio_jobs WHERE ` + activeLease,
         o.operationId, o.accountId, o.provider, o.model, o.effort, o.requestDigest, o.reserved, ...leaseArgs(ctx, lease)),
-      ...entries(ctx, a, o, "reserve", o.reserved));
-    return o;
+      ...entries(ctx, a, o, "reserve", o.reserved),
+      ...authorization(ctx, lease, o.operationId, submission));
+    return submission ? { ...o, status: "submitted" as const } : o;
   } catch (error) {
     const existing = await lookup(ctx, o.operationId);
     if (existing) return replay(existing);
@@ -103,14 +111,23 @@ export async function reserve(ctx: StudioContext, lease: StudioLease, request: R
 
 // Exactly one transition authorizes an upstream send. A timeout after this
 // point can only lead to lookup/reconciliation, never a second send.
-export async function beginSubmission(ctx: StudioContext, lease: StudioLease, operationId: string) {
-  const o = await operation(ctx, operationId);
-  requireStudio(o.jobId === lease.jobId, "OPERATION_CONFLICT", 409);
-  await atomic(ctx, "RECONCILIATION_REQUIRED",
+function authorization(ctx: StudioContext, lease: StudioLease, operationId: string, submission?: Submission) {
+  if (!submission) return [];
+  return [
     sql(ctx, `UPDATE studio_operations SET status='submitted' WHERE operation_id=? AND status='reserved'
       AND account_id IN (SELECT account_id FROM studio_accounts WHERE tenant_id=?)
       AND job_id IN (SELECT job_id FROM studio_jobs WHERE ${activeLease})`,
-      operationId, ctx.ownerId, ...leaseArgs(ctx, lease)));
+      operationId, ctx.ownerId, ...leaseArgs(ctx, lease)),
+    ...(submission.text ? [sql(ctx, "INSERT INTO studio_text_receipts(operation_id) VALUES (?)", operationId)] : []),
+    ...submission.checkpoint,
+  ];
+}
+
+export async function beginSubmission(ctx: StudioContext, lease: StudioLease, operationId: string,
+  submission: Submission = { text: false, checkpoint: [] }) {
+  const o = await operation(ctx, operationId);
+  requireStudio(o.jobId === lease.jobId, "OPERATION_CONFLICT", 409);
+  await atomic(ctx, "RECONCILIATION_REQUIRED", ...authorization(ctx, lease, operationId, submission));
 }
 
 export async function pendingReconciliation(ctx: StudioContext, operationId: string, externalJobId?: string,
@@ -137,23 +154,34 @@ type Outcome = {actual: number; receiptDigest: string} | {refund: true; receiptD
 // transaction independent of lease ownership and all revision pointers.
 export async function reconcile(ctx: StudioContext, operationId: string, outcome: Outcome) {
   const o = await operation(ctx, operationId);
-  return commitSettlement(ctx, o, outcome, []);
+  return commitSettlement(ctx, o, outcome, [], "usage");
 }
 
 // The runner must persist the reply and the charge in the same transaction.
 // Without the checkpoint a reclaimed lease would only see the submission,
 // but the already settled operation could never enter reconciliation.
 export async function commitSettlement(ctx: StudioContext, o: StudioOperation, outcome: Outcome,
-  checkpoint: D1PreparedStatement[]) {
+  checkpoint: D1PreparedStatement[], evidence?: "usage" | "reply") {
   const {operationId} = o;
   const refund = "refund" in outcome;
   const actual = refund ? 0 : outcome.actual;
   const status = refund ? "refunded" : "settled";
   requireStudio(Number.isSafeInteger(actual) && actual >= 0 && isValidSha256Hex(outcome.receiptDigest));
+  // Only text operations authorized with a binding can accept a second kind
+  // of proof. Keep media, refunds and legacy operations on exact replay.
+  const column = evidence === "reply" ? "reply_digest" : "usage_digest";
+  const binding = !refund && evidence && await sql(ctx,
+    `SELECT ${column} AS recorded FROM studio_text_receipts WHERE operation_id=?`, operationId).first();
+  if (binding) requireStudio(binding.recorded === null || binding.recorded === outcome.receiptDigest,
+    "OPERATION_CONFLICT", 409);
+  const proof = binding && binding.recorded === null ? [sql(ctx, `UPDATE studio_text_receipts SET ${column}=?
+    WHERE operation_id=? AND (${column} IS NULL OR ${column}=?)`,
+    outcome.receiptDigest, operationId, outcome.receiptDigest)] : [];
   const replay = async (prior: StudioOperation) => {
-    requireStudio(prior.status === status && prior.actual === actual && prior.receiptDigest === outcome.receiptDigest,
-      "OPERATION_CONFLICT", 409);
-    if (checkpoint.length) await atomic(ctx, "STALE_LEASE", ...checkpoint);
+    requireStudio(prior.status === status && prior.actual === actual &&
+      (binding || prior.receiptDigest === outcome.receiptDigest), "OPERATION_CONFLICT", 409);
+    if (proof.length || checkpoint.length)
+      await atomic(ctx, checkpoint.length ? "STALE_LEASE" : "OPERATION_CONFLICT", ...proof, ...checkpoint);
     return prior;
   };
   if (o.status === "settled" || o.status === "refunded") return replay(o);
@@ -164,7 +192,7 @@ export async function commitSettlement(ctx: StudioContext, o: StudioOperation, o
         WHERE operation_id=? AND status IN ('reserved','submitted','reconciling')
         AND account_id IN (SELECT account_id FROM studio_accounts WHERE tenant_id=?)`,
         actual, outcome.receiptDigest, status, operationId, ctx.ownerId),
-      ...entries(ctx, a, o, refund ? "refund" : "settle", actual), ...checkpoint);
+      ...entries(ctx, a, o, refund ? "refund" : "settle", actual), ...proof, ...checkpoint);
   } catch (error) {
     const previous = await operation(ctx, operationId);
     if (previous.status === "settled" || previous.status === "refunded") return replay(previous);

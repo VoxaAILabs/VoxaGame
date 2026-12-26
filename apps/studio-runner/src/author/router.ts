@@ -1,10 +1,10 @@
 import {
-  acceptsCloudModelRoute, ModelAdapterCapabilitiesSchema, ModelRouteRequestSchema, ModelRouteSchema,
+  TextResultSchema, type TextResult, acceptsCloudModelRoute, ModelAdapterCapabilitiesSchema, ModelRouteRequestSchema, ModelRouteSchema,
   type ModelAdapterCapabilities, type ModelRoute, type ModelRouteRequest, type StudioModelRouter,
 } from "@pressmake/cloud-contract";
 import { z } from "zod";
 import { PlayIdSchema } from "@pressmake/protocol/play";
-import { AuthorToolSchema, digest, type MediaTool } from "./tools.js";
+import { digest, type MediaTool } from "./tools.js";
 
 export type Provider = ModelRoute["provider"];
 export type Capability = ModelAdapterCapabilities["capabilities"][number];
@@ -24,16 +24,8 @@ export function inputImages(input: TextInput) {
   return images;
 }
 export type CriticResult = { usage: number; verdict?: unknown; rejected?: string };
+export { TextResultSchema, type TextResult } from "@pressmake/cloud-contract";
 const usage = z.number().int().safe().nonnegative();
-export const TextResultSchema = z.union([
-  // Keep reading paid single-call checkpoints written by previous versions.
-  z.object({ tool: AuthorToolSchema, usage }).strict(),
-  z.object({ tools: z.array(AuthorToolSchema).min(1), usage }).strict(),
-  z.object({ repair: z.enum(["INVALID_ARGUMENTS", "INVALID_TOOL", "NO_TOOL", "MAX_TOKENS", "INVALID_STREAM", "UNSAFE_PAYLOAD"]), usage }).strict(),
-  z.object({ rejected: z.enum(["INVALID_ADAPTER", "PROVIDER_REQUEST_BLOCKED", "PROVIDER_REQUEST_REJECTED"]),
-    status: z.number().int().min(400).max(499).optional(), usage: z.literal(0) }).strict(),
-]);
-export type TextResult = z.infer<typeof TextResultSchema>;
 
 export class AmbiguousSubmission extends Error {
   constructor(readonly reason: "TRANSPORT" | "MISSING_USAGE" | "HTTP" | "RESPONSE_LIMIT", readonly status?: number) {

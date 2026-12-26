@@ -426,7 +426,10 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
         break;
       }
       case "reply": {
-        const reply = TextResultSchema.parse(phase.reply);
+        // A corrupt legacy checkpoint must release the writer without replaying the paid turn.
+        const parsed = TextResultSchema.safeParse(phase.reply);
+        if (!parsed.success) throw Error("MODEL_TOOL_PROTOCOL_ERROR");
+        const reply = parsed.data;
         if ("rejected" in reply) throw Error(reply.rejected);
         if ("repair" in reply) {
           checkpoint.malformedTurns = (checkpoint.malformedTurns ?? 0) + 1;
