@@ -427,10 +427,14 @@ export function collectVisualReviewFramesFromViewportRun(params: {
 }): VisualReviewCapturedFrameInput[] {
   const out: VisualReviewCapturedFrameInput[] = [];
   const vp = params.viewportId;
-  const qFrames = params.quality?.frames;
+  const qFrames = params.quality?.viewport === vp ? params.quality.frames : undefined;
+  const cleanQualityAction = qFrames?.actionPng && qFrames.actionViewport === vp &&
+    qFrames.actionFrameIncludesDom === false && qFrames.actionTick !== undefined &&
+    qFrames.playingTick !== undefined && qFrames.actionTick > qFrames.playingTick &&
+    !qFrames.representativeActionFailed;
 
   // 1. Clean (no-HUD) frame from pure canvas capture when available
-  if (params.cleanActionPng || (qFrames?.actionPng && qFrames.actionFrameIncludesDom === false)) {
+  if (params.cleanActionPng || cleanQualityAction) {
     out.push({
       id: `${vp}-clean-action`,
       kind: "clean_frame",
@@ -441,7 +445,7 @@ export function collectVisualReviewFramesFromViewportRun(params: {
       cameraLabel: "gameplay-action",
       ...(params.weatherLabel ? { weatherLabel: params.weatherLabel } : {}),
     });
-  } else if (qFrames?.playingPng && qFrames.playingFrameIncludesDom === false) {
+  } else if (qFrames?.playingPng && qFrames.playingViewport === vp && qFrames.playingFrameIncludesDom === false) {
     out.push({
       id: `${vp}-clean-playing`,
       kind: "clean_frame",
@@ -479,21 +483,22 @@ export function collectVisualReviewFramesFromViewportRun(params: {
     });
   }
   if (params.actionHudPng) {
+    const label = qFrames?.representativeActionFailed ? "hud-attempt" : "hud-action";
     out.push({
-      id: `${vp}-hud-action`,
+      id: `${vp}-${label}`,
       kind: "hud_frame",
       tick: params.actionHudPng.tick,
       timestampMs: params.actionHudPng.timestampMs,
       png: params.actionHudPng.png,
       source: "host-page-screenshot",
-      cameraLabel: "hud-action",
+      cameraLabel: label,
       ...(params.weatherLabel ? { weatherLabel: params.weatherLabel } : {}),
     });
   }
 
   // Pair the submitted action frame with its earlier same-run, uncomposited frame.
-  if (qFrames?.playingPng && qFrames.playingFrameIncludesDom === false && qFrames.actionFrameIncludesDom === false &&
-      qFrames.playingTick !== undefined && qFrames.actionTick !== undefined && qFrames.playingTick < qFrames.actionTick &&
+  if (!params.cleanActionPng && cleanQualityAction && qFrames.playingPng && qFrames.playingViewport === vp &&
+      qFrames.playingFrameIncludesDom === false && qFrames.playingTick !== undefined &&
       qFrames.inputExercised && qFrames.playingTimestampMs !== undefined) {
     out.push({ id: `${vp}-burst-before-input`, kind: "burst_frame", tick: qFrames.playingTick,
       timestampMs: qFrames.playingTimestampMs, png: qFrames.playingPng, source: "host-canvas-readback",

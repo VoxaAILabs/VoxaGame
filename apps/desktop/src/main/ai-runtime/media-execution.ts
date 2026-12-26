@@ -36,6 +36,7 @@ import {
   formatBuiltinPreviewPendingNotice,
   formatExternalAudioVerifiedBadge,
   generateImageViaProtocol,
+  validateImageReferences,
   generateImageWithCodex,
   generateMusicViaProtocol,
   generateSfxViaProtocol,
@@ -681,10 +682,24 @@ export class DesktopMediaExecutor {
     caps: MediaCapabilitiesStatus,
     requestedProviderId?: string,
     requestedModelId?: string,
+    withReferences = false,
   ): { provider: ProviderCatalogEntry; modelId: string } {
     const providersById = new Map(caps.providers.map((p) => [p.id, p]));
-    const cleanProviderId = requestedProviderId?.trim() || undefined;
-    const cleanModelId = requestedModelId?.trim() || undefined;
+    let cleanProviderId = requestedProviderId?.trim() || undefined;
+    let cleanModelId = requestedModelId?.trim() || undefined;
+    if (withReferences) {
+      // A discovered fallback is not a destination for private image bytes.
+      const configured = caps.configuredDefaults.image;
+      if (!cleanProviderId && cleanModelId && cleanModelId !== configured?.modelId) {
+        const requested = cleanModelId;
+        const matches = caps.providers.filter(p => p.imageProtocol && p.imageModels.includes(requested));
+        if (matches.length !== 1) throw new Error("无法唯一确定参考图的接收服务商，请明确指定生图服务商。未发送请求。");
+        cleanProviderId = matches[0]!.id;
+      }
+      cleanProviderId ??= configured?.providerId;
+      if (!cleanProviderId) throw new Error("请先选择接收参考图的生图服务商或配置默认生图模型。未发送请求。");
+      if (cleanProviderId === configured?.providerId) cleanModelId ??= configured.modelId;
+    }
     const effectiveModelId = (provider: ProviderCatalogEntry, modelId: string) =>
       provider.builtIn ? migrateBuiltinImageModelRef({ providerId: provider.id, modelId }, settings).ref.modelId : modelId;
 
@@ -709,7 +724,7 @@ export class DesktopMediaExecutor {
       if (!modelId) {
         throw new Error(`服务商「${provider.displayName}」未配置可用生图模型 ID，请先在设置中填写。`);
       }
-      return { provider, modelId: effectiveModelId(provider, modelId) };
+      return { provider, modelId: withReferences ? modelId : effectiveModelId(provider, modelId) };
     }
 
     if (cleanModelId) {
@@ -1168,8 +1183,21 @@ export class DesktopMediaExecutor {
       caps,
       params.providerId,
       params.modelId,
+      Boolean(params.referenceImages?.length),
     );
     const protocol = provider.imageProtocol!;
+    if (params.referenceImages?.length) {
+      const slot = params.collectionOptions?.outputPath;
+      const policy = this.authorize(params.projectId, "image", provider.id, slot, params.caller);
+      if (params.caller !== "workbench" && mediaBlocked(policy, "reference", { provider: provider.id, slot })) {
+        throw new Error("CREATOR_MEDIA_RESTRICTED: 当前项目不允许发送参考图。");
+      }
+      // Validate before claiming an operation. Fingerprint the same bytes
+      // that the selected adapter will send, including data URL inputs.
+      const refs = params.referenceImages;
+      const normalized = validateImageReferences(protocol, modelId, refs);
+      params = { ...params, referenceImages: normalized.map(({ data }, i) => ({ ...refs[i]!, dataBase64: data })) };
+    }
     const apiKey = (await this.host.getAiSecret(provider.id))?.trim() || "";
     const keylessAllowed =
       !provider.requiresSecret || Boolean(provider.baseUrl && isLoopbackBaseUrl(provider.baseUrl));

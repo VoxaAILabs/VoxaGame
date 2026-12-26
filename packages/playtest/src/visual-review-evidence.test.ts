@@ -89,6 +89,23 @@ describe("Wave 1B — Host-side Visual Review Evidence Manifest", () => {
     await expect(captureActionCanvas(async () => frame, action, AbortSignal.abort())).rejects.toMatchObject({ name: "AbortError" });
   });
 
+  it("keeps failed attempts diagnostic and does not pair captures across devices or runs", () => {
+    const quality = { viewport: "desktop", runtime: { rendererBackend: "webgl2", degraded: false },
+      frames: { inputExercised: true, playingPng: cleanPng, actionPng: burst1Png,
+        playingViewport: "desktop", actionViewport: "desktop", playingTick: 4, actionTick: 24,
+        playingTimestampMs: 10, actionTimestampMs: 500, playingFrameIncludesDom: false, actionFrameIncludesDom: false } } as const;
+    const labels = (options: Parameters<typeof collectVisualReviewFramesFromViewportRun>[0]) =>
+      collectVisualReviewFramesFromViewportRun(options).map(f => f.cameraLabel);
+    expect(labels({ viewportId: "desktop", quality })).toEqual(["gameplay-action", "gameplay-before-input"]);
+    expect(labels({ viewportId: "mobile", quality })).toEqual([]);
+    expect(labels({ viewportId: "desktop", quality, cleanActionPng: { png: burst2Png, tick: 21, timestampMs: 420 } }))
+      .toEqual(["gameplay-action"]);
+    expect(labels({ viewportId: "desktop", quality: { ...quality, frames: { ...quality.frames, actionTick: 2 } } }))
+      .toEqual(["gameplay-start"]);
+    expect(labels({ viewportId: "desktop", quality: { ...quality, frames: { ...quality.frames, representativeActionFailed: true } },
+      actionHudPng: { png: hudPng, tick: 24, timestampMs: 500 } })).toEqual(["gameplay-start", "hud-attempt"]);
+  });
+
   it("builds, persists, and SHA-256-verifies a deterministic manifest with clean, HUD, and burst frames", async () => {
     const traceDigestA = computeInputTraceDigest(42, [
       {

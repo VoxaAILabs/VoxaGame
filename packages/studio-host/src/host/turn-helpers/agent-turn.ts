@@ -85,6 +85,7 @@ import {
   buildPendingVisualReviewVerdict,
   clearProjectVisualCriticAdaptersForTest,
   compareCandidatesBlindAB,
+  computeVisualReviewEvidenceManifestHash,
   evaluateBlindVisualCritic,
   setProjectVisualCriticAdapter,
   type BlindVisualCriticFrame,
@@ -1735,6 +1736,10 @@ async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSess
     const packet = await buildBlindVisualCriticPacket({ manifest, evidenceBaseDir: ctx.store.storeRoot,
       fallbackEvidenceDir: ctx.store.evidenceDir, originalPrompt: receipt.originalPrompt });
     if (!packet.ok) throw new Error("Invalid baseline evidence: " + packet.reason);
+    if (packet.packet.artifactDigestHex !== baselineVerdict.artifactDigestHex ||
+        packet.packet.evidenceManifestHash !== baselineVerdict.evidenceManifestHash) {
+      throw new Error("The baseline frames changed after visual review.");
+    }
     // Retain the critic's exact frame numbering, including the other viewport and action burst.
     frames = packet.packet.frames;
   }
@@ -2262,7 +2267,8 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
         const frozenProof = frozen && frozen.sourceRev === rev.sourceRev && frozen.artifactDigestHex === rev.artifactDigestHex
           ? ctx.ledger.getEvidence(frozen.evidenceId) : null;
         const frozenManifest = frozenProof && reviewManifestForEvidence(frozenProof, requiresDualViewport);
-        const currentManifest = committedEvidence && reviewManifestForEvidence(committedEvidence, requiresDualViewport);
+        const currentManifest = committedEvidence?.artifactDigestHex === rev.artifactDigestHex &&
+          reviewManifestForEvidence(committedEvidence, requiresDualViewport);
         // Relocated evidence can have different path-bound hashes. A verdict must always match its final manifest.
         const baselineManifest = frozenManifest && currentManifest &&
           sha256Hex(canonicalJson(frozenManifest)) === sha256Hex(canonicalJson(currentManifest))
@@ -2330,6 +2336,8 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
             ...(completedReview ? { reuseOnly: true } : {}),
             ...(saved && receipt.latestCriticVerdictHash === sha256Hex(canonicalJson(saved)) ? { savedVerdict: saved } : {}),
             manifest: baselineManifest,
+            ...(committedEvidence?.experienceProbe && committedEvidence.visualReviewManifests?.length
+              ? { requiredActionViews: committedEvidence.environments.map(env => env.viewportId) } : {}),
             ...reviewIntent(rev.sourceRev, baselineReview?.catalog),
             ...(baselineExperience ? { experience: baselineExperience } : {}),
             evidenceBaseDir: ctx.store.storeRoot,
@@ -2400,7 +2408,6 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                 reportedDecision: "visual_passed", normalizationReason: "gate_failed" })
             : baselineEval.verdict;
           const history: VisualCriticVerdict[] = resumable?.history ?? [bestVerdict];
-          let bestManifest = baselineManifest;
           let bestBaseDir = ctx.store.storeRoot;
           let bestFallbackDir = ctx.store.evidenceDir;
           let bestRevision = res.revision.revision;
@@ -3027,6 +3034,8 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                 failureOutcome = "critic_unavailable";
                 const candEval = await evaluateBlindVisualCritic({
                   manifest: candManifest,
+                  ...(capturedCandidate.evidence.experienceProbe && capturedCandidate.evidence.visualReviewManifests?.length
+                    ? { requiredActionViews: capturedCandidate.evidence.environments.map(env => env.viewportId) } : {}),
                   ...reviewIntent(expectedSourceRev, catalog, feedback, makeGuard),
                   ...(candidateExperience ? { experience: candidateExperience } : {}),
                   evidenceBaseDir: capturedCandidate.evidenceBaseDir,
@@ -3096,6 +3105,14 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                   });
                 };
                 if (effectiveHardGates.performanceHardGatePassed) {
+                  // A newly promoted revision owns its own pixels. Never carry a
+                  // prior manifest across a missing or changed baseline capture.
+                  const bestManifest = bestEvidence && reviewManifestForEvidence(bestEvidence, requiresDualViewport);
+                  if (!bestManifest || bestManifest.artifactDigestHex !== bestArtifactDigestHex ||
+                      computeVisualReviewEvidenceManifestHash(bestManifest) !== bestVerdict.evidenceManifestHash) {
+                    await rejectCandidate("Missing or changed comparison baseline.", "evidence_invalid");
+                    break;
+                  }
                   const pairwiseRes = await compareCandidatesBlindAB({
                     current: () => makeGuard() && remaining() > 0,
                     ...(bestEvidence ? { playback: [bestEvidence, capturedCandidate.evidence] as const } : {}),
@@ -3449,7 +3466,6 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                   // when the next edit changes only the design or input plan.
                   comparisonExperience = candidateExperience;
                   authorBaseline = { experience: candidateExperience };
-                  bestManifest = (finalEv && reviewManifestForEvidence(finalEv, requiresDualViewport)) ?? bestManifest;
                   bestBaseDir = ctx.store.storeRoot;
                   bestFallbackDir = ctx.store.evidenceDir;
 

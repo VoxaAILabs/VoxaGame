@@ -57,6 +57,8 @@ export interface BlindVisualCriticFrame {
   readonly slotLabel: string;
   readonly role: BlindFrameRole;
   readonly cleanAction?: true;
+  readonly viewport?: PlaytestEvidence["environments"][number]["viewportId"];
+  readonly phase?: "action" | "playing" | "before input" | "alternate view";
   readonly mimeType: "image/png" | "image/jpeg" | "image/webp";
   readonly bytes: Buffer;
   readonly base64: string;
@@ -94,6 +96,8 @@ export interface BuildBlindVisualCriticPacketInput {
   readonly originalPrompt: string;
   readonly hardConstraints?: readonly string[];
   readonly maxFrames?: number;
+  /** Only requested for host runs with a declared representative action. */
+  readonly requiredActionViews?: readonly PlaytestEvidence["environments"][number]["viewportId"][];
   /** Optional explicit indices into `manifest.frames` (used by paired A/B to guarantee strict 1-to-1 slot alignment). */
   readonly selectedFrameIndices?: readonly number[];
   /** Optional explicit output language for critic rationales and defect descriptions. */
@@ -164,7 +168,8 @@ export interface EvaluateBlindVisualCriticResult {
   readonly diagnostic?: ReviewFailure;
 }
 
-type ComparisonPlayback = Pick<PlaytestEvidence, "startSceneId" | "experienceProbe" | "regressionProbes">;
+type ComparisonPlayback = Pick<PlaytestEvidence, "startSceneId" | "experienceProbe" | "regressionProbes"> &
+  Partial<Pick<PlaytestEvidence, "artifactDigestHex" | "seed">>;
 
 export interface CompareCandidatesBlindABInput {
   readonly current?: () => boolean;
@@ -279,6 +284,19 @@ function frameViewportBucket(frameId: string): "desktop" | "mobile" | "mobile-la
 }
 
 type ReviewFrame = VisualReviewEvidenceManifest["frames"][number];
+
+// Only expose fixed host roles, never arbitrary camera names, IDs or paths.
+function framePhase(frame: ReviewFrame): BlindVisualCriticFrame["phase"] {
+  if ((frame.kind === "clean_frame" && frame.cameraLabel === "gameplay-action") ||
+      (frame.kind === "hud_frame" && frame.cameraLabel === "hud-action")) return "action";
+  if (frame.cameraLabel === "gameplay-before-input") return "before input";
+  if (frame.cameraLabel === "gameplay-start" || frame.cameraLabel === "hud-playing") return "playing";
+  if (frame.cameraLabel === "rear-quarter") return "alternate view";
+}
+
+function describeFrame(frame: BlindVisualCriticFrame) {
+  return frame.slotLabel + " [" + [frame.role, frame.viewport, frame.phase].filter(Boolean).join(" ") + "]";
+}
 
 // A full default post-delivery response window (actionRecordingEndTick)
 // is no longer capture jitter for short/unplanned captures, even if the camera name stayed the same.
@@ -404,16 +422,22 @@ function selectPairedManifestFrameIndices(
   // Select shared roles before filling spare slots. A portrait or landscape
   // action outranks a playing frame, close-up or pre-input frame.
   const devices = ["desktop", "mobile", "mobile-landscape", "other"] as const;
-  for (const kind of ["clean_frame", "hud_frame"] as const) {
-    pick(p => p.bucket === "desktop" && p.kind === kind && p.action);
-    pick(p => p.bucket.startsWith("mobile") && p.kind === kind && p.action);
-  }
   for (const device of devices) {
-    pick(p => p.bucket === device && p.action && p.kind !== "burst_frame" &&
-      ![...selected].some(s => s.bucket === p.bucket && s.kind === p.kind));
+    pick(p => p.bucket === device && p.action && p.kind !== "burst_frame");
   }
   for (const device of devices) {
     if (![...selected].some(p => p.bucket === device)) pick(p => p.bucket === device);
+  }
+  for (const device of devices) {
+    const otherKind = [...selected].find(p => p.bucket === device)?.kind === "clean_frame" ? "hud_frame" : "clean_frame";
+    pick(p => p.bucket === device && p.kind === otherKind && p.action);
+  }
+  // Page-captured canvases lack an atomic action label. Retain both devices'
+  // original gameplay views alongside their action HUDs before sampling bursts.
+  for (const device of devices) {
+    if (![...selected].some(p => p.bucket === device && p.kind === "clean_frame")) {
+      pick(p => p.bucket === device && p.kind === "clean_frame");
+    }
   }
   for (const kind of ["clean_frame", "hud_frame", "burst_frame"] as const) {
     if (![...selected].some(p => p.kind === kind)) pick(p => p.kind === kind);
@@ -440,32 +464,19 @@ function selectManifestFramesForReview(
     selected.push(frame);
   };
 
-  const representedBuckets: Array<ReturnType<typeof frameViewportBucket>> = [];
-  for (const frame of frames) {
-    const bucket = frameViewportBucket(frame.id);
-    if (!representedBuckets.includes(bucket)) representedBuckets.push(bucket);
+  // Keep the primary camera per device, then the complementary HUD. A late
+  // action must not be crowded out by earlier menu, burst or alternate frames.
+  const buckets = new Set(frames.map(f => frameViewportBucket(f.id)));
+  for (const bucket of buckets) {
+    const view = frames.filter(f => frameViewportBucket(f.id) === bucket);
+    addFrame(view.find(f => f.kind === "clean_frame" && framePhase(f) === "action") ??
+      view.find(f => framePhase(f) === "action") ?? view.find(f => f.kind === "clean_frame") ?? view[0]);
   }
-
-  // Prioritize both viewports even when bursts exceed the packet limit.
-  if (frames.some(f => f.id.startsWith("desktop-")) && frames.some(f => f.id.startsWith("mobile-"))) {
-    addFrame(frames.find(f => f.id.startsWith("desktop-")));
-    addFrame(frames.find(f => f.id.startsWith("mobile-")));
+  for (const bucket of buckets) {
+    addFrame(frames.find(f => frameViewportBucket(f.id) === bucket && f.kind === "hud_frame" && framePhase(f) === "action"));
   }
-  // Guarantee coverage across clean, HUD, and action burst frames first.
-  addFrame(frames.find((f) => f.kind === "clean_frame"));
-  addFrame(frames.find((f) => f.kind === "hud_frame"));
-  addFrame(frames.find((f) => f.kind === "burst_frame"));
-  // Prioritize existing HUD-action frames per represented viewport after required role coverage
-  // and before filling extra slots so delayed observable milestones remain represented.
-  for (const bucket of representedBuckets) {
-    addFrame(
-      frames.find(
-        (f) =>
-          frameViewportBucket(f.id) === bucket &&
-          f.kind === "hud_frame" &&
-          /action/i.test(f.cameraLabel ?? f.id),
-      ),
-    );
+  for (const kind of ["clean_frame", "hud_frame", "burst_frame"] as const) {
+    if (!selected.some(f => f.kind === kind)) addFrame(frames.find(f => f.kind === kind));
   }
   for (const frame of frames) {
     if (selected.length >= limit) break;
@@ -543,7 +554,7 @@ function buildBlindEvaluationUserPrompt(params: {
   }
   lines.push("", "Anonymized Rendered Frames (in order):");
   for (const frame of params.frames) {
-    lines.push(`- ${frame.slotLabel} [${frame.role}]`);
+    lines.push("- " + describeFrame(frame));
   }
   const actions = params.frames.filter(f => f.cleanAction).map(f => f.slotLabel);
   if (actions.length) lines.push("Clean action frames for lightingObservations: " + actions.join(", ") + ".");
@@ -657,7 +668,11 @@ export async function buildBlindVisualCriticPacket(
     const mimeType = detectImageMimeType(bytes);
     if (!mimeType) return { ok: false, blindIsolationVerified: false, artifactDigestHex: manifest.artifactDigestHex,
       evidenceManifestHash, reason: "Unrecognized frame encoding" };
+    const bucket = frameViewportBucket(frame.id);
+    const phase = framePhase(frame);
     blindFrames.push({
+      ...(bucket !== "other" ? { viewport: bucket } : {}),
+      ...(phase ? { phase } : {}),
       slotLabel: `Frame ${i + 1}`,
       role: mapFrameKindToBlindRole(frame.kind),
       ...(frame.kind === "clean_frame" && frame.cameraLabel === "gameplay-action" ? { cleanAction: true as const } : {}),
@@ -666,6 +681,12 @@ export async function buildBlindVisualCriticPacket(
       base64: bytes.toString("base64"),
       byteLength: bytes.byteLength,
     });
+  }
+
+  if (input.requiredActionViews?.length && (blindFrames.length < 2 ||
+      input.requiredActionViews.some(view => !blindFrames.some(f => f.viewport === view && f.phase === "action")))) {
+    return { ok: false, blindIsolationVerified: false, artifactDigestHex: manifest.artifactDigestHex,
+      evidenceManifestHash, reason: "Incomplete representative action evidence for the reviewed viewports." };
   }
 
   const hardConstraints = sanitizeConstraints(input.hardConstraints);
@@ -945,7 +966,8 @@ export async function evaluateBlindVisualCritic(
   }
 
   let { packet } = built;
-  if (input.experience?.sourceRev && input.intent && input.experience.sourceRev !== input.intent.sourceRev) {
+  if ((input.experience && input.experience.artifactDigestHex !== packet.artifactDigestHex) ||
+      (input.experience?.sourceRev && input.intent && input.experience.sourceRev !== input.intent.sourceRev)) {
     // An identical artifact can be accompanied by different declared controls.
     // Reject before constructing a prompt or considering the supplemental path.
     const reason = "Replay belongs to a different source revision.";
@@ -1340,7 +1362,12 @@ export async function compareCandidatesBlindAB(
     canonicalJson([playback[0].experienceProbe, playback[0].regressionProbes ?? []]) ===
     canonicalJson([playback[1].experienceProbe, playback[1].regressionProbes ?? []]);
   const sameTrace = a.inputTraceDigest === b.inputTraceDigest;
-  const mismatched = input.candidateAId === input.candidateBId || a.artifactDigestHex === b.artifactDigestHex ||
+  const stale = [a, b].some((manifest, i) => {
+    const run = playback?.[i];
+    return (run?.artifactDigestHex !== undefined && run.artifactDigestHex !== manifest.artifactDigestHex) ||
+      (run?.seed !== undefined && run.seed !== manifest.seed);
+  });
+  const mismatched = stale || input.candidateAId === input.candidateBId || a.artifactDigestHex === b.artifactDigestHex ||
       a.seed !== b.seed || (playback && playback[0].startSceneId !== playback[1].startSceneId) ||
       (playback && (playback[0].experienceProbe || playback[1].experienceProbe) && !samePlan) ||
       (playback && canonicalJson(playback[0].regressionProbes ?? []) !== canonicalJson(playback[1].regressionProbes ?? [])) ||
@@ -1420,8 +1447,8 @@ export async function compareCandidatesBlindAB(
       ? ["", "Explicit Creator Hard Constraints:", ...hardConstraints.map((c, i) => `${i + 1}. ${c}`)]
       : []),
     "",
-    `Candidate Left frames (${leftFrames.length}): ${leftFrames.map((f) => `${f.slotLabel} [${f.role}]`).join(", ")}`,
-    `Candidate Right frames (${rightFrames.length}): ${rightFrames.map((f) => `${f.slotLabel} [${f.role}]`).join(", ")}`,
+    `Candidate Left frames (${leftFrames.length}): ${leftFrames.map(describeFrame).join(", ")}`,
+    `Candidate Right frames (${rightFrames.length}): ${rightFrames.map(describeFrame).join(", ")}`,
     ...(input.outputLocale === "en-US"
       ? ["", "Output Language Requirement: Write the rationale strictly in English (en-US)."]
       : input.outputLocale === "zh-CN"
