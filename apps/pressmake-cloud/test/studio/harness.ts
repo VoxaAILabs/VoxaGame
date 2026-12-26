@@ -15,9 +15,9 @@ export const portal = "https://play.bigsmart.cc";
 export const hex = (n: string) => n.repeat(64);
 export const encoder = new TextEncoder();
 
-export async function harness() {
-  const h = createTestCloudHarness({envOverrides: {STUDIO_ENABLED: "1", PREVIEW_DOMAIN: "preview.example"}});
-  expect(h.db.appliedMigrations.at(-1)).toBe("0012_studio_text_receipts.sql");
+export async function harness(throughMigration?: string) {
+  const h = createTestCloudHarness({...(throughMigration ? { throughMigration } : {}), envOverrides: {STUDIO_ENABLED: "1", PREVIEW_DOMAIN: "preview.example"}});
+  expect(h.db.appliedMigrations.at(-1)).toBe(throughMigration ?? "0012_studio_text_receipts.sql");
   for (const user of [owner, viewer]) {
     const now = h.clock.now().toISOString();
     h.db.sqlite.prepare("INSERT INTO users(id,handle,display_name,created_at,updated_at) VALUES (?,?,?,?,?)")

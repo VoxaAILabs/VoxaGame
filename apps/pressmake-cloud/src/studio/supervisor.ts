@@ -11,6 +11,7 @@ import {
   isValidSha256Hex,
   type SourceManifest,
   type StudioJob,
+  type StudioOperation,
 } from "@pressmake/cloud-contract";
 import { MediaJobCheckpointSchema } from "@pressmake/protocol";
 import { generateOpaqueId, sha256Hex, timingSafeEqualText } from "../auth/pkce.js";
@@ -221,6 +222,18 @@ async function promoteDraft(ctx: StudioContext, lease: StudioLease, j: StudioJob
   );
 }
 
+function verifyTextSubmission(submission: Body, op: StudioOperation) {
+  requireStudio(submission.kind === "text");
+  const saved = object(submission.operation);
+  const request = parse(ModelRouteRequestSchema, saved.request);
+  const route = parse(ModelRouteSchema, saved.route);
+  requireStudio(request.required.includes("text") && request.jobId === op.jobId &&
+    request.operationId === op.operationId && request.requestDigest === op.requestDigest &&
+    route.operationId === op.operationId && route.requestDigest === op.requestDigest &&
+    route.provider === op.provider && route.model === op.model && route.effort === op.effort &&
+    route.estimate === op.reserved, "OPERATION_CONFLICT", 409);
+}
+
 async function author(ctx: StudioContext, lease: StudioLease, j: StudioJob, body: Body) {
   requireStudio(j.kind === "author" && j.checkpointDigest === body.expectedCheckpoint, "STALE_LEASE", 409);
   const update = object(body.update);
@@ -281,7 +294,7 @@ async function author(ctx: StudioContext, lease: StudioLease, j: StudioJob, body
     requireStudio(accountId, "BUDGET_EXCEEDED", 409);
     const { estimate, ...binding } = route;
     const submission = object(phase.submission);
-    requireStudio(!waiting && !update.settle && (submission.kind === "text" || submission.kind === "media") &&
+    requireStudio(!waiting && !update.settle && submission.kind === (request.required.includes("text") ? "text" : "media") &&
       (await digest(submission.operation)) === (await digest(op)));
     await reserve(ctx, lease, { ...binding, accountId, reserved: estimate }, { text: submission.kind === "text", checkpoint });
   } else if (stage === "pending_reconciliation") {
@@ -304,16 +317,17 @@ async function author(ctx: StudioContext, lease: StudioLease, j: StudioJob, body
     const previous = object(prior.phase);
     if (stage === "reply") {
       const submission = object(previous.submission);
+      verifyTextSubmission(submission, op);
       const reply = parse(TextResultSchema, phase.reply);
       requireStudio((previous.stage === "submitted" || previous.stage === "pending_reconciliation") &&
-        submission.kind === "text" && await digest(submission.operation) === await digest(settlement.operation) &&
+        await digest(submission.operation) === await digest(settlement.operation) &&
         reply.usage === settlement.usage && await digest(reply) === settlement.receiptDigest, "OPERATION_CONFLICT", 409);
     } else {
       requireStudio(previous.stage === "waiting_media" &&
         await digest(previous.operation) === await digest(settlement.operation), "OPERATION_CONFLICT", 409);
     }
     await commitSettlement(ctx, op, { actual: settlement.usage, receiptDigest: settlement.receiptDigest },
-      checkpoint, stage === "reply" ? "reply" : undefined);
+      checkpoint, stage === "reply" ? "reply" : undefined, stage === "reply" ? j.checkpointDigest : undefined);
   } else {
     await atomic(ctx, "STALE_LEASE", ...checkpoint);
   }
@@ -700,13 +714,6 @@ async function reconcileProvider(req: FeatureRequest, body: Body, recheck = true
   // A verified reply may arrive before the expired worker is reclaimed.
   // Only resume the matching submission. A previous receipt can be replayed
   // even when another call in the same job is now awaiting reconciliation.
-  if (row.kind === "author" && !reply && "actual" in outcome &&
-      (row.status === "running" || row.status === "queued")) {
-    // Leave a live worker free to deliver the matching result. If it parked
-    // while accounting was committing, finish that waiting job too.
-    const settled = await independent();
-    return recheck ? reconcileProvider(req, body, false) : settled;
-  }
   if (row.kind === "author" && row.checkpoint_digest &&
       ((row.status === "waiting" && row.stage === "pending_reconciliation") ||
         row.status === "queued" || row.status === "running")) {
@@ -719,9 +726,11 @@ async function reconcileProvider(req: FeatureRequest, body: Body, recheck = true
     const route = object(object(submission.operation).route);
     if (route.operationId !== operationId) return independent();
     requireStudio(route.requestDigest === op.requestDigest, "OPERATION_CONFLICT", 409);
+    const text = submission.kind === "text";
+    if (text) verifyTextSubmission(submission, op);
     const settle = async (writes: Parameters<typeof commitSettlement>[3]) => {
       try {
-        return await commitSettlement(ctx, op, outcome, writes, evidence);
+        return await commitSettlement(ctx, op, outcome, writes, evidence, text ? checkpoint : undefined);
       } catch (error) {
         // Another delivery or cancellation can win the checkpoint CAS.
         // Re-read once and validate the same receipt against the new state.
@@ -730,11 +739,17 @@ async function reconcileProvider(req: FeatureRequest, body: Body, recheck = true
         throw error;
       }
     };
+    if (!reply && "actual" in outcome && (row.status === "running" || row.status === "queued")) {
+      // Let a live worker deliver the reply. If it parked while accounting
+      // was committing, finish that waiting job too.
+      const settled = await settle([]);
+      return recheck ? reconcileProvider(req, body, false) : settled;
+    }
     const current = `job_id=? AND user_id=? AND status=? AND generation=? AND checkpoint_digest=?
       AND EXISTS (SELECT 1 FROM studio_projects p WHERE p.writer_job_id=studio_jobs.job_id AND p.archived_at IS NULL)`;
     const args = [jobId, ctx.ownerId, row.status, row.generation, checkpoint];
     if (reply) {
-      requireStudio(submission.kind === "text");
+      requireStudio(text);
       const hash = await storeJson(ctx, { ...cp, phase: { stage: "reply", reply } });
       return settle([
         sql(

@@ -161,14 +161,14 @@ export async function reconcile(ctx: StudioContext, operationId: string, outcome
 // Without the checkpoint a reclaimed lease would only see the submission,
 // but the already settled operation could never enter reconciliation.
 export async function commitSettlement(ctx: StudioContext, o: StudioOperation, outcome: Outcome,
-  checkpoint: D1PreparedStatement[], evidence?: "usage" | "reply") {
+  checkpoint: D1PreparedStatement[], evidence?: "usage" | "reply", textSubmission?: string) {
   const {operationId} = o;
   const refund = "refund" in outcome;
   const actual = refund ? 0 : outcome.actual;
   const status = refund ? "refunded" : "settled";
   requireStudio(Number.isSafeInteger(actual) && actual >= 0 && isValidSha256Hex(outcome.receiptDigest));
   // Only text operations authorized with a binding can accept a second kind
-  // of proof. Keep media, refunds and legacy operations on exact replay.
+  // of proof. Keep media, refunds and closed legacy operations on exact replay.
   const column = evidence === "reply" ? "reply_digest" : "usage_digest";
   const binding = !refund && evidence && await sql(ctx,
     `SELECT ${column} AS recorded FROM studio_text_receipts WHERE operation_id=?`, operationId).first();
@@ -177,17 +177,26 @@ export async function commitSettlement(ctx: StudioContext, o: StudioOperation, o
   const proof = binding && binding.recorded === null ? [sql(ctx, `UPDATE studio_text_receipts SET ${column}=?
     WHERE operation_id=? AND (${column} IS NULL OR ${column}=?)`,
     outcome.receiptDigest, operationId, outcome.receiptDigest)] : [];
-  const replay = async (prior: StudioOperation) => {
-    requireStudio(prior.status === status && prior.actual === actual &&
-      (binding || prior.receiptDigest === outcome.receiptDigest), "OPERATION_CONFLICT", 409);
+  if (o.status === "settled" || o.status === "refunded") {
+    requireStudio(o.status === status && o.actual === actual &&
+      (binding || o.receiptDigest === outcome.receiptDigest), "OPERATION_CONFLICT", 409);
     if (proof.length || checkpoint.length)
       await atomic(ctx, checkpoint.length ? "STALE_LEASE" : "OPERATION_CONFLICT", ...proof, ...checkpoint);
-    return prior;
-  };
-  if (o.status === "settled" || o.status === "refunded") return replay(o);
+    return o;
+  }
+  // An in-flight 0011 text submission has no row yet. Only its first
+  // settlement may create one, under the same verified checkpoint and writer.
+  const upgrade = !binding && !refund && evidence && textSubmission &&
+    (o.status === "submitted" || o.status === "reconciling");
+  if (upgrade) proof.push(sql(ctx, `INSERT INTO studio_text_receipts(operation_id,${column})
+    SELECT ?,? FROM studio_jobs j JOIN studio_projects p USING(project_id)
+    WHERE j.job_id=? AND j.user_id=? AND j.kind='author' AND j.checkpoint_digest=?
+      AND j.cancelled_at IS NULL AND j.status IN ('queued','running','waiting')
+      AND p.writer_job_id=j.job_id AND p.archived_at IS NULL`,
+    operationId, outcome.receiptDigest, o.jobId, ctx.ownerId, textSubmission));
   const a = await account(ctx, o.accountId);
   try {
-    await atomic(ctx, checkpoint.length ? "STALE_LEASE" : "BUDGET_EXCEEDED",
+    await atomic(ctx, checkpoint.length || upgrade ? "STALE_LEASE" : "BUDGET_EXCEEDED",
       sql(ctx, `UPDATE studio_operations SET actual=?,receipt_digest=?,status=?
         WHERE operation_id=? AND status IN ('reserved','submitted','reconciling')
         AND account_id IN (SELECT account_id FROM studio_accounts WHERE tenant_id=?)`,
@@ -195,8 +204,11 @@ export async function commitSettlement(ctx: StudioContext, o: StudioOperation, o
       ...entries(ctx, a, o, refund ? "refund" : "settle", actual), ...proof, ...checkpoint);
   } catch (error) {
     const previous = await operation(ctx, operationId);
-    if (previous.status === "settled" || previous.status === "refunded") return replay(previous);
-    if (checkpoint.length && error instanceof StudioError && actual > o.reserved + (await account(ctx, o.accountId)).available)
+    // The winner may have created an upgrade binding. Read its proof before replay.
+    if (previous.status === "settled" || previous.status === "refunded")
+      return commitSettlement(ctx, previous, outcome, checkpoint, evidence);
+    if ((checkpoint.length || upgrade) && error instanceof StudioError &&
+        actual > o.reserved + (await account(ctx, o.accountId)).available)
       throw new StudioError("BUDGET_EXCEEDED");
     throw error;
   }
