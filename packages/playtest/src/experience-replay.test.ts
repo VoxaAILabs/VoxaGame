@@ -1,3 +1,4 @@
+import { observeIdlePlayback } from "./replay-condition.js";
 import { describe, expect, it } from "vitest";
 import { ExperienceProbeSchema, type GameSnapshot, type InputTraceStep, type ViewportPreset } from "@pressmake/protocol";
 import { compareBehavior } from "./frame-cadence.js";
@@ -159,5 +160,74 @@ describe("bounded native-input replay", () => {
       }),
     }, [])).rejects.toThrow(/cancelled/);
     expect(cancelPolls).toBe(2);
+  });
+});
+
+describe("progress on slow software renderers", () => {
+  function slow(mode: "progress" | "frozen" | "clock" | "tick" | "lost" | "trickle", softwareRendering = true) {
+    const sent: string[] = [];
+    let ms = 0;
+    return {
+      sent, elapsed: () => ms, softwareRendering,
+      send: async (_: string, command: { type: string }) => { sent.push(command.type); },
+      evaluate: async () => null,
+      pause: async (duration: number) => { ms += duration; },
+      readSnapshot: async (): Promise<GameSnapshot> => ({
+        schemaVersion: 1, phase: "playing", sceneId: "test", seed: 4, objects: [], recentEvents: [],
+        tick: mode === "frozen" || mode === "clock" ? 0 : Math.floor(ms / 100),
+        elapsedSec: mode === "frozen" || mode === "tick" ? 0 :
+          Math.floor(ms / 100) * (mode === "trickle" ? 0.0001 : 0.05),
+        metrics: { gates: mode === "progress" && ms >= 400 ? 1 : 0 },
+      }),
+    };
+  }
+
+  it("accepts a real late transition only during advancing software playback", async () => {
+    for (const enabled of [true, false]) {
+      const input = slow("progress", enabled);
+      const action = replayExperience(probe, view, input, []);
+      if (enabled) await expect(action).resolves.toContain("Observed gates");
+      else await expect(action).rejects.toThrow(/timed out/);
+      expect(input.sent).toEqual(["rawKeyDown", "keyUp"]);
+    }
+  });
+
+  it.each(["frozen", "tick", "clock", "lost", "trickle"] as const)(
+    "releases a held touch and fails on %s without spending an unbounded window", async mode => {
+      const input = slow(mode);
+      await expect(replayExperience(probe, { ...view, id: "mobile", hasTouch: true }, input, []))
+        .rejects.toThrow(/timed out/);
+      expect(input.sent).toEqual(["touchStart", "touchEnd"]);
+      expect(input.elapsed()).toBe(mode === "lost" ? 500 : mode === "trickle" ? 4000 : 250);
+    },
+  );
+
+  it("releases a touch on an unresponsive snapshot and stops immediately on cancellation", async () => {
+    for (const cancel of [false, true]) {
+      const input = slow("progress", false);
+      const abort = new AbortController();
+      let held = false;
+      const action = replayExperience(probe, { ...view, id: "mobile", hasTouch: true }, {
+        ...input, signal: abort.signal,
+        async send(method, command) {
+          await input.send(method, command);
+          held = command.type === "touchStart";
+        },
+        readSnapshot: async () => {
+          if (!held) return input.readSnapshot();
+          if (cancel) queueMicrotask(() => abort.abort(Error("cancelled")));
+          return new Promise<never>(() => {});
+        },
+      }, []);
+      await expect(action).rejects.toThrow(cancel ? /cancelled/ : /timed out/);
+      expect(input.sent).toEqual(["touchStart", "touchEnd"]);
+    }
+  });
+
+  it("matches the independent idle window to elapsed gameplay without sending any control", async () => {
+    const input = slow("progress");
+    await observeIdlePlayback(input, await input.readSnapshot(), 250);
+    expect(input.elapsed()).toBe(500);
+    expect(input.sent).toEqual([]);
   });
 });

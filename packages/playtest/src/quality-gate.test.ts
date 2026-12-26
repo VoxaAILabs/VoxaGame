@@ -2518,6 +2518,41 @@ describe("Wave 1B — visual-review-v2 Honest Gate (No Fake-100 Visual Ship, No 
     }
   });
 
+  it.each(["same", "built-in", "advanced", "scene", "new reset", "seed"] as const)(
+    "reuses only a matching host restart frame before a fresh action (%s)", async condition => {
+      const before = makeFlatGrayboxPng(), after = makeRichScenePng(12);
+      let tick = 22;
+      const snapshot = () => ({
+        schemaVersion: 1 as const, phase: "playing" as const, seed: 42, sceneId: "room", tick,
+        metrics: { activated: tick > 22 }, recentEvents: [], objects: [],
+      });
+      const captures: string[] = [];
+      const run = await collectViewportQuality({
+        viewport: "desktop", seed: 42, profile: { ...BLANK_PROFILE,
+          ...(condition === "built-in" ? { skeletonId: "unbound-nightline" } : {}), experienceProbe: {
+          action: "Open", expected: "Door opens", desktop: [{ type: "key", code: "KeyQ" }],
+          mobile: [{ type: "tap", at: { target: "door" } }], metric: { name: "activated", equals: true },
+        } },
+        restartFrame: { png: before, snapshot: { ...snapshot(),
+          ...(condition === "advanced" ? { tick: 21 } : {}),
+          ...(condition === "scene" ? { sceneId: "other" } : {}),
+          ...(condition === "seed" ? { seed: 8 } : {}),
+        } },
+        evaluate: async script => {
+          if (script === "window.__PRESSMAKE__?.getSnapshot?.()") return snapshot();
+          if (script.includes("?.restart !==")) return condition !== "new reset";
+          return null;
+        },
+        capture: async label => { captures.push(label); return label === "playing" ? before : after; },
+        replayRepresentativeAction: async () => { tick = 55; },
+      });
+      expect(captures).toEqual(condition === "same" || condition === "built-in" ? ["action"] : ["playing", "action"]);
+      expect(run.frames.playingPng).toBe(before);
+      expect(run.frames.actionPng).toBe(after);
+      expect(run.frames.actionTick).toBe(55);
+    },
+  );
+
   it("collects a matched idle frame for a quiet action on a static 2D surface", async () => {
     const empty = encodeSyntheticPng(320, 180, (x, y) => x % 21 < 2 || y % 21 < 2 ? [75, 75, 75] : [1, 1, 1]);
     const placed = encodeSyntheticPng(320, 180, (x, y) =>

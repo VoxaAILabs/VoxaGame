@@ -1,4 +1,4 @@
-import { waitForReplayCondition } from "./replay-condition.js";
+import { readWithin, waitForReplayCondition } from "./replay-condition.js";
 import { browserKeyEvent } from "./browser-keys.js";
 import { createInputScope, runTimedInput } from "./timed-input.js";
 import type {
@@ -22,6 +22,7 @@ type Point = Extract<BaseInput, { type: "tap" }>["at"];
 export type ExtendedExperienceProbe = ExperienceProbe;
 
 export interface ReplayDriver {
+  softwareRendering?: boolean;
   signal?: AbortSignal | undefined;
   beforeStep?: (index: number) => Promise<void>;
   send: (...args: QualityInputCommand) => Promise<unknown>;
@@ -77,14 +78,15 @@ export function replayControls(driver: ReplayDriver, view: ViewportPreset, tick 
         type: down ? "rawKeyDown" : "keyUp", ...browserKeyEvent(code, modifiers),
       });
       if (!trace) return;
-      const eventTick = down && singleKey ? tick : (await driver.readSnapshot())?.tick ?? tick;
+      // Never let a second, trace-only read hold up release after a failed observation.
+      const eventTick = down && singleKey ? tick : (await readWithin(driver, 1000))?.tick ?? tick;
       trace.push({ tick: eventTick, action: down ? "key_down" : "key_up", key: code });
     },
     async pointer(command) {
       if (command.method !== "Input.dispatchMouseEvent") throw Error("Expected a desktop mouse event");
       const { button, buttons, modifiers, type, x, y } = command.params;
       await driver.send(command.method, command.params);
-      trace?.push({ tick: (await driver.readSnapshot())?.tick ?? tick,
+      trace?.push({ tick: (await readWithin(driver, 1000))?.tick ?? tick,
         action: "mouse_button", down: type === "mousePressed", button, buttons, modifiers,
         xRatio: x / view.width, yRatio: y / view.height });
     },
@@ -112,7 +114,9 @@ export async function replaySequence(
   if (!before || before.phase !== "playing") throw new Error("Representative action requires a playing frame");
   for (const [index, input] of sequence.entries()) {
     await driver.beforeStep?.(index);
-    const tick = (await driver.readSnapshot())?.tick ?? before.tick;
+    const stepStart = (await driver.readSnapshot()) ?? before;
+    if (stepStart.seed !== before.seed) throw new Error("Replay switched to a different game run");
+    const tick = stepStart.tick;
     if (input.type === "wait") {
       await waitForReplayCondition(input.until, driver, before);
     } else if (input.type === "key" || input.type === "chord") {
@@ -123,7 +127,7 @@ export async function replaySequence(
         } else {
           if (input.type === "chord" && input.at) scope.aim(pointAt(input.at.x, input.at.y));
           await scope.keys.press(input.type === "key" ? [input.code] : input.codes, scope.signal);
-          if (input.until) await waitForReplayCondition(input.until, driver, before, tick);
+          if (input.until) await waitForReplayCondition(input.until, driver, stepStart, tick);
           else await driver.pause(input.holdMs ?? (input.type === "key" ? 90 : 120));
         }
       } finally {
@@ -151,7 +155,7 @@ export async function replaySequence(
           touchPoints,
         });
         try {
-          if (input.until) await waitForReplayCondition(input.until, driver, before, tick);
+          if (input.until) await waitForReplayCondition(input.until, driver, stepStart, tick);
           else await driver.pause(input.holdMs ?? 120);
         } finally {
           await driver.send("Input.dispatchTouchEvent", {
@@ -163,7 +167,7 @@ export async function replaySequence(
         const pos = coords[0]!;
         await driver.send("Input.dispatchMouseEvent", { type: "mousePressed", ...pos, button: "left", buttons: 1, clickCount: 1 });
         try {
-          if (input.until) await waitForReplayCondition(input.until, driver, before, tick);
+          if (input.until) await waitForReplayCondition(input.until, driver, stepStart, tick);
           else await driver.pause(input.holdMs ?? 120);
         } finally {
           await driver.send("Input.dispatchMouseEvent", { type: "mouseReleased", ...pos, button: "left", buttons: 0, clickCount: 1 });
@@ -192,7 +196,7 @@ export async function replaySequence(
           }
           // A real virtual stick stays deflected until the finger comes up.
           // Hold the end of the same native gesture, without re-sending events.
-          if (input.until) await waitForReplayCondition(input.until, driver, before, tick);
+          if (input.until) await waitForReplayCondition(input.until, driver, stepStart, tick);
           else if (input.holdMs) await driver.pause(input.holdMs);
         } else if (input.holdMs && input.holdMs > 0) {
           await driver.pause(input.holdMs);

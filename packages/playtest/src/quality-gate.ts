@@ -1734,6 +1734,8 @@ export async function collectViewportQuality(options: {
   screenshotRef?: string;
   evaluate: (script: string) => Promise<unknown>;
   capture: (label: "playing" | "action") => Promise<Buffer | undefined>;
+  /** A just-captured viewport frame from the same runner after a verified restart. */
+  restartFrame?: { png: Buffer; snapshot: GameSnapshot };
   observeGameplayCanvas?: () => Promise<void>;
   withGameplayInput?: (observe: () => Promise<void>) => Promise<void>;
   replayRepresentativeAction?: (probe: ExperienceProbe) => Promise<void>;
@@ -1827,7 +1829,14 @@ export async function collectViewportQuality(options: {
   try {
     if (replay) await evaluate(hook + ".setAutomaticStep?.(false);" + reset + step(32, false));
     let playing = await read();
-    if (isCustom3D && (representative || !playing || playing.phase !== "playing" || playing.tick >= 16)) {
+    // A compositor readback can take several frames. Reuse the actual reset
+    // image only if there was no second reset, scene change or intervening tick.
+    // Still exercise the declared controls and capture their result separately.
+    const prior = options.restartFrame?.snapshot;
+    const reuseRestart = profile.engineId === "three-3d" && representative && playing?.phase === "playing" &&
+      prior?.phase === "playing" && prior.seed === playing.seed && prior.sceneId === playing.sceneId &&
+      prior.tick === playing.tick && (!isCustom3D || await evaluate("typeof " + hook + "?.restart !== 'function'") === true);
+    if (!reuseRestart && isCustom3D && (representative || !playing || playing.phase !== "playing" || playing.tick >= 16)) {
       await evaluate(hook + "?.restart?.(" + seed + ",true)");
       playing = await read();
     } else if (isCustom2DOrGodot && (!playing || playing.phase !== "playing")) {
@@ -1881,8 +1890,9 @@ export async function collectViewportQuality(options: {
     }
     const canvasCapture = canvasStart?.seed === playing.seed && canvasStart?.sceneId === playing.sceneId &&
       canvasStart.tick >= playing.tick ? canvasStart : undefined;
-    const first = canvasCapture?.png ?? await capture("playing");
-    const afterFirst = !canvasCapture && first ? await read() : undefined;
+    const cached = reuseRestart && !hasAuditCapturer ? options.restartFrame : undefined;
+    const first = canvasCapture?.png ?? cached?.png ?? await capture("playing");
+    const afterFirst = cached?.snapshot ?? (!canvasCapture && first ? await read() : undefined);
     const playingFrameTick = canvasCapture?.tick ?? (
       afterFirst?.phase === "playing" && afterFirst.seed === playing.seed &&
       afterFirst.sceneId === playing.sceneId && afterFirst.tick >= playing.tick

@@ -9,6 +9,7 @@ import {
   armRepresentativeCadence, measurePlayingAnimationFrames, type BehaviorSummary,
   summarizeFrameCadence, summarizeRepresentativeCadence,
 } from "./frame-cadence.js";
+import { observeIdlePlayback } from "./replay-condition.js";
 import { resolveExperienceProbeSequence, summarizeBehavior, assessExperienceResult, findDeclaredMobileGesture, replayControlDuration, replayExperience, runMobileGestureProbe } from "./experience-replay.js";
 import {
   applyRepresentativeAudioFallback,
@@ -1210,6 +1211,26 @@ export class PlaywrightPlaytestRunner {
         }
       }
 
+      let startInteractionError: string | undefined;
+      const startControl = async (hasHook: boolean) => {
+        if (navigationError) return null;
+        if (hasHook) await page.evaluate(inPageInstallRecorder(gameplayMode, hasExtendedProbes));
+        try {
+          await triggerRealStart(ctrlContext, page, vp, trace, hasHook);
+        } catch (err) {
+          if (params.signal?.aborted) throw err;
+          startInteractionError = err instanceof Error ? err.message : String(err);
+        }
+        return hasHook ? readSnapshotSafe(page) : null;
+      };
+      // A software WebGL query and the boot screenshot can consume several
+      // gameplay seconds. For auto-starting games deliver the same real start
+      // gesture as the input arm before those costs shift the audio baseline.
+      const earlySnapshot = !navigationError && params.softwareWebgl && hasExtendedProbes &&
+        gameplayMode === "generic-interactive" ? await readSnapshotSafe(page) : null;
+      const autoStart = earlySnapshot?.ok && earlySnapshot.snapshot.phase === "playing";
+      const earlyControl = autoStart ? await startControl(true) : null;
+
       const probe = await page
         .evaluate(() => {
           const canvas = document.createElement("canvas");
@@ -1349,7 +1370,7 @@ export class PlaywrightPlaytestRunner {
             }),
       });
 
-      const menuSnapRes = !navigationError && probe.hasHook
+      const menuSnapRes = autoStart ? earlySnapshot : !navigationError && probe.hasHook
         ? await readSnapshotSafe(page)
         : { ok: false as const, error: "Hook missing" };
       if (!menuSnapRes.ok && !navigationError && probe.hasHook) {
@@ -1361,20 +1382,7 @@ export class PlaywrightPlaytestRunner {
         }
       }
 
-      if (!navigationError && probe.hasHook) {
-        await page.evaluate(inPageInstallRecorder(gameplayMode, hasExtendedProbes));
-      }
-
-      let startInteractionError: string | undefined;
-      if (!navigationError) {
-        try {
-          await triggerRealStart(ctrlContext, page, vp, trace, probe.hasHook);
-        } catch (err) {
-          startInteractionError = err instanceof Error ? err.message : String(err);
-        }
-      }
-
-      const snapCtrlStartRes = !navigationError && probe.hasHook ? await readSnapshotSafe(page) : null;
+      const snapCtrlStartRes = autoStart ? earlyControl : await startControl(probe.hasHook);
       snapCtrlStart = snapCtrlStartRes?.ok ? snapCtrlStartRes.snapshot : null;
       if (snapCtrlStartRes && !snapCtrlStartRes.ok) {
         ctrlDrained.violations.push(`start snapshot malformed: ${snapCtrlStartRes.error}`);
@@ -1411,7 +1419,13 @@ export class PlaywrightPlaytestRunner {
 
       if (startOk && probe.hasHook) {
         if (maxProbeControlMs > 0) {
-          await page.waitForTimeout(maxProbeControlMs);
+          if (env.renderMode === "software" && params.profile.experienceProbe && snapCtrlStart && gameplayMode === "generic-interactive") {
+            await observeIdlePlayback({
+              softwareRendering: true, signal: params.signal,
+              readSnapshot: async () => { const r = await readSnapshotSafe(page); return r.ok ? r.snapshot : null; },
+              pause: ms => page.waitForTimeout(ms),
+            }, snapCtrlStart, maxProbeControlMs);
+          } else await page.waitForTimeout(maxProbeControlMs);
         }
         const controlEnd = params.profile.experienceProbe ? (params.softwareWebgl ? 60 : 36) :
           gameplayMode === "action" ? ACTION_CONTROL_END_TICK :
@@ -1606,6 +1620,7 @@ export class PlaywrightPlaytestRunner {
             if (params.measureActionCadence) await page.evaluate(armRepresentativeCadence).catch(() => {});
             try {
               probeResult = await replayExperience(probe, vp, {
+                softwareRendering: env.renderMode === "software",
                 signal: params.signal,
                 send: (method, args) => cdp.send(method, args),
                 evaluate: script => page.evaluate(script),
@@ -1957,8 +1972,8 @@ export class PlaywrightPlaytestRunner {
           // dynamics and seed/scene binding are ALWAYS verified (never skipped!)
           const maxCtrlTick = ctrlDrained.points.at(-1)?.tick;
           const postRestartTimeoutMs = params.softwareWebgl ? 5000 : 3000;
-          const recordRestart = async (startTick: number) => {
-            const target = postRestartRecordingEndTick(startTick, maxCtrlTick);
+          const recordRestart = async (restart: GameSnapshot) => {
+            const target = postRestartRecordingEndTick(restart.tick, maxCtrlTick);
             const controlTicks = gameplayMode === "generic-interactive"
               ? ctrlDrained.points.filter(pt => pt.tick >= target).map(pt => pt.tick) : [];
             // Stop at the first observed shared endpoint, even when one rAF
@@ -1969,7 +1984,18 @@ export class PlaywrightPlaytestRunner {
                 recorder.__pmRestartEnds = new Set(ticks);
               }, controlTicks);
             }
-            await waitForRecordedTick(page, target, postRestartTimeoutMs);
+            if (env.renderMode === "software" && controlTicks.length && restart.elapsedSec !== undefined) {
+              // Observe an actual shared restart endpoint even if a single
+              // paint spans multiple fixed ticks. The recorder stops on that tick.
+              await observeIdlePlayback({
+                softwareRendering: true, signal: params.signal,
+                readSnapshot: async () => {
+                  const point = await page.evaluate("window.__pmSamples?.at(-1) ?? window.__PRESSMAKE__?.getSnapshot?.()");
+                  return GameSnapshotSchema.safeParse(point).data ?? null;
+                },
+                pause: ms => page.waitForTimeout(ms),
+              }, restart, postRestartTimeoutMs, tick => controlTicks.includes(tick));
+            } else await waitForRecordedTick(page, target, postRestartTimeoutMs);
             const drained = await drainRecordedTrajectory(page, gameplayMode);
             postRestartDrained = {
               points: drained.points,
@@ -1997,10 +2023,10 @@ export class PlaywrightPlaytestRunner {
                   `post-restart start changed seed/scene: got (seed=${afterMenuStartRes.snapshot.seed}, scene=${afterMenuStartRes.snapshot.sceneId}), expected (seed=${params.seed}, scene=${params.startSceneId})`,
                 );
               }
-              await recordRestart(afterMenuStartRes.snapshot.tick);
+              await recordRestart(afterMenuStartRes.snapshot);
             }
           } else if (snapAfterRestart && snapAfterRestart.phase === "playing") {
-            await recordRestart(snapAfterRestart.tick);
+            await recordRestart(snapAfterRestart);
           }
         } catch (err) {
           if (params.signal?.aborted) throw err;
@@ -2010,8 +2036,14 @@ export class PlaywrightPlaytestRunner {
 
       const frameRestart = path.join(params.framesDir, `04-${vp.id}-restarted.png`);
       let capturedRestart = false;
+      let restartFrame: { png: Buffer; snapshot: GameSnapshot } | undefined;
       try {
-        decodeStandardPngRgba(await page.screenshot({ path: frameRestart, ...screenshotOpts }));
+        const png = await page.screenshot({ path: frameRestart, ...screenshotOpts });
+        decodeStandardPngRgba(png);
+        if (env.renderMode === "software" && params.profile.experienceProbe && params.profile.engineId === "three-3d") {
+          const shot = await readSnapshotSafe(page);
+          if (shot.ok) restartFrame = { png, snapshot: shot.snapshot };
+        }
         capturedRestart = true;
         frames.push(frameRestart);
       } catch (err) {
@@ -2054,6 +2086,7 @@ export class PlaywrightPlaytestRunner {
         ...(gestureEvidence && inputDelivery?.nativeTouch ? { gestureProbeEvidence: { ...gestureEvidence, stateChanged: inputCheck.ok } } : {}),
         verifiedCombatInput: inputCheck.ok && experienceAssertionIndex >= 0 && assertions[experienceAssertionIndex]?.passed === true,
         representativeAudio,
+        ...(restartCheck.ok && restartFrame ? { restartFrame } : {}),
         evaluate: script => page.evaluate(script),
         capture: () => page.screenshot(screenshotOpts),
         ...(params.signal ? { signal: params.signal } : {}),
@@ -2069,6 +2102,7 @@ export class PlaywrightPlaytestRunner {
           const cdp = await inputContext.newCDPSession(page);
           try {
             await replayExperience(probe, vp, {
+              softwareRendering: env.renderMode === "software",
               signal: params.signal,
               send: (method, args) => cdp.send(method, args),
               evaluate: script => page.evaluate(script),
@@ -2809,6 +2843,7 @@ export class PlaywrightPlaytestRunner {
           params.probe,
           vp,
           {
+            softwareRendering: Boolean(params.softwareWebgl),
             signal: params.signal,
             send: (method, args) => cdp.send(method, args),
             evaluate: (script) => page.evaluate(script),

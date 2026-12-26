@@ -162,6 +162,7 @@ export {
   type FixedStepPresentation,
 } from "./fixed-step-presentation.js";
 
+export { createFixedStepClock } from "./fixed-step-clock.js";
 export { samplePlaytestSimulationTick } from "./playtest-capture.js";
 
 export {
