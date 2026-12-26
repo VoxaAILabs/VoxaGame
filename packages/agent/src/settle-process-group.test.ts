@@ -76,3 +76,22 @@ it.skipIf(process.platform === "win32")("escalates to SIGKILL and throws when a 
     killSpy.mockRestore();
   }
 });
+
+it.skipIf(process.platform !== "darwin").each(["ESRCH", "EPERM", "alive"])(
+  "confirms a transient macOS permission error only when the group is gone (%s)", async outcome => {
+    const denied = Object.assign(new Error("permission denied"), { code: "EPERM" });
+    const calls: unknown[] = [];
+    const probe = vi.spyOn(process, "kill").mockImplementation((_, sig) => {
+      calls.push(sig);
+      if (calls.length === 1 || (calls.length === 3 && outcome === "alive")) return true;
+      if (calls.length === 3 && outcome === "ESRCH") throw Object.assign(new Error("gone"), { code: "ESRCH" });
+      throw denied;
+    });
+    try {
+      const settled = settleProcessGroup(999_999, { pollIntervalMs: 1, sigkillGraceMs: 0 });
+      if (outcome === "ESRCH") await expect(settled).resolves.toBeUndefined();
+      else await expect(settled).rejects.toBe(denied);
+      expect(calls).toEqual(["SIGTERM", 0, 0]);
+    } finally { probe.mockRestore(); }
+  },
+);
