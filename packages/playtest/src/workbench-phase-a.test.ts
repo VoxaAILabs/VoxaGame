@@ -50,7 +50,7 @@ type FixtureWindow = typeof window & {
     syncFromHost(): Promise<unknown>;
     openAiSettings(): Promise<void>;
     closeAiSettings(): void;
-    getState(): { activeTab: string; currentPreview: { revision: number } | null; dirtyKeys: string[]; abState: Request | null };
+    getState(): { activeTab: string; bridgeMode: string; currentPreview: { revision: number } | null; dirtyKeys: string[]; abState: Request | null };
     getLastProjection(): { phase: string } | null;
     startAbCompare(a: number, b: number): Promise<void>;
     switchAbSide(side: "A" | "B"): Promise<void>;
@@ -768,7 +768,12 @@ async function mountAfter(action: () => Promise<void>) {
     page.waitForEvent("framenavigated", next => next.url().startsWith(GAME_ORIGIN)),
     action(),
   ]);
+  await frame.waitForLoadState("load");
   await frame.waitForFunction(() => typeof (window as FixtureGameWindow).qaGame?.phase === "function");
+  await page.waitForFunction(() => {
+    const state = (window as FixtureWindow).__PM_WORKBENCH_TEST__.getState();
+    return state.currentPreview !== null && state.bridgeMode === "connected";
+  });
   return frame;
 }
 

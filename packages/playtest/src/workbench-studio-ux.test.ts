@@ -62,6 +62,7 @@ type UxFixtureWindow = typeof window & {
   };
   __PM_WORKBENCH_TEST__: {
     waitForInit(): Promise<void>;
+    getState(): { currentPreview: { revision: number | null } | null };
     setActiveTab(tab: "assets" | "game" | "tuning"): void;
     setUiMode(mode: "creator" | "developer"): void;
     setLocale(locale: "zh-CN" | "en-US"): string;
@@ -1319,6 +1320,13 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
     await expect.poll(() => page.evaluate(() => (window as unknown as { verUxQa: { calls: { bootstraps: number } } }).verUxQa.calls.bootstraps)).toBe(1);
     await expect.poll(() => page.locator("#verBtnLabel").textContent()).toBe("v1");
 
+    // Saving updates the pill before the frame completes its blank -> game
+    // navigation. Never seed a new history while the first mount is in flight.
+    const waitForMounted = (revision: number) => page.waitForFunction(expected =>
+      (window as unknown as UxFixtureWindow).__PM_WORKBENCH_TEST__.getState().currentPreview?.revision === expected,
+    revision);
+    await waitForMounted(1);
+
     // 2. Multi-revision state (v1..v3): #verBtn shows "v3", popover anchors below #verBtn & 1-click rollback goes to v2!
     await page.evaluate(async () => {
       (window as unknown as { verUxQa: { seedThreeRevisions(): void } }).verUxQa.seedThreeRevisions();
@@ -1364,6 +1372,8 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
     await page.keyboard.press("Enter");
     await expect.poll(() => page.evaluate(() => (window as unknown as { verUxQa: { calls: { rollbacks: number[] } } }).verUxQa.calls.rollbacks)).toEqual([2]);
     await expect.poll(() => page.locator("#verBtnLabel").textContent()).toBe("v2");
+
+    await waitForMounted(2);
 
     // Esc closes popover and returns focus to #verBtn
     await verBtn.click();
