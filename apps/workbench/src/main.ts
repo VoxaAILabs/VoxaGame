@@ -1248,45 +1248,39 @@ function startWorkbench(): void {
     dom.btnAspectToggle.disabled = inAb;
 
     // Honest, creator-friendly status pill
-    dom.stageStateDot.className = "status-dot";
+    dom.stageStateDot.className = "hidden";
     if (!snap) {
       dom.stageStateText.textContent = tr("准备就绪", "Ready");
     } else if (snap.needsRepair) {
-      dom.stageStateDot.classList.add("rose");
+      dom.stageStateDot.className = "status-dot rose";
       dom.stageStateText.textContent = tr("需要修复", "Needs Repair");
     } else if (syncPending) {
-      dom.stageStateDot.classList.add("rose");
+      dom.stageStateDot.className = "status-dot rose";
       dom.stageStateText.textContent = tr("待恢复同步", "Sync Pending");
     } else if (inAb && ab) {
-      dom.stageStateDot.classList.add("amber");
       dom.stageStateText.textContent = tr(
         `对比中 · ${ab.showing} (v${ab.showing === "A" ? ab.revA : ab.revB})`,
         `Comparing · ${ab.showing} (v${ab.showing === "A" ? ab.revA : ab.revB})`,
       );
     } else if (isAnyWriteRunning()) {
-      dom.stageStateDot.classList.add("pulse");
       dom.stageStateText.textContent = turnState.activeTurnPhase
         ? `${turnState.activeTurnPhase}…`
         : tr("正在更新…", "Updating…");
     } else if (snap.interruptedBeforeV1 && !currentPreview) {
-      dom.stageStateDot.classList.add("amber");
+      dom.stageStateDot.className = "status-dot amber";
       dom.stageStateText.textContent = tr("首版创作已中断，可在对话中继续", "Initial creation interrupted. Continue in chat.");
     } else if (isBlankPreV1 && !currentPreview) {
-      dom.stageStateDot.classList.add("amber");
       dom.stageStateText.textContent = tr("空白项目 · 待首版构建", "Blank Project · Awaiting v1");
     } else if (isPilot && (!currentPreview || bridgeMode !== "connected")) {
-      dom.stageStateDot.classList.add("amber");
       dom.stageStateText.textContent = snap.pointers.previewRev === null
         ? tr("待构建与验收 v1", "Awaiting v1 Build")
         : tr(`v${snap.pointers.previewRev} 已封存 · 舞台待加载`, `v${snap.pointers.previewRev} Sealed · Stage Loading`);
     } else if (stageState.aiPreviewPending) {
-      dom.stageStateDot.classList.add("amber");
       dom.stageStateText.textContent = tr(
         `v${snap.pointers.previewRev} 可试玩${mountedRev === null ? "" : ` · 当前 v${mountedRev}`}`,
         `v${snap.pointers.previewRev} Ready${mountedRev === null ? "" : ` · Viewing v${mountedRev}`}`,
       );
     } else if (hasDirty || (mountedRev === null && (snap.pointers.previewRev !== null || currentPreview?.isDraft))) {
-      dom.stageStateDot.classList.add("amber");
       dom.stageStateText.textContent =
         mountedRev === null
           ? snap.pointers.previewRev !== null
@@ -1295,6 +1289,8 @@ function startWorkbench(): void {
           : tr(`试玩草稿（基于 v${mountedRev}）`, `Draft (based on v${mountedRev})`);
     } else if (mountedRev === null) {
       dom.stageStateText.textContent = tr("模板原版", "Template");
+    } else if (snap.pointers.previewRev !== null && mountedRev !== snap.pointers.previewRev) {
+      dom.stageStateText.textContent = tr(`正在编辑 v${snap.pointers.previewRev}`, `Editing v${snap.pointers.previewRev}`);
     } else {
       dom.stageStateText.textContent = tr(`已保存 v${mountedRev}`, `Saved v${mountedRev}`);
     }
@@ -1388,6 +1384,8 @@ function startWorkbench(): void {
       dom.btnAbB.textContent = `B · v${ab.revB}`;
       dom.btnAbA.classList.toggle("active", ab.showing === "A");
       dom.btnAbB.classList.toggle("active", ab.showing === "B");
+      dom.btnAbA.setAttribute("aria-pressed", String(ab.showing === "A"));
+      dom.btnAbB.setAttribute("aria-pressed", String(ab.showing === "B"));
       dom.abSeedLabel.textContent = tr(`同随机起点 · seed=${ab.seed}`, `Same RNG seed · seed=${ab.seed}`);
     }
 

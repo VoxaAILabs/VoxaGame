@@ -5146,23 +5146,8 @@ select:focus-visible {
   gap: 5px;
 }
 
-.byok-provider-status::before {
-  content: "";
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  background: var(--pm-text-3);
-  opacity: 0.45;
-  flex-shrink: 0;
-}
-
 .byok-provider-status.saved {
-  color: var(--pm-sage);
-}
-
-.byok-provider-status.saved::before {
-  background: var(--pm-sage);
-  opacity: 1;
+  color: var(--pm-text-2);
 }
 
 /* Searchable Auto-Discovered BYOK Model Picker */
@@ -10178,12 +10163,6 @@ input[type="radio"] {
   color: var(--pm-text);
 }
 
-.tb-ver-pill .status-dot {
-  width: 5.5px;
-  height: 5.5px;
-  opacity: 0.92;
-}
-
 .tb-stage-tabs {
   display: inline-flex;
   align-items: center;
@@ -13229,10 +13208,6 @@ button.pm-switch[aria-checked="true"]::after {
   width: 28px;
   height: 28px;
   display: block;
-}
-
-.tb-ver-pill .status-dot.is-clean {
-  display: none;
 }
 
 .stage-pane.is-tuning-overlay > #view-tuning.is-tuning-overlay.active,

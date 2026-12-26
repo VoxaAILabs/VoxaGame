@@ -236,8 +236,9 @@ body{margin:0;background:var(--vs-bg);color:var(--vs-text);font:14px var(--vs-fo
   .vs-actions .vs-history-btn{display:none}
   .vs-rail{padding:18px}
   .vs-stage-status:not(:empty){top:14px;left:16px}
-  .vs-stage .vs-compare .vs-btn{padding-inline:8px}
-  .vs-stage .vs-compare .vs-btn[data-keep]{padding-inline:12px}
+  .vs-stage .vs-compare .vs-btn{padding:3px 6px;white-space:normal;line-height:1.15}
+  .vs-stage .vs-compare .vs-btn[data-keep]{padding-inline:9px}
+  .vs-stage .vs-compare .vs-btn[data-preview-revision]{flex-shrink:0}
 }
 @media(max-width:360px){
   .vs-workspace[data-home=true] .vs-chat{padding-inline:12px}

@@ -79,24 +79,9 @@
   color: rgba(255, 255, 255, 0.96);
 }
 
-.tb-ver-pill#verBtn .status-dot {
-  width: 5.5px;
-  height: 5.5px;
-  opacity: 0.92;
-  flex-shrink: 0;
-  box-shadow: none;
-}
-
-.tb-ver-pill#verBtn .status-dot.amber {
-  background: #e5a43b;
-}
-
-.tb-ver-pill#verBtn .status-dot.sky {
-  background: #7db3ff;
-}
-
-.tb-ver-pill#verBtn .status-dot.rose {
-  background: #e87272;
+.tb-ver-pill#verBtn.is-repair #verBtnDot {
+  color: var(--pm-rose);
+  font-weight: 700;
 }
 
 .tb-ver-pill#verBtn #verBtnLabel {
@@ -126,7 +111,7 @@
 [data-theme="light"] .tb-ver-pill#verBtn {
   background: transparent;
   border-color: transparent;
-  color: rgba(22, 22, 24, 0.58);
+  color: rgba(22, 22, 24, 0.66);
 }
 
 [data-theme="light"] .tb-ver-pill#verBtn.is-unsaved,
@@ -153,18 +138,6 @@
   background: rgba(15, 20, 28, 0.095);
   border-color: transparent;
   color: rgba(22, 22, 24, 0.96);
-}
-
-[data-theme="light"] .tb-ver-pill#verBtn .status-dot.amber {
-  background: #d98a1c;
-}
-
-[data-theme="light"] .tb-ver-pill#verBtn .status-dot.sky {
-  background: #3b82f6;
-}
-
-[data-theme="light"] .tb-ver-pill#verBtn .status-dot.rose {
-  background: #dc5c5c;
 }
 
 [data-theme="light"] .tb-ver-pill-caret {

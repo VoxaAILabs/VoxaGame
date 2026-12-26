@@ -709,20 +709,17 @@
 }
 
 #welcome-overlay .welcome-original-status-dot {
+  display: none;
+}
+
+#welcome-overlay .welcome-original-status[data-slow="true"] .welcome-original-status-dot,
+#welcome-overlay .welcome-original-status[data-stage="cancelled"] .welcome-original-status-dot,
+#welcome-overlay .welcome-original-status[data-stage="failed"] .welcome-original-status-dot {
+  display: block;
   width: 7px;
   height: 7px;
   border-radius: 99px;
   flex-shrink: 0;
-  background: #60a5fa;
-}
-
-#welcome-overlay .welcome-original-status[data-busy="true"] .welcome-original-status-dot {
-  animation: pm-welcome-status-pulse 1.4s ease-in-out infinite;
-}
-
-#welcome-overlay .welcome-original-status[data-streaming="true"] .welcome-original-status-dot,
-#welcome-overlay .welcome-original-status[data-stage="handoff"] .welcome-original-status-dot {
-  background: #34d399;
 }
 
 #welcome-overlay .welcome-original-status[data-slow="true"] .welcome-original-status-dot,
@@ -841,16 +838,6 @@
 
 #welcome-overlay .welcome-original-recovery-btn.text-link {
   padding: 0 4px;
-}
-
-@keyframes pm-welcome-status-pulse {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.35;
-  }
 }
 
 /* Frameless filter tabs on Welcome Overlay */
@@ -1675,9 +1662,5 @@
   .pm-arcade-selected-check,
   .window .rail .game-thumb {
     transition: none !important;
-  }
-
-  #welcome-overlay .welcome-original-status[data-busy="true"] .welcome-original-status-dot {
-    animation: none !important;
   }
 }

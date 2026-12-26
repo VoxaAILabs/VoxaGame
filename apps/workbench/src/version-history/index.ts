@@ -47,7 +47,7 @@ export function computeVersionPopoverPosition(
 export interface VersionPillStateInput {
   hasProject: boolean;
   mountedRev: number | null;
-  latestRev?: number | null;
+  editingRev?: number | null;
   hasDirty: boolean;
   isBlankPreV1: boolean;
   revisionCount: number;
@@ -61,8 +61,7 @@ export interface VersionPillDisplay {
   label: string;
   disabled: boolean;
   tone: "empty" | "clean" | "history" | "unsaved" | "repair";
-  showDot: boolean;
-  dotClass: string;
+  indicator: string;
   title: string;
 }
 
@@ -70,7 +69,7 @@ export function deriveVersionPillState(input: VersionPillStateInput): VersionPil
   const {
     hasProject,
     mountedRev,
-    latestRev = null,
+    editingRev = null,
     hasDirty,
     isBlankPreV1,
     syncPending,
@@ -83,8 +82,7 @@ export function deriveVersionPillState(input: VersionPillStateInput): VersionPil
       label: t("ver.pill.history"),
       disabled: true,
       tone: "empty",
-      showDot: false,
-      dotClass: "status-dot is-clean hidden",
+      indicator: "",
       title: t("titlebar.versionHistoryTitle"),
     };
   }
@@ -115,9 +113,8 @@ export function deriveVersionPillState(input: VersionPillStateInput): VersionPil
       label,
       disabled: false,
       tone: "repair",
-      showDot: true,
-      dotClass: "status-dot rose",
-      title: t("titlebar.versionHistoryTitle"),
+      indicator: "!",
+      title: t(needsRepair ? "ver.pill.repair" : "ver.pill.syncPending"),
     };
   }
 
@@ -126,20 +123,18 @@ export function deriveVersionPillState(input: VersionPillStateInput): VersionPil
       label,
       disabled: false,
       tone: "unsaved",
-      showDot: true,
-      dotClass: "status-dot amber",
+      indicator: "",
       title: t("ver.pill.unsavedTitle"),
     };
   }
 
-  if (mountedRev !== null && latestRev !== null && mountedRev < latestRev) {
+  if (mountedRev !== null && editingRev !== null && mountedRev !== editingRev) {
     return {
       label,
       disabled: false,
       tone: "history",
-      showDot: true,
-      dotClass: "status-dot sky",
-      title: t("ver.pill.historyTitle", { version: mountedRev, latest: latestRev }),
+      indicator: t("ver.pill.preview"),
+      title: t("ver.pill.historyTitle", { version: mountedRev, editing: editingRev }),
     };
   }
 
@@ -147,8 +142,7 @@ export function deriveVersionPillState(input: VersionPillStateInput): VersionPil
     label,
     disabled: false,
     tone: "clean",
-    showDot: false,
-    dotClass: "status-dot is-clean hidden",
+    indicator: "",
     title: t("titlebar.versionHistoryTitle"),
   };
 }
@@ -248,15 +242,13 @@ export function createVersionHistoryController(
   function syncPill(): void {
     const snap = deps.getSnapshot();
     const hasProject = Boolean(snap);
-    const latestRev = snap && snap.revisions.length > 0
-      ? snap.revisions.reduce((max, rev) => Math.max(max, rev.revision), 0)
-      : null;
+    // After a rollback the current editing revision can precede the largest saved number.
     const mounted = deps.getMountedRevision();
     const unmounted = mounted === null && snap?.pointers.previewRev && !deps.isDraftPreview?.();
     const display = deriveVersionPillState({
       hasProject,
       mountedRev: unmounted ? snap.pointers.previewRev : mounted,
-      latestRev: unmounted ? null : latestRev,
+      editingRev: snap?.pointers.previewRev ?? null,
       hasDirty: deps.hasUnsavedDraft(),
       isBlankPreV1: deps.isBlankPreV1(),
       revisionCount: snap?.revisions.length ?? 0,
@@ -269,7 +261,10 @@ export function createVersionHistoryController(
     const switching = deps.isProjectSwitching();
     deps.verBtn.disabled = display.disabled || switching;
     deps.verBtnLabel.textContent = display.label;
-    deps.verBtnDot.className = display.dotClass;
+    deps.verBtnDot.textContent = display.indicator;
+    deps.verBtnDot.classList.toggle("hidden", !display.indicator);
+    deps.verBtn.setAttribute("aria-label", display.tone === "history"
+      ? display.title : [display.label, display.title].join(" · "));
     deps.verBtn.title = display.title;
     deps.verBtn.classList.toggle("is-unsaved", display.tone === "unsaved");
     deps.verBtn.classList.toggle("is-history", display.tone === "history");
