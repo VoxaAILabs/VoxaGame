@@ -354,6 +354,10 @@ async function handleMessage(msg) {
   }
 
   if (method === "session/set_config_option" || method === "session/set_mode") {
+    if (scenario === "ignored-effort" && params.configId === "thought_level") {
+      send({ jsonrpc: "2.0", id, result: { configOptions: buildSessionMeta().configOptions } });
+      return;
+    }
     send({ jsonrpc: "2.0", id, result: {} });
     return;
   }
@@ -1166,6 +1170,26 @@ describe("ACP capabilities, tool correlation & discovery", () => {
 });
 
 describe("AcpCodingSession end-to-end lifecycle (execute, stdio relay, fork/fallback, plan, text, cancel, handoff)", () => {
+  it.each([
+    ["missing-model", "unknown-model", "high", "model"],
+    ["missing-effort", "gemini-4-neon", "unknown-tier", "effort"],
+    ["ignored-effort", "gemini-4-neon", "xhigh", "effort"],
+  ] as const)("refuses %s before prompting on an unintended model or effort", async (scenario, modelId, effort, reason) => {
+    const dir = await makeTempDir("pressmake-acp-choice-");
+    const { scriptPath } = await createFakeAcpExecutable(dir);
+    const log = path.join(dir, "log.json");
+    const session = new AcpCodingSession({
+      agentId: "antigravity", modelId, effort, permissionMode: "accept-edits", sandbox: true,
+      runtimeStateDir: path.join(dir, "runtime"), projectId: "project",
+      spawnSpec: { command: process.execPath, argsPrefix: [scriptPath] },
+      env: { ...buildAcpChildEnv(ANTIGRAVITY_ACP_PROFILE), FAKE_ACP_SCENARIO: scenario, FAKE_ACP_LOG: log },
+    });
+    const result = await session.run(makeRunRequest(dir, { effortMode: "fast" }));
+    expect(result.disposition).toBe("failed");
+    expect(result.errorMessage).toContain(reason);
+    expect(await readFile(log, "utf8")).not.toContain("session/prompt");
+  });
+
   it("runs execute mode over native HTTP MCP, deduplicates bridged cards while keeping 2 identical calls, separates context vs turn usage, and forks across cwds", async () => {
     const dir = await makeTempDir("pressmake-acp-exec-");
     const ws1 = path.join(dir, "ws1");
