@@ -28,6 +28,7 @@ interface Fixture {
 }
 interface GameFixture {
   requests: number;
+  lastViewportActivity: number;
   publish(label?: string): void;
 }
 interface TestWindow extends Window {
@@ -65,6 +66,7 @@ async function startFixture(page: Page) {
           let label = "Boat", tick = 0, selected = null;
           const game = window.game = {
             requests: 0,
+            lastViewportActivity: performance.now(),
             publish(nextLabel) {
               if (nextLabel) label = nextLabel;
               port.postMessage({
@@ -78,8 +80,10 @@ async function startFixture(page: Page) {
               });
             }
           };
+          window.onresize = () => { game.lastViewportActivity = performance.now(); };
           port.onmessage = ({ data: msg }) => {
             if (msg.type === "pm:bridge:request_projection") {
+              game.lastViewportActivity = performance.now();
               game.requests++;
               game.publish();
             } else if (msg.type === "pm:bridge:select") {
@@ -372,6 +376,16 @@ it("preserves scene row focus, stops hidden polling and releases annotations acr
     const boat = page.locator("#inspector-node-list button").filter({ hasText: "Boat" });
     const game = page.frame({ url: /127\.0\.0\.1:31923/ })!;
     const requests = () => game.evaluate(() => (window as unknown as TestWindow).game.requests);
+    // Fullscreen hides the inspector but resizes the live game. Wait for the
+    // viewport refresh to settle before observing a full inspector polling cycle.
+    const settledRequests = async () => {
+      const start = await game.evaluate(() => performance.now());
+      await game.waitForFunction((since) => {
+        const { lastViewportActivity } = (window as unknown as TestWindow).game;
+        return performance.now() - Math.max(since, lastViewportActivity) >= 250;
+      }, start);
+      return requests();
+    };
     await boat.click();
     expect(await page.locator("#inspector-node-list button").first().textContent()).toContain("World");
     expect(await boat.evaluate((row) => row.style.getPropertyValue("--inspector-node-depth"))).toBe("1");
@@ -384,12 +398,13 @@ it("preserves scene row focus, stops hidden polling and releases annotations acr
 
     await page.evaluate(() => (window as unknown as TestWindow).__PM_WORKBENCH_TEST__.setStageFullscreen(true));
     await drawer.waitFor({ state: "hidden" });
-    let hiddenAt = await requests();
+    let hiddenAt = await settledRequests();
     await page.waitForTimeout(730);
     expect(await requests()).toBe(hiddenAt);
     await page.evaluate(() => (window as unknown as TestWindow).__PM_WORKBENCH_TEST__.setStageFullscreen(false));
     await drawer.waitFor({ state: "visible" });
-    await game.waitForFunction((count) => (window as unknown as TestWindow).game.requests > count, hiddenAt);
+    const visibleAt = await settledRequests();
+    await game.waitForFunction((count) => (window as unknown as TestWindow).game.requests > count, visibleAt);
 
     const canvas = page.locator("#stage-annotator-canvas");
     await page.evaluate(() => { (window as unknown as TestWindow).qa.holdCapture = true; });
