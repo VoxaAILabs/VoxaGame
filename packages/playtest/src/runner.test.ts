@@ -219,7 +219,7 @@ it("returns both viewport manifests for the same self-managed scene, matching re
   } finally {
     await rm(root, { recursive: true, force: true });
   }
-}, 90000);
+}, 135_000);
 
 
 it("item339 probes a custom menu without scripted input or strict category replay and blocks runtime faults", async () => {

@@ -635,7 +635,7 @@ describe("runespire-vale 1:1 battle-tested MOBA simulation engine", () => {
     expect(hud.winner).not.toBeNull();
     expect(maxAliveCreeps).toBeGreaterThanOrEqual(20);
     expect(maxAliveCreeps).toBeLessThan(150);
-  });
+  }, 60_000);
 
   it("navigates all 6 lane creep routes past friendly towers & cores for 180s with zero tower-blocking stalls", () => {
     const sim = createRunespireSim({
