@@ -1841,16 +1841,21 @@ export async function runPackagedSmokeVerification(
       contents.sendInputEvent({ type: "mouseMove", x, y });
       contents.sendInputEvent({ type: "mouseDown", x, y, button: "left", clickCount: 1 });
       contents.sendInputEvent({ type: "mouseUp", x, y, button: "left", clickCount: 1 });
-      return (await contents.executeJavaScript(`(async () => {
-        const api = window.__PM_WORKBENCH_TEST__;
-        const button = document.getElementById("btn-theme-toggle");
-        const deadline = Date.now() + 1500;
-        while (Date.now() < deadline) {
-          if (api.getState().theme === ${JSON.stringify(theme)} && Number(button.dataset.trustedClicks) === ${trustedClicks}) return true;
-          await new Promise((r) => setTimeout(r, 40));
-        }
-        return false;
-      })()`)) as boolean;
+      // The native window changes first. Wait for its IPC reply and the renderer
+      // to agree before issuing the next input, without clicking a second time.
+      const expectedBackground = theme === "light" ? "#efefed" : "#121212";
+      const deadline = Date.now() + 5000;
+      do {
+        const applied = await contents.executeJavaScript(`(() => {
+          const button = document.getElementById("btn-theme-toggle");
+          return window.__PM_WORKBENCH_TEST__.getState().theme === ${JSON.stringify(theme)} &&
+            document.getElementById("appWindow")?.dataset.theme === ${JSON.stringify(theme)} &&
+            Number(button.dataset.trustedClicks) === ${trustedClicks};
+        })()`);
+        if (applied && params.win.getBackgroundColor().toLowerCase() === expectedBackground) return true;
+        await new Promise((r) => setTimeout(r, 40));
+      } while (Date.now() < deadline);
+      return false;
     };
     const lightClicked = await clickTheme("light", 1);
     const nativeLightBg = params.win.getBackgroundColor().toLowerCase();
@@ -2161,10 +2166,11 @@ export async function runPackagedSmokeVerification(
       clearedBefore: boolean;
       ratioOk: boolean;
       hitId: string | null;
-      attempts?: number;
+      targetReady: boolean;
       preset?: string | null;
       ratio?: number;
     }> = [];
+    const baseDpr = (await contents.executeJavaScript("window.devicePixelRatio")) / contents.getZoomFactor();
     try {
       for (const zoom of [1, 1.25, 1.5]) {
         params.win.webContents.setZoomFactor(zoom);
@@ -2177,18 +2183,30 @@ export async function runPackagedSmokeVerification(
             api.setPickMode(true);
             return api.getState().selectedObject === null;
           })()`)) as boolean;
-          const readTargetCoords = async () =>
+          const targetCoords =
             (await params.win.webContents.executeJavaScript(`(async () => {
               const api = window.__PM_WORKBENCH_TEST__;
               const frame = document.getElementById("stage-frame");
               const frameBox = frame.parentElement;
               const shell = frameBox.parentElement;
               const deadline = Date.now() + 4000;
+              const overlay = document.getElementById("pick-overlay");
+              let stable = null;
               let ratioOk = false;
               let lastRatio = 0;
               let lastPreset = null;
               while (Date.now() < deadline) {
-                const rect = api.getStageBoxRect();
+                // The simulation tick may stay at zero while the camera pans.
+                // Compare fresh replies across frames, never multiple reads of a cached box.
+                const prior = api.getLastProjection();
+                await api.requestProjection();
+                let proj;
+                do {
+                  await new Promise((r) => setTimeout(r, 50));
+                  proj = api.getLastProjection();
+                } while (proj === prior && Date.now() < deadline);
+                if (proj === prior) break;
+                const rect = frame.getBoundingClientRect();
                 const ratio = rect.height > 0 ? rect.width / rect.height : 0;
                 lastRatio = Number(ratio.toFixed(4));
                 lastPreset = frameBox.dataset.stagePreset ?? null;
@@ -2213,65 +2231,65 @@ export async function runPackagedSmokeVerification(
                     isLandscapeOrFullBleed &&
                     (fillsShell || Math.abs(ratio - 16 / 9) <= 0.03);
                 }
-                const proj = api.getLastProjection();
                 const viewportMatches = proj?.viewport &&
+                  Math.abs(window.devicePixelRatio - ${baseDpr * zoom}) < 0.01 &&
+                  Math.abs(proj.viewport.dpr - window.devicePixelRatio) < 0.01 &&
                   Math.abs(proj.viewport.cssWidth - frame.clientWidth) <= 2 &&
                   Math.abs(proj.viewport.cssHeight - frame.clientHeight) <= 2;
-                // Read the projection after the iframe has resized and its width transition has settled.
-                if (ratioOk && viewportMatches && !frameBox.getAnimations().some((a) => a.playState === "running")) {
+                if (ratioOk && viewportMatches && overlay?.classList.contains("active") &&
+                    frame.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) &&
+                    !frameBox.getAnimations().some((a) => a.playState === "running")) {
                   const hero = proj.objects.find((o) => o.objectId === "hero-fox" && o.screenBounds);
-                  if (hero) {
+                  if (hero && hero.pickable !== false) {
                     const cssX = rect.left + (hero.screenBounds.x + hero.screenBounds.w / 2) * rect.width;
                     const cssY = rect.top + (hero.screenBounds.y + hero.screenBounds.h / 2) * rect.height;
-                    return { ok: true, ratioOk, cssX, cssY, preset: lastPreset, ratio: lastRatio };
+                    const hit = document.elementFromPoint(Math.round(cssX * ${zoom}) / ${zoom}, Math.round(cssY * ${zoom}) / ${zoom});
+                    const geometry = [rect.left, rect.top, rect.width, rect.height, cssX, cssY,
+                      hero.screenBounds.w * rect.width, hero.screenBounds.h * rect.height];
+                    if (hit === overlay && api.getState().selectedObject === null) {
+                      if (!stable || geometry.some((v, i) => Math.abs(v - stable.geometry[i]) > 1)) {
+                        stable = { geometry, count: 1 };
+                      } else if (++stable.count >= 3) {
+                        return { ok: true, ratioOk, cssX, cssY, preset: lastPreset, ratio: lastRatio };
+                      }
+                      continue;
+                    }
                   }
                 }
-                await new Promise((r) => setTimeout(r, 40));
+                stable = null;
               }
               return { ok: false, ratioOk, cssX: 0, cssY: 0, preset: lastPreset, ratio: lastRatio };
             })()`)) as { ok: boolean; ratioOk: boolean; cssX: number; cssY: number; preset: string | null; ratio: number };
 
-          let targetCoords = await readTargetCoords();
           let hitId: string | null = null;
-          let attempts = 0;
           if (clearedBefore && targetCoords.ok) {
-            for (let clickAttempt = 0; clickAttempt < 2 && !hitId; clickAttempt += 1) {
-              if (clickAttempt > 0) {
-                await params.win.webContents.executeJavaScript(`(() => {
-                  window.__PM_WORKBENCH_TEST__.setPickMode(true);
-                })()`);
-                targetCoords = await readTargetCoords();
-                if (!targetCoords.ok) break;
-              }
-              attempts = clickAttempt + 1;
-              const dipX = Math.round(targetCoords.cssX * zoom);
-              const dipY = Math.round(targetCoords.cssY * zoom);
-              params.win.webContents.sendInputEvent({
-                type: "mouseMove",
-                x: dipX,
-                y: dipY,
-              });
-              params.win.webContents.sendInputEvent({
-                type: "mouseDown",
-                x: dipX,
-                y: dipY,
-                button: "left",
-                clickCount: 1,
-              });
-              params.win.webContents.sendInputEvent({
-                type: "mouseUp",
-                x: dipX,
-                y: dipY,
-                button: "left",
-                clickCount: 1,
-              });
-              const pickDeadline = Date.now() + 1200;
-              while (Date.now() < pickDeadline && !hitId) {
-                await new Promise((r) => setTimeout(r, 60));
-                hitId = (await params.win.webContents.executeJavaScript(
-                  `window.__PM_WORKBENCH_TEST__.getState().selectedObject?.objectId ?? null`,
-                )) as string | null;
-              }
+            const dipX = Math.round(targetCoords.cssX * zoom);
+            const dipY = Math.round(targetCoords.cssY * zoom);
+            params.win.webContents.sendInputEvent({
+              type: "mouseMove",
+              x: dipX,
+              y: dipY,
+            });
+            params.win.webContents.sendInputEvent({
+              type: "mouseDown",
+              x: dipX,
+              y: dipY,
+              button: "left",
+              clickCount: 1,
+            });
+            params.win.webContents.sendInputEvent({
+              type: "mouseUp",
+              x: dipX,
+              y: dipY,
+              button: "left",
+              clickCount: 1,
+            });
+            const pickDeadline = Date.now() + 2000;
+            while (Date.now() < pickDeadline && !hitId) {
+              await new Promise((r) => setTimeout(r, 60));
+              hitId = (await params.win.webContents.executeJavaScript(
+                `window.__PM_WORKBENCH_TEST__.getState().selectedObject?.objectId ?? null`,
+              )) as string | null;
             }
           }
           realClickMatrix.push({
@@ -2280,7 +2298,7 @@ export async function runPackagedSmokeVerification(
             clearedBefore,
             ratioOk: targetCoords.ratioOk,
             hitId,
-            ...(attempts > 1 ? { attempts } : {}),
+            targetReady: targetCoords.ok,
             ...(targetCoords.ratioOk ? {} : { preset: targetCoords.preset, ratio: targetCoords.ratio }),
           });
         }
@@ -2305,7 +2323,7 @@ export async function runPackagedSmokeVerification(
         bridgeSetup.tunedJumpVelocity === pixelDashLiveTuning.jumpVelocity &&
         bridgeSetup.iframeCount === 1 &&
         realClickMatrix.length === 6 &&
-        realClickMatrix.every((c) => c.clearedBefore && c.ratioOk && c.hitId === "hero-fox"),
+        realClickMatrix.every((c) => c.clearedBefore && c.ratioOk && c.targetReady && c.hitId === "hero-fox"),
       JSON.stringify({ ...bridgeSetup, realClickMatrix }),
     );
 
