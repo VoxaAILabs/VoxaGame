@@ -2610,6 +2610,8 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
           : snap.interruptedBeforeV1
           ? tr("首版尚未完成。请在左侧对话中继续创作，验证通过后即可试玩。",
             "The first version is unfinished. Continue in chat to build and verify it before playing.")
+          : snap.constraints?.creatorRequest || dom.composerInput?.value.trim()
+          ? tr("在左侧确认你的想法，发送后开始创作。", "Review your idea in chat, then send it to start creating.")
           : context.settings.t?.("stage.blankDesc") ??
           tr(
             "在左侧直接描述你的游戏想法，或点选下方灵感快速填入。",
@@ -2618,8 +2620,9 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
       }
 
       const hideStarters = isCreating || Boolean(snap.interruptedBeforeV1);
-      dom.blankIdeaChips?.classList.toggle("hidden", hideStarters);
-      if (dom.blankIdeaChips) dom.blankIdeaChips.hidden = hideStarters;
+      const hideIdeas = hideStarters || Boolean(snap.constraints?.creatorRequest || dom.composerInput?.value.trim());
+      dom.blankIdeaChips?.classList.toggle("hidden", hideIdeas);
+      if (dom.blankIdeaChips) dom.blankIdeaChips.hidden = hideIdeas;
       dom.blankStageActions?.classList.toggle("hidden", hideStarters);
       if (dom.blankStageActions) dom.blankStageActions.hidden = hideStarters;
 
@@ -2983,7 +2986,10 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
       if (announcePilotReady) {
         const pilot = findLocalPlayablePilot(snap.project.skeletonId);
         context.stream.addNote("agent", tr(`已保存 v${revision}，舞台已就绪。`, `Saved v${revision}. Ready to play.`), {
-          subtext: pilot?.readyHintZh ?? "点击开始即可试玩。",
+          subtext: tr(pilot?.readyHintZh ?? "点击开始即可试玩。",
+            snap.project.skeletonId === LOCAL_HARBOR_POST_SKELETON_ID
+              ? "Start the delivery and steer through the buoys. Try a wider camera view or adjust the steering."
+              : "Start the game, then select a gear to change it or adjust the camera."),
         });
       }
     } catch (err) {
@@ -3165,6 +3171,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
         }
       }
     } finally {
+      if (isPilot) context.stream.removeNoteBySubmissionKey?.(`pilot-build-${origSessionId}`);
       if (turnState.activeTurnToken === token) {
         turnState.isBootstrapping = false;
         turnState.activeTurnToken = null;
@@ -3344,12 +3351,12 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
       return;
     }
 
-    const pilot = findLocalPlayablePilot(current.project.skeletonId);
     context.stream.addNote(
       "agent",
-      `正在构建首版${pilot?.bootstrappingLabelZh ?? "本地可玩"}「${current.project.name}」（v1）…`,
+      tr(`正在构建首版「${current.project.name}」（v1）…`, `Building “${current.project.name}” (v1)…`),
       {
-        subtext: "桌面与竖屏试玩验收通过后，舞台会自动加载。",
+        submissionKey: `pilot-build-${current.projectSessionId}`,
+        subtext: tr("桌面与竖屏试玩验收通过后，舞台会自动加载。", "The stage opens after desktop and portrait checks pass."),
       },
     );
     await runBackgroundV1Bootstrap(current);
@@ -3745,10 +3752,10 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
     }
 
     if (initialPrompt) {
-      context.stream.addNote("agent", "创意已填入对话框，模板尚未改动。", {
+      context.stream.addNote("agent", tr("创意已填入对话框，模板尚未改动。", "Your idea is in chat. The template is unchanged."), {
         subtext: context.settings.isAiReady()
-          ? "先试玩也可以；准备好后点击「发送」开始按你的创意改造。"
-          : "你可以先试玩模板；连接 AI 后再点击「发送」。",
+          ? tr("可以先试玩，准备好后点击「发送」开始改编。", "Play first, then click Send when you’re ready to remix.")
+          : tr("可以先试玩，连接 AI 后再点击「发送」。", "Play first, then connect AI and click Send to remix."),
       });
     }
 
@@ -3770,7 +3777,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
     const tplMeta = findCatalogTemplateBySkeleton(projectState.engineCatalog, snap.project.skeletonId);
     const label = isEnLocale
       ? (snap.project.skeletonId === "pixel-dash"
-        ? `${displayedName} (Side-Scrolling Platformer) is live! Move with A/D, jump with W/↑/Space (coyote time & jump buffering), air-dash with Shift.`
+        ? `${displayedName} · Move with A/D, jump with W/↑/Space and dash with Shift.`
         : snap.project.skeletonId === "gate-rush"
           ? `${displayedName} (3-Stage Legion Campaign) is live! Switched to 9:16 portrait — swipe or press A/D to steer & shoot-charge gates, press 1 / 2 / 3 for tactical skills, and defeat bosses to forge field upgrades.`
           : snap.project.skeletonId === "reedlight-post"
@@ -3793,15 +3800,15 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
                     ? `${displayedName} (${tplMeta?.name ?? "Three.js 3D Project"}) is live!`
                     : `${displayedName} playable draft is live!`)
       : (snap.project.skeletonId === "pixel-dash"
-        ? `${displayedName}（横版跳跃跑酷模板）已启动！A/D 移动、W/↑/空格跳跃（含土狼时间与缓冲）、Shift 空中冲刺。`
+        ? `${displayedName} · A/D 移动，W / ↑ / 空格跳跃，Shift 空中冲刺。`
         : snap.project.skeletonId === "gate-rush"
           ? `${displayedName}（星门战团 · 3 关战役模板）已启动！已自动切到 9:16 竖屏比例，滑屏或 A/D 走位射击养门进化武器，按 1 / 2 / 3 释放三大战术技能，击败 Boss 解锁战地强化三选一。`
           : snap.project.skeletonId === "reedlight-post"
-            ? `${displayedName}（苇灯邮航）已启动。按 ↑ 或空格划桨，← / → 转向，↓ 倒划。触屏可用画面下方的按钮。`
+            ? `${displayedName} · 按 ↑ 或空格划桨，← / → 转向，↓ 倒划。也可用画面下方的触屏按钮。`
             : snap.project.skeletonId === "alpine-drift"
               ? `${displayedName}（极雪御行 · 6 英雄 3D 滑雪模板）已启动！A/D 或左右方向键粉雪切弯、Shift 喷气冲刺、1–6 或 Tab 随时切换 6 位原创英雄与专属载具。`
               : snap.project.skeletonId === "unbound-nightline"
-                  ? `${displayedName}（午夜赛线）已启动。3-2-1-GO 发车后用 WASD / 方向键驾驶、空格漂移蓄氮气、Shift 爆裂氮气、C 切视角、V 切自由巡航。`
+                  ? `${displayedName} · 发车后用 WASD / 方向键驾驶，空格漂移蓄氮气，Shift 加速。`
                   : snap.project.skeletonId === "runespire-vale"
                     ? `${displayedName}（西方暗黑高魔 5v5 峡谷竞技）已启动！选定英雄与分路即可开战，WASD / 右键走位、Q/W/E/R 施放技能，随时按 P 开装备库或 T 选天赋。`
                     : snap.project.skeletonId === "brasswind-skyport"
@@ -3815,14 +3822,9 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
                             : snap.project.engineId === "three-3d"
                     ? `${displayedName}（${tplMeta?.nameZh ?? "Three.js 3D 项目"}）已启动！`
                     : `${displayedName} 试玩草稿已启动！`);
-    context.stream.addNote("agent", label, {
-      subtext: snap.pointers.previewRev !== null
-        ? isEnLocale
-          ? `Ready as v${snap.pointers.previewRev}.`
-          : `已就绪为 v${snap.pointers.previewRev}。`
-        : isEnLocale
-          ? "Playable immediately. Automated verification runs when you save changes or build a publishable version."
-          : "可直接试玩。保存改动或主动生成可发布版本时才会运行自动验收。",
+    context.stream.addNote("agent", label, snap.pointers.previewRev !== null ? {} : {
+      subtext: tr("可直接试玩。保存改动或生成发布版本时会运行自动验收。",
+        "Play now. Checks run when you save changes or build a release."),
     });
     await context.preview.mountPreviewRevision({ projectSessionId: snap.projectSessionId, captureFreeze: false });
     if (!isCurrent()) return;
@@ -4270,7 +4272,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
       const rawIdea = opts?.instantDraft?.rawPrompt ?? opts?.draft?.rawPrompt ?? observedInput;
       if (!rawIdea) {
         dom.inpWelcomeHeroIdea?.focus();
-        shell.showToast("先用一句话描述你想做的游戏，或点击下方精选模板立即试玩！", 2800);
+        shell.showToast(tr("先写下你的游戏想法，或点击下方游戏直接试玩。", "Describe your idea or click a game below to play."), 2800);
         return;
       }
       const style: ArtRecipeFamilyId | null = opts?.instantDraft
@@ -4331,7 +4333,10 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
         const creationId = opts?.instantDraft?.creationId ?? createWelcomeOriginalRequestId(welcomeOriginal.getEpoch());
         const initialAiFingerprint = context.settings.isAiReady() ? getCurrentAiFingerprint() : undefined;
         const pendingAiSettingsBeforeSubmit = getPendingAiSettingsWrite(settingsState) ? settingsState.aiSettings : undefined;
-        let activeEpoch = welcomeOriginal.beginLocalCreatingStatus(opts?.instantVerifyOnly === true).epoch;
+        const checkConnection = !opts?.instantDraft && !initialAiFingerprint;
+        let activeEpoch = checkConnection
+          ? welcomeOriginal.getEpoch()
+          : welcomeOriginal.beginLocalCreatingStatus(opts?.instantVerifyOnly === true).epoch;
         let handedOff = false;
         let instantCreationId: string | undefined;
         let saved: StudioProjectSnapshot | undefined;
@@ -4366,6 +4371,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
 
           // Pilot route (Clockwork / Harbor Post) stays on its exact original v1 bootstrap flow.
           if (localPlayable) {
+            if (checkConnection) activeEpoch = welcomeOriginal.beginLocalCreatingStatus(false).epoch;
             const pilotName =
               localPlayable.title.trim() ||
               getDefaultNewProjectName(localPlayable.engineId, "template", localPlayable.skeletonId);
@@ -4410,6 +4416,18 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
             context.preview.closeClipStudioModal();
             context.skills.resetProjectSkillContext();
             await activateNewProjectSnapshot(saved, undefined, undefined, undefined, homeAttachments);
+            return;
+          }
+
+          // A local pilot needs no account. For an original, never turn a disconnected
+          // click into a paid request if settings change while the planner is pending.
+          // Keep the Home draft (including images) intact until another explicit submit.
+          if (!opts?.instantDraft && (!initialAiFingerprint || !context.settings.isAiReady())) {
+            if (!context.settings.isAiReady()) {
+              await context.settings.openAiSettingsModal("agent");
+            } else {
+              dom.inpWelcomeHeroIdea?.focus();
+            }
             return;
           }
 
@@ -4989,6 +5007,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
     dom.inpWelcomeHeroIdea?.addEventListener("compositionend", () => { welcomeImeComposing = false; });
     dom.inpWelcomeHeroIdea?.addEventListener("keydown", (e) => {
       if (e.key !== "Enter") return;
+      if (e.repeat) { e.preventDefault(); return; }
       welcomeImeEnter = isComposerImeActive({
         isComposing: e.isComposing,
         keyCode: e.keyCode,

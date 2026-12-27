@@ -55,10 +55,12 @@ export interface RenderWelcomeRemixCallbacks {
 }
 
 const FEATURED_SKELETON_ORDER: readonly string[] = [
-  ...FEATURED_WEB_TEMPLATES.filter(t => t.engine === "three-3d").map(t => t.templateId),
+  "pixel-dash",
   "unbound-nightline",
+  "reedlight-post",
+  ...FEATURED_WEB_TEMPLATES.filter(t => t.engine === "three-3d" && t.templateId !== "reedlight-post").map(t => t.templateId),
   "alpine-drift",
-  ...OFFICIAL_WEB_TEMPLATES.filter(t => t.engine === "phaser-2d").map(t => t.templateId),
+  ...OFFICIAL_WEB_TEMPLATES.filter(t => t.engine === "phaser-2d" && t.templateId !== "pixel-dash").map(t => t.templateId),
   "lantern-hopper",
   "puzzle-room-3d",
   "forward-plus-3d",
@@ -278,7 +280,7 @@ export function renderWelcomeRemixGallery(
       media.appendChild(buildCoverFallback(card, locale));
     }
 
-    // Calm Plan A frosted-glass hover/focus actions (no solid white CTA, no corner badges)
+    // Keep both actions discoverable without hovering.
     const actions = document.createElement("div");
     actions.className = "pm-card-actions welcome-remix-actions";
 
@@ -335,7 +337,14 @@ export function renderWelcomeRemixGallery(
     const dimLabel = engineShortDimensionLabel(card.engineId);
     const rawGenre = isEn ? (card.genreEn ?? card.genre) : card.genre;
     const cleanGenre = rawGenre.replace(new RegExp(`^${dimLabel}\\s*[·\\-]?\\s*`, "i"), "").trim() || rawGenre;
-    sub.textContent = `${dimLabel} · ${cleanGenre}`;
+    const adjustment = card.skeletonId === "pixel-dash"
+      ? (isEn ? "Adjust jump height" : "可调跳跃高度")
+      : card.skeletonId === "unbound-nightline"
+        ? (isEn ? "Adjust drift assist" : "可调漂移辅助")
+        : card.skeletonId === "reedlight-post"
+          ? (isEn ? "Adjust paddle power" : "可调划桨推力")
+          : cleanGenre;
+    sub.textContent = `${dimLabel} · ${adjustment}`;
 
     body.append(title, sub);
     article.append(media, body);

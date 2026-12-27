@@ -1,4 +1,4 @@
-import { gameplayCandidate, gameplayFeedback, localRepairDifference, localRepairLabel, repairUsage, supportsLocalRetest } from "./live-growth/gameplay-feedback.js";
+import { gameplayCandidate, gameplayFeedback, gameplayReview, localRepairDifference, localRepairLabel, repairUsage, supportsLocalRetest } from "./live-growth/gameplay-feedback.js";
 import {
   resolveVisualDeliveryStatus,
   resolveVisualGateMode,
@@ -56,6 +56,7 @@ import { isSafeImageDataUrl } from "./live-growth/types.js";
 import { projectSafeStreamingText, renderSafeMarkdown, sanitizeLocalPathsForDisplay } from "./markdown.js";
 import type { SettingsModalTab } from "./settings-modal.js";
 import type { StreamNote, TurnTimelineStep } from "./state.js";
+import { localizeTuningSpecLabel } from "./tuning.js";
 import { applyStarterPrompt, resolveStarterPromptRecipes } from "./template-catalog.js";
 import { buildFailureDiagnosisRepairPayload, buildFriendlyDiagnosisItems, humanizeDiagnosisItemZh } from "./turn-diagnosis.js";
 import { loadWelcomeDraftAttachments } from "./composer-attachments.js";
@@ -2027,11 +2028,15 @@ export function createStreamView(context: StreamViewContext) {
       ? settledProgress : null;
     const feedback = progress && refinementFeedback(progress);
     const reviewFeedback = progress && !feedback ? visualReviewFeedback(progress) : undefined;
+    const rule = gameplayReview(rev, ev);
+    const rulePending = rule?.status === "pending" || rule?.status === "failed";
     const statuses = [
-      latest && tr("正在编辑", "Editing"),
       onStage ? tr("正在试玩", "Playing") : verifyState.status !== "failed" && verifyState.status !== "unchecked" && tr("目前可玩", "Playable"),
-      verified && !feedback && !reviewFeedback && tr("已独立验证", "Verified"),
-      ready && (feedback || reviewFeedback ? tr("可自行发布", "You can publish") : tr("可发布", "Ready to Publish")),
+      verified && !rulePending && !feedback && !reviewFeedback && tr("已独立验证", "Verified"),
+      ready && !rulePending && (feedback || reviewFeedback
+        ? tr("可自行发布", "You can publish")
+        : !summary?.qualityGaps.length && (verifyState.status === "passed" || verifyState.status === "legacy") &&
+          tr("可发布", "Ready to Publish")),
     ];
     for (const label of statuses) {
       if (!label) continue;
@@ -2116,7 +2121,7 @@ export function createStreamView(context: StreamViewContext) {
     }
     const candidate = gameplayCandidate(snap, progress);
     const difference = localRepairDifference(candidate, snap.constraints, rev, progress);
-    const gameplay = gameplayFeedback(rev, ev) ??
+    const gameplay = (rule?.status === "pending" && !rule.quote ? undefined : rule?.text) ??
       (!difference && candidate && tr(`待验证 · ${candidate.quote}`, `Not yet verified · ${candidate.quote}`));
     for (const text of [gameplay, difference]) {
       if (!text) continue;
@@ -2232,8 +2237,8 @@ export function createStreamView(context: StreamViewContext) {
     }
     if (latest && !snap.needsRepair && !stage.getAbState()?.active) {
       if (snap.config?.specs.length) addControl(tr("调手感", "Tune"), () => void play("tuning"));
-      if (dom.btnStagePointEdit && !dom.btnStagePointEdit.disabled)
-        addControl(tr("指点画面", "Point & Edit"), () => void play("point"));
+      if (!onStage && dom.btnStagePointEdit && !dom.btnStagePointEdit.disabled)
+        addControl(tr(`切到 ${version} 再标记`, `Mark up ${version}`), () => void play("point"));
     }
 
     const diffBtn = document.createElement("button");
@@ -3034,60 +3039,46 @@ export function createStreamView(context: StreamViewContext) {
 
     const hasUserInteraction =
       localState.restoredChatHistory.length > 0 || localState.streamNotes.some((n) => n.role === "user");
-    if (!snap.interruptedBeforeV1 && !hasUserInteraction && !completions.size && !turnState.isMutatingTurn) {
-      const guide = document.createElement("div");
-      guide.className = "chat-guide-card";
-      const guideTitle = document.createElement("div");
-      guideTitle.className = "chat-guide-title";
-      const mounted = mountedRevision(snap) !== null;
-      const ready = context.settings.isAiReady();
-      guideTitle.textContent = mounted
-        ? tr("怎么修改这个游戏？", "How do I edit this game?")
-        : tr("下一步", "Next step");
-      const guideList = document.createElement("div");
-      guideList.className = "chat-guide-list";
-      const tips: string[] = [];
-      if (mounted) {
-        tips.push(tr("点击右侧游戏画面开始试玩", "Click the game on the right to play."));
-        if (snap.config?.specs.length && !snap.needsRepair && !stage.getAbState()?.active && !stageState.aiPreviewPending)
-          tips.push(tr("点击「调手感」调整游戏参数", "Open Tuning to adjust gameplay."));
-        if (dom.btnStagePointEdit && !dom.btnStagePointEdit.disabled)
-          tips.push(tr("用画面上的标注工具选中要改的位置", "Mark the area to change with the stage annotation tool."));
-      } else if (!ready && snap.project.skeletonId === "blank" && snap.pointers.previewRev === null) {
-        tips.push(tr("也可回到首页直接试玩模板，无需连接 AI。", "You can play a template from Home without connecting AI."));
+    const onLatest = snap.pointers.previewRev !== null && mountedRevision(snap) === snap.pointers.previewRev;
+    if (onLatest && !snap.interruptedBeforeV1 && !hasUserInteraction && !completions.size && !shell.isAnyWriteRunning() &&
+        !snap.needsRepair && !stage.getAbState()?.active && !stageState.aiPreviewPending && !shell.isSyncPendingSnapshot(snap)) {
+      const locale = context.settings.getLocale?.() ?? getActiveWorkbenchLocale();
+      const specs = snap.config?.specs.filter(spec => spec.key !== "reducedMotion") ?? [];
+      const preferred = ["jumpVelocity", "driftAssist", "roadWetness", "paddlePower", "rudderTurnRate", "chaseDistance"];
+      const tuning = specs.filter(spec => preferred.includes(spec.key));
+      const controls = [...tuning, ...specs.filter(spec => !preferred.includes(spec.key))].slice(0, 2);
+      if (controls.length) {
+        const guide = document.createElement("div");
+        guide.className = "chat-guide-card";
+        const title = document.createElement("div");
+        title.className = "chat-guide-title";
+        title.textContent = tr("先玩一局，再试着调一项", "Play a round, then try adjusting");
+        const actions = document.createElement("div");
+        actions.className = "card-quick-actions";
+        for (const spec of controls) {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.className = "outline-btn";
+          button.textContent = localizeTuningSpecLabel(spec, locale);
+          button.addEventListener("click", () => {
+            if (!shell.isCurrentWorkspaceRevision(snap) || mountedRevision(snap) !== snap.pointers.previewRev ||
+                shell.isAnyWriteRunning() || stage.getAbState()?.active || stageState.aiPreviewPending) return;
+            shell.setActiveTab("tuning");
+            const input = dom.fullTuneList.querySelector<HTMLInputElement>(`[data-tuning-row="${CSS.escape(spec.key)}"] input`);
+            input?.focus();
+            input?.scrollIntoView({ block: "nearest" });
+          });
+          actions.appendChild(button);
+        }
+        guide.append(title, actions);
+        dom.chatScroll.appendChild(guide);
       }
-      if (ready) tips.push(tr("在下方写下想法，按 Enter 发送", "Describe your idea below and press Enter to send."));
-      for (const tip of tips) {
-        const row = document.createElement("div");
-        row.className = "chat-guide-row";
-        const dot = document.createElement("span");
-        dot.className = "chat-guide-dot";
-        const txt = document.createElement("span");
-        txt.textContent = tip;
-        row.append(dot, txt);
-        guideList.appendChild(row);
-      }
-      guide.append(guideTitle, guideList);
-      if (!context.settings.isAiReady()) {
-        const nudge = document.createElement("div");
-        nudge.className = "chat-ai-nudge";
-        const nudgeText = document.createElement("span");
-        nudgeText.textContent = tr("连接 AI 后即可发送创意", "Connect AI to send your idea.");
-        const nudgeBtn = document.createElement("button");
-        nudgeBtn.type = "button";
-        nudgeBtn.className = "primary-btn pm-craft-action-btn";
-        nudgeBtn.textContent = tr("去连接", "Connect");
-        nudgeBtn.addEventListener("click", () => void context.settings.openAiSettingsModal());
-        nudge.append(nudgeText, nudgeBtn);
-        guide.appendChild(nudge);
-      }
-      dom.chatScroll.appendChild(guide);
 
-      const recipes = resolveStarterPromptRecipes(
+      const recipes = context.settings.isAiReady() && !controls.length && snap.project.skeletonId !== "blank" ? resolveStarterPromptRecipes(
         projectState.engineCatalog,
         snap.project.skeletonId,
-        context.settings?.getLocale?.() ?? "zh-CN",
-      );
+        locale,
+      ).slice(0, 2) : [];
       if (recipes.length > 0) {
         const box = document.createElement("div");
         box.className = "starter-recipes-card";

@@ -453,6 +453,8 @@ export function createHomeRecentsController(options: HomeRecentsControllerOption
       cancelScheduledIdle();
       disconnectObserver();
     }
+    // Keep All Projects reachable when every recent folder is currently missing.
+    options.sectionEl?.classList.toggle("hidden", allProjects.length === 0);
     listEl.classList.toggle("hidden", topFour.length === 0);
 
     const activeKeys = new Set(topFour.map(makeRecentKey));
