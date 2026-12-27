@@ -1,3 +1,4 @@
+import { isAuthorStudyPath, type authorStudy } from "@pressmake/core/authoring";
 import { prepareBlenderSource, stageModelPlan, type BlenderSourceOptions } from "@pressmake/core";
 import { parseGameplayCheck, playtestFeedback, readGameplayDesign, stageTuningHint, threeStageReference } from "./authoring-help.js";
 import { createTempWorkspace } from "@pressmake/core";
@@ -180,6 +181,8 @@ export const DEFAULT_MEDIA_SUBMIT_WAIT_SECONDS: Record<MediaOperationKind, numbe
 export const DEFAULT_MEDIA_RESUME_WAIT_SECONDS = 0;
 
 export interface CandidatePlaytestToolOutput {
+  /** Optional private target, always separate from real captures. */
+  authorReferenceDataUrl?: string;
   frameTimings?: readonly unknown[];
   behaviorSummaries?: readonly unknown[];
   behaviorDeltas?: readonly unknown[];
@@ -467,6 +470,7 @@ export interface UnifiedHostToolCallbacks {
   authorizeProceduralAudio?: (capability: "sfx" | "music") => void;
   generateModel3d?: (args: UnifiedHostGenerateModel3dArgs) => Promise<Model3dGenerationOutcome>;
   mediaOperationScope?: string;
+  authorStudy?: NonNullable<ReturnType<typeof authorStudy>>;
   stageModelScope?: import("@pressmake/protocol").StageModelScope;
   onModelIntake?: (operationId: string, sha256Hex: string) => void;
   stageModelIntent?: (slot: string) => { projectId: string; intentVersion: number };
@@ -1101,6 +1105,15 @@ async function finishMediaTool(
     const persistedOpts = !opts?.isResume && !localAudio && getCollectionOptions && result.result.outcome === "completed"
       ? getCollectionOptions(kind, operationId) ?? result.collectionOptions
       : result.collectionOptions;
+    // An author study is a journal-only result. A resume to another path
+    // must never convert it to a runtime asset or a workspace write.
+    if (kind === "image" && (isAuthorStudyPath(outputPath) || isAuthorStudyPath(persistedOpts?.outputPath))) {
+      const summary = {
+        kind, operationId, outcome: result.result.outcome, workspaceFileWritten: false,
+        nextStep: "Composition study only. Continue playing immediately. Inspect via playtest_candidate if ready. Do not collect into the game.",
+      };
+      return { ok: true, text: JSON.stringify(summary), details: summary };
+    }
     const intakeInput = opts?.modelIntake;
     const maxTriangles = opts?.isResume && intakeInput?.explicitMaxTriangles
       ? intakeInput.maxTriangles : persistedOpts?.maxGameTriangles ?? intakeInput?.maxTriangles;
@@ -2689,6 +2702,7 @@ async function executeHostOperation(
         ...(viewports ? { viewports } : {}),
       });
       const { images, frames } = verificationImages(out.screenshotDataUrls, rawArgs);
+      const study = out.authorReferenceDataUrl && parseImageDataUrl(out.authorReferenceDataUrl);
       const summaryObj = {
         ok: out.ok,
         promotable: out.promotable,
@@ -2712,12 +2726,14 @@ async function executeHostOperation(
           ? "Engineering checks. Inspect attached playing and action frames against every item in reviewContext.briefFidelityChecklist and the creator brief."
           : "Engineering checks. Inspect attached playing and action frames against the creator brief.",
         attachedScreenshots: images.length,
+        ...(study ? { lastImage: "Generated composition target only. Never a screenshot or a production asset." } : {}),
         frameMetadata: frames,
       };
       return {
         ok: out.ok,
         text: JSON.stringify(summaryObj, null, 2),
-        ...(images.length ? { images } : {}),
+        ...(study ? { images: [...images, { mediaType: study.mediaType, dataUrl: study.dataUrl }] } :
+          images.length ? { images } : {}),
         details: summaryObj,
       };
     }
@@ -3011,10 +3027,17 @@ async function executeHostOperation(
         throw new Error("prompt and outputPath are required");
       }
       const safeOutputPath = mediaToolOutputPath(rawOutputPath, "image");
+      const study = isAuthorStudyPath(safeOutputPath) ? ctx.callbacks.authorStudy : undefined;
+      if (isAuthorStudyPath(safeOutputPath) && (study?.outputPath !== safeOutputPath ||
+          mediaBlocked(ctx.mediaPolicy, "reference") || rawArgs.operationId !== undefined ||
+          rawArgs.slotId || rawArgs.assetKind || rawArgs.transparentBackground ||
+          (Array.isArray(rawArgs.referencePaths) && rawArgs.referencePaths.length))) {
+        throw new Error("A composition study requires a current author grant, no slot, no references and the default operation ID.");
+      }
       const operationId = mediaOperationId(ctx, "image", safeOutputPath, rawArgs.operationId);
       const waitBudgetMs = resolveMediaWaitBudgetMs(
         ctx,
-        rawArgs.waitSeconds,
+        study ? 0 : rawArgs.waitSeconds,
         DEFAULT_MEDIA_SUBMIT_WAIT_SECONDS.image,
       );
       const rawAspect = typeof rawArgs.aspectRatio === "string" ? rawArgs.aspectRatio.trim() : undefined;
@@ -3044,7 +3067,7 @@ async function executeHostOperation(
       if (referencesBlocked && Array.isArray(rawArgs.referencePaths) && rawArgs.referencePaths.length) {
         throw new Error("Reference images are disabled for this request.");
       }
-      const referenceHashes = referencesBlocked ? [] : design?.visualDirection.referenceAssetHashes ?? [];
+      const referenceHashes = referencesBlocked || study ? [] : design?.visualDirection.referenceAssetHashes ?? [];
       const manifest = slotId || (!Array.isArray(rawArgs.referencePaths) && referenceHashes.length)
         ? AssetsManifestSchema.parse(JSON.parse(await ctx.ops.readText("src/assets.manifest.json"))) : undefined;
       const imageKinds = ["sprite", "spritesheet", "background", "poster"];
@@ -3092,7 +3115,7 @@ async function executeHostOperation(
         const productionPrompt = buildSlotImagePrompt({ basePrompt: prompt, constraints: context, ...(target ? { slot: target } : {}) });
         effectivePrompt = enrichImagePrompt(productionPrompt, artDirection).prompt;
       }
-      const targetAspect = aspectRatio ?? (target ? inferSlotAspectRatio(target) : undefined);
+      const targetAspect = study?.aspectRatio ?? aspectRatio ?? (target ? inferSlotAspectRatio(target) : undefined);
       const expectedOutputBaseHash = await captureDestinationBaseHash(ctx, safeOutputPath);
       const collectionOptions: MediaJobCollectionOptions = {
         outputPath: safeOutputPath,

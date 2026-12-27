@@ -1,0 +1,110 @@
+import { effectiveMediaRules, mediaBlocked, mediaDecision, type CreatorMediaPolicy } from "@pressmake/protocol";
+
+/** Browser-safe. Inputs are fixed host labels and already authorized reference
+ * descriptors. Never return filenames, creator prose, paths or image contents. */
+export interface AuthorShot {
+  label: string;
+  role: "clean_gameplay" | "hud_overlay" | "action_burst";
+  viewport?: "desktop" | "mobile" | "mobile-landscape";
+  phase?: "action" | "start" | "before input" | "alternate view" | "peak" | "after";
+}
+
+export interface AuthorReference {
+  number: number;
+  name?: string;
+  source?: "creator" | "generated-study";
+  sha256Hex?: string;
+  viewport?: AuthorShot["viewport"];
+  phase?: AuthorShot["phase"];
+}
+
+function roleHint(text: string) {
+  if (/\b(ui|hud|interface|menu|layout|overlay)\b|界面|菜单|面板|按钮/iu.test(text)) return "UI";
+  if (/\b(world|scene|environment|landscape|composition|background)\b|场景|世界|构图|环境|背景/iu.test(text)) return "scene";
+  if (/\b(3d|asset|model|prop|hero|character|object|turnaround)\b|单体|资产|角色|道具|模型|三视图/iu.test(text)) return "asset";
+}
+
+export function viewportHint(text: string): AuthorShot["viewport"] {
+  if (/\b(?:mobile landscape|landscape mobile|phone landscape)\b|横屏手机|手机横屏/iu.test(text)) return "mobile-landscape";
+  if (/\b(mobile|phone|portrait)\b|手机|移动端|竖屏/iu.test(text)) return "mobile";
+  if (/\bdesktop\b|桌面/iu.test(text)) return "desktop";
+}
+
+function phaseHint(text: string): AuthorShot["phase"] {
+  if (/\b(rear quarter|alternate view)\b|后侧视角/iu.test(text)) return "alternate view";
+  if (/\bbefore (input|action)\b|操作前|输入前/iu.test(text)) return "before input";
+  if (/\b(start|opening|initial)\b|开场|开局/iu.test(text)) return "start";
+  if (/\bpeak\b|峰值/iu.test(text)) return "peak";
+  if (/\bafter (input|action)\b|操作后|输入后/iu.test(text)) return "after";
+  if (/\baction\b|动作中|操作中/iu.test(text)) return "action";
+}
+
+/** An attachment's number is its original slot, never its index after validation.
+ * Match only within an indicated device, presentation and moment. Host camera
+ * labels describe views, not lens intrinsics or identical game-space poses. */
+export function linkAuthorShots(brief: string, shots: readonly AuthorShot[], references: readonly AuthorReference[]) {
+  return references.map(({ number, name, source = "creator", sha256Hex, viewport, phase }, index) => {
+    const hint = source === "creator" ? brief.match(new RegExp(
+      "(?:图(?:片)?|\\b(?:image|reference|ref))\\s*#?\\s*" + number +
+      "(?!\\d)([^,，。;；\\n]{1,80})", "iu",
+    ))?.[1] ?? "" : "";
+    const file = name?.replace(/[_-]/g, " ") ?? "";
+    const role: "scene" | "asset" | "UI" | "unclassified" = source === "generated-study" ? "scene" : roleHint(hint) ?? roleHint(file) ?? "unclassified";
+    viewport ??= viewportHint(hint) ?? viewportHint(file);
+    phase ??= phaseHint(hint) ?? phaseHint(file);
+    const applicable = shots.filter(s => s.viewport && (!viewport || s.viewport === viewport) && s.phase &&
+      (phase ? s.phase === phase : s.phase === "action" || s.phase === "start"));
+    const ui = (s: AuthorShot) => s.role === "hud_overlay";
+    const choices = applicable.filter(s => role === "unclassified" || (role === "UI") === ui(s));
+    const picks = new Map<string, AuthorShot>();
+    for (const shot of choices) {
+      const key = shot.viewport + "/" + ui(shot);
+      if (!picks.has(key) || (shot.phase === "action" && picks.get(key)?.phase !== "action")) picks.set(key, shot);
+    }
+    const matches = [...picks.values()].sort((a, b) => Number(ui(a)) - Number(ui(b)));
+    return { number, source, ordinal: index + 1, sha256Hex, role, viewport, phase, matches } as const;
+  });
+}
+
+export function authorShotIndex(brief: string, shots: readonly AuthorShot[], references: readonly AuthorReference[]) {
+  const replay = "Prioritize one high-impact issue. Recapture with the same seed, inputs, phase and viewport after editing.";
+  const fallback = "Use the original brief and numbered gameplay baseline for any missing or unsuitable reference.";
+  if (!references.length) return [fallback, replay].join(" ");
+  const cues = {
+    scene: "subject size, key-light direction, depth layers and readable play space",
+    asset: "single-object silhouette, proportions and materials at gameplay scale",
+    UI: "information hierarchy, contrast, occlusion and control readability",
+    unclassified: "identify the subject first. Use HUD only for UI",
+  };
+  return [
+    "Author-only shot index. Targets follow the baseline, in listed order. Never use targets as captures or production assets.",
+    ...linkAuthorShots(brief, shots, references).map(({ number, role, source, viewport, phase, matches }) => {
+      const target = source === "creator" ? "Reference " + number : "Generated study";
+      const labels = matches.map(s => [s.viewport, s.role, s.phase, s.label].join(" "));
+      const missing = "no comparable " + [viewport, phase, role === "UI" ? "HUD" : "gameplay"].filter(Boolean).join(" ") + " view. Recapture before judging.";
+      return target + " (" + role + ") " + (labels.length ? "↔ " + labels.join(", ") + " — " + cues[role] + "." : missing);
+    }),
+    "Check inferred roles, angle and moment visually. Without camera intrinsics, projection is unknown. Skip mismatched views.",
+    fallback, replay,
+  ].join("\n");
+}
+
+/** This reserved, attempt-specific collection address denotes an observation
+ * for the author. It never names a runtime file. Uses existing media identity. */
+export function isAuthorStudyPath(path: string | undefined) {
+  return !!path && /^art-source\/author-study\/[a-z0-9_-]+\.png$/i.test(path);
+}
+
+export function authorStudy(policy: CreatorMediaPolicy | undefined, attemptId: string, brief: string) {
+  if (!/^[a-z0-9_-]+$/i.test(attemptId) || mediaBlocked(policy, "image") ||
+      mediaDecision(policy, "reference") !== "allow") return;
+  // Permission to consult existing references does not authorize generation.
+  const explicit = effectiveMediaRules(policy).some(rule =>
+    rule.source === "reference" && rule.effect === "allow" && !rule.provider && !rule.slot &&
+    /生成参考图|\bgenerate (?:a )?reference image\b/iu.test(rule.evidence));
+  if (!explicit && mediaDecision(policy, "image") !== "allow") return;
+  const viewport = viewportHint(brief) ?? "desktop";
+  const outputPath = "art-source/author-study/" + attemptId + ".png";
+  const aspectRatio = viewport === "mobile" ? "9:16" : "16:9";
+  return { viewport, outputPath, aspectRatio } as const;
+}

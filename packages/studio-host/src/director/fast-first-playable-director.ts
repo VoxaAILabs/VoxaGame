@@ -1,3 +1,4 @@
+import { authorShotIndex, type AuthorShot, type AuthorReference } from "@pressmake/core/authoring";
 import { VISUAL_ACTION_GUIDANCE } from "./iteration-plan.js";
 import { ASSET_PRIORITY, BOOTSTRAP_HEADER, bootstrapRules, firstPlayablePolicy, parseCreationConstraints, playableCheckRule, renderCreationRules } from "@pressmake/protocol";
 import type { LocalAssetTool } from "./stage-model-router.js";
@@ -855,7 +856,7 @@ function buildStarterAssetPlan(
     {
       id: "director-mood-backdrop",
       kind: "image",
-      role: `${title} (${dimension.toUpperCase()}) 氛围参考与${recipe.displayName}开场背景图`,
+      role: `${title} (${dimension.toUpperCase()}) ${recipe.displayName} 游戏关键画面参考（仅用于比较）`,
       targetPath: `assets/director/${safeSlug}-backdrop.png`,
       fallback: `使用 ${recipe.family} 内置程序化材质与 ${recipe.lightingRig.iblPreset} IBL 光照直接渲染，确保零等待首玩。`,
     },
@@ -1300,71 +1301,7 @@ export function assetUpgradeGuidance(
   ].join("\n");
 }
 
-export interface AuthorShot {
-  label: string;
-  role: "clean_gameplay" | "hud_overlay" | "action_burst";
-  viewport?: "desktop" | "mobile" | "mobile-landscape";
-  phase?: "action" | "start" | "before input" | "alternate view";
-}
-
-interface AuthorReference {
-  number: number;
-  name?: string;
-}
-
-// The attachment schema has no semantic role. Prefer a numbered creator hint,
-// then the filename. Never interpolate untrusted names or guess from position.
-function referenceRole(hint?: string, name?: string) {
-  for (const text of [hint, name]) {
-    if (!text) continue;
-    const words = text.replace(/[_-]/g, " ");
-    if (/\b(ui|hud|interface|menu|layout|overlay)\b|界面|菜单|面板|按钮/iu.test(words)) return "UI";
-    if (/\b(world|scene|environment|landscape|composition|background)\b|场景|世界|构图|环境|背景/iu.test(words)) return "scene";
-    if (/\b(3d|asset|model|prop|hero|character|object|turnaround)\b|单体|资产|角色|道具|模型|三视图/iu.test(words)) return "asset";
-  }
-  return "unclassified";
-}
-
-function authorShotIndex(brief: string, shots: readonly AuthorShot[], references: readonly AuthorReference[]) {
-  const replay = "Prioritize one high-impact gameplay or visual issue. Recapture with the same seed, inputs, phase and viewport after editing.";
-  const fallback = "Use the original brief and numbered gameplay baseline for any missing or unsuitable reference.";
-  if (!references.length || !shots.length) return [fallback, replay].join(" ");
-  const cues = {
-    scene: "subject size, key-light direction, depth layers and readable play space",
-    asset: "single-object silhouette, proportions and materials at gameplay scale",
-    UI: "information hierarchy, contrast, occlusion and control readability",
-  };
-  const describe = (s: AuthorShot) => [s.viewport, s.role, s.phase, s.label].filter(Boolean).join(" ");
-  return [
-    "Author-only shot index. Creator images follow the baseline in listed order, keeping original numbers. Check the suggested roles visually.",
-    ...references.map(({ number, name }) => {
-      const hint = brief.match(new RegExp(
-        "(?:图(?:片)?|\\b(?:image|reference|ref))\\s*#?\\s*" + number +
-        "(?!\\d)([^,，。;；\\n]{1,60})", "iu",
-      ))?.[1];
-      const role = referenceRole(hint, name);
-      const view = [hint, name].find(text => text && /mobile|手机|移动端|desktop|桌面/iu.test(text));
-      const viewport = view && (/mobile|手机|移动端/iu.test(view) ? "mobile" : "desktop");
-      const pick = (target: AuthorShot["role"]) => {
-        const choices = shots.filter(s => s.role === target);
-        const preferred = choices.filter(s => viewport && s.viewport === viewport);
-        const matches = preferred.length ? preferred : choices;
-        return matches.find(s => s.phase === "action") ?? matches[0];
-      };
-      const gameplay = pick("clean_gameplay") ?? pick("action_burst") ?? shots[0]!;
-      const hud = pick("hud_overlay");
-      if (role === "unclassified") {
-        return `Reference ${number} (unclassified) — if scene or individual asset ↔ ${describe(gameplay)}` +
-          (hud ? `, if UI ↔ ${describe(hud)}.` : ". No HUD view supplied.");
-      }
-      if (role === "UI" && !hud) return `Reference ${number} (UI) — no HUD baseline. Check the interface in play.`;
-      const shot = role === "UI" && hud ? hud : gameplay;
-      return `Reference ${number} (${role}) ↔ ${describe(shot)} — compare ${cues[role]}.`;
-    }),
-    "Without camera intrinsics, 2D references only approximate composition, lighting and density. Never claim matched projection.",
-    fallback, replay,
-  ].join("\n");
-}
+export type { AuthorShot } from "@pressmake/core/authoring";
 
 export function buildRefinementTurnPrompt(input: {
   engineId: string;
@@ -1411,7 +1348,7 @@ export function buildRefinementTurnPrompt(input: {
         : "For shape defects edit the responsible mesh source or procedural builder, bind any manifest model via loadConfiguredGlb(loader, url, signal, adoptedHash, slotId), and recheck modelHash and silhouettes.",
       "Check missingMaps after load and keep intentional stylized/procedural/custom materials via material.userData.pressmakeMaterialIntent = 'stylized' | 'procedural' | 'custom'.",
     ] : []),
-    'Baseline images follow frameLabels order, then creator references. Use pressmake_verify action "play_session" with sessionAction open, act, capture, close. Reopen after editing. Use screenshotMode "original" or crop {x,y,width,height} in pixels for detail.',
+    'Baseline images follow frameLabels order, then targets, then any details and replay. Use pressmake_verify action "play_session" with sessionAction open, act, capture, close. Reopen after editing. Use screenshotMode "original" or crop {x,y,width,height} in pixels for detail.',
     'For rapid iteration use action "playtest_candidate" with viewports ["desktop"] or ["mobile"]. Check candidateSourceDigest and errors, revise and recapture. The host independently verifies both viewports and compares against the baseline.',
     authorShotIndex(input.brief, input.shots, input.references),
     JSON.stringify({ brief: input.brief, constraints: input.constraints, frameLabels,
