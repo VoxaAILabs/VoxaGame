@@ -3143,6 +3143,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
             result: probeResult,
             error: probeError,
             control: idleControl,
+            priorControl: params.baseControl,
             active: activeDrained,
             deliveryTick: delivery.tick,
             before: capturedBefore ? beforePath : undefined,
