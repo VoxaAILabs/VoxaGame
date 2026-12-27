@@ -1,4 +1,4 @@
-import { DesignConstraintsSchema, DirectionPatchSchema } from "@pressmake/protocol";
+import { DesignConstraintsSchema, DirectionPatchSchema, type PlayDirection } from "@pressmake/protocol";
 
 export const DIRECTION_PATCH_HINT = "Only coreLoop and playDirection can be patched. Use nonblank strings ≤240. New playDirection needs aim, chosen, over, keep. Optional keyFrame, implementation {simulation,presentation,reset}, compare (quick, omit-last, repeat-first or null to clear).";
 
@@ -7,11 +7,11 @@ export const DIRECTION_PATCH_HINT = "Only coreLoop and playDirection can be patc
 export function applyDirectionPatch(raw: unknown, input: unknown) {
   const patch = DirectionPatchSchema.safeParse(input);
   if (!patch.success) throw new Error(DIRECTION_PATCH_HINT);
-  const current = DesignConstraintsSchema.safeParse(raw);
-  if (!current.success) throw new Error("Read and repair design-constraints.json before patching direction.");
+  if (!DesignConstraintsSchema.safeParse(raw).success) throw new Error("Read and repair design-constraints.json before patching direction.");
   const { coreLoop, playDirection } = patch.data;
-  const prior = current.data.playDirection;
   const next = { ...raw as Record<string, unknown> };
+  // The schema trims strings. Copy unedited notes from the validated source.
+  const prior = next.playDirection as PlayDirection | undefined;
   if (coreLoop) next.coreLoop = coreLoop;
   if (playDirection) {
     const merged = { ...prior, ...playDirection };

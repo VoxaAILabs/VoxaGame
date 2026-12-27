@@ -2,9 +2,10 @@ import { createHash } from "node:crypto";
 import { expect, it, vi } from "vitest";
 import { sha256Hex } from "@pressmake/protocol/node";
 import { AuthorVfs, defaultComposeContext, digest, runAuthorLease, type AuthorTool } from "../../src/author/index.js";
-import { harness, play, signal, write } from "./support.js";
+import { harness, play, signal, stream, write } from "./support.js";
 
 const path = "design-constraints.json";
+const previousPolicy = "fded9bf887042891826b426abc42057dffadf4a0d9b6b2ecd45c099d6e3ee9a9";
 const brief = "  用风在沙丘上织一张会动的毯子。\n别计分。  ";
 const base = {
   schemaVersion: 1, engineId: "phaser-2d", gameTitle: "织风", creatorRequest: brief, coreFantasy: "织风",
@@ -104,7 +105,7 @@ it("reproduces the pre-patch policy and exact system bytes only for matching sea
   const baseInput = { brief: "Make a garden with two gates", engine: "three-3d" as const,
     locks: [], capabilities: ["deepseek" as const], mediaPolicy: {} };
   for (const [edit, pinned] of [
-    [null, "fded9bf887042891826b426abc42057dffadf4a0d9b6b2ecd45c099d6e3ee9a9"],
+    [null, previousPolicy],
     ["Tint the water", "eb0f665a92473a371239d362cccd4d35e865c6d4d5e68f6f8b3d800689cc3332"],
   ] as const) {
     for (const phase of [edit ? "edit" : "create", "repair"] as const) {
@@ -119,4 +120,29 @@ it("reproduces the pre-patch policy and exact system bytes only for matching sea
       expect(defaultComposeContext({ ...input, locks: ["Keep all lights"] }, pinned).policyDigest).not.toBe(pinned);
     }
   }
+});
+
+it("adds a key frame to a pre-existing direction without normalizing earlier notes", async () => {
+  const legacy = { aim: "Curiosity", chosen: "Steer the wind", over: "Draw paths", keep: "  Stillness before a gust.  " };
+  const h = setup({ ...base, playDirection: legacy });
+  const vfs = new AuthorVfs(h.lease.source, 1, h.lease.policy.source, { read: async hash => ({ kind: "file", bytes: h.blobs.get(hash)! }) });
+  const keyFrame = "The dune rises into the lower left corner";
+  const saved = await vfs.execute(note({ playDirection: { keyFrame } }), null, signal);
+  expect(JSON.parse(Buffer.from(saved.change!.blob!.bytes).toString())).toEqual({ ...base, playDirection: { ...legacy, keyFrame } });
+});
+
+it("reclaims a pre-patch 3D submission with exactly the same wire body and operation ID", async () => {
+  const h = harness({ kind: "blank", commandId: "garden", engine: "three-3d", prompt: "Make a garden with two gates", constraints: [] });
+  h.lease.project.engine = h.lease.source.engine = h.lease.policy.source.locks[0]!.engine = "three-3d";
+  h.lease.sourceManifestDigest = digest(h.lease.source);
+  h.lease.policy.allowExternalAssets = false;
+  const send = vi.fn<typeof fetch>().mockResolvedValueOnce(stream("deepseek", write, true));
+  const pending = await runAuthorLease(h.launcher, { ...h.runtime(send),
+    composeContext: input => defaultComposeContext(input, previousPolicy) }, h.snapshot());
+  expect(h.lease.checkpoint?.policyDigest).toBe(previousPolicy);
+  if (pending.stage !== "pending_reconciliation") throw Error("Missing reconciliation");
+  const { operationId, requestDigest } = pending.submission.operation.route;
+  h.commands.push({ name: "request_decision", question: "Which palette?" });
+  await runAuthorLease(h.launcher, h.runtime(), h.reclaim({ kind: "reconciled", operationId, requestDigest, result: "not_executed" }));
+  expect(h.requests).toEqual([{ operationId, body: String(send.mock.calls[0]![1]!.body) }]);
 });

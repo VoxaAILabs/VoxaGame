@@ -7,6 +7,14 @@ type Decision = Pick<DesignConstraints, "playDirection" | "experienceProbe">;
 type Sequence = ExperienceProbe["desktop"];
 type Trial = NonNullable<NonNullable<Decision["playDirection"]>["compare"]>;
 
+// Frozen for leases issued before compact direction patches.
+export const PLAY_DIRECTION_GUIDANCE = [
+  "Find the feeling or use behind the creator's words. Weigh two genuinely different input → feedback → consequence ideas. Build just one.",
+  "Record one playDirection in design-constraints.json with short strings (≤240 each): aim (why play), chosen (loop and why), over (discarded alternative), keep (signature cue, framing and timing to protect). Use it to shape art and response.",
+  "Test that moment via experienceProbe.metric on actual state, through the next decision if meaningful. If a shortcut should change this metric, set playDirection.compare to omit-last (stop before last control), repeat-first (replace last with first) or quick (shorten a hold). Omit for free solutions.",
+  "This is revisable author intent. Never lock inferences. Only explicit constraints belong in gameplayRule. Check real feedback, repair mismatches and replay. Respect subsequent edits.",
+].join(" ");
+
 /** One action in the existing author turn. No genre presets or creator decisions. */
 export function playDirectionGuidance(surface: "unified" | "legacy" | "cloud") {
   const action = surface === "cloud"
@@ -15,7 +23,7 @@ export function playDirectionGuidance(surface: "unified" | "legacy" | "cloud") {
       ? 'pressmake_tuning with action "record_direction" and patch, then code in this turn'
       : "merge this patch into design-constraints.json and continue coding";
   return [
-    "Before writing implementation, choose what makes this brief worth playing. Use " + action + ".",
+    "Before writing implementation, choose what makes this brief worth playing. Record once if absent. Use " + action + ".",
     "Patch {coreLoop,playDirection:{aim,chosen,over,keep,keyFrame,implementation:{simulation,presentation,reset}}}. Short strings ≤240. coreLoop: input → visible consequence → next choice. aim: feeling. chosen: why this interaction. over: a different idea set aside. keep: one signature cue and timing. keyFrame: subject placement and change at that moment. Name the state, what draws it and what resets.",
     "Build one. Revise changed fields freely. Never lock guesses. Open play needs no win. Test via experienceProbe.metric. Only if a shortcut should differ, add playDirection.compare: omit-last, repeat-first or quick (shorter hold).",
   ].join(" ");
