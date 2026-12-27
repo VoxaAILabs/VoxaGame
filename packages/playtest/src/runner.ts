@@ -2958,6 +2958,7 @@ export class PlaywrightPlaytestRunner {
             result: probeResult,
             error: probeError,
             control: idleControl,
+            priorControl: params.baseControl,
             active: activeDrained,
             deliveryTick: delivery.tick,
             before: capturedBefore ? beforePath : undefined,

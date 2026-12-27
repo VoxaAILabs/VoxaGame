@@ -11,7 +11,7 @@ import type {
 import { canonicalJson, GameSnapshotSchema } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
 import {
-  describeInteractiveSnapshotDiff, isClockMetricKey, isFrameTimingKey, isNonDeterministicAudioAmplitudeKey,
+  describeInteractiveSnapshotDiff, evaluateSameTickDifferential, isClockMetricKey, isFrameTimingKey, isNonDeterministicAudioAmplitudeKey,
   type InputDeliveryBoundary, type ReplayResponse,
 } from "./core-assertions.js";
 import { summarizeRepresentativeCadence, type BehaviorSummary } from "./frame-cadence.js";
@@ -481,28 +481,85 @@ function measureReplayResponse({ delivery, active, control }: ResponseInput): Re
   };
 }
 
+// The simulation may advance twice per paint. A later change of sampling
+// phase can hide every exact match for a sustained result, even after the
+// trusted input and its first effect were both observed at identical ticks.
+// Never synthesize samples for the differential, timing, audio or restart.
+function sustainedResultBetweenIdleTicks(
+  { name, equals }: NonNullable<ExperienceProbe["metric"]>,
+  { active, control, delivery }: ResponseInput,
+  idle: ReadonlyMap<number, GameSnapshot>,
+): number {
+  const start = GameSnapshotSchema.safeParse(delivery?.snapshot).data;
+  const first = active.points[0]?.snapshot;
+  if (!start || !delivery || start.tick !== delivery.tick || !first || first.tick > start.tick ||
+      !Object.hasOwn(start.metrics, name) || start.metrics[name] === equals) return 0;
+  const coherent = ({ points }: DrainedTrajectory) => points.every(({ snapshot, tick }, i) =>
+    tick === snapshot.tick && (i === 0 || tick > points[i - 1]!.tick) &&
+    snapshot.seed === start.seed && snapshot.sceneId === start.sceneId && snapshot.phase === "playing" &&
+    Object.hasOwn(snapshot.metrics, name));
+  if (!coherent(control) || !coherent(active) ||
+      control.points.some(p => p.snapshot.metrics[name] !== start.metrics[name]) ||
+      !evaluateSameTickDifferential(control, active, control.points[0]?.snapshot ?? null,
+        first, delivery, "generic-interactive").ok) return 0;
+
+  // Every result sample must be strictly post-input, on consecutive alternate
+  // ticks through the end of the recording, with both real idle neighbors.
+  let count = 0;
+  let previous = -1;
+  for (const { tick, snapshot } of active.points) {
+    if (snapshot.metrics[name] !== equals) {
+      if (count) return 0;
+      continue;
+    }
+    if (tick <= start.tick || idle.has(tick) || (count && tick !== previous + 2)) return 0;
+    const left = idle.get(tick - 1), right = idle.get(tick + 1);
+    if (!left || !right || describeInteractiveSnapshotDiff(left, right, "before", "after", true).length) return 0;
+    previous = tick;
+    count++;
+  }
+  return count >= 3 ? count : 0;
+}
+
 export async function assessExperienceResult(params: {
   probe: ExperienceProbe; result?: string | undefined; error?: string | undefined; deliveryTick?: number | undefined;
   control: DrainedTrajectory; active: DrainedTrajectory; before?: string | undefined; after?: string | undefined;
+  priorControl?: DrainedTrajectory;
 }): Promise<{ passed: boolean; message: string; response?: ReplayResponse }> {
   if (params.error || !params.result) return { passed: false, message: params.error ?? "The representative action did not finish" };
   if (!params.before || !params.after || params.deliveryTick === undefined) {
     return { passed: false, message: "A real input and two frames from the same playthrough are required" };
   }
-  if (params.control.violations.length || params.active.violations.length) {
+  if (params.control.violations.length || params.active.violations.length || params.priorControl?.violations.length) {
     return { passed: false, message: "Invalid gameplay telemetry during representative replay" };
   }
+  const last = params.active.points.at(-1);
+  const delivery = last && "delivery" in last ? last.delivery as ResponseInput["delivery"] : undefined;
   const metric = params.probe.metric;
+  let bracketed = 0;
   if (metric) {
     if (!gameplayMetric(metric.name)) return { passed: false, message: "Timing or audio amplitude cannot establish a gameplay response" };
     const idle = new Map(params.control.points.map(p => [p.tick, p.snapshot]));
     const afterInput = params.deliveryTick;
+    // A regression retry may fill a gap, but must not replace contrary idle
+    // evidence. Keep the two runs separate so no pair spans two contexts.
+    const first = params.active.points[0]?.snapshot;
+    if (params.priorControl?.points.some(({ tick, snapshot }, index, points) => {
+      const retry = idle.get(tick);
+      return tick !== snapshot.tick || (index > 0 && tick <= points[index - 1]!.tick) ||
+        !first || snapshot.seed !== first.seed || snapshot.sceneId !== first.sceneId ||
+        !Object.hasOwn(snapshot.metrics, metric.name) || snapshot.metrics[metric.name] === metric.equals ||
+        (retry && describeInteractiveSnapshotDiff(snapshot, retry, "idle", "retry", true).length > 0);
+    })) return { passed: false, message: "Independent idle runs conflict or already show the requested " + metric.name };
     const observed = params.active.points.some(p => {
       const control = idle.get(p.tick);
       return p.tick >= afterInput && control && control.seed === p.snapshot.seed && control.sceneId === p.snapshot.sceneId && p.snapshot.metrics[metric.name] === metric.equals &&
         Object.hasOwn(control.metrics, metric.name) && control.metrics[metric.name] !== metric.equals;
     });
-    if (!observed) return { passed: false, message: "Could not distinguish the requested " + metric.name + " result from an idle run at the same tick" };
+    if (!observed && delivery?.tick === afterInput) {
+      bracketed = sustainedResultBetweenIdleTicks(metric, { active: params.active, control: params.control, delivery }, idle);
+    }
+    if (!observed && !bracketed) return { passed: false, message: "Could not distinguish the requested " + metric.name + " result from an idle run at the same tick" };
   }
   try {
     const [before, after] = await Promise.all([params.before, params.after].map(async file => decodeStandardPngRgba(await readFile(file))));
@@ -513,9 +570,8 @@ export async function assessExperienceResult(params: {
   } catch {
     return { passed: false, message: "Could not decode the representative-action frame pair" };
   }
-  const last = params.active.points.at(-1);
-  const delivery = last && "delivery" in last ? last.delivery as ResponseInput["delivery"] : undefined;
   const response = delivery && delivery.tick === params.deliveryTick
     ? measureReplayResponse({ delivery, control: params.control, active: params.active }) : undefined;
-  return { passed: true, message: params.result, ...(response ? { response } : {}) };
+  const message = bracketed ? `${params.result} • ${bracketed} sustained samples bracketed by stable idle ticks (±1)` : params.result;
+  return { passed: true, message, ...(response ? { response } : {}) };
 }
