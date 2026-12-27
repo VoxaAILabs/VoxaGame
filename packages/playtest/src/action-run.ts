@@ -56,7 +56,7 @@ function inspectParts(session: TerminalProbeSession) {
 }
 
 export async function runAction(source: ReviewSource, ctx: Binding, plan: ActionPlan,
-  /** In a fresh run omit only the final control and sample at its measured times. */
+  /** Omit only the final control. Offsets start when the baseline capture ends. */
   idleAt?: number[]): Promise<ActionRun> {
   const { probe } = plan;
   const path = structuredClone(plan.path);
@@ -160,7 +160,7 @@ export async function runAction(source: ReviewSource, ctx: Binding, plan: Action
     }
     if (failed) throw Error("Failed to capture while interacting");
     if (idleAt) await before();
-    const zero = await now();
+    const zero = shots[0]!.end;
     if (idleAt) {
       for (const ms of idleAt) {
         await until(zero + ms);
