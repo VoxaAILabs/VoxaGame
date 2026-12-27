@@ -1,7 +1,6 @@
 import { computeCanonicalFingerprint, sha256Hex } from "@pressmake/protocol/node";
-import { probeImageBytes } from "@pressmake/core";
 import { randomUUID } from "node:crypto";
-import { mediaPermissionDigest } from "@pressmake/core";
+import { mediaPermissionDigest, probeImageBytes } from "@pressmake/core";
 import { authorStudy } from "@pressmake/core/authoring";
 import { creatorTargets, type AuthorTarget } from "./author-references.js";
 import { MAX_REFERENCE_IMAGE_RAW_BYTES, mediaBlocked, mediaDecision, type UserPromptImageAttachment } from "@pressmake/protocol";
@@ -124,7 +123,7 @@ export function authorTargets(params: {
         return [{
           image: { id: randomUUID(), name: "Generated composition study", mediaType: result.mediaType,
             dataUrl: "data:" + result.mediaType + ";base64," + bytes.toString("base64") },
-          reference: { number: 1, source: "generated-study", sha256Hex: job.contentHash, viewport, phase: "action" },
+          reference: { number: 1, source: "generated-study", width: info.width, height: info.height, sha256Hex: job.contentHash, viewport, phase: "action" },
         }];
       } catch {
         return [];

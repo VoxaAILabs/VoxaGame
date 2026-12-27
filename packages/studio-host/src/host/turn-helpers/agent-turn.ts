@@ -1,7 +1,7 @@
 import { authorTargets } from "../director-artwork.js";
 import { creatorTargets, type AuthorTarget } from "../author-references.js";
 import { packetShots, shotLinks } from "./author-shots.js";
-import { createRestrictedWorkspaceOps, mediaPermissionDigest, modelScope, stageModelVisible } from "@pressmake/core";
+import { createRestrictedWorkspaceOps, mediaPermissionDigest, modelScope, stageModelVisible, probeImageBytes } from "@pressmake/core";
 import { editProjectContext } from "./project-map.js";
 import { TUNING_GUIDANCE, editDirection } from "../../director/play-direction.js";
 import { resolveHealthyTempDir } from "@pressmake/core";
@@ -998,7 +998,8 @@ export async function submitAgentTurnOp(
         let proofSource: CachedVerifiedCandidatePlaytest | undefined;
         const result = await playtestCandidateWorkspaceOp(host, {
           candidateWorkspaceDir: workspace,
-          ...(targets ? { authorTargets: { brief: originalCreateRequest, read: () => targets!.read(request.attemptId) } } : {}),
+          authorTargets: { brief: originalCreateRequest,
+            ...(targets ? { read: () => targets!.read(request.attemptId) } : {}) },
           ...(opts?.expectedCandidateSourceRev ? { expectedCandidateSourceRev: opts.expectedCandidateSourceRev } : {}),
           ...(opts?.seed !== undefined ? { seed: opts.seed } : {}),
           ...(opts?.sceneId ? { sceneId: opts.sceneId } : {}),
@@ -1784,7 +1785,18 @@ export function refinementAttachments(frames: readonly BlindVisualCriticFrame[],
 
 function authorPacket(frames: readonly BlindVisualCriticFrame[], manifest: VisualReviewEvidenceManifest, targets: readonly AuthorTarget[]) {
   const rows = packetShots(frames, manifest);
-  const shots = frames.map(({ slotLabel: label, role }, index): AuthorShot => rows[index]?.shot ?? { label, role });
+  const shots = frames.map(({ slotLabel: label, role, bytes }, index): AuthorShot => {
+    const shot = rows[index]?.shot ?? { label, role };
+    if (targets.some(t => !t.reference.viewport)) {
+      try {
+        const { width, height } = probeImageBytes(bytes, { stillOnly: true });
+        return { ...shot, width, height };
+      } catch {
+        // Keep the original frame, without guessing its shape.
+      }
+    }
+    return shot;
+  });
   return {
     shots, rows, references: targets.map(t => t.reference),
     userAttachments: [
@@ -1986,7 +1998,7 @@ async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSess
     const runAuthor = async (prior?: CodingRunResult, repairFeedback?: AiRepairFeedback, failedSourceRev?: string) => {
       if (!current() || !remaining()) throw new LedgerConflictError("Refinement grant expired");
       const tools = refinementTools(host, ctx, workspaceDir, assets, receipt.originalPrompt, signal, current,
-        targets.length ? { brief: receipt.originalPrompt, read: async () => targets, attached: true } : undefined);
+        { brief: receipt.originalPrompt, read: async () => targets, attached: true });
       const callbacks = geometryRefViews.length
         ? {
             ...tools.callbacks,
