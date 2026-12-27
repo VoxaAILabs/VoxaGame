@@ -1,5 +1,5 @@
 import { STUDIO_MODEL_PRESETS, StudioTransportError, type StudioRuntimeController } from "@pressmake/studio-ui/runtime";
-import type { StudioModelChoice } from "@pressmake/protocol/studio";
+import type { PreviewMoment, StudioModelChoice } from "@pressmake/protocol/studio";
 import type { OfficialStudioTemplate } from "./templates.js";
 import { creationDrafts, type Engine, type Pending } from "./creation-drafts.js";
 import { node, button } from "./workspace-view.js";
@@ -22,6 +22,7 @@ export function creationFlow(options: {
   sync: () => void;
   run: (op: () => Promise<unknown>) => Promise<boolean>;
   beforeEdit: () => void;
+  currentMoment: (moment: PreviewMoment) => boolean;
   report: (error: unknown) => void;
   refresh: () => Promise<void>;
 }) {
@@ -34,10 +35,16 @@ export function creationFlow(options: {
   let slot: ReturnType<typeof drafts.open> | undefined;
   let pending: Pending | null = null;
   let replyTo: string | null = null;
+  let moment: PreviewMoment | undefined, markedRevision: number | undefined;
+  const expired = () => !!markedRevision && (!moment || !options.currentMoment(moment));
   function question() {
     const job = runtime.getSnapshot().workspace?.activeJob;
     return job?.stage === "waiting_decision" && job.status === "waiting" && job.question
       ? job.jobId + ":" + job.lastSeq : null;
+  }
+  function differentVersion() {
+    const s = runtime.getSnapshot();
+    return !!session && !!s.activePreview && !!s.draftRevision && s.draftRevision !== s.activePreview.revision && !question();
   }
   const answerChanged = () => !!project && !!input.value.trim() && replyTo !== question();
   let template = options.templateId ?? null;
@@ -53,6 +60,7 @@ export function creationFlow(options: {
   function save(login = false) {
     if (!slot || !active()) return;
     if (!slot.save({ text: input.value, engine: options.engine(), generation, templateId: template,
+      ...(markedRevision ? {markedRevision} : {}),
       model: unavailable ?? runtime.getSnapshot().modelChoice, pending, replyTo }, login)) stale = true;
   }
   function changed() {
@@ -80,6 +88,7 @@ export function creationFlow(options: {
       if (!touched) {
         input.value = prior.text;
         replyTo = prior.replyTo ?? null;
+        markedRevision = prior.markedRevision;
         generation = prior.generation;
         template = prior.templateId;
         options.select(prior.engine);
@@ -108,7 +117,7 @@ export function creationFlow(options: {
     if (pending && (!submitting || checking)) {
       const lookup = pending.command.kind === "lookup";
       if (checking || lookup || !options.notice.textContent)
-        banner.appendChild(node(doc, "span", "", t(checking ? "draft.checking" : lookup ? "draft.lookupOnly" : "draft.uncertain")));
+        banner.appendChild(node(doc, "span", "", t(checking ? "draft.checking" : lookup ? markedRevision ? "moment.lookup" : "draft.lookupOnly" : "draft.uncertain")));
       if (!checking) {
         const item = pending;
         if (item.command.kind === "template") {
@@ -144,6 +153,10 @@ export function creationFlow(options: {
   function complete(item: Pending, projectId: string) {
     if (!active() || pending !== item) return;
     pending = null;
+    if ((item.command.kind === "edit" && item.command.moment) || item.command.kind === "lookup") {
+      moment = undefined;
+      markedRevision = undefined;
+    }
     if (item.submitted === generation) {
       input.value = "";
       replyTo = null;
@@ -217,7 +230,9 @@ export function creationFlow(options: {
         await runtime.refreshWorkspace();
         return c.projectId;
       case "edit":
-        options.beforeEdit();
+        if (c.moment && (!options.currentMoment(c.moment) || question()))
+          throw new StudioTransportError("Preview changed", {status: 409, code: "REVISION_CONFLICT"});
+        if (!c.moment) options.beforeEdit();
         await runtime.submitPrompt(c.prompt, c);
         return c.projectId;
       case "fork":
@@ -245,6 +260,15 @@ export function creationFlow(options: {
             // An explicit retry remains safe even when the lookup is unavailable.
           }
           if (!active() || item !== pending) return;
+          const frozen = item.command;
+          if (frozen.kind === "edit" && frozen.moment && (!options.currentMoment(frozen.moment) || question())) {
+            // A failed lookup cannot prove that an expired submission was
+            // rejected. Preserve its receipt handle, never rebind the mark.
+            pending = {submitted: item.submitted, command: {kind: "lookup", commandId: frozen.commandId,
+              projectId: frozen.projectId, remix: false}};
+            save();
+            return;
+          }
           // The read may have taken seconds. Another tab could have abandoned
           // this intent meanwhile, or the stored request may have expired.
           if (slot && !slot.current()) {
@@ -299,6 +323,7 @@ export function creationFlow(options: {
       else render();
       return;
     }
+    if (differentVersion() || expired() || (markedRevision && question())) return;
     const s = runtime.getSnapshot();
     const commandId = crypto.randomUUID(), modelChoice = s.modelChoice;
     const prompt = action === "prompt" ? input.value.trim() : "";
@@ -312,7 +337,7 @@ export function creationFlow(options: {
           decisionSeq: job.lastSeq, commandId, answer: prompt } });
       } else {
         void send({ submitted, command: { kind: "edit", projectId: s.projectId,
-          baseRevision: s.draftRevision ?? s.bestRevisionId ?? 1, prompt, commandId, modelChoice } });
+          ...(moment ? {moment} : {}), baseRevision: s.draftRevision ?? s.bestRevisionId ?? 1, prompt, commandId, modelChoice } });
       }
     } else if (isRemix()) {
       const p = source();
@@ -328,6 +353,17 @@ export function creationFlow(options: {
   }
   return {
     submit, identify, render, changed,
+    get moment() { return moment; },
+    get differentVersion() { return differentVersion() && !pending; },
+    get markedRevision() { return markedRevision; },
+    get expired() { return expired(); },
+    attach(next?: PreviewMoment) {
+      if (pending || submitting || checking || (next && (question() || !options.currentMoment(next)))) return;
+      moment = next;
+      markedRevision = next?.revision;
+      changed();
+      options.sync();
+    },
     typed() { replyTo = question(); changed(); },
     get uncertain() { return !!pending; },
     get lookupOnly() { return pending?.command.kind === "lookup"; },
@@ -339,7 +375,7 @@ export function creationFlow(options: {
     },
     get template() { return !!template && !runtime.getSnapshot().projectId; },
     get remix() { return isRemix(); },
-    get locked() { return checking || !!unavailable || stale || answerChanged() ||
+    get locked() { return (!pending && (expired() || (!!markedRevision && !!question()))) || checking || !!unavailable || stale || answerChanged() ||
       (!!pending && !retryFromComposer()) ||
       (!!template && !templateFor(template)) ||
       (!!session && owner === undefined) || (isRemix() && (!source()?.allowed || !source()?.editableSnapshot)); },

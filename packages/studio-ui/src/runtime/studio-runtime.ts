@@ -14,7 +14,7 @@ import type {
 } from "@pressmake/cloud-contract";
 import { resolvePromptStart } from "@pressmake/protocol";
 import {
-  StudioProgressSchema,
+  StudioProgressSchema, PreviewMomentSchema, samePreviewIdentity, type PreviewMoment,
   type StudioModelChoice,
   type StudioProgress,
   type StudioStart,
@@ -844,12 +844,22 @@ export class StudioRuntimeController {
       readonly modelChoice?: StudioModelChoice;
       readonly commandId?: string;
       readonly baseRevision?: number;
+      readonly moment?: PreviewMoment;
       readonly signal?: AbortSignal;
     },
   ): Promise<StudioJob> {
     const trimmed = prompt.trim();
     if (!trimmed) {
       throw new Error("Prompt cannot be empty");
+    }
+    if (opts?.moment) {
+      const live = this.state.activePreview;
+      const {revision, identity} = PreviewMomentSchema.parse(opts.moment);
+      if (!this.session || !live || live.originKind !== "cloud_private_preview" ||
+          live.build.projectId !== this.state.projectId || revision !== this.state.draftRevision ||
+          revision !== live.revision || revision !== (opts.baseRevision ?? revision) ||
+          Date.parse(live.expiresAt) <= this.now() || !("buildId" in live.mount.identity) ||
+          !samePreviewIdentity(identity, live.mount.identity)) throw new Error("Preview changed");
     }
     if (!this.state.projectId) {
       return this.startBlank({
@@ -874,7 +884,7 @@ export class StudioRuntimeController {
         commandId,
         projectId: this.state.projectId,
         baseRevision,
-        change: { kind: "prompt", prompt: trimmed, modelChoice },
+        change: { kind: "prompt", prompt: trimmed, modelChoice, ...(opts?.moment ? {moment: opts.moment} : {}) },
       },
       opts?.signal ?? this.session?.signal ?? controller.signal,
     );

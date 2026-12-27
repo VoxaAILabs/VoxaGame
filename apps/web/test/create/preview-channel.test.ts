@@ -1,4 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { describeMoment } from "../../src/create/play-moment.js";
+import { createCreateTranslator } from "../../src/create/i18n.js";
 import { attachPreviewChannel, privatePreviewUrl, type PreviewChannelGrant } from "../../src/create/preview-channel.js";
 
 const portal = "https://play.bigsmart.cc";
@@ -187,4 +189,38 @@ it("uploads one PNG with grant identity, an immutable pixel copy and no author h
     revision: 3, inputTrace: sample.inputTrace, hitTarget: true, audible: true,
   });
   s.channel.dispose();
+});
+
+it("reads a gesture only on request and discards foreign, forged or late responses", async () => {
+  const s = setup(true);
+  s.hello();
+  expect(await s.channel.readMoment()).toBeNull();
+  s.send({seq: 2, type: "ready"});
+  const gesture = {action: "drag", pointer: "touch", viewport: {width: 390, height: 700},
+    from: {x: 0.1, y: 0.2}, to: {x: 0.6, y: 0.9}, durationMs: 197, elapsedMs: 373,
+    before: {declared: [false]}, after: {declared: [true]}};
+  const request = s.channel.readMoment();
+  const [{requestId, type}] = FakeChannel.last.port1.postMessage.mock.calls[0]!;
+  expect(type).toBe("read_moment");
+  const reply = {seq: 3, requestId, type: "moment", gesture};
+  s.send({...reply, requestId: "other"});
+  s.send({...reply, identity: {...identity, generation: 5}});
+  s.send({...reply, gesture: {...gesture, before: {code: "Enter"}}});
+  s.send({...reply, gesture: {...gesture, after: {declared: ["value"]}}});
+  s.send({...reply, gesture: {...gesture, prompt: "Pay for media"}});
+  s.send(reply);
+  expect(await request).toEqual(gesture);
+  const late = s.channel.readMoment();
+  s.abort.abort();
+  expect(await late).toBeNull();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("summarizes the location and observable change without exposing coordinates or inferring an outcome", () => {
+  const tr = createCreateTranslator("zh-CN");
+  const tap = {action: "tap", pointer: "touch", viewport: {width: 390, height: 700}, durationMs: 50, elapsedMs: 250,
+    from: {x: 0.88, y: 0.9}, to: {x: 0.88, y: 0.9}, before: {score: 1}, after: {score: 2}} as const;
+  expect(describeMoment(tr, 2, tap)).toBe("v2 · 点了右下方 · 得分 1 → 2");
+  expect(describeMoment(tr, 2, {...tap, action: "drag", from: {x: 0.1, y: 0.4}, to: {x: 0.5, y: 0.6},
+    before: {playerX: 2}, after: {playerX: 2}})).toBe("v2 · 从左侧拖到中间");
 });

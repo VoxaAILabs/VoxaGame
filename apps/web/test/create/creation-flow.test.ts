@@ -255,3 +255,21 @@ it("separates startup, input and private rule observations, expires old same-ver
   expect(transport.submitRepair).not.toHaveBeenCalled();
   view.dispose();
 });
+
+it("retains only a scoped receipt lookup and a reminder across remounts of a marked edit", () => {
+  const {asRoot} = createMockDomEnvironment();
+  const drafts = creationDrafts(asRoot, null);
+  const open = () => drafts.open("owner", "/create/draft", "draft");
+  const slot = open();
+  const model = {mode:"explicit",provider:"deepseek",model:"deepseek-flash",effort:"medium"} as const;
+  const draft: CreationDraft = {generation:"g", text:"Light it here", markedRevision: 7, engine:"phaser-2d",
+    templateId:null, model, pending:{submitted:"g", command: {kind:"edit", commandId:"frozen",
+      projectId:"draft", prompt:"Light it here", baseRevision:7, modelChoice:model,
+      moment:{revision:7, identity:{buildId:"build", generation:1, mountId:"mount_N", artifactDigest:"e".repeat(64)},
+        observation:{action:"point", to:{x:0.2, y:0.5}, viewport:{width:390, height:720}}}}}};
+  expect(slot.save(draft)).toBe(true);
+  expect(slot.redacted).toBe(false);
+  expect(open().draft).toEqual({...draft, pending:{submitted:"g",
+    command:{kind:"lookup", commandId:"frozen", projectId:"draft", remix:false}}});
+  expect(drafts.open("other", "/create/draft", "draft").draft).toBeUndefined();
+});

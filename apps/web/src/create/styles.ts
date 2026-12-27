@@ -121,6 +121,15 @@ body{margin:0;background:var(--vs-bg);color:var(--vs-text);font:14px var(--vs-fo
 .vs-notice:not(:empty){color:var(--vs-muted);padding:12px 20px;text-align:center}
 .vs-stage{min-height:0;min-width:0;background:var(--vs-rail);color:#f4f4f6;position:relative;display:grid;place-items:center;overflow:hidden;isolation:isolate}
 .vs-stage-iframe{position:absolute;inset:0;width:100%;height:calc(100% - 52px - var(--vg-safe,0px));border:0;z-index:0}
+.vs-shell .vs-moment{display:flex;align-items:center;gap:2px;margin-bottom:8px;padding-left:8px;background:var(--vs-hover);border-radius:12px;font-size:12px}
+.vs-shell .vs-moment span{flex:1;overflow-wrap:anywhere}
+.vs-shell .vs-moment button{font-size:12px;padding:6px;flex:none;min-height:36px}
+.vs-shell .vs-moment button:last-child{font-size:18px;width:36px}
+.vs-moment-layer{position:absolute;inset:0 0 calc(52px + var(--vg-safe,0px));z-index:2;cursor:crosshair}
+.vs-mark{position:absolute;width:32px;height:32px;border:2px solid #fff;border-radius:50%;transform:translate(-50%,-50%);box-shadow:0 0 0 2px #171820aa,inset 0 0 0 2px #171820aa}
+.vs-moment-tip{position:absolute;z-index:3;bottom:calc(68px + var(--vg-safe,0px));padding-left:14px;color:#fff;background:#191c24ed;border-radius:20px;font-size:13px;pointer-events:none}
+.vs-moment-tip button{pointer-events:auto}
+.vs-stage .vs-dock .vs-here,.vs-stage .vs-dock .vs-here:enabled:hover{background:#fff;color:#191c24;font-weight:600;white-space:nowrap}
 .vs-stage .vs-stage-iframe:focus{outline:none}
 .vs-stage .vs-stage-iframe:focus-visible{outline:1px solid #ffffff42;outline-offset:-1px}
 .vs-dock,.vs-compare:not(:empty),.vs-hint:not(:empty),.vs-pending{position:absolute;display:flex;align-items:center;justify-content:center;flex-wrap:wrap;bottom:calc(12px + var(--vg-safe,0px));padding:0 8px;background:#1c1e24ae;backdrop-filter:blur(24px) saturate(180%);box-shadow:inset 0 0 0 1px #ffffff26,0 4px 24px #0002;border-radius:24px;z-index:2;max-width:96%}
@@ -136,7 +145,7 @@ body{margin:0;background:var(--vs-bg);color:var(--vs-text);font:14px var(--vs-fo
 .vs-stage .vs-compare .vs-btn[data-keep]{color:#16171b;background:#fff;font-weight:600;padding-inline:14px}
 .vs-stage .vs-dock button{border-radius:22px}
 @media(hover:hover) and (pointer:fine){
-  .vs-stage .vs-compare .vs-btn:not([data-keep],[aria-pressed=true]):hover,.vs-stage .vs-dock button:hover{color:#fff;background:#ffffff1f}
+  .vs-stage .vs-compare .vs-btn:not([data-keep],[aria-pressed=true]):hover,.vs-stage .vs-dock button:not(.vs-here):hover{color:#fff;background:#ffffff1f}
 }
 .vs-hint:not(:empty){top:auto;bottom:92px}
 .vs-stage .vs-dock{bottom:calc(8px + var(--vg-safe,0px));background:rgba(40,42,49,.8);box-shadow:inset 0 1px #ffffff20,0 4px 18px #0003}
@@ -212,6 +221,8 @@ body{margin:0;background:var(--vs-bg);color:var(--vs-text);font:14px var(--vs-fo
   .vs-art{border-radius:10px}
   .vs-stage .vs-dock{bottom:calc(4px + var(--vg-safe,0px));padding-inline:4px;flex-wrap:nowrap}
   .vs-dock button{padding-inline:8px;font-size:12px;min-width:44px;white-space:nowrap}
+  .vs-stage .vs-dock:has(.vs-here:not([hidden])) button:not(.vs-here){font-size:0;display:block;width:44px}
+  .vs-stage .vs-dock:has(.vs-here:not([hidden])) button:not(.vs-here)::first-letter{font-size:17px}
   .vs-dialog{padding:24px 20px}
   .vs-dialog .vs-close{top:14px;right:8px}
   .vs-dialog .vs-btn,.vs-dialog .vs-primary{min-height:44px}

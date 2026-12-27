@@ -351,7 +351,7 @@ export function createCloudStudioTransport(options: CloudStudioTransportOptions 
     async loadWorkspace(id, signal, cursors = {}) {
       const query = new URLSearchParams({ ...cursors }).toString();
       return WorkspaceSchema.parse(await requestJson(apiPrefix + projectPath(id) + (query ? "?" + query : ""), {
-        signal, method: "GET", cache: "no-store", headers: { accept: STUDIO_V2_ACCEPT, "x-studio-rule-checks": "1" },
+        signal, method: "GET", cache: "no-store", headers: { accept: STUDIO_V2_ACCEPT, "x-studio-rule-checks": "1", "x-studio-moments": "1" },
       }));
     },
     async renameProject(id, title, ifMetadataVersion, signal) {

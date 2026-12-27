@@ -2,6 +2,7 @@ import type { StudioChatMessage, StudioRuntimeSnapshot } from "@pressmake/studio
 import type { CreateTranslator, CreateMessageKey } from "./i18n.js";
 import { node, button, visible } from "./workspace-view.js";
 
+import { comparedMoment, describeMoment } from "./play-moment.js";
 import { checkDetails, checkFeedback, currentRepair, diagnosticLifetime } from "./check-feedback.js";
 
 const milestones: Record<string, CreateMessageKey> = {
@@ -75,6 +76,8 @@ export function messageList(
       body.appendChild(node(doc, "span", "vs-suggestion-label", t("stage.suggestion")));
     }
     body.appendChild(node(doc, "span", "", text));
+    if (meta?.observation && m.revision) body.appendChild(node(doc, "small", "",
+      describeMoment(tr(), m.revision, meta.observation.data)));
     el.appendChild(body);
     const check = checkDetails(m, tr());
     if (meta && (meta.files?.length || meta.error || check)) {
@@ -123,7 +126,8 @@ export function messageList(
         pair.appendChild(item);
       }
       el.appendChild(pair);
-      el.appendChild(button(doc, t("compare.title"), () => actions.compare(before, after), "vs-btn"));
+      const samePlace = comparedMoment(current, before, after);
+      el.appendChild(button(doc, t(samePlace ? "moment.compare" : "compare.title"), () => actions.compare(before, after), "vs-btn"));
       el.appendChild(button(doc, t("stage.restore", { rev: before }), () => actions.restore(before), "vs-muted"));
     }
     rows.set(m.id, { el, message: m, locale });

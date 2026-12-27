@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { PlayDigestSchema as digest, PlayIdSchema as id, PlayReleaseIdSchema as release } from "@pressmake/protocol/play";
-import { StudioModelChoiceSchema } from "@pressmake/protocol/studio";
+import { PreviewObservationSchema, StudioModelChoiceSchema } from "@pressmake/protocol/studio";
 import { CLOUD_PHASE1_SUPPORTED_ENGINES, WEB_STUDIO_ROUTES } from "../constants.js";
 import { scanTextForSecrets, validateSafeRelativeArtifactPath } from "../manifest-security.js";
 
@@ -108,6 +108,7 @@ const arg = z.union([z.boolean(), count, z.string().regex(/^[\w.-]{1,80}$/).refi
 export const MessageMetaSchema = z.object({
   v: z.literal(1), key: z.string().regex(/^[a-zA-Z][\w.-]{0,79}$/).optional(),
   args: z.record(z.enum(["count", "revision", "attempt", "truncated", "reason", "purpose", "profile", "result"]), arg).optional(),
+  observation: z.object({buildId: id, data: PreviewObservationSchema}).strict().optional(),
   beforeRevision: revision.optional(), afterRevision: revision.optional(),
   files: z.array(z.object({path, op: z.enum(["add", "edit", "delete"])}).strict()).max(12).optional(),
   omitted: count.optional(), error: z.object({code, repairable: z.boolean(), diagnosticId: id.optional()}).strict().optional(),
