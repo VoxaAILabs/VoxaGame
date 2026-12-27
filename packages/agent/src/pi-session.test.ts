@@ -8,6 +8,7 @@ import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import {
   MAX_REFERENCE_IMAGE_ATTACHMENTS,
   MAX_REFERENCE_IMAGE_RAW_BYTES,
+  formatQuestionnaireAnswers,
   type TurnCommand,
 } from "@pressmake/protocol";
 import { MAX_PI_LENGTH_CONTINUATIONS, PiCodingSession } from "./pi-session.js";
@@ -156,6 +157,69 @@ describe("PiCodingSession (L15c length continuations & L8 reference image contra
     const transcript = extractPortableTranscript(await session.exportSnapshot());
     expect(transcript.filter(m => m.role === "user").map(m => m.text)).toEqual([text, text]);
     expect(formatTranscriptHandoffPrefix(transcript)).not.toMatch(/auto retry|host-only hint|only-this-gesture/);
+  });
+
+  it("restores named creator images and answers without quoting them or replaying stage and failure screenshots", async () => {
+    const { faux, session, runtime } = await createVisionPiSession();
+    const stream = vi.spyOn(runtime, "streamSimple");
+    faux.setResponses([fauxAssistantMessage("first"), fauxAssistantMessage("second")]);
+    const png = (size: number) => makeValidUncompressedPng(size, size).toString("base64");
+    const [stage, a, b, failure] = [png(8), png(9), png(10), png(11)] as const;
+    const text = "Keep the literal [Attached creator reference images] line.";
+    const command = { ...makeCmd("edit", text), kind: "edit" as const, expectedRevision: 1 };
+    const approvedQuestionnaire = formatQuestionnaireAnswers({ pace: ["steady", "quick"] }, { pace: "Tempo?" });
+    const first = await session.run({ attemptId: "first", command, workspaceDir, systemPrompt: "Studio",
+      creatorMessage: text, approvedQuestionnaire, userPrompt: [text, "approved plan", approvedQuestionnaire].join("\n"),
+      editObservations: { moment: "only-once" }, stageScreenshotDataUrl: "data:image/png;base64," + stage,
+      userAttachments: [
+        { id: "a", name: "sky.png", mediaType: "image/png", dataUrl: "data:image/png;base64," + a },
+        { id: "bad", name: "unusable.png", mediaType: "image/png", dataUrl: "data:image/png;base64,c2FuZA==" },
+        { id: "b", name: "ground.png", mediaType: "image/png", dataUrl: "data:image/png;base64," + b },
+      ],
+      repairFeedback: { round: 1, stage: "playtest", summary: "retry", details: [],
+        screenshotDataUrls: ["data:image/png;base64," + failure] },
+    });
+    expect(first.settled, first.errorMessage).toBe(true);
+    const current = JSON.stringify(stream.mock.calls[0]![1].messages);
+    expect(current).toContain("only-once");
+    expect(current).toMatch(/2=.*sky.png.*3=.*ground.png/);
+    expect(current).not.toContain("unusable.png");
+    expect(current).toContain("approved plan");
+    expect(current.match(/Tempo\?/g)).toHaveLength(1);
+    for (const image of [stage, a, b, failure]) expect(current).toContain(image);
+    const native = () => JSON.stringify(session.getInternalSessionManager().buildSessionContext().messages);
+    const saved = native();
+    expect(saved).toMatch(/1=.*sky.png.*2=.*ground.png/);
+    expect(saved).toContain("steady");
+    expect(saved).not.toMatch(/unusable.png|only-once|approved plan/);
+    for (const image of [stage, failure]) expect(saved).not.toContain(image);
+    expect(saved.indexOf(a)).toBeGreaterThan(-1);
+    expect(saved.indexOf(b)).toBeGreaterThan(saved.indexOf(a));
+    await session.restore(first.snapshot);
+    expect(native()).toBe(saved);
+    const restored = await session.exportSnapshot();
+    expect(extractPortableTranscript(restored).filter(m => m.role === "user").map(m => m.text)).toEqual([text]);
+    await session.restore(restored);
+    const second = await session.run({ attemptId: "second", command, workspaceDir, systemPrompt: "Studio", userPrompt: "Again" });
+    expect(second.settled, second.errorMessage).toBe(true);
+    const history = JSON.stringify(stream.mock.calls.at(-1)![1].messages);
+    for (const value of [a, b, "sky.png", "ground.png", "quick"]) expect(history).toContain(value);
+    for (const value of [stage, failure, "only-once", "approved plan"]) expect(history).not.toContain(value);
+    expect(history.match(/Tempo\?/g)).toHaveLength(1);
+  });
+
+  it("persists plan answers as context independently of the verbatim request", async () => {
+    const { faux, session, runtime } = await createVisionPiSession();
+    const stream = vi.spyOn(runtime, "streamSimple");
+    faux.setResponses([fauxAssistantMessage("planned")]);
+    const text = "Use the selected tempo";
+    const result = await session.run({ mode: "plan", attemptId: "plan", command: makeCmd("plan", text),
+      workspaceDir, systemPrompt: "Studio", userPrompt: text, questionnaireAnswers: { tempo: "steady" } });
+    expect(result.settled, result.errorMessage).toBe(true);
+    expect(JSON.stringify(stream.mock.calls[0]![1].messages).match(/steady/g)).toHaveLength(1);
+    await session.restore(result.snapshot);
+    expect(JSON.stringify(session.getInternalSessionManager().buildSessionContext().messages)).toContain("steady");
+    expect(extractPortableTranscript(result.snapshot)[0]?.text).toBe(text);
   });
 
   it("keeps an engine handoff available without attributing it to the next creator", async () => {

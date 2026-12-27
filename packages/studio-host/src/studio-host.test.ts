@@ -2791,6 +2791,11 @@ describe("@pressmake/studio-host — M0 host lifecycle, env sandbox, credentials
             };
           }
           prompts.push(req.userPrompt);
+          expect(req.creatorMessage).toBe("提升操控手感");
+          expect(req.approvedQuestionnaire).toContain("希望难度如何？");
+          expect(req.approvedQuestionnaire).toContain("硬核");
+          expect(req.approvedQuestionnaire).not.toContain("更新 config.json");
+          expect(req.userPrompt.split(req.approvedQuestionnaire!)).toHaveLength(2);
           const cfgPath = path.join(req.workspaceDir, "src", "config.json");
           const cfg = JSON.parse(await readFile(cfgPath, "utf8"));
           cfg.values.runSpeed = 340;

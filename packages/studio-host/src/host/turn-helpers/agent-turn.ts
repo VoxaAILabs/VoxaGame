@@ -1287,7 +1287,11 @@ export async function submitAgentTurnOp(
             abortController.signal.throwIfAborted();
             if (momentBlock) currentPlayObservation(host, req);
             stageWorkspace = attemptWorkDir;
-            const running = session.run({ ...stageInput, creatorMessage, ...(editObservations ? { editObservations } : {}) }, (event) => {
+            const running = session.run({
+              ...stageInput, creatorMessage,
+              ...(creatorMessage !== null && approvedQuestionnaire ? { approvedQuestionnaire } : {}),
+              ...(editObservations ? { editObservations } : {}),
+            }, (event) => {
               onEvent?.(event);
               try {
                 watcher?.handleRuntimeEvent(event);
@@ -1351,6 +1355,7 @@ export async function submitAgentTurnOp(
       const approved = req.approvedPlanId ? requireApprovedPlanOp(host, ctx, req) : undefined;
       if (approved !== initialApproved) throw new PlanStaleError();
       reviewSelection = selectedObject;
+      const approvedQuestionnaire = formatQuestionnaireAnswers(approved?.questionnaireAnswers, approved?.questionnaireQuestions);
       const approvedPlanContext = approved
         ? [
             "Implement this creator-approved plan within the creator's original requirements.",
@@ -1358,7 +1363,7 @@ export async function submitAgentTurnOp(
             approved.plan.summary,
             formatDirectorSpecPromptBlock(approved.plan.directorSpec, { approved: true }),
             ...approved.plan.steps.map((step, index) => `${index + 1}. ${step.title} — ${step.detail}`),
-            formatQuestionnaireAnswers(approved.questionnaireAnswers, approved.questionnaireQuestions),
+            approvedQuestionnaire,
           ].filter(Boolean).join("\n")
         : recovery?.approvedPlan;
       const workerEpoch = sync!.workerEpoch;
