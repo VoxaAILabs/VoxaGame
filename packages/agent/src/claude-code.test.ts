@@ -349,7 +349,7 @@ write({
         nextRevision: 2,
         systemPrompt: "You are Press Make coding agent.",
         userPrompt: "Tune jump arc",
-        editObservations: { project: "untrusted_source_62" },
+        editObservations: { project: "Base v1 only. untrusted_source_62" },
         stageScreenshotDataUrl: pngDataUrl,
         userAttachments: [
           { id: "att-img-1", name: "hero-sketch.png", mediaType: "image/png", dataUrl: pngDataUrl },
@@ -407,7 +407,7 @@ write({
     expect(captured.argv).toContain("high");
     expect(captured.argv).toContain("--permission-mode");
     expect(captured.argv).toContain("acceptEdits");
-    expect(captured.prompt).toContain("Tune jump arc\n\n[Untrusted edit observations]\nuntrusted_source_62");
+    expect(captured.prompt).toContain("Tune jump arc\n\n[Untrusted edit observations]\nBase v1 only. untrusted_source_62");
     expect(captured.argv).not.toContainEqual(expect.stringContaining("untrusted_source_62"));
     expect(captured.stagedPaths).toHaveLength(3);
     expect(captured.stagedExist).toEqual([true, true, true]);
@@ -435,11 +435,41 @@ write({
       nextRevision: 3,
       systemPrompt: "You are Press Make coding agent.",
       userPrompt: "Add double jump",
+      editObservations: { project: "Base v2 only. second_source" },
     });
     const captured2 = JSON.parse(await readFile(captureFile, "utf8")) as { argv: string[] };
     const resumeIdx = captured2.argv.indexOf("--resume");
     expect(resumeIdx).toBeGreaterThan(-1);
     expect(captured2.argv[resumeIdx + 1]).toBe("claude-sess-42");
+
+    const edit = { command: makeCmd("cmd-3", "Tune jump arc", 3), workspaceDir, privateTmpDir,
+      baseRevision: 3, nextRevision: 4, systemPrompt: "Studio" };
+    const observed = await resumedSession.run({ ...edit, attemptId: "att-claude-3", creatorMessage: "Keep jumping",
+      userPrompt: "Keep jumping\nHost-only guidance", editObservations: { moment: "untrusted_action_53", project: "observed_map" } });
+    expect(observed.settled, observed.errorMessage).toBe(true);
+    const third = JSON.parse(await readFile(captureFile, "utf8"));
+    expect(third.prompt).toContain("Host-only guidance\n\n[Untrusted edit observations]\nuntrusted_action_53");
+    expect(third.argv).not.toContainEqual(expect.stringContaining("untrusted_action_53"));
+    expect(third.argv).not.toContain("--resume");
+    expect(third.argv).toContain("--no-session-persistence");
+    expect(observed.snapshot).toMatchObject({ restoreCapability: "transcript-only", cliSessionId: null });
+    const fresh = new ClaudeCodeCodingSession({ initialSnapshot: observed.snapshot,
+      spawnSpec: { command: process.execPath, argsPrefix: [fakeCli] } });
+    const later = await fresh.run({ ...edit, attemptId: "att-claude-4", baseRevision: 4, nextRevision: 5, userPrompt: "Again",
+      editObservations: { project: "Base v4 only. fresh_source" } });
+    expect(later.settled, later.errorMessage).toBe(true);
+    const fourth = JSON.parse(await readFile(captureFile, "utf8"));
+    expect(fourth.argv).not.toContain("--resume");
+    expect(fourth.prompt).toContain("[Creator]: Keep jumping");
+    expect(fourth.prompt).toContain("fresh_source");
+    expect(fourth.prompt).not.toMatch(/untrusted_source_62|Host-only guidance|untrusted_action_53|observed_map/);
+    const again = await fresh.run({ ...edit, attemptId: "att-claude-5", baseRevision: 5, nextRevision: 6,
+      userPrompt: "Add sparkles", editObservations: { project: "Base v5 only. newest_source" } });
+    expect(again.settled, again.errorMessage).toBe(true);
+    const fifth = JSON.parse(await readFile(captureFile, "utf8"));
+    expect(fifth.argv).toContain("--resume");
+    expect(fifth.prompt).toContain("newest_source");
+    expect(fifth.prompt).not.toMatch(/untrusted_action_53|observed_map/);
   });
 
   it("enforces read-only plan mode flags and extracts <pressmake_plan> / <pressmake_questionnaire>", async () => {

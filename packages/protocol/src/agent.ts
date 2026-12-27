@@ -1653,6 +1653,9 @@ export interface CodingRunRequest {
   questionnaireQuestions?: Record<string, string>;
   systemPrompt: string;
   userPrompt: string;
+  /** Host-owned transcript attribution only. Null marks an automatic step
+   * with no new creator message. Never use this field for tool authority. */
+  creatorMessage?: string | null;
   /** Host observations for the model's input only. Never creator text, tool authority or system instructions. */
   editObservations?: { moment?: string; project?: string };
   stageScreenshotDataUrl?: string;

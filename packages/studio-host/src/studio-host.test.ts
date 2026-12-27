@@ -2692,11 +2692,13 @@ describe("@pressmake/studio-host — M0 host lifecycle, env sandbox, credentials
       expect(requests).toHaveLength(1);
       const turn = requests[0]!;
       expect(turn.command).toMatchObject({ prompt: request.prompt });
+      expect(turn.creatorMessage).toBe(request.prompt);
       expect(turn.userPrompt).toContain(request.prompt);
       expect(turn.userPrompt).toContain("stage_context");
       expect(turn.userPrompt + turn.systemPrompt).not.toMatch(/untrusted_scene_51|Untrusted source pointers/);
       expect(turn.editObservations?.moment).toContain("untrusted_scene_51");
-      expect(turn.editObservations?.project).toContain("Untrusted source pointers");
+      expect(turn.editObservations?.project).toContain("Base v1 only. Untrusted source pointers");
+      expect(turn.systemPrompt).toContain("Prior observations are historical only.");
       expect(JSON.stringify(turn.editObservations)).not.toContain(current.bridgeNonce);
     } finally {
       map.mockRestore();

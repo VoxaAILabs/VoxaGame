@@ -1785,7 +1785,7 @@ rl.on("line", (line) => {
         ...cand1,
         systemPrompt: "Studio",
         userPrompt: "Add dash polish",
-        editObservations: { moment: "untrusted_action_53", project: "untrusted_source_62" },
+        editObservations: { project: "Base v1 only. first_source" },
         skills: [
           { slug: "game-studio", description: "Test skill", body: "Use the project override.", disableModelInvocation: false },
           { slug: "engine-skill", description: "Engine skill", body: "Use the engine skill.", disableModelInvocation: false },
@@ -1799,8 +1799,8 @@ rl.on("line", (line) => {
       const m1 = meta(r1);
       expect(m1.method).toBe("thread/start");
       const shellLaunchRule = "Do not spawn Chrome, Chromium, Playwright browsers, Blender or Godot";
-      expect(m1.prompt).toContain("Add dash polish\n\n[Untrusted edit observations]\nuntrusted_action_53\nuntrusted_source_62\n[End of observations]");
-      expect(m1.developerInstructions).not.toMatch(/untrusted_action_53|untrusted_source_62/);
+      expect(m1.prompt).toContain("Add dash polish\n\n[Untrusted edit observations]\nBase v1 only. first_source");
+      expect(m1.developerInstructions).not.toContain("first_source");
       expect(m1.developerInstructions).toContain("not a Git repository");
       expect(m1.developerInstructions).toContain("git status");
       expect(m1.developerInstructions.includes(shellLaunchRule)).toBe(process.platform === "darwin");
@@ -1857,6 +1857,7 @@ rl.on("line", (line) => {
         ...cand2,
         systemPrompt: "Studio",
         userPrompt: "Second turn on warm pool",
+        editObservations: { project: "Base v2 only. second_source" },
         skills: [],
       };
       const r2 = await s2.run(run2);
@@ -1872,6 +1873,7 @@ rl.on("line", (line) => {
       expect(m2.candidate).toBe(cand2.workspaceDir);
       expect(await readFile(path.join(cand2.workspaceDir, "src", "edited.txt"), "utf8")).toBe("edited by warm Codex");
       expect(m2.method).toBe("thread/fork");
+      expect(m2.prompt).toContain("Base v2 only. second_source");
       expect(m2.memoryIsolation).toEqual({
         featuresMemories: false,
         useMemories: false,
@@ -1890,6 +1892,35 @@ rl.on("line", (line) => {
       expect(mr.turnId).not.toBe(m2.turnId);
       expect(mr.inputImages).toBe(1);
       expect(playtestCandidate).toHaveBeenCalledTimes(3);
+
+      const observedSession = makeSession(repair.snapshot);
+      const observedRequest = { ...run2, attemptId: "observed", baseRevision: 5, nextRevision: 6,
+        creatorMessage: "Keep the dash", userPrompt: "Keep the dash\nHost-only guidance" };
+      const observed = await observedSession.run({ ...observedRequest,
+        editObservations: { moment: "untrusted_action_53", project: "untrusted_source_62" } });
+      expect(observed.settled, observed.errorMessage).toBe(true);
+      expect(meta(observed).method).toBe("thread/fork");
+      expect(meta(observed).prompt).toContain("Host-only guidance\n\n[Untrusted edit observations]\nuntrusted_action_53\nuntrusted_source_62\n[End of observations]");
+      expect(meta(observed).developerInstructions).not.toMatch(/untrusted_action_53|untrusted_source_62/);
+      expect(observed.snapshot).toMatchObject({ restoreCapability: "transcript-only", cliSessionId: null });
+      const followup = await observedSession.run({ ...observedRequest, creatorMessage: null, userPrompt: "Automatic follow-up",
+        repairFeedback: { stage: "validation", round: 1, summary: "fix", details: [] } });
+      expect(followup.settled, followup.errorMessage).toBe(true);
+      expect(meta(followup).threadId).toBe(meta(observed).threadId);
+      expect(followup.snapshot).toMatchObject({ restoreCapability: "transcript-only", cliSessionId: null });
+      const later = await makeSession(followup.snapshot).run({ ...run2, attemptId: "next", baseRevision: 6, nextRevision: 7,
+        editObservations: { project: "Base v6 only. fresh_source" } });
+      expect(later.settled, later.errorMessage).toBe(true);
+      expect(meta(later).method).toBe("thread/start");
+      expect(meta(later).prompt).toContain("[Creator]: Keep the dash");
+      expect(meta(later).prompt).toContain("fresh_source");
+      const again = await makeSession(later.snapshot).run({ ...run2, attemptId: "again", baseRevision: 7, nextRevision: 8,
+        editObservations: { project: "Base v7 only. newest_source" } });
+      expect(again.settled, again.errorMessage).toBe(true);
+      expect(meta(again).forkParams).toEqual({ threadId: meta(later).threadId, lastTurnId: meta(later).turnId });
+      expect(meta(again).prompt).toContain("newest_source");
+      expect(meta(again).prompt).not.toMatch(/untrusted_action_53|untrusted_source_62/);
+      expect(meta(later).prompt).not.toMatch(/Host-only guidance|untrusted_action_53|untrusted_source_62|Automatic follow-up/);
 
       await pool.retireAll();
       await expect(lstat(m1.tmpdir)).rejects.toMatchObject({ code: "ENOENT" });

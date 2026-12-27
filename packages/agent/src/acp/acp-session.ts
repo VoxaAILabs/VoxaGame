@@ -49,6 +49,7 @@ import {
 import { downscalePngDataUrlForAi } from "../media-tools.js";
 import { StreamingSecretRedactor, redactSecrets } from "../redact.js";
 import {
+  creatorTranscriptEntries,
   extractPortableTranscript,
   formatTranscriptHandoffPrefix,
   type PortableTranscriptEntry,
@@ -1548,10 +1549,11 @@ export class AcpCodingSession implements CodingSession {
         }
       }
 
+      const observations = formatEditObservations(request);
       const mainText = [
         `${handoffPrefix}${request.userPrompt}`,
         answersBlock,
-        formatEditObservations(request),
+        observations,
         stagedFallbackLines.length
           ? `[Attached Visual Context]\n${stagedFallbackLines.join("\n")}`
           : "",
@@ -1745,12 +1747,14 @@ export class AcpCodingSession implements CodingSession {
           : "";
         this.transcript = [
           ...this.transcript,
-          { role: "user" as const, text: redactSecrets(request.userPrompt, []).slice(0, 1000), at: now },
+          ...creatorTranscriptEntries(request, now, 1000),
           ...(sanitizedAssistantTranscript
             ? [{ role: "assistant" as const, text: sanitizedAssistantTranscript, at: now }]
             : []),
         ].slice(-16);
-        if (canUsePersistentFork && activeSessionId) {
+        // Only the versioned project pointers may remain in a native fork.
+        const hasMoment = Boolean(observations && request.editObservations?.moment);
+        if (canUsePersistentFork && activeSessionId && !hasMoment) {
           this.cliSessionId = activeSessionId;
         } else {
           this.cliSessionId = null;
