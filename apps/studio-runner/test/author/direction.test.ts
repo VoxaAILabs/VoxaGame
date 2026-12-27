@@ -54,6 +54,7 @@ it("batches a direction, a readback, code and play in one real provider request 
   expect(system).toContain("Before writing implementation");
   expect(system).toContain("write_file on design-constraints.json");
   expect(system).toContain("implementation:{simulation,presentation,reset}");
+  expect(system).toContain("Keep decorative offsets out of gameplay metrics");
   expect(system).not.toMatch(/success or failure|failure or completion|pressmake_tuning/);
   expect(JSON.parse(body.messages[1].content).context).toContain(brief);
   const mutations = h.commits.flatMap(c => c.change ? [c.change] : []);
@@ -119,6 +120,21 @@ it("reproduces the pre-patch policy and exact system bytes only for matching sea
       expect(defaultComposeContext(input).policyDigest).not.toBe(pinned);
       expect(defaultComposeContext({ ...input, locks: ["Keep all lights"] }, pinned).policyDigest).not.toBe(pinned);
     }
+  }
+});
+
+it("recovers both phases of a compact lease issued before the simulation guidance", () => {
+  const pinned = "8de7651a386ff662150e7442e1d04ba0dc308b8b9ff87fb4c81c5e1cb3da4031";
+  for (const phase of ["create", "repair"] as const) {
+    const input = { brief: "Make a garden with two gates", engine: "phaser-2d" as const, phase, edit: null,
+      hasDesignFile: true, locks: [], capabilities: ["deepseek" as const], mediaPolicy: {} };
+    const recovered = defaultComposeContext(input, pinned);
+    expect(recovered.directionPatches).toBe(true);
+    expect(recovered.policyDigest).toBe(pinned);
+    expect(createHash("sha256").update(recovered.system).digest("hex")).toBe(phase === "create"
+      ? "db403afe59a1b7dbf01e072083ed4a84edbb60d0d8cceba57837e84a32304674"
+      : "6f14dea94d7de853e2b0a8f773fd6b560f1833feb51641d948bc198ee8997abe");
+    expect(defaultComposeContext(input).policyDigest).not.toBe(pinned);
   }
 });
 

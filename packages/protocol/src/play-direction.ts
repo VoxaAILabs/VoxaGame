@@ -16,7 +16,7 @@ export const PLAY_DIRECTION_GUIDANCE = [
 ].join(" ");
 
 /** One action in the existing author turn. No genre presets or creator decisions. */
-export function playDirectionGuidance(surface: "unified" | "legacy" | "cloud") {
+export function playDirectionGuidance(surface: "unified" | "legacy" | "cloud", recovery?: "cloud-compact-v1") {
   const action = surface === "cloud"
     ? 'write_file on design-constraints.json with just this patch as JSON text in content (host reads and merges), then code in the same batch'
     : surface === "unified"
@@ -24,7 +24,9 @@ export function playDirectionGuidance(surface: "unified" | "legacy" | "cloud") {
       : "merge this patch into design-constraints.json and continue coding";
   return [
     "Before writing implementation, choose what makes this brief worth playing. Record once if absent. Use " + action + ".",
-    "Patch {coreLoop,playDirection:{aim,chosen,over,keep,keyFrame,implementation:{simulation,presentation,reset}}}. Short strings ≤240. coreLoop: input → visible consequence → next choice. aim: feeling. chosen: why this interaction. over: a different idea set aside. keep: one signature cue and timing. keyFrame: subject placement and change at that moment. Name the state, what draws it and what resets.",
+    "Patch {coreLoop,playDirection:{aim,chosen,over,keep,keyFrame,implementation:{simulation,presentation,reset}}}. Short strings ≤240. coreLoop: input → visible consequence → next choice. aim: feeling. chosen: why this interaction. over: a different idea set aside. keep: one signature cue and timing. keyFrame: subject placement and change at that moment.",
+    recovery ? "Name the state, what draws it and what resets." :
+      "Use simulation state for outcomes and restart. Animate from it. Keep decorative offsets out of gameplay metrics.",
     "Build one. Revise changed fields freely. Never lock guesses. Open play needs no win. Test via experienceProbe.metric. Only if a shortcut should differ, add playDirection.compare: omit-last, repeat-first or quick (shorter hold).",
   ].join(" ");
 }
@@ -131,7 +133,7 @@ export function directionFeedback(design: Decision, ev: PlaytestEvidence): strin
   if (!direction) return "";
   const probe = design.experienceProbe;
   const trial = direction.compare;
-  if (trial && !directionProbe(design)) return "No comparison run. Use a changing outcome metric and distinct real controls on both paths (quick needs a ≥180 ms key/tap hold). For a later decision, include it in the main path. Omit compare for free play.";
+  if (trial && !directionProbe(design)) return "No alternate path comparison. Use a changing outcome metric and distinct real controls on both paths (quick needs a ≥180 ms key/tap hold). For a later decision, include it in the main path. Omit compare for free play.";
   const review = ev.experienceReview;
   if (!probe || !review || review.artifactDigestHex !== ev.artifactDigestHex || review.sceneId !== ev.startSceneId ||
       review.seed !== ev.seed || !review.views.length || canonicalJson(probe) !== canonicalJson(ev.experienceProbe ?? null))
