@@ -85,6 +85,11 @@ export function createStudioUxCoordinator(
     creatorSession: opts.creatorSession,
     getProjectSnapshot: opts.getProjectSnapshot,
     getEffectiveParamValue: opts.getEffectiveParamValue,
+    getMountGeneration: () => opts.stage.getMountGeneration(),
+    onPlay: () => {
+      opts.setActiveTab("game");
+      document.getElementById("stage-frame")?.focus({ preventScroll: true });
+    },
     onAdopted: () => opts.onStatusChange(),
     ...(opts.showToast ? { showToast: opts.showToast } : {}),
   });

@@ -1010,8 +1010,17 @@ describe("Batch 1A Stage Point-and-Edit ('指哪改哪')", () => {
         targetEntityId: "main-camera",
       });
 
+      for (const text of ["改成亮蓝色", "make this bright blue"]) {
+        expect(normalizePointEditPrompt({ text, pointedEntity: gearA, entities: doc.entities, cameraEntity: cam }))
+          .toMatchObject({ eligible: true, targetEntityId: "gear-a", normalizedText: "#6aa0f8" });
+      }
+
       // Strictly rejected -> fallback to coding Agent
       for (const bad of [
+        "不要改成亮蓝色",
+        "改成亮蓝色再加上金色条纹",
+        "make this bright blue and bigger",
+        "make that other gear bright blue",
         "镜头改为跟随这块",
         "把这个改成红色，并且点击后加10分",
         "make this red and add a particle trail",
@@ -1768,6 +1777,17 @@ describe("Batch 1A Stage Point-and-Edit ('指哪改哪')", () => {
         expect(notes.at(-2)?.text).toBe("把这个改成红色"); // Original verbatim sentence!
         expect(notes.at(-1)?.text).toContain("舞台已更新");
 
+        expect(attachGear("gear-a")).toEqual({ ok: true });
+        dom.composerInput!.value = "改成亮蓝色";
+        await controller.handleComposerSubmit();
+        expect(stageStateProps["gear-a"]?.color).toBe("#6aa0f8");
+        expect(stageStateProps["gear-b"]?.color).toBe("#94a3b8");
+        expect(notes.at(-2)?.text).toBe("改成亮蓝色");
+        expect(notes.at(-1)?.text).toContain("底色参数");
+        expect(submitAgentTurn).not.toHaveBeenCalled();
+        await creatorSession.undo();
+        expect(stageStateProps["gear-a"]?.color).toBe("#ef4444");
+
         // 2. Switch pick to gear-b + English color name -> ONLY gear-b mutates!
         expect(attachGear("gear-b")).toEqual({ ok: true });
         dom.composerInput!.value = "make this emerald";
@@ -1984,6 +2004,20 @@ describe("Batch 1A Stage Point-and-Edit ('指哪改哪')", () => {
         bridgeMode = "connected";
         onResolveHook = null;
         await creatorSession.syncFromProject(state.project.snapshot);
+
+        // A failed local shade lookup must not silently start an agent turn.
+        dispatchEditCommand.mockClear();
+        submitAgentTurn.mockClear();
+        expect(attachGear("gear-a")).toEqual({ ok: true });
+        resolveDeclaredNaturalLanguageEdit.mockResolvedValueOnce({
+          kind: "not_declared", reason: "Not declared", impactScope: "unknown", suggestedPath: "coding_agent",
+        });
+        dom.composerInput!.value = "改成亮蓝色";
+        await controller.handleComposerSubmit();
+        expect(dispatchEditCommand).not.toHaveBeenCalled();
+        expect(submitAgentTurn).not.toHaveBeenCalled();
+        expect(dom.composerInput!.value).toBe("改成亮蓝色");
+        controller.resetComposerAttachments();
 
         // A late stale selection must not turn a Host fallback into an Agent write.
         dispatchEditCommand.mockClear();
