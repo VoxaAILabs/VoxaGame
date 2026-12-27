@@ -39,13 +39,15 @@ const smokeLocale = requestedLocaleRaw?.trim() || null;
 if (smokeLocale && !/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/.test(smokeLocale)) {
   throw new Error(`Invalid locale tag: ${smokeLocale}`);
 }
-// Keep headroom for the full 3D playtest, both shared-verification viewports,
-// and the Item 95 restart subprocesses. The standalone GPU probe keeps its shorter budget.
+// On hosted Macs the full installed-app run can reach dual-viewport verification
+// after more than four minutes. Leave time for it and the restart checks.
 const timeoutMs = isGpuProbe
   ? 180_000
   : process.platform === "win32" && mode === "packaged"
     ? 360_000
-    : 300_000;
+    : process.platform === "darwin" && mode === "packaged" && !isNoviceJourney
+      ? 600_000
+      : 300_000;
 
 function resolvePackagedExecutable() {
   if (explicitExec) return explicitExec;
