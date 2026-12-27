@@ -219,6 +219,34 @@ describe("Craft Foundation: Zero-Network Procedural Materials, 3-Shot Staging & 
     expect(scene.children).toHaveLength(0);
   });
 
+  it("keeps paint edits independent on clones sharing the authored procedural maps", () => {
+    const stage = createStarterCraftStageMaterials("kinetic-arcade-coastal");
+    const surface = stage.heroAccent;
+    const a = stage.clonePaintable(surface.material, "#f59e0b");
+    const b = stage.clonePaintable(surface.material, "#f59e0b");
+    const disposeMap = vi.spyOn(surface.textures.albedoMap, "dispose");
+    expect(a.map).toBe(surface.textures.albedoMap);
+    expect(a.normalMap).toBe(surface.textures.normalMap);
+    expect(a.roughnessMap).toBe(surface.textures.roughnessMap);
+    expect(a.customProgramCacheKey()).not.toEqual(surface.material.customProgramCacheKey());
+    const shader = { uniforms: {}, fragmentShader: THREE.ShaderLib.standard.fragmentShader } as Parameters<typeof a.onBeforeCompile>[0];
+    a.onBeforeCompile(shader, {} as THREE.WebGLRenderer);
+    expect(shader.fragmentShader).toContain("sampledDiffuseColor.rgb");
+    expect(THREE.ShaderChunk.map_fragment).toContain("vec4 sampledDiffuseColor");
+    const original = shader.uniforms.craftOriginalColor!.value as THREE.Color;
+    for (const color of ["#3b82f6", "#22c55e", "#3b82f6", "#f59e0b"]) {
+      a.color.set(color);
+      expect(a.color.equals(original)).toBe(color === "#f59e0b");
+      expect(b.color.getHexString()).toBe("f59e0b");
+      expect(surface.material.color.getHexString()).toBe("ffffff");
+    }
+    a.dispose();
+    b.dispose();
+    expect(disposeMap).not.toHaveBeenCalled();
+    stage.dispose();
+    expect(disposeMap).toHaveBeenCalledOnce();
+  });
+
   it("creates CanvasTexture in browser DOM environments and falls back cleanly in headless Node", () => {
     const fakeCtx = {
       fillStyle: "",

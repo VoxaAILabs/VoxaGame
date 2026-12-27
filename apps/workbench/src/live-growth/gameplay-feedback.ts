@@ -47,7 +47,7 @@ export function buildLocalRetest(snap: StudioProjectSnapshot, progress: LiveStag
   };
 }
 
-export function gameplayFeedback(rev: RevisionRecord, evidence?: PlaytestEvidence) {
+export function gameplayReview(rev: RevisionRecord, evidence?: PlaytestEvidence) {
   if (!evidence?.gameplayRuleCheck || rev.evidenceId !== evidence.evidenceId ||
       rev.artifactDigestHex !== evidence.artifactDigestHex ||
       evidence.gameplayRuleCheck.sourceRev !== rev.sourceRev || rev.artifactSourceRev) return;
@@ -55,10 +55,14 @@ export function gameplayFeedback(rev: RevisionRecord, evidence?: PlaytestEvidenc
   const label = {
     passed: tr("规则已验证", "Rule verified"),
     failed: tr("规则未通过", "Rule failed"),
-    pending: tr("待验证", "Not yet verified"),
+    pending: tr("玩法规则待验证", "Game rule not yet verified"),
     open: tr("未限定唯一结果", "Multiple outcomes allowed"),
   }[result.status];
-  return result.quote ? label + " · " + result.quote : label;
+  return { ...result, text: result.quote ? label + " · " + result.quote : label };
+}
+
+export function gameplayFeedback(rev: RevisionRecord, evidence?: PlaytestEvidence) {
+  return gameplayReview(rev, evidence)?.text;
 }
 
 export function repairUsage(settings: AiSettings) {

@@ -34,7 +34,7 @@ import {
   type EngineAdapter,
   type FailedCandidateBaseline,
   type FailedPlaytestDiagnosis,
-  type FailedPlaytestFrame,
+  FailedPlaytestFrameSchema, type FailedPlaytestFrame,
   type GeneratedTurnImage,
   type PersistedEditableDocument,
   type PlaytestEvidence,
@@ -52,6 +52,7 @@ import {
   type WorkspaceEditConflict,
 } from "@pressmake/protocol";
 import { sha256Hex, verifyBuiltArtifactOnDisk } from "@pressmake/protocol/node";
+import { probeImageBytes } from "./image-probe.js";
 import { projectDependencyGuidance } from "./project-dependencies.js";
 import { adoptCandidateIntoSlot } from "./assets.js";
 import { hasCandidateProgress } from "./candidate-recovery.js";
@@ -254,7 +255,10 @@ export interface PlaytestExecutor {
   }): Promise<PlaytestEvidence>;
 }
 
-const MAX_REPAIR_SCREENSHOT_BYTES = 1_500_000;
+// The fallback may be serialized as a failed-playtest card. Its limit is
+// measured in data URL characters, including the prefix and base64 padding.
+const PNG_PREFIX = "data:image/png;base64,";
+const MAX_REPAIR_SCREENSHOT_BYTES = Math.floor((FailedPlaytestFrameSchema.shape.dataUrl.maxLength! - PNG_PREFIX.length) / 4) * 3;
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 async function readSafeEvidencePng(
@@ -293,9 +297,12 @@ async function readSafeEvidencePng(
           offset += bytesRead;
         }
         if (offset === st.size && bytes.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)) {
+          const png = bytes.subarray(0, offset);
+          // Reject corrupt chunks and trailing data before forwarding the original bytes.
+          probeImageBytes(png, { stillOnly: true, maxBytes: MAX_REPAIR_SCREENSHOT_BYTES });
           return {
             name: path.basename(checked),
-            dataUrl: `data:image/png;base64,${bytes.subarray(0, offset).toString("base64")}`,
+            dataUrl: PNG_PREFIX + png.toString("base64"),
           };
         }
       } finally {
@@ -499,6 +506,9 @@ export interface TurnOrchestratorDeps {
   session: CodingSession;
   /** Pass the verified loop and choices to the host separately from the executor's IPC payload. */
   playtest: Omit<PlaytestExecutor, "run"> & {
+    /** Optional edit diagnosis, independent of gate decisions and repair budgets. */
+    compareEdit?(previous: RevisionRecord, evidence: PlaytestEvidence, sourceRev: string,
+      artifactDigestHex: string): { detail: string; notice?: string } | undefined;
     run(params: Parameters<PlaytestExecutor["run"]>[0],
       design?: Pick<DesignConstraints, "coreLoop" | "keyChoices" | "experienceProbe" | "gameplayRule" | "playDirection" | "actionProbes">): Promise<PlaytestEvidence>;
   };
@@ -1941,6 +1951,9 @@ export class TurnOrchestrator {
           await this.deps.store.saveEvidenceBundle(evidence);
           assertNotAborted(options?.signal, "after evidence save");
 
+          const comparison = command.kind === "edit" && options?.recordVisibleChat && !resumeSourceRev && priorRev &&
+            priorRev.sourceRev === baselineSourceRev && !isFastTweak
+            ? this.deps.playtest.compareEdit?.(priorRev, evidence, sourceRev, sealedArtifact.artifactDigestHex) : undefined;
           if (!gate.promotable) {
             if (!stalled(canonicalJson(gate.reasons)) && round < maxAiRepairRounds && !options?.signal?.aborted) {
               const failedAssertions = evidence.assertions
@@ -1950,6 +1963,7 @@ export class TurnOrchestrator {
                 .slice(0, 5)
                 .map((e) => `console: ${e}`);
               const details = [...gate.reasons, ...failedAssertions, ...consoleErrors];
+              if (comparison) details.unshift(comparison.detail);
               const screenshotDataUrls = await readPlaytestScreenshotDataUrls(
                 evidence, evidenceOutDir, this.deps.store.storeRoot,
               );
@@ -2034,6 +2048,7 @@ export class TurnOrchestrator {
             };
           }
 
+          if (comparison?.notice) assistantMessage = (assistantMessage ?? summary) + "\n\n" + comparison.notice;
           break;
         }
 

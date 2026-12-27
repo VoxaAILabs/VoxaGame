@@ -1,6 +1,6 @@
 import { STUDIO_MODEL_PRESETS, StudioTransportError, type StudioRuntimeController } from "@pressmake/studio-ui/runtime";
 import type { PreviewMoment, StudioModelChoice } from "@pressmake/protocol/studio";
-import type { OfficialStudioTemplate } from "./templates.js";
+import { localizedTemplate, type OfficialStudioTemplate } from "./templates.js";
 import { creationDrafts, type Engine, type Pending } from "./creation-drafts.js";
 import { node, button } from "./workspace-view.js";
 import type { CreateTranslator } from "./i18n.js";
@@ -55,6 +55,7 @@ export function creationFlow(options: {
   const source = () => runtime.getSnapshot().remixProvenance;
   const isRemix = () => !project && !!(options.remixReleaseId || source());
   const templateFor = (id: string | null) => options.templates.find(item => item.templateId === id);
+  const templateTitle = (tpl: OfficialStudioTemplate) => localizedTemplate(tpl, options.tr().locale).title;
   const scope = () => project ? "/create/" + project : options.loginTo;
 
   function save(login = false) {
@@ -122,7 +123,7 @@ export function creationFlow(options: {
         const item = pending;
         if (item.command.kind === "template") {
           const tpl = templateFor(item.command.templateId);
-          if (tpl) banner.appendChild(node(doc, "span", "", t("draft.template", { title: tpl.title })));
+          if (tpl) banner.appendChild(node(doc, "span", "", t("draft.template", { title: templateTitle(tpl) })));
         }
         if (!retryFromComposer()) {
           const label = lookup ? "draft.lookup" : item.command.kind === "fork" ? "draft.retryCopy" : "draft.replay";
@@ -142,7 +143,7 @@ export function creationFlow(options: {
       }
     } else if (!project && template) {
       const tpl = templateFor(template);
-      banner.appendChild(node(doc, "span", "", tpl ? t("draft.template", { title: tpl.title }) : t("draft.source")));
+      banner.appendChild(node(doc, "span", "", tpl ? t("draft.template", { title: templateTitle(tpl) }) : t("draft.source")));
       banner.appendChild(button(doc, t("draft.clear"), () => {
         template = null;
         changed();

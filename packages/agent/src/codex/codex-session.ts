@@ -1937,7 +1937,7 @@ export class CodexCodingSession implements CodingSession {
       }
       if (blind && attachedImageUrls.length !== userAttachments.length) throw new Error("Invalid review frame");
       const attachmentCaption = !blind && attachedNames.length
-        ? `[Attached creator reference images (${attachedNames.length}): ${attachedNames.join(", ")}]`
+        ? `[Attached ${refinement ? "author review" : "creator reference"} images (${attachedNames.length}): ${attachedNames.join(", ")}]`
         : "";
       const answersBlock = formatQuestionnaireAnswers(request.questionnaireAnswers, request.questionnaireQuestions);
       const stripLegacyAssistantReplies = this.memoryIsolationVersion !== CODEX_MEMORY_ISOLATION_VERSION;

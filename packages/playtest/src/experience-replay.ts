@@ -32,6 +32,8 @@ export interface ReplayDriver {
   softwareRendering?: boolean;
   signal?: AbortSignal | undefined;
   beforeStep?: (index: number) => Promise<void>;
+  /** Only reached after every control and wait finished, before judging the outcome. */
+  onOutcome?: (before: GameSnapshot, after: GameSnapshot) => void;
   send: (...args: QualityInputCommand) => Promise<unknown>;
   evaluate: (script: string) => Promise<unknown>;
   readSnapshot: () => Promise<GameSnapshot | null>;
@@ -119,10 +121,13 @@ export async function replaySequence(
 ): Promise<string> {
   const before = await driver.readSnapshot();
   if (!before || before.phase !== "playing") throw new Error("Representative action requires a playing frame");
+  let atInput: GameSnapshot | null | undefined;
   for (const [index, input] of sequence.entries()) {
     await driver.beforeStep?.(index);
-    const stepStart = (await driver.readSnapshot()) ?? before;
+    const measured = await driver.readSnapshot();
+    const stepStart = measured ?? before;
     if (stepStart.seed !== before.seed) throw new Error("Replay switched to a different game run");
+    if (input.type !== "wait" && atInput === undefined) atInput = measured;
     const tick = stepStart.tick;
     if (input.type === "wait") {
       await waitForReplayCondition(input.until, driver, before);
@@ -234,6 +239,7 @@ export async function replaySequence(
     }
   }
   if (!after || after.seed !== before.seed) throw new Error("Missing representative action result in the same run");
+  if (atInput) driver.onOutcome?.(atInput, after);
   if (probe.metric && (!gameplayMetric(probe.metric.name) ||
       !Object.hasOwn(before.metrics, probe.metric.name) || !Object.hasOwn(after.metrics, probe.metric.name))) {
     throw new Error("Need a gameplay metric before and after input: " + probe.metric.name);

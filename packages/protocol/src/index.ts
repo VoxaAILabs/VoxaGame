@@ -5,6 +5,8 @@ export * from "./review-failure.js";
 export * from "./codec.js";
 export * from "./artifact.js";
 export * from "./creative.js";
+export * from "./feel-benchmarks.js";
+export * from "./material-colors.js";
 export * from "./gameplay-rule.js";
 export * from "./play-direction.js";
 export * from "./creative-job.js";

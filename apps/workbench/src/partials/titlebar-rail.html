@@ -2,6 +2,7 @@
 <header class="titlebar" id="workbench-titlebar">
   <div class="tb-left">
     <div class="tb-brand-group" id="tb-brand-group">
+      <img src="./media/brand.svg" width="20" height="20" alt="" draggable="false" />
       <span class="pm-brand" id="tb-brand-label">VoxaGame</span>
     </div>
     <div class="tb-ws-left" id="tb-ws-left" hidden>
@@ -149,13 +150,6 @@
       </button>
     </div>
     <div class="tb-ws-right" id="tb-ws-right" hidden>
-      <button class="quiet-btn tb-pick-btn" id="btn-pick-mode" type="button" title="单击选元素，或在画布上切换画圈标注" data-i18n-title="titlebar.pickModeTitle" disabled>
-        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
-          <circle cx="8" cy="8" r="4.6" />
-          <path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6" />
-        </svg>
-        <span data-i18n="titlebar.pickMode">指点画面</span>
-      </button>
       <button class="quiet-btn tb-lan-btn" id="btn-lan-preview" type="button" title="生成同 Wi-Fi 二维码，手机扫码直接试玩" data-i18n-title="titlebar.lanPreviewTitle" disabled>
         <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <rect x="2" y="2" width="4.5" height="4.5" rx="0.8" />
@@ -166,7 +160,7 @@
         <span class="tb-lan-btn-label" data-i18n="titlebar.lanPreview">扫码试玩</span>
       </button>
       <button class="primary-btn tb-publish-btn" id="btn-export-zip" type="button" title="分享在线试玩链接、手机扫码或导出游戏" data-i18n="titlebar.sharePublish" data-i18n-title="titlebar.sharePublishTitle" disabled>
-        发布
+        分享
       </button>
     </div>
   </div>

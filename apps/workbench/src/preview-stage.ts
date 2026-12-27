@@ -479,7 +479,8 @@ export function createPreviewStage(context: PreviewStageContext) {
     stageFrame: dom.stageFrame,
     getProjectSessionId: () => projectState.snapshot?.projectSessionId ?? null,
     isProjectSwitching: () => projectState.projectSwitching,
-    getActiveTab: () => shellState.activeTab,
+    // A floating Tuning drawer keeps the same interactive game frame mounted.
+    getActiveTab: () => isLiveStageUnderlayVisible() ? "game" : shellState.activeTab,
     getMountGeneration: () => stage.getMountGeneration(),
     getCurrentPreview: () => stage.getCurrentPreview(),
     readBridgeFrame: () => stage.bridge.readPointEditFrame(),
@@ -4109,8 +4110,20 @@ export function createPreviewStage(context: PreviewStageContext) {
     banner?.classList.toggle("visible", localState.pickMode && !stageState.selectedObject);
   }
 
+  let pickRequest = 0;
+  let pickStart: { x: number; y: number; id: number } | null = null;
+
   function setPickMode(active: boolean): void {
-    if (active) pointEdit.cancel({ restoreFocus: false });
+    pickRequest++;
+    pickStart = null;
+    if (active) {
+      pointEdit.cancel({ restoreFocus: false });
+      closeStageAnnotator();
+      if (stageState.selectedObject) {
+        renderSelectedObjectUi(null);
+        void stage.bridge.select(null);
+      }
+    }
     localState.pickMode = active;
     dom.pickOverlay.classList.toggle("active", active);
     dom.btnPickMode.classList.toggle("active", active);
@@ -4167,8 +4180,12 @@ export function createPreviewStage(context: PreviewStageContext) {
   async function handlePickAtNormalized(normX: number, normY: number): Promise<ProjectedStageObject | null> {
     if (stage.getBridgeMode() !== "connected") return null;
     const preview = stage.getCurrentPreview();
+    const request = ++pickRequest;
+    const mount = stage.getMountGeneration();
     const hit = await stage.bridge.pick(normX, normY);
-    if (stage.getCurrentPreview() !== preview) return null;
+    if (request !== pickRequest || stage.getCurrentPreview() !== preview || stage.getMountGeneration() !== mount ||
+        projectState.projectSwitching || projectState.snapshot?.projectSessionId !== preview?.projectSessionId ||
+        stage.getBridgeMode() !== "connected" || pointEdit.isActive()) return null;
     renderSelectedObjectUi(hit);
     if (hit) {
       setPickMode(false);
@@ -4283,9 +4300,27 @@ export function createPreviewStage(context: PreviewStageContext) {
     });
     dom.btnPickMode.addEventListener("click", () => {
       setPickMode(!localState.pickMode);
+      if (localState.pickMode) document.getElementById("btn-pick-cancel")?.focus({ preventScroll: true });
     });
-    dom.pickOverlay.addEventListener("click", (ev) => {
-      const rect = dom.stageFrameBox.getBoundingClientRect();
+    // This tool only selects an object with a click. A box drag belongs to Edit here.
+    dom.pickOverlay.addEventListener("pointerdown", (ev) => {
+      pickStart = null;
+      pickRequest++;
+      if (localState.pickMode && ev.isPrimary && ev.button === 0) {
+        pickStart = { x: ev.clientX, y: ev.clientY, id: ev.pointerId };
+      }
+    });
+    dom.pickOverlay.addEventListener("pointermove", (ev) => {
+      if (pickStart && Math.hypot(ev.clientX - pickStart.x, ev.clientY - pickStart.y) > 5) pickStart = null;
+    });
+    dom.pickOverlay.addEventListener("pointerleave", () => { pickStart = null; });
+    dom.pickOverlay.addEventListener("pointercancel", () => { pickStart = null; });
+    dom.pickOverlay.addEventListener("pointerup", (ev) => {
+      const start = pickStart;
+      pickStart = null;
+      if (!localState.pickMode || !start || start.id !== ev.pointerId || ev.button !== 0 ||
+          Math.hypot(ev.clientX - start.x, ev.clientY - start.y) > 5) return;
+      const rect = dom.stageFrame.getBoundingClientRect();
       const mapped = clientPointToNormalizedStageCoords(rect, ev.clientX, ev.clientY);
       if (!mapped.inside) return;
       void handlePickAtNormalized(mapped.normX, mapped.normY);
@@ -4296,7 +4331,10 @@ export function createPreviewStage(context: PreviewStageContext) {
     dom.btnSelAsset.addEventListener("click", () => jumpToSelectedObject("assets"));
     document.getElementById("btn-sel-annotate")?.addEventListener("click", () => void openStageAnnotator());
     document.getElementById("btn-pick-to-annotate")?.addEventListener("click", () => void openStageAnnotator());
-    document.getElementById("btn-pick-cancel")?.addEventListener("click", () => setPickMode(false));
+    document.getElementById("btn-pick-cancel")?.addEventListener("click", () => {
+      setPickMode(false);
+      dom.btnStageMore.focus();
+    });
     document.getElementById("btn-more-annotate")?.addEventListener("click", () => void openStageAnnotator());
     el("btn-jump-art-bible").addEventListener("click", () => {
       context.assets.selectVisualCategory();
@@ -4530,7 +4568,7 @@ export function createPreviewStage(context: PreviewStageContext) {
         closeStageAnnotator();
         pointEdit.cancel({
           restoreFocus: false,
-          toastMessage: tr("预览画面已更新，本次「指哪改哪」已取消，请重新选取。", "Preview updated — Point & Edit cancelled. Please select again."),
+          toastMessage: tr("预览画面已更新，本次选取已取消，请重新选取。", "The preview changed. Please select again."),
         });
         resetSceneInspector();
         cancelStageRecording();

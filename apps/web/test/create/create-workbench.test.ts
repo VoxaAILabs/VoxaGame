@@ -666,7 +666,7 @@ it("keeps the Chinese gallery and composer on a single home surface without moun
   const env=createMockDomEnvironment();
   const {transport,mocks}=createMockUiTransport();
   let handle!:CreateWorkbenchHandle;
-  await openCreate(env.asRoot,new URL("https://play.bigsmart.cc/create"),{transport,onMounted:h=>{handle=h}});
+  await openCreate(env.asRoot,new URL("https://play.bigsmart.cc/create?lang=zh"),{transport,onMounted:h=>{handle=h}});
   const { t } = createCreateTranslator("zh-CN");
   expect(env.root.textContent).toContain(t("entry.headline"));
   expect(env.root.textContent).toContain(t("entry.templatesHeading"));
@@ -674,6 +674,8 @@ it("keeps the Chinese gallery and composer on a single home surface without moun
   expect(env.root.textContent).toContain("断潮行动");
   expect(env.root.textContent).toContain("开放世界赛车");
   expect(env.root.textContent).toContain("圣符峡谷");
+  expect(env.root.querySelector('[data-testid="play-pixel-dash"]')).toBeTruthy();
+  expect(env.root.querySelector('[data-testid="play-reedlight-post"]')).toBeTruthy();
   expect(env.root.querySelector("iframe")).toBeNull();
   expect(mocks.start).not.toHaveBeenCalled();
   handle.dispose();
