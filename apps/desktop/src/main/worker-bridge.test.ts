@@ -1374,15 +1374,12 @@ it("waits for cancellation settlement and the Worker shutdown ACK before disposi
 
 const browserAuthors = ["codex-cli", "acp-cli", "pi-byok"] as const;
 const reviewScenarios = ["win", "preempt", "cancel", "restart", "receipt-before-ledger", "interrupted-resume", "slow", "pause", "mismatch", "unsafe"] as const;
-const reviewLane = process.env.PRESSMAKE_WORKER_TESTS;
-it.each([
-  ...(reviewLane === "browser" ? [] : reviewScenarios),
-  ...(reviewLane === "unit" ? [] : browserAuthors),
-])(
-  "drives the background review across the actual utility port, %s", async scenario => {
-  fixture.root = await mkdtemp(path.join(os.tmpdir(), "review-port-"));
+async function driveBackgroundReview(scenario: typeof reviewScenarios[number] | typeof browserAuthors[number]) {
+  const root = await mkdtemp(path.join(os.tmpdir(), "review-port-"));
+  fixture.root = root;
   fixture.attach = attachStudioHost;
-  const dir = path.join(fixture.root, "game");
+  const dir = path.join(root, "game");
+  const spies: { mockRestore(): void }[] = [];
   let release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
   const requests: VisualReviewRequest[] = [];
@@ -1391,7 +1388,7 @@ it.each([
   const assetRoots: string[] = [];
   const privateAuthor = scenario === "codex-cli" || scenario === "acp-cli" || scenario === "pi-byok";
   const secrets = new InMemorySecretStore();
-  const ai = new DesktopAiRuntime(secrets, { settingsFilePath: path.join(fixture.root, "settings.json"), blenderExecutor: null });
+  const ai = new DesktopAiRuntime(secrets, { settingsFilePath: path.join(root, "settings.json"), blenderExecutor: null });
   let stale: UnifiedHostToolCallbacks["playtestCandidate"];
   const captures: string[] = [];
   const startedAt = performance.now();
@@ -1470,14 +1467,14 @@ it.each([
         finalText: "Checked live captures", inputTokens: 50, outputTokens: 12, costUsd: 0.01,
         provider, modelId, snapshot: makeInitialEmptySessionSnapshot() };
     };
-    if (scenario === "codex-cli") vi.spyOn(CodexCodingSession.prototype, "run")
-      .mockImplementation(function(req, _event, callbacks) { return play(req, callbacks!, this); });
-    if (scenario === "acp-cli") vi.spyOn(AcpCodingSession.prototype, "run")
-      .mockImplementation(function(req, _event, callbacks) { return play(req, callbacks!, this); });
-    if (scenario === "pi-byok") vi.spyOn(PiCodingSession.prototype, "run")
+    if (scenario === "codex-cli") spies.push(vi.spyOn(CodexCodingSession.prototype, "run")
+      .mockImplementation(function(req, _event, callbacks) { return play(req, callbacks!, this); }));
+    if (scenario === "acp-cli") spies.push(vi.spyOn(AcpCodingSession.prototype, "run")
+      .mockImplementation(function(req, _event, callbacks) { return play(req, callbacks!, this); }));
+    if (scenario === "pi-byok") spies.push(vi.spyOn(PiCodingSession.prototype, "run")
       .mockImplementation(function(this: PiCodingSession, req) {
         return play(req, (this as unknown as { options: { hostToolCallbacks: UnifiedHostToolCallbacks } }).options.hostToolCallbacks, this);
-      });
+      }));
   }
   const images = [90, 150, 180, 230].map(shade => encodePngRgba({
     width: 2, height: 2, rgba: new Uint8Array(16).fill(shade),
@@ -1639,11 +1636,11 @@ it.each([
     ...(privateAuthor ? { createPlaySessionManager: (onClosed: (id: string) => void) => {
       const manager = new PlaytestSessionManager({ onSessionClosed: id => { closedSessions.push(id); onClosed(id); } });
       const open = manager.open.bind(manager);
-      vi.spyOn(manager, "open").mockImplementation(args => {
+      spies.push(vi.spyOn(manager, "open").mockImplementation(args => {
         expect(args.artifact.manifest.engineId).toBe("three-3d");
         expect(args.requiresWebGL).toBe(true);
         return open(args);
-      });
+      }));
       return manager;
     } } : {}),
     aiRuntime: runtime as unknown as DesktopAiRuntime });
@@ -1828,10 +1825,17 @@ it.each([
     await bridge.stop();
     await ai.disposeAll();
     mark("shutdown");
-    vi.restoreAllMocks();
-    await rm(fixture.root, { recursive: true, force: true });
+    // A timed-out run can finish after the next case has installed its own spies and root.
+    for (const spy of spies) spy.mockRestore();
+    await rm(root, { recursive: true, force: true });
   }
-}, 30_000);
+}
+
+const reviewLane = process.env.PRESSMAKE_WORKER_TESTS;
+const reviewTitle = "drives the background review across the actual utility port, %s";
+if (reviewLane !== "browser") it.each(reviewScenarios)(reviewTitle, driveBackgroundReview, 30_000);
+// Each browser author builds twice and launches two real Chromium sessions.
+if (reviewLane !== "unit") it.each(browserAuthors)(reviewTitle, driveBackgroundReview, 60_000);
 
 it("keeps delayed local 3D start and adoption replies and the isolated model alive until cancelled", async () => {
   fixture.root = await mkdtemp(path.join(os.tmpdir(), "pm-workshop-wait-"));
