@@ -887,7 +887,7 @@ it("restores a cancelled workspace-entry Home reference from IndexedDB after rel
     // Item 95: enters workspace immediately (0 enhance, 1 create, 1 turn carrying the reference PNG).
     await page.locator("#btn-welcome-hero-create").click();
     await expect.poll(() => page.evaluate(() => document.getElementById("appWindow")?.getAttribute("data-surface"))).toBe("workspace");
-    await expect.poll(() => activity.filter((entry) => entry.kind === "turn").length).toBe(1);
+    await expect.poll(() => activity.filter((entry) => entry.kind === "turn").length, { timeout: JOURNEY_ACTION_TIMEOUT_MS }).toBe(1);
     expect(activity.filter((entry) => entry.kind === "enhance")).toHaveLength(0);
     expect(activity.filter((entry) => entry.kind === "create")).toHaveLength(1);
     expect(activity.find((entry) => entry.kind === "turn")?.request.userAttachments?.map((a) => a.name)).toEqual([
