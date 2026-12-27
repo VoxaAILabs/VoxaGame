@@ -1201,6 +1201,12 @@ const TuningCategorySchema = z.preprocess(
 );
 
 export const NumberTuningParamSpecBaseSchema = z.object({
+  // Optional direction of a live control. The stage must independently expose
+  // its owner and actual value before the editor may offer a relative change.
+  liveFeel: z.object({
+    axis: z.enum(["response", "vitality", "impact", "pace"]),
+    higher: z.enum(["more", "less"]),
+  }).strict().optional(),
   key: z.string().min(1),
   label: z.string().min(1),
   labelEn: z.string().min(1).optional(),

@@ -755,6 +755,20 @@ select:focus-visible {
   line-height: 1.4;
 }
 
+.recent-play {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 2px 6px;
+  font-size: 12px;
+}
+
+.recent-play button { flex: none; color: var(--pm-text-2); font-size: inherit; }
+.recent-play button:first-child { flex: 0 1 auto; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.recent-play button:disabled { color: var(--pm-text); opacity: 1; cursor: default; }
+.recent-play button[hidden] { display: none; }
+
 .composer-selection-chip {
   display: none;
   align-items: center;

@@ -851,6 +851,7 @@ export function describePointEditAttachmentHint(input: {
   readonly docEntity?: EditableEntityBinding | null;
   readonly multipleAttachments?: boolean;
   readonly synchronizing?: boolean;
+  readonly liveFeelKeys?: readonly string[];
 }): PointEditAttachmentHint {
   if (!input.multipleAttachments && input.verifiedEntityBinding && input.hasProvenEpoch) {
     const stageEntity = input.verifiedEntityBinding.projection.objects.find(
@@ -879,6 +880,15 @@ export function describePointEditAttachmentHint(input: {
           `Selected "${label}" — describe direct edits${examples.length ? ` (e.g., ${examples.join(", ")})` : ""}`,
         ),
         statusSummary: tr("已点中物体，可以直接调整", "Object selected — ready for direct edits"),
+      };
+    }
+    if (doc && doc.sceneId === input.verifiedEntityBinding.sceneId && stageEntity &&
+        input.liveFeelKeys?.some(key => doc.tuningKeys.includes(key) && stageEntity.tuningKeys?.includes(key))) {
+      return {
+        mode: "direct_entity",
+        chipLabel: tr(`已点中「${doc.label}」`, `Selected “${doc.label}”`),
+        placeholder: tr("说说你想让它有什么变化…", "How should it feel different?"),
+        statusSummary: tr("优先尝试实时调整，其他改动交给 AI。", "Try live controls first. Other edits go to AI."),
       };
     }
     if (stageDeclared && input.synchronizing) {

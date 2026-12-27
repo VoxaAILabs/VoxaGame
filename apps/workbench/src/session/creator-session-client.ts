@@ -99,6 +99,19 @@ export interface ClientNaturalLanguageOutcome {
   readonly rejectReason?: string;
 }
 
+// A fresh iframe starts at revision zero. After a checkpoint the durable
+// history keeps its revision, even though the new sealed build is the baseline.
+// Never use this exception to claim an unacknowledged draft has been applied.
+export function matchesStageDocument(project: StudioProjectSnapshot, session: CreatorSessionSnapshot,
+  appliedRevision: number | undefined): boolean {
+  if (appliedRevision === session.documentRevision) return true;
+  return appliedRevision === 0 && !session.dirty && session.activeRuntimeRevision === 0 &&
+    session.lastStageAckRevision === 0 && !!project.pointers.previewRev &&
+    project.projectSessionId === session.projectSessionId && project.project.projectId === session.projectId &&
+    !Object.keys(session.entityPatchOverlay ?? {}).length &&
+    patchValuesMatch(project.config?.values, session.documentView.values);
+}
+
 export function isMatchingStageAck(
   ack: StagePatchAck | null | undefined,
   expected: {
@@ -758,6 +771,7 @@ export class CreatorSessionClient {
       mountGeneration === this.opts.stage.getMountGeneration?.();
 
     let stageAck: StagePatchAck | null = null;
+    let tuningReadback: Record<string, number | boolean> | undefined;
     let expectedEntityId: string | undefined;
     let runtimeFrame: StageProjectionSnapshot | null | undefined;
     if (target.kind === "param") {
@@ -772,6 +786,15 @@ export class CreatorSessionClient {
             return { stageAck: null, confirmed: false, reason: "STAGE_VALUE_MISMATCH" };
           }
           stageAck = res.ack;
+          if (meta.applyPolicy === "live" && this.opts.stage.bridge.supportsTuningReadback?.()) {
+            const reading = await this.opts.stage.bridge.readTuning();
+            if (!reading || reading.operationId !== meta.operationId ||
+                reading.frame.appliedRevision !== meta.documentRevision ||
+                !patchValuesMatch(reading.tuning, tuningPatch)) {
+              return { stageAck: null, confirmed: false, reason: "STAGE_VALUE_MISMATCH" };
+            }
+            tuningReadback = reading.tuning;
+          }
         }
       }
     } else if (
@@ -851,6 +874,7 @@ export class CreatorSessionClient {
         ...(stageAck.operationId ? { operationId: stageAck.operationId } : {}),
         ...(stageAck.entityId ? { entityId: stageAck.entityId } : {}),
         appliedProps: stageAck.appliedProps,
+        ...(tuningReadback ? { tuningReadback } : {}),
         applyPolicy: stageAck.applyPolicy,
         ...(stageAck.error ? { error: stageAck.error } : {}),
       });
@@ -1087,12 +1111,28 @@ export class CreatorSessionClient {
       source: options.source,
       ...(options.label ? { label: options.label } : {}),
     };
+    const preview = options.source === "chat" ? this.opts.stage.getCurrentPreview?.() : null;
     const response = await this.opts.desktop.dispatchEditCommand!({
       projectId: projectSnap.project.projectId,
       projectSessionId: projectSnap.projectSessionId,
+      ...(preview?.revision && preview.artifactDigestHex ? { stageBase: {
+        revision: preview.revision, casVersion: projectSnap.pointers.casVersion, artifactDigestHex: preview.artifactDigestHex,
+      } } : {}),
       command,
     });
-    return this.finishEdit(projectSnap, current, options.target, response, mountGeneration, command.operationId, options.verifyRuntimeValue);
+    const result = await this.finishEdit(projectSnap, current, options.target, response, mountGeneration, command.operationId, options.verifyRuntimeValue);
+    // A setter can echo a command and revert it before the next frame. Undo only
+    // our own still-current operation, never an intervening edit or a new mount.
+    if (options.source === "chat" && options.target.kind === "param" && options.verifyRuntimeValue &&
+        result.ok && !result.stageAckConfirmed && this.opts.stage.bridge.supportsTuningReadback?.() &&
+        this.isCurrent(projectSnap, current.projectSessionEpoch) && this.snapshot?.documentRevision === response.result.documentRevision &&
+        this.opts.stage.getMountGeneration?.() === mountGeneration && response.result.documentRevision > current.documentRevision) {
+      const restored = await this.undoLocked(command.operationId);
+      if (restored.ok) return { ok: false, reason: restored.stageAckConfirmed
+        ? tr("舞台未确认这次调整，已撤销。", "The stage did not confirm the change. It was undone.")
+        : tr("已撤销草稿调整，请重新载入舞台。", "Draft change undone. Reload the stage.") };
+    }
+    return result;
   }
 
   private async finishEdit(
@@ -1291,6 +1331,32 @@ export class CreatorSessionClient {
     }
     if (resolution.kind === "not_declared") {
       return { handled: false, kind: "not_declared", resolution };
+    }
+    if (resolution.kind === "edit_command" && resolution.liveOwners) {
+      const owners = resolution.liveOwners;
+      const bridge = this.opts.stage.bridge;
+      const reading = bridge.supportsTuningReadback?.() ? await bridge.readTuning() : null;
+      const doc = preSnap?.documentView;
+      if (!this.isCurrent(projectSnap, epoch) || this.snapshot?.documentRevision !== preSnap?.documentRevision) {
+        return { handled: true, kind: "not_declared", rejected: true };
+      }
+      const keys = Object.keys(resolution.command.patch);
+      if (!reading || !doc || !preSnap || !matchesStageDocument(projectSnap, preSnap, reading.frame.appliedRevision) ||
+          !keys.every(key => {
+            const live = reading.frame.objects.filter(o => o.tuningKeys?.includes(key));
+            const owner = live[0];
+            const spec = projectSnap.config?.specs.find(s => s.key === key);
+            const declared = doc.specs.find(s => s.key === key);
+            const scopeMatches = owners[key] === null ? !selectedEntityId && live.length === 0 :
+              live.length === 1 && owner && owner.visible !== false && owner.objectId === owners[key] &&
+              (!selectedEntityId || selectedEntityId === owner.objectId) &&
+              (!owner.sceneId || owner.sceneId === reading.frame.sceneId) &&
+              !owner.editableProps?.some(p => p.key === key && p.applyPolicy === "next_restart");
+            return scopeMatches && spec?.type === "number" && declared?.type === "number" && spec.min === declared.min &&
+              spec.max === declared.max && spec.step === declared.step &&
+              spec.liveFeel?.axis === declared.liveFeel?.axis && spec.liveFeel?.higher === declared.liveFeel?.higher &&
+              Object.hasOwn(reading.tuning, key) && Object.is(reading.tuning[key], doc.values[key]);
+          })) return { handled: false, kind: "not_declared", resolution };
     }
     if (options?.validateResolution && this.snapshot) {
       const verdict = options.validateResolution(resolution, this.snapshot);
