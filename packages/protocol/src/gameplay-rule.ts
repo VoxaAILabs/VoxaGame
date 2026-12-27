@@ -145,3 +145,5 @@ export const GAMEPLAY_RULE_GUIDANCE = [
   "Choose a real game state changing only on the contrasting path. Add finalState:{name,equals} to check a protected resource or outcome too. Never infer success from motion. Preserve the rule unless the creator explicitly changes it.",
   'If unclear use {kind:"pending",quote}. For allowed shortcuts, multiple valid solutions without an exclusive constraint or purely visual work use {kind:"open"}. Never invent a restriction or claim unexecuted checks passed.',
 ].join(" ");
+
+export * from "./play-direction.js";

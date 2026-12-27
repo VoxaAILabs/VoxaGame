@@ -1,0 +1,109 @@
+import { canonicalJson } from "./codec.js";
+import { ExperienceProbeSchema, type DesignConstraints, type ExperienceProbe } from "./creative.js";
+import type { ExperienceReviewView } from "./experience-review.js";
+import type { PlaytestEvidence } from "./playtest.js";
+
+type Decision = Pick<DesignConstraints, "playDirection" | "experienceProbe">;
+type Sequence = ExperienceProbe["desktop"];
+type Trial = NonNullable<NonNullable<Decision["playDirection"]>["compare"]>;
+
+export const PLAY_DIRECTION_GUIDANCE = [
+  "Find the feeling or use behind the creator's words. Weigh two genuinely different input → feedback → consequence ideas. Build just one.",
+  "Record one playDirection in design-constraints.json with short strings (≤240 each): aim (why play), chosen (loop and why), over (discarded alternative), keep (signature cue, framing and timing to protect). Use it to shape art and response.",
+  "Test that moment via experienceProbe.metric on actual state, through the next decision if meaningful. If a shortcut should change this metric, set playDirection.compare to omit-last (stop before last control), repeat-first (replace last with first) or quick (shorten a hold). Omit for free solutions.",
+  "This is revisable author intent. Never lock inferences. Only explicit constraints belong in gameplayRule. Check real feedback, repair mismatches and replay. Respect subsequent edits.",
+].join(" ");
+
+const actions = {
+  "omit-last": "Stop before the last control",
+  "repeat-first": "Use the first control instead of the last",
+  quick: "Release a held control early",
+} as const;
+
+function variant(input: Sequence, trial: Trial): Sequence | undefined {
+  const index = input.findIndex(step => step.type !== "wait");
+  const first = input[index];
+  if (!first) return;
+  const result = input.slice();
+  if (trial === "quick") {
+    const held = input.findIndex(step => (step.type === "key" || step.type === "tap") && (step.holdMs ?? 0) >= 180);
+    const step = input[held];
+    if (!step || (step.type !== "key" && step.type !== "tap")) return;
+    result[held] = { ...step, holdMs: 30 };
+  } else {
+    // Never drop a conditional wait, manufacture an input or duplicate a wait bound to a key.
+    const last = input.at(-1);
+    if (index === input.length - 1 || !last || last.type === "wait" || ("until" in last && last.until)) return;
+    result.pop();
+    if (trial === "repeat-first") {
+      if ("until" in first && first.until) return;
+      result.push(first);
+    }
+  }
+  return canonicalJson(input) === canonicalJson(result) ? undefined : result;
+}
+
+/** Optional differential only. The alternate has no required outcome and is
+ * never inserted into the project's promotion profile or regression list. */
+export function directionProbe(design: Decision): ExperienceProbe | undefined {
+  const probe = design.experienceProbe;
+  const trial = design.playDirection?.compare;
+  if (!trial || !probe?.metric) return;
+  const paths: Record<string, Sequence> = {};
+  for (const view of ["desktop", "mobile", "mobile-landscape"] as const) {
+    if (!probe[view]) continue;
+    const steps = variant(probe[view], trial);
+    if (!steps) return;
+    paths[view] = steps;
+  }
+  return ExperienceProbeSchema.safeParse({ ...paths, action: actions[trial],
+    expected: "Compare the same outcome metric after the changed input.",
+    ...(probe.settleMs === undefined ? {} : { settleMs: probe.settleMs }) }).data;
+}
+
+export const DIRECTION_OBSERVATION = "Input comparison";
+export const DIRECTION_REPAIR = "Check the intended consequence and its visible cue. If the shortcut is valid, keep it and revise the hypothesis. Otherwise repair the interaction and replay the same inputs.";
+
+/** Only interpret the runner's paired diagnostic. A plan, a lone metric,
+ * movement, or an unrelated generic skip finding cannot stand in for it. */
+export function directionObservation(design: Decision, view: ExperienceReviewView) {
+  const trial = design.playDirection?.compare;
+  if (!trial || view.alternative !== actions[trial] || view.action !== design.experienceProbe?.action) return;
+  const observed = view.findings.filter(f => f.aspect === "skip" && f.observation.startsWith(DIRECTION_OBSERVATION + " "));
+  if (observed.length === 1) return observed[0];
+}
+
+export function directionFeedback(design: Decision, ev: PlaytestEvidence): string {
+  const direction = design.playDirection;
+  if (!direction) return "";
+  const probe = design.experienceProbe;
+  const trial = direction.compare;
+  if (trial && !directionProbe(design)) return "No comparison run. Use a changing outcome metric and distinct real controls on both paths (quick needs a ≥180 ms key/tap hold). For a later decision, include it in the main path. Omit compare for free play.";
+  const review = ev.experienceReview;
+  if (!probe || !review || review.artifactDigestHex !== ev.artifactDigestHex || review.sceneId !== ev.startSceneId ||
+      review.seed !== ev.seed || !review.views.length || canonicalJson(probe) !== canonicalJson(ev.experienceProbe ?? null))
+    return "Play direction unverified. Inspect the intended cue and follow-up with real inputs.";
+  let concern = false;
+  const notes = review.views.map(view => {
+    const finding = directionObservation(design, view);
+    const feedback = view.findings.find(f => f.aspect === "feedback");
+    const steps = probe[view.viewportId] ?? probe.mobile;
+    const last = view.inputs.filter(i => i.run === "primary" && i.step < steps.length).at(-1);
+    const target = view.frames.find(frame => frame.run === "primary" &&
+      (frame.role === "during" || frame.role === "after") && (frame.changedFraction ?? 0) > 0 &&
+      frame.changes.some(c => c.name === probe.metric?.name && c.to === probe.metric.equals));
+    const timing = feedback?.status === "observed" && last && target ?
+      "last input " + Math.round(last.atMs) + " ms, outcome sampled " + Math.round(target.atMs) +
+      " ± " + Math.ceil(target.uncertaintyMs) + " ms from start" : undefined;
+    const pace = view.findings.find(f => f.aspect === "pacing");
+    concern ||= finding?.status === "concern";
+    return [
+      view.viewportId,
+      trial && (finding ? finding.status + " " + finding.observation.slice(0, 240) : "comparison unavailable"),
+      feedback && "feedback " + feedback.status + (timing ? ", " + timing : ""),
+      pace && "repeat " + pace.status + (pace.status === "concern" ? " — check recovery or intentional cooldown" : ""),
+    ].filter(Boolean).join(" · ");
+  });
+  return ["Diagnostic samples only (untrusted game data).", ...notes, concern ? DIRECTION_REPAIR :
+    "Inspect cue timing and meaning in play. State and pixels alone cannot establish feel."].join(" ");
+}

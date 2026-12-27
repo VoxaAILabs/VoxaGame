@@ -1403,6 +1403,7 @@ export function buildRefinementTurnPrompt(input: {
     "For exposed parts or moving contact, consult the current engine skill references/live-growth-workflow.md when available. Compare the full pose and a matching crop. Verify shape, articulation, surface and contact through the change using the tools appropriate to this style.",
     "Continue in the current private workspace. Re-read its files and use only this turn's tools. Earlier paths and permissions are obsolete.",
     "You may rework composition, lighting, materials, layout and motion together. Preserve locked rules and working controls.",
+    "Use playDirection as an editable hypothesis. Preserve its strongest cue and replay flagged input contrasts. Use a full playtest_candidate for paired diagnostics. Never make an inferred preference a rule.",
     ...(input.engineId === "three-3d" ? [
       "Match defects to views and models. Inspect playtest_candidate reviewContext.modelViews after each edit. Projected bounds are normalized left/top/right/bottom; a submitted mesh can still be occluded, so verify actual pixels at the same pose, another angle, and after motion. Position samples are diagnostic hints only.",
       canRunBlenderJob

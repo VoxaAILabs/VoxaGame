@@ -11,7 +11,7 @@ export function reviewClockScript(mode: ExperienceReviewRequest["audio"]) {
       const now = performance.now.bind(performance);
       const encode = window.btoa.bind(window);
       const tracks = new WeakMap();
-      const inputs = [], windows = [];
+      const inputs = [], windows = [], releases = [];
       let active = false, serial = 0, began = 0, step = 0;
       const listen = e => {
         if (!active || !e.isTrusted || e.repeat) return;
@@ -22,6 +22,14 @@ export function reviewClockScript(mode: ExperienceReviewRequest["audio"]) {
           ...(e.type !== "keydown" ? { point: [e.clientX, e.clientY] } : {}), control: e.type === "keydown" ? e.code :
           e.pointerType === "touch" ? "touch" : ["MouseLeft", "MouseMiddle", "MouseRight"][e.button] ?? "mouse" });
       };
+      // Relative holds stay local to the comparison. Ignore all events outside
+      // the bounded replay in this isolated verification page.
+      const release = e => {
+        if (active && e.isTrusted && releases.length < 64)
+          releases.push({ step, atMs: now(), control: e.code ?? (e.pointerType === "touch" ? "touch" : "MouseLeft") });
+      };
+      window.addEventListener("keyup", release, true);
+      window.addEventListener("pointerup", release, true);
       window.addEventListener("keydown", listen, true);
       window.addEventListener("pointerdown", listen, true);
       window.addEventListener("pointermove", listen, true);
@@ -59,7 +67,7 @@ export function reviewClockScript(mode: ExperienceReviewRequest["audio"]) {
         start() { if (!began) { began = now(); active = true; } },
         step(index) { step = index; },
         now,
-        finish() { if (!active) return null; active = false; return {inputs, windows}; }
+        finish() { if (!active) return null; active = false; return {inputs, releases, windows}; }
       })});
       return { read };
     })();

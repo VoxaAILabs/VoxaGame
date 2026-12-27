@@ -500,7 +500,7 @@ export interface TurnOrchestratorDeps {
   /** Pass the verified loop and choices to the host separately from the executor's IPC payload. */
   playtest: Omit<PlaytestExecutor, "run"> & {
     run(params: Parameters<PlaytestExecutor["run"]>[0],
-      design?: Pick<DesignConstraints, "coreLoop" | "keyChoices" | "experienceProbe" | "gameplayRule" | "actionProbes">): Promise<PlaytestEvidence>;
+      design?: Pick<DesignConstraints, "coreLoop" | "keyChoices" | "experienceProbe" | "gameplayRule" | "playDirection" | "actionProbes">): Promise<PlaytestEvidence>;
   };
   /** Optional shared compilation receipt provider injected by the host (replaces separate validate+build). */
   compilationProvider?: OrchestratorCompilationProvider;
@@ -1883,6 +1883,7 @@ export class TurnOrchestrator {
             }, candidateDesign && {
               coreLoop: candidateDesign.coreLoop, keyChoices: candidateDesign.keyChoices,
               experienceProbe: candidateDesign.experienceProbe, gameplayRule: candidateDesign.gameplayRule,
+              ...(candidateDesign.playDirection ? { playDirection: candidateDesign.playDirection } : {}),
               ...("actionProbes" in candidateDesign ? { actionProbes: candidateDesign.actionProbes } : {}),
             }));
           reusedCandidatePlaytest = Boolean(reusedEvidence);

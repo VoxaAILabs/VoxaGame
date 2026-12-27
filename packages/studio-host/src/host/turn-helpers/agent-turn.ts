@@ -1,5 +1,6 @@
 import { createRestrictedWorkspaceOps, mediaPermissionDigest, modelScope, stageModelVisible } from "@pressmake/core";
-import { GAMEPLAY_RULE_GUIDANCE, boundGameplayContrast, firstPlayablePolicy, lightingGaps, requiresExperienceProbe, requiresRealisticLighting } from "@pressmake/protocol";
+import * as turnRpc from "../../rpc.js";
+import { TUNING_GUIDANCE, editDirection } from "../../director/play-direction.js";
 import { resolveHealthyTempDir } from "@pressmake/core";
 import { creationMediaPolicy, projectMediaPolicy } from "@pressmake/protocol";
 import { randomUUID } from "node:crypto";
@@ -7,6 +8,8 @@ import { cp, mkdtemp, readdir, realpath, rm } from "node:fs/promises";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import {
+  PLAY_DIRECTION_GUIDANCE, directionObservation, DIRECTION_REPAIR, GAMEPLAY_RULE_GUIDANCE,
+  boundGameplayContrast, firstPlayablePolicy, lightingGaps, requiresExperienceProbe, requiresRealisticLighting,
   PlaytestEvidenceSchema,
   hasPlayableCheckpointEvidence,
   CREATION_HEARTBEAT_MS,
@@ -121,6 +124,8 @@ import {
   type StageExecutionOutcome,
 } from "./refinement-decision.js";
 import { refinementTools } from "./refinement-tools.js";
+import { localRepairRequested, applyRepair } from "./apply-repair.js";
+import { checkedDirectionHead, directionGain, directionLabel, sameDirection } from "./direction-repair.js";
 import { replayGameplayRepair } from "./gameplay-repair.js";
 import { formatArtDirectionHint } from "../../project-lifecycle.js";
 import {
@@ -432,6 +437,7 @@ export async function submitAgentTurnOp(
   const agentAcceptedWallMs = Date.now();
   const toolSurface = resolveHostToolSurface(turnOpts?.toolSurface);
   const req = SubmitAgentTurnRequestSchema.parse(rawReq);
+  const localRepair = localRepairRequested(req);
   if (req.gameplayRepairSourceRev && (req.resumeCandidateBaseline || req.resumeFromCandidateSourceRev ||
       req.approvedPlanId || req.authorizedRuleChangeIds?.length || req.resumeFailureContext || req.titlePosterCandidateId))
     throw new LedgerConflictError("Select the gameplay repair in a separate edit.");
@@ -448,6 +454,7 @@ export async function submitAgentTurnOp(
     throw new PlanStaleError();
   }
   let handoff: CreationJobManager | undefined;
+  let measuredHead: CreationJobReceipt["refinementDraft"];
   let reviewSelection: SubmitAgentTurnRequest["selectedObject"];
   const foreground = await host.trackProjectWrite(ctx, turnToken, async (abortController) => {
     const initialApproved = req.approvedPlanId ? requireApprovedPlanOp(host, ctx, req) : undefined;
@@ -491,9 +498,6 @@ export async function submitAgentTurnOp(
         },
       });
     }
-    if (!host.codingSessionFactory) {
-      throw new Error("未配置 AI 引擎：请在设置中连接本机 Codex 或填写模型 API Key。");
-    }
 
     const sync = ctx.ledger.getProjectSyncState(ctx.project.projectId);
     const existingSnap =
@@ -502,6 +506,10 @@ export async function submitAgentTurnOp(
         : undefined;
     const currentBase = host.resolveCurrentSourceRev(ctx);
     const sealedConstraints = await readDesignConstraintsFromSourceRev(ctx.store, currentBase.sourceRev);
+    const momentBlock = "playMoment" in req && req.playMoment
+      ? (turnRpc as typeof turnRpc & { playMomentContext(host: StudioHostOpsContext, req: SubmitAgentTurnRequest,
+          design: typeof sealedConstraints): string }).playMomentContext(host, req, sealedConstraints)
+      : undefined;
     const gameplayGuard = createGameplayGuard(sealedConstraints);
     const canProposeRule = req.expectedRevision > 0 && !req.approvedPlanId && !req.resumeFromCandidateSourceRev &&
       !req.resumeCandidateBaseline && !req.resumeFailureContext && !req.gameplayRepairSourceRev &&
@@ -513,7 +521,8 @@ export async function submitAgentTurnOp(
       const pin = saved?.refinementDraft;
       const revision = ctx.ledger.getRevision(ctx.project.projectId, req.expectedRevision);
       if (!revision || !sealedConstraints || saved?.projectId !== ctx.project.projectId ||
-          !isTerminalCreationJob(saved) || pin?.kind !== "gameplay_repair" || !pin.ruleQuote ||
+          !isTerminalCreationJob(saved) || saved.targetedRefinementPlan?.stopReason === "user_cancelled" ||
+          saved.stageReceipts?.some(stage => stage.status === "cancelled") || pin?.kind !== "gameplay_repair" || !pin.ruleQuote ||
           pin.sourceRev !== req.gameplayRepairSourceRev || pin.baselineRevision !== req.expectedRevision ||
           pin.casVersion !== req.expectedCasVersion || pin.baselineArtifactDigestHex !== revision.artifactDigestHex ||
           pin.baselineSourceRev !== currentBase.sourceRev || pin.casVersion !== currentBase.casVersion ||
@@ -521,11 +530,19 @@ export async function submitAgentTurnOp(
         throw new LedgerConflictError("The selected gameplay repair no longer belongs to the current revision.");
       const selected = await verifyDesignConstraintsPreserved({ store: ctx.store, sourceRev: pin.sourceRev,
         baseline: sealedConstraints, allowArtDirectionChange: false, allowCustomInstructionsChange: false });
-      if (!selected || boundGameplayContrast(selected)?.action !== pin.ruleQuote)
+      const proposed = selected && sameDirection(sealedConstraints, selected) &&
+        [directionLabel(selected, true), directionLabel(selected, false)].includes(pin.ruleQuote);
+      if (!selected || (!proposed && boundGameplayContrast(selected)?.action !== pin.ruleQuote))
         throw new LedgerConflictError("The selected gameplay repair is missing its verified rule.");
       gameplayGuard(selected);
+      if (localRepair) return applyRepair(host, ctx, req, abortController, turnToken, saved, revision,
+        selected, !!proposed, syncIsolatedCandidateToWorkspace);
       chosenRepair = pin.sourceRev;
     }
+    if (!host.codingSessionFactory) {
+      throw new Error("未配置 AI 引擎：请在设置中连接本机 Codex 或填写模型 API Key。");
+    }
+
     const recovery = req.resumeCandidateBaseline && req.resumeFromCandidateSourceRev
       ? ctx.ledger.authorRecovery(ctx.project.projectId, req.resumeCandidateBaseline.attemptId, req.resumeFromCandidateSourceRev)
       : null;
@@ -1084,7 +1101,7 @@ export async function submitAgentTurnOp(
                       await manager.checkpoint({ iterationPlan: current });
                     }
                   });
-                  result.summary += "\n" + iterationBrief(current);
+                  result.summary += "\n" + JSON.stringify({ next: current.next, issues: current.openIssues.slice(0, 5) });
                 }
                 result.summary += "\nFrozen playable checkpoint " + JSON.stringify(authorObservation(frozen, proof,
                   stageState.current?.manager.getReceipt().unmetRequirements ?? []));
@@ -1128,7 +1145,7 @@ export async function submitAgentTurnOp(
               await staged.cleanup();
             }
             input = { ...input, userPrompt: input.userPrompt +
-              "\nThe creator selected a private logic repair. Read design-constraints.json from this workspace and preserve its gameplayRule. Recheck both paths. Visual approval does not transfer." };
+              "\nThe creator selected a private logic repair. Read design-constraints.json from this workspace and preserve its gameplayRule. playDirection is a revisable hypothesis, never a lock. Recheck both paths. Visual approval does not transfer." };
           }
           if (req.titlePosterCandidateId) {
             const instruction = await stageTitlePoster(ctx, req, attemptWorkDir, abortController.signal);
@@ -1215,8 +1232,18 @@ export async function submitAgentTurnOp(
             lastRequest = input;
             stageState.current?.beginRun();
             if (isBlankOriginalCreate && ctx.project.engineId !== "godot-4" && !input.repairFeedback) {
-              stageInput.userPrompt += "\n" + GAMEPLAY_RULE_GUIDANCE +
+              stageInput.userPrompt += "\n" + PLAY_DIRECTION_GUIDANCE + "\n" + TUNING_GUIDANCE + "\n" + GAMEPLAY_RULE_GUIDANCE +
                 "\nOn playtest_candidate you can supply gameplayCheck as a JSON string containing {experienceProbe,gameplayRule}. It records both in the current draft and runs the check.";
+            }
+            if (!isInitialCreate && !input.repairFeedback && ctx.project.engineId !== "godot-4" &&
+                !req.resumeFromCandidateSourceRev && !req.gameplayRepairSourceRev) {
+              const rev = ctx.ledger.getRevision(ctx.project.projectId, currentBase.revision);
+              const ev = rev?.sourceRev === currentBase.sourceRev && !rev.artifactSourceRev && rev.evidenceId
+                ? ctx.ledger.getEvidence(rev.evidenceId) : undefined;
+              const prior = ev && rev && ev.evidenceId === rev.evidenceId && ev.artifactDigestHex === rev.artifactDigestHex &&
+                (!ev.experienceReview?.sourceRev || ev.experienceReview.sourceRev === currentBase.sourceRev) ? ev : undefined;
+              stageInput.userPrompt += "\n" + editDirection(sealedConstraints, prior) +
+                (toolSurface === "unified" ? "\nUse pressmake_context action stage_context to locate the affected object and bindings. Replay the change with playtest_candidate." : "");
             }
             if (canProposeRule && !input.repairFeedback) {
               stageInput.userPrompt += "\nKeep the active gameplay rule on unrelated edits. Only if this creator edit explicitly changes it, implement the change and propose updated controls and expectations via playtest_candidate gameplayCheck JSON {replaceRule:true,experienceProbe,gameplayRule}. Use kind contrast with a new exact quote from this edit. Distinct paths may now have the same result. Finish for creator confirmation and automatic replay. Never claim approval. Ask if unclear.";
@@ -1305,6 +1332,11 @@ export async function submitAgentTurnOp(
       host.assertNotClosing(ctx);
       const approved = req.approvedPlanId ? requireApprovedPlanOp(host, ctx, req) : undefined;
       const selectedObject = approved ? approved.selectedObject : req.selectedObject;
+      const projectBlock = !isInitialCreate && !req.resumeFromCandidateSourceRev && !req.gameplayRepairSourceRev
+        ? await import("./project-map.js" as string)
+          .then(m => m.editProjectContext(ctx, currentBase, selectedObject, abortController.signal) as Promise<string | undefined>)
+          .catch(() => { abortController.signal.throwIfAborted(); return "Project map unavailable. Inspect the affected files."; })
+        : undefined;
       reviewSelection = selectedObject;
       const approvedPlanContext = approved
         ? [
@@ -1484,12 +1516,12 @@ export async function submitAgentTurnOp(
           }
           const design = await readDesignConstraintsFromSourceRev(ctx.store, formalSourceRev);
           return evidenceCache.tryReuseVerifiedEvidence({ ...reuseReq, preparedSourceDigest: formalSourceRev,
-            currentReview: () => experienceReviewOptions(ctx, design).experienceReviewRequest });
+            currentReview: () => experienceReviewOptions(ctx, design, undefined, sealedConstraints?.creatorRequest ?? originalCreateRequest).experienceReviewRequest });
         },
         ...(isBlankOriginalCreate ? { originalRequest: originalCreateRequest } : {}),
         skills: toCodingSkills(skills),
-        ...(invoked.block || artwork || preparedPrompt || isBlankOriginalCreate ? { extraSystemPromptBlocks: [
-          invoked.block,
+        ...(invoked.block || momentBlock || projectBlock || artwork || preparedPrompt || isBlankOriginalCreate ? { extraSystemPromptBlocks: [
+          invoked.block, momentBlock, projectBlock,
           preparedPrompt || isBlankOriginalCreate
             ? firstPlayablePolicy(requestedDeepMode ?? "auto-refine", ctx.project.engineId === "three-3d", originalCreateRequest).verification
             : undefined,
@@ -1585,6 +1617,25 @@ export async function submitAgentTurnOp(
                 const proof = res.evidence ?? ctx.ledger.getEvidence(res.revision!.evidenceId);
                 if (!proof?.promotable || !res.publication || proof.artifactDigestHex !== res.revision!.artifactDigestHex) return;
                 await refreshCreationChecks(ctx, ownedJob, res.revision!, proof, res.publication.casVersion, res.attemptId, false, host.getMediaContext?.()?.mediaJobJournal);
+                const reviewer = turnOpts?.visualCriticAdapter ?? visualCriticConfigByProject.get(ctx.project.projectId)?.visualCriticAdapter ??
+                  host.visualCriticAdapter;
+                const head = ctx.ledger.workingHeadForReview(ctx.project.projectId, res.attemptId, res.revision!, res.publication.casVersion);
+                const check = head && evidenceCache.verifiedHead(head);
+                if (head && check && !ownedJob.getReceipt().refinementDraft) {
+                  const label = await checkedDirectionHead(ctx, res.revision!, proof, head, check, abortController.signal,
+                    (turnOpts?.outputLocale ?? host.visualCriticOutputLocale) === "en-US").catch(() => undefined);
+                  if (label && evidenceCache.verifiedHead(head) === check && canWriteCreationJobForAttempt(res.attemptId, commitGuard)) {
+                    measuredHead = {
+                      kind: "gameplay_repair", sourceRev: head, artifactDigestHex: check.artifactDigestHex,
+                      ruleQuote: label, authorRound: 0, baselineRevision: res.revision!.revision,
+                      casVersion: res.publication.casVersion, baselineSourceRev: res.revision!.sourceRev,
+                      baselineArtifactDigestHex: res.revision!.artifactDigestHex,
+                    };
+                    // The desktop proxy gains its pairwise capability only after bindReview.
+                    // Let the bound reviewer decide before offering a private fallback.
+                    if (!reviewer) await ownedJob.checkpoint({ refinementDraft: measuredHead });
+                  }
+                }
                 const iteration = ownedJob.getReceipt().iterationPlan;
                 if (iteration) {
                   const sourceRev = res.revision!.sourceRev;
@@ -1663,7 +1714,7 @@ export async function submitAgentTurnOp(
   });
   if (handoff && host.getActiveProject() === ctx && !host.closingProjects.has(ctx)) {
     scheduleCreationReview(host, ctx, handoff, {
-      ...turnOpts,
+      ...turnOpts, measuredHead,
       ...(foreground.assistantMessage ? { authorSummary: foreground.assistantMessage } : {}),
       ...(req.userAttachments ? { referenceImages: req.userAttachments } : {}),
       ...(reviewSelection ? { selectedObject: reviewSelection } : {}),
@@ -1674,6 +1725,7 @@ export async function submitAgentTurnOp(
 }
 
 type ReviewOptions = Parameters<typeof submitAgentTurnOp>[2] & {
+  measuredHead?: CreationJobReceipt["refinementDraft"];
   retryRunId?: string;
   explicitResume?: boolean;
   coldReopen?: boolean;
@@ -1900,7 +1952,7 @@ async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSess
           coreLoop: design.coreLoop, keyChoices: design.keyChoices,
           signatureMoment: design.signatureMoment, visualDirection: design.visualDirection,
           lockedRules: design.lockedRules, userHardConstraints: design.userHardConstraints,
-          gameplayRule: design.gameplayRule, experienceProbe: design.experienceProbe,
+          playDirection: design.playDirection, gameplayRule: design.gameplayRule, experienceProbe: design.experienceProbe,
           instructions: design.customInstructions, approvedPlan: design.directorSpecApproved ? design.directorSpec : undefined,
         },
         ...(receipt.iterationPlan?.observation?.sourceRev === resumeSource &&
@@ -2372,7 +2424,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
             const design = await readDesignConstraintsFromSourceRev(ctx.store, sourceRev);
             const experience = await readSourceExperience(ev, root, experienceReviewOptions(ctx, design).experienceReviewRequest,
               abortController.signal, sourceRev);
-            return { experience, gameplayRule: design?.gameplayRule, catalog: design?.actionProbes?.map(p => ({
+            return { experience, design, gameplayRule: design?.gameplayRule, catalog: design?.actionProbes?.map(p => ({
               quote: p.action, mode: p.mode ?? "motion", views: ev.environments.flatMap(env => p[env.viewportId] ? [env.viewportId] : []),
             })) };
           };
@@ -2518,8 +2570,12 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
           }
           // A skip is a question, not proof of a bug. Let the existing author
           // resolve it once within the configured budget. Never veto a legal shortcut.
-          const revisitRule = (!baselineReview?.gameplayRule || baselineReview.gameplayRule.kind === "pending") && baselineExperience?.views.some(v =>
-            v.findings.some(f => f.aspect === "skip" && f.status === "concern")) &&
+          const reconsider = baselineReview?.design?.playDirection?.compare && baselineExperience &&
+            committedEvidence?.experienceReview?.views.some(view =>
+              directionObservation(baselineReview.design!, view)?.status === "concern");
+          const revisitRule = (reconsider || ((!baselineReview?.gameplayRule || baselineReview.gameplayRule.kind === "pending") &&
+            !baselineReview?.design?.playDirection?.compare && baselineExperience?.views.some(v =>
+              v.findings.some(f => f.aspect === "skip" && f.status === "concern")))) &&
             canInvokeAuthor && canCompareAB && configuredMaxRounds > 0 && !receipt.refinementRoundsCompleted &&
             !baselineEval.unavailableReason && bestVerdict.blindIsolationVerified && bestVerdict.decision !== "pending_visual_review";
           const needsRefinement = bestVerdict.decision === "needs_targeted_refinement" || initialGaps.length > 0;
@@ -2551,6 +2607,12 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
               bestEvidence = attached.evidence;
             }
             if (compareHead || continueDraft || revisitRule) fallbackVerdict = bestVerdict;
+            const fallback = turnOpts?.measuredHead;
+            if (!compareHead && !continueDraft && fallback && fallback.sourceRev === head &&
+                !ownedJob.getReceipt().refinementDraft && makeGuard() &&
+                (outcome === "critic_unavailable" || (!canCompareAB && !baselineEval.unavailableReason))) {
+              await ownedJob.checkpoint({ refinementDraft: fallback });
+            }
             if (baselineFrameRateGaps.length > 0 || lightingRequired) {
               const currentUnmet = ownedJob.getReceipt().unmetRequirements;
               const mergedUnmet = [...new Set([...reconcileLighting(currentUnmet), ...baselineFrameRateGaps.map(g => g.message)])];
@@ -2649,7 +2711,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
               });
               if (revisitRule && !reviewSource && !completedAuthorRounds) {
                 plan.fixPromptDirectives = [
-                  'Omitting a control still reached the outcome. Check the actual brief. Preserve allowed shortcuts. If it violates an explicit rule, repair the logic and set gameplayRule in design-constraints.json to {kind:"contrast",quote:<exact creator words>,path:"omit-first",expected:<distinct outcome>,metric:{name,equals}}. Keep the original experienceProbe.',
+                  reconsider ? DIRECTION_REPAIR : 'Omitting a control still reached the outcome. Check the actual brief. Preserve allowed shortcuts. If it violates an explicit rule, repair the logic and set gameplayRule in design-constraints.json to {kind:"contrast",quote:<exact creator words>,path:"omit-first",expected:<distinct outcome>,metric:{name,equals}}. Keep the original experienceProbe.',
                   ...plan.fixPromptDirectives,
                 ].slice(0, 16);
               }
@@ -3103,7 +3165,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                 pulse();
                 const comparisonStarted = Date.now();
                 failureOutcome = "evidence_invalid";
-                const { experience: candidateExperience, catalog } = await readCurrentExperience(
+                const { experience: candidateExperience, catalog, design: candidateDesign } = await readCurrentExperience(
                   capturedCandidate.evidence, capturedCandidate.evidenceBaseDir, expectedSourceRev);
                 if (!makeGuard() || !remaining()) break;
                 failureOutcome = "critic_unavailable";
@@ -3263,8 +3325,17 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                   catalog,
                   candEval.reviewedActionQuotes,
                 );
+                // A tied visual vote can retain a measured interaction improvement
+                // under the existing private-only checks. Never count it as a visual win.
+                const direction = !draft && !releaseGaps.length && comparison?.winner === "tie" &&
+                  bestEvidence && bestSourceRev === rev.sourceRev && baselineExperience && baselineReview?.design &&
+                  candidateExperience && candidateDesign &&
+                  directionGain({ design: baselineReview.design, evidence: bestEvidence, sourceRev: bestSourceRev },
+                    { design: candidateDesign, evidence: capturedCandidate.evidence, sourceRev: expectedSourceRev })
+                  ? directionLabel(candidateDesign, outputLocale === "en-US") : undefined;
+                const repairLabel = gameplayRepair?.quote ?? direction;
                 const reviewDecision = decideAfterCandidateReview({
-                  ...(gameplayRepair ? { gameplayRepair: gameplayRepair.quote } : {}),
+                  ...(repairLabel ? { gameplayRepair: repairLabel } : {}),
                   isWorkingHead: Boolean(reviewSource),
                   authorRound,
                   configuredMaxRounds,
@@ -3345,7 +3416,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                       ...(nextPlan ? { targetedRefinementPlan: nextPlan } : {}),
                       ...(reviewDecision.replaceDraft && draft ? { refinementDraft: {
                         kind: draft.kind, sourceRev: draft.sourceRev, artifactDigestHex: draft.artifactDigestHex, authorRound,
-                        ...(gameplayRepair ? { ruleQuote: gameplayRepair.quote } : {}),
+                        ...(repairLabel ? { ruleQuote: repairLabel } : {}),
                         baselineRevision: bestRevision, casVersion: bestCasVersion, baselineSourceRev: bestSourceRev,
                         baselineArtifactDigestHex: bestArtifactDigestHex,
                       }, ...confirmedRun(draft.artifactDigestHex) } : {}),

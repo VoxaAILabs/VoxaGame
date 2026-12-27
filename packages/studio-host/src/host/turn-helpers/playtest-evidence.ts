@@ -1,6 +1,6 @@
 import { experienceReviewOptions, reviewMatchesRequest } from "./experience-review.js";
 import { surfaceFeedback, surfaceNotes } from "./surface-feedback.js";
-import { formatExperienceProbeSchemaHint, lightingGaps, requiresRealisticLighting, summarizeGameplayRule } from "@pressmake/protocol";
+import { directionFeedback, formatExperienceProbeSchemaHint, lightingGaps, requiresRealisticLighting, summarizeGameplayRule } from "@pressmake/protocol";
 import { resolveHealthyTempDir, sanitizeLocalPathsForStorage } from "@pressmake/core";
 import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -932,8 +932,9 @@ export async function playtestCandidateWorkspaceOp(
     const evidence = await independentRead(() => playback = runner.run({
       artifact: { ...built, builtFromSourceRev: candidate.preparedSourceDigest },
       profile,
-      ...(coveredAllBaseViewports && (params.sealPreparedSource || (params.privateCandidate && params.onVerifiedEvidence))
-        ? experienceReviewOptions(ctx, candidate.design) : {}),
+      ...(coveredAllBaseViewports && (params.sealPreparedSource || (params.privateCandidate && params.onVerifiedEvidence) ||
+          (candidate.design.playDirection && (params.privateCandidate || params.onVerifiedEvidence)))
+        ? experienceReviewOptions(ctx, candidate.design, undefined, params.trustedCreatorRequest) : {}),
       seed: usedSeed,
       startSceneId: usedSceneId,
       evidenceOutputDir: evDir,
@@ -1126,7 +1127,7 @@ export async function playtestCandidateWorkspaceOp(
       ...(candidate.design.gameplayRule || params.probeRequired ? [
         sanitizeLocalPathsForStorage("Gameplay rule " + rule.status + " " + (rule.quote ?? "") + " — " + rule.detail),
       ] : []),
-      ...(evidence.experienceReview?.views.flatMap(view => {
+      ...(candidate.design.playDirection?.compare ? [] : evidence.experienceReview?.views.flatMap(view => {
         const repeat = view.frames.filter(frame => frame.role === "repeat").at(-1);
         return [
           ...view.findings.filter(f => f.status === "concern" && (f.aspect === "skip" || f.aspect === "pacing"))
@@ -1141,6 +1142,9 @@ export async function playtestCandidateWorkspaceOp(
       : "Verify the original rule against these observations before freezing the next version. Preserve intentional shortcuts. Leave unresolved outcomes unverified.");
     const uiSummaryNotes = [
       ...ruleNotes,
+      coveredAllBaseViewports && sanitizeLocalPathsForStorage(directionFeedback(candidate.design, evidence)),
+      ctx.project.engineId !== "godot-4" && candidate.numericControls === 0 &&
+        "No adjustable numeric gameplay or presentation specs found. Where useful wire the actual cue to config values, object tuningKeys and live updates. Test in play before claiming support.",
       ...actionEvidence(evidence).map(run => sanitizeLocalPathsForStorage(
         [run.viewportId, run.action, run.status, run.reason].join(" "))),
       ...evidence.experienceReview?.views.flatMap(view =>

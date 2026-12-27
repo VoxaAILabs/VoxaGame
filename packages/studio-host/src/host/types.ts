@@ -13,6 +13,7 @@ import type {
   CodingSession,
   CodingSkill,
   CreatorSessionSnapshot,
+  CreationJobReceipt,
   DesignConstraints,
   ExecutionPlanProposal,
   FailedCandidateBaseline,
@@ -800,6 +801,8 @@ export interface RunOrchestratedTurnParams {
   manualEdits?: SubmitManualFileEditRequest["edits"];
   expectedLiveSourceRev?: string;
   restoreTurn?: ExecuteTurnOptions["restoreTurn"];
+  /** In-process only. A local restore must reproduce its claimed interaction before commit. */
+  repairReplay?: { job: CreationJobReceipt; verify: (evidence: PlaytestEvidence) => Promise<void> };
   verifyCandidateArtifact?: (artifact: BuiltArtifact, sourceRev: string) => void;
   applyReadyDirectorArtwork?: (workspaceDir: string) => Promise<void>;
   metadataOnly?: boolean;
