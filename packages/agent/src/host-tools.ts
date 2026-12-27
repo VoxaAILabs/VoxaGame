@@ -1111,7 +1111,8 @@ async function finishMediaTool(
         kind, operationId, outcome: result.result.outcome, workspaceFileWritten: false,
         nextStep: "Composition study only. Continue playing immediately. Inspect via playtest_candidate if ready. Do not collect into the game.",
       };
-      return { ok: true, text: JSON.stringify(summary), details: summary };
+      return { ok: result.result.outcome === "completed" || result.result.outcome === "pending",
+        text: JSON.stringify(summary), details: summary };
     }
     const intakeInput = opts?.modelIntake;
     const maxTriangles = opts?.isResume && intakeInput?.explicitMaxTriangles
@@ -3110,7 +3111,7 @@ async function executeHostOperation(
         effectivePrompt = enrichImagePrompt(productionPrompt, artDirection).prompt;
       }
       const targetAspect = study?.aspectRatio ?? aspectRatio ?? (target ? inferSlotAspectRatio(target) : undefined);
-      const expectedOutputBaseHash = await captureDestinationBaseHash(ctx, safeOutputPath);
+      const expectedOutputBaseHash = study ? null : await captureDestinationBaseHash(ctx, safeOutputPath);
       const collectionOptions: MediaJobCollectionOptions = {
         outputPath: safeOutputPath,
         ...(transparentBackground !== undefined ? { transparentBackground } : {}),

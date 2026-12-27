@@ -1,3 +1,4 @@
+import { isAuthorStudyPath } from "@pressmake/core/authoring";
 import { mediaPermissionDigest, permittedStageModel, stageModelPlan } from "@pressmake/core";
 import type { StageModelScope } from "@pressmake/protocol";
 import { creatorMediaPolicy, mediaBlocked, mediaDecision, type CreatorMediaPolicy } from "@pressmake/protocol";
@@ -630,7 +631,7 @@ export class DesktopMediaExecutor {
       const now = Date.now();
       const recentWindowMs = 30 * 60_000;
       const relevant = jobs.filter((job) => {
-        if (job.collectionOptions?.stageModel) return false;
+        if (job.collectionOptions?.stageModel || isAuthorStudyPath(job.collectionOptions?.outputPath)) return false;
         if (mediaBlocked(this.policies.get(projectId), job.kind, { provider: job.providerId, slot: job.collectionOptions?.outputPath })) return false;
         if (job.status === "queued" || job.status === "claimed" || job.status === "submitted") return true;
         if (job.status === "unknown_outcome" && job.providerJobId) return true;
@@ -3326,6 +3327,9 @@ export class DesktopMediaExecutor {
         const options = this.mediaArtifactOptions();
         const job = options.journal.getJobByOperationId(projectId, kind, normalizedOperationId);
         if (!job) throw new Error("No media operation with this ID was found in the current project");
+        if (isAuthorStudyPath(job.collectionOptions?.outputPath)) {
+          throw new Error("Composition studies can only be viewed during the originating author review.");
+        }
         const isStageModel = Boolean(job.collectionOptions?.stageModel);
         const effectiveCaller = isStageModel ? "agent" : opts?.caller;
         const policy = this.authorize(

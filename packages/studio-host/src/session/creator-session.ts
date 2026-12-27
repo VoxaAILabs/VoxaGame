@@ -1,3 +1,4 @@
+import { isAuthorStudyPath } from "@pressmake/core/authoring";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import {
@@ -220,6 +221,9 @@ export function createMediaJobAndIntakeAssetVerifier(options: {
       }
       if (job.projectId !== options.projectId) {
         return { verified: false, reason: `Media job "${input.assetId}" belongs to a different project` };
+      }
+      if (isAuthorStudyPath(job.collectionOptions?.outputPath)) {
+        return { verified: false, reason: "An author composition study is not an asset slot" };
       }
       if (job.status !== "completed") {
         return { verified: false, reason: `Media job "${input.assetId}" is not completed (status=${job.status})` };

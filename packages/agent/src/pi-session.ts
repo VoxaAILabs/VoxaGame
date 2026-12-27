@@ -60,9 +60,9 @@ type PiHistoryEntry = SessionEntry & { pressmakeCreatorContext?: string };
 
 interface CreatorReference { name: string; index: number }
 
-function referenceCaption(refs: CreatorReference[], history = false): string {
+function referenceCaption(refs: CreatorReference[], history = false, refining = false): string {
   const labels = refs.map(({ name, index }, i) => `${(history ? i : index) + 1}=${JSON.stringify(name)}`);
-  return labels.length ? `[Attached creator reference images (${labels.length}): ${labels.join(", ")}]` : "";
+  return labels.length ? `[Attached ${refining ? "author review" : "creator reference"} images (${labels.length}): ${labels.join(", ")}]` : "";
 }
 
 // Pi normalizes images in order but can omit an invalid image without giving
@@ -738,7 +738,7 @@ export class PiCodingSession implements CodingSession {
       }
       const renderPrompt = (refs: CreatorReference[]) => [
         `${this.pendingCrossEngineHandoff ?? ""}${request.userPrompt}`,
-        referenceCaption(refs),
+        referenceCaption(refs, false, request.stageRouting?.isolatedRefinement),
         answersBlock,
         formatEditObservations(request),
       ]
