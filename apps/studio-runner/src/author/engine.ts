@@ -172,8 +172,9 @@ function isRead(name: string) {
   return ["list_dir", "read_file", "read_scene_context", "search_files"].includes(name);
 }
 
-function changedSource(root: SourceManifest, manifest: SourceManifest) {
-  const sources = (m: SourceManifest) => m.files.filter(f => ["code", "config", "data"].includes(f.usage))
+function changedSource(root: SourceManifest, manifest: SourceManifest, excludeDesign: boolean) {
+  const sources = (m: SourceManifest) => m.files.filter(f => ["code", "config", "data"].includes(f.usage) &&
+    (!excludeDesign || f.path !== "design-constraints.json"))
     .map(f => [f.path, f.digest]).sort();
   return digest(sources(root)) !== digest(sources(manifest));
 }
@@ -237,8 +238,12 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
       }
     }
   };
+  const directionMode = () => composedPhase?.value.sourceOnly ? "source-only" : composedPhase?.value.directionPatches === true;
+  // A direction note alone cannot start a paid media request or a starter preview.
+  const hasWork = () => changedSource(lease.source, checkpoint.manifest,
+    !edit && start.kind === "blank" && directionMode() !== false);
   const stagePreview = async () => {
-    if (!runtime.stagePreview || checkpoint.preview || !changedSource(lease.source, checkpoint.manifest)) return;
+    if (!runtime.stagePreview || checkpoint.preview || !hasWork()) return;
     const sourceManifestDigest = digest(checkpoint.manifest);
     const revision = await runtime.stagePreview(sourceManifestDigest);
     if (revision) {
@@ -248,11 +253,15 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
   };
   const baseFiles = new Map(lease.source.files.map(file => [file.path, file.digest]));
   const composer = runtime.composeContext ?? defaultComposeContext;
+  // Capabilities belong to the sealed parent. A file created during this turn
+  // cannot change the policy fingerprint on a later lease reclaim.
   const composeInput = () => ({
+    hasDesignFile: baseFiles.has("design-constraints.json"),
     brief: start.prompt, edit: edit?.prompt ?? null, engine: checkpoint.manifest.engine,
     ...(priorEdits.length ? { priorEdits } : {}),
     ...(checkpoint.decisions.length ? { decisions: checkpoint.decisions.map(raw => decisionSchema.parse(JSON.parse(raw))) } : {}),
     ...(start.kind === "template" ? { skeleton: start.templateId } : {}),
+    ...(start.kind === "remix" ? { remix: true } : {}),
     ...(policy.mediaLicense ? { mediaLicense: policy.mediaLicense } : {}),
     locks: start.constraints, mediaPolicy: policy.allowExternalAssets ? policy.media : {},
     phase: checkpoint.repairCycles ? "repair" : edit ? "edit" : "create", capabilities: policy.permittedProviders,
@@ -321,7 +330,8 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
         "Use import * as THREE from 'three'. In onInit(ctx) add your world to ctx.scene and position ctx.camera before the first frame.",
         "Use onFixedStep(ctx, dt, elapsed) for gameplay in seconds, onFrame(ctx, dt, elapsed) for visuals and onReset(ctx, seed) for replay.",
         "Use ctx.phase, ctx.setStatusText(text), ctx.isTouchActionActive(id) and getState() returning {metrics} for live feedback.",
-        "Finish with ctx.setPhase(won ? 'cleared' : 'failed', {title, subtitle}) and play?.notifyGameOver().",
+        (composed.directionPatches || composed.sourceOnly ? "For finite rounds only: " : "") +
+          "Finish with ctx.setPhase(won ? 'cleared' : 'failed', {title, subtitle}) and play?.notifyGameOver().",
         "VoxaPlayClientRuntime.notifyStarted(roundId?: string) and notifyGameOver(roundId?: string) take only an optional string. Omit it for the current round.",
         "Use ctx.isMuted() for scene audio and play.audio.muted for VoxaPlayClientRuntime.",
       ] } : {}),
@@ -515,7 +525,7 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
             await save({stage: "editing"});
           };
           if (runtime.stagePreview && job.baseRevision === 1 && !checkpoint.preview && !edit &&
-              !changedSource(lease.source, checkpoint.manifest)) {
+              !hasWork()) {
             await deferMedia("Implement the playable loop with local fallbacks first. Then request the asset.");
             break;
           }
@@ -531,7 +541,7 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
         if (tool.name === "request_playtest") {
           if (tool.parentRevision !== job.baseRevision) throw Error("REVISION_CONFLICT");
           if (checkpoint.failedManifest === digest(checkpoint.manifest)) throw lastFailure(checkpoint);
-          if (!changedSource(lease.source, checkpoint.manifest)) {
+          if (!hasWork()) {
             stop("Customize gameplay or tuning before requesting a playtest.");
             await save({ stage: "editing" });
             break;
@@ -548,7 +558,7 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
         }
         let executed;
         try {
-          executed = await vfs.execute(tool, lease.scene, signal);
+          executed = await vfs.execute(tool, lease.scene, signal, directionMode());
         } catch (error) {
           if (!(error instanceof EditRejected)) throw error;
           stop({ error: error.message, ...(error.detail ?? { hint: "Read the current source and revise the edit." }) });

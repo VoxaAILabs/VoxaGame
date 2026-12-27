@@ -1,3 +1,5 @@
+import type { AuthorReference } from "@pressmake/core/authoring";
+import type { packetShots } from "./author-shots.js";
 import * as protocol from "@pressmake/protocol";
 import { actionRuns, numberedActionFrames } from "../../verification/action-frames.js";
 import type { CheckedExperience } from "./experience-review.js";
@@ -27,6 +29,8 @@ interface AssetReviewInput {
   artifactDigestHex: string;
   evidence?: PlaytestEvidence | undefined;
   manifest: VisualReviewEvidenceManifest;
+  rows?: ReturnType<typeof packetShots>;
+  references?: readonly AuthorReference[];
   models?: readonly RefinementModelClue[] | undefined;
   frames: readonly BlindVisualCriticFrame[];
   /** Already policy-filtered originals, gameplay first. Never load references by path. */
@@ -87,14 +91,19 @@ export async function buildAssetReview(input: AssetReviewInput) {
   const assessment = evidence?.visualAssessment?.artifactDigestHex === artifactDigestHex ? evidence.visualAssessment : undefined;
   const views = evidence ? artifactSceneAudit(evidence)?.viewports ?? [] : [];
   const originals = new Map<string, Buffer>();
-  const gameplay = input.frames.flatMap(({ slotLabel, bytes }) => {
+  const gameplay = input.frames.flatMap(({ slotLabel, bytes }, index) => {
     const digest = sha256Hex(bytes);
     if (!current || !manifest.frames.some(f => f.sha256Hex === digest)) return [];
     originals.set(digest, bytes);
-    return [{ original: slotLabel, sha256Hex: digest }];
+    const row = input.rows?.[index];
+    return [{ original: slotLabel, sha256Hex: digest, ...(row ? {
+      viewport: row.shot.viewport, camera: row.camera, tick: row.tick, timestampMs: row.timestampMs,
+    } : {}) }];
   });
   const references = userAttachments.slice(input.frames.length).map((att, index) => ({
-    number: index + 1, sha256Hex: sha256Hex(Buffer.from(att.dataUrl.slice(att.dataUrl.indexOf(",") + 1), "base64")),
+    number: input.references?.[index]?.number ?? index + 1,
+    ...(input.references?.[index]?.source ? { source: input.references[index]!.source } : {}),
+    sha256Hex: sha256Hex(Buffer.from(att.dataUrl.slice(att.dataUrl.indexOf(",") + 1), "base64")),
   }));
   const rows = new Map<string, { id: string; selected: boolean; targeted: boolean; views: Set<string>;
     detail?: Detail; model?: RefinementModelClue;
@@ -172,7 +181,9 @@ export async function buildAssetReview(input: AssetReviewInput) {
     if (!view.actionFrame || (!study?.parts.length && (!view.probeDetected || !view.modelSurfaces?.length))) continue;
     const { tick, sha256Hex: digest } = view.actionFrame!;
     const viewport = view.viewportId ?? "unknown";
-    let frame = gameplay.find(f => f.sha256Hex === digest && manifest.frames.some(m => m.sha256Hex === digest && m.tick === tick));
+    let frame = gameplay.find(f => f.sha256Hex === digest && (input.rows
+      ? f.viewport === viewport && f.camera === "gameplay-action" && f.tick === tick
+      : manifest.frames.some(m => m.sha256Hex === digest && m.tick === tick)));
     // Quality scoring and blind review can capture different poses. Never borrow a nearby frame.
     if (!frame && input.evidenceDir) {
       const shot = samples.find(s => s.viewportId === viewport && s.action?.sha256Hex === digest && s.action.tick === tick)?.action;

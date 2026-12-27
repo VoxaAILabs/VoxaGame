@@ -1,3 +1,4 @@
+import { allowsAuthorStudy, isAuthorStudyPath } from "@pressmake/core/authoring";
 import { mediaPermissionDigest, permittedStageModel, stageModelPlan } from "@pressmake/core";
 import type { StageModelScope } from "@pressmake/protocol";
 import { creatorMediaPolicy, mediaBlocked, mediaDecision, type CreatorMediaPolicy } from "@pressmake/protocol";
@@ -337,7 +338,8 @@ export class DesktopMediaExecutor {
     });
     this.policies.set(projectId, next);
     if (next.rules.length) this.host.backgroundMediaJobs.revoke(projectId, (kind, provider, slot) =>
-      mediaBlocked(next, kind, { provider, slot }) || (kind === "model3d" && mediaBlocked(next, "reference") && !mediaBlocked(prior, "reference")));
+      mediaBlocked(next, kind, { provider, slot }) || (kind === "image" && isAuthorStudyPath(slot) && !allowsAuthorStudy(next)) ||
+      (kind === "model3d" && mediaBlocked(next, "reference") && !mediaBlocked(prior, "reference")));
     return next;
   }
 
@@ -630,7 +632,7 @@ export class DesktopMediaExecutor {
       const now = Date.now();
       const recentWindowMs = 30 * 60_000;
       const relevant = jobs.filter((job) => {
-        if (job.collectionOptions?.stageModel) return false;
+        if (job.collectionOptions?.stageModel || isAuthorStudyPath(job.collectionOptions?.outputPath)) return false;
         if (mediaBlocked(this.policies.get(projectId), job.kind, { provider: job.providerId, slot: job.collectionOptions?.outputPath })) return false;
         if (job.status === "queued" || job.status === "claimed" || job.status === "submitted") return true;
         if (job.status === "unknown_outcome" && job.providerJobId) return true;
@@ -1170,7 +1172,10 @@ export class DesktopMediaExecutor {
     opts?: { waitBudgetMs?: number; noticeScope?: string },
   ): Promise<ImageAssetGenerationOutcome> {
     assertMediaWaitBudget(opts?.waitBudgetMs);
-    this.authorize(params.projectId, "image", params.providerId, params.collectionOptions?.outputPath, params.caller);
+    const grant = this.authorize(params.projectId, "image", params.providerId, params.collectionOptions?.outputPath, params.caller);
+    if (isAuthorStudyPath(params.collectionOptions?.outputPath) && !allowsAuthorStudy(grant)) {
+      throw new Error("CREATOR_MEDIA_RESTRICTED: composition study");
+    }
     if (signal.aborted) {
       const err = new Error("Image generation cancelled");
       err.name = "AbortError";
@@ -1273,6 +1278,13 @@ export class DesktopMediaExecutor {
     });
     signal.throwIfAborted();
     const journal = this.host.getOrOpenMediaJobJournal();
+    // Image fingerprints intentionally allow ordinary destination changes.
+    // Reusing an operation ID must not convert a private study into an asset.
+    const destination = params.collectionOptions?.outputPath;
+    const previous = journal.getJobByOperationId(params.projectId, "image", operationId)?.collectionOptions?.outputPath;
+    if (isAuthorStudyPath(previous) && previous !== destination) {
+      throw new Error("Cannot redirect a composition study to a different destination.");
+    }
     const claim = journal.enqueueSubmission({
       projectId: params.projectId,
       kind: "image",
@@ -1426,10 +1438,13 @@ export class DesktopMediaExecutor {
     signal: AbortSignal,
     opts?: { caller?: "agent" | "workbench" | "system" },
   ): Promise<ImageAssetGenerationOutcome> {
-    this.authorize(projectId, "image", undefined, undefined, opts?.caller);
+    const policy = this.authorize(projectId, "image", undefined, undefined, opts?.caller);
     signal.throwIfAborted();
     const journal = this.host.getOrOpenMediaJobJournal();
     const job = journal.getJobByOperationId(projectId, "image", MediaOperationIdSchema.parse(operationId));
+    if (isAuthorStudyPath(job?.collectionOptions?.outputPath) && !allowsAuthorStudy(policy)) {
+      throw new Error("CREATOR_MEDIA_RESTRICTED: composition study");
+    }
     if (job) return this.readImageJob(journal.resumeJob(job.jobId).job);
     return {
       outcome: "unknown_outcome", provider: "media-router", model: "auto-image",
@@ -3326,6 +3341,9 @@ export class DesktopMediaExecutor {
         const options = this.mediaArtifactOptions();
         const job = options.journal.getJobByOperationId(projectId, kind, normalizedOperationId);
         if (!job) throw new Error("No media operation with this ID was found in the current project");
+        if (isAuthorStudyPath(job.collectionOptions?.outputPath)) {
+          throw new Error("Composition studies can only be viewed during the originating author review.");
+        }
         const isStageModel = Boolean(job.collectionOptions?.stageModel);
         const effectiveCaller = isStageModel ? "agent" : opts?.caller;
         const policy = this.authorize(

@@ -1,11 +1,8 @@
 import * as T from "three";
-import { createConfiguredGltfLoader } from "@pressmake/three-runtime/actor-loader";
-import assets from "../assets.manifest.json";
 import { RIDER_STOPS, riderScale, type RiderMode } from "./stack.ts";
 import type { Run } from "./state.ts";
 
-const modelPath = assets.slots.find((slot) => slot.slotId === "capybara-model")?.adoptedPath
-  ?? "assets/models/capybara.glb";
+export type LoadRider = () => Promise<{ scene: T.Group }>;
 
 function brushedFur(material: T.MeshStandardMaterial, tint: string): T.MeshPhysicalMaterial {
   const coat = new T.MeshPhysicalMaterial({
@@ -63,14 +60,14 @@ interface VisualRider {
   mode: RiderMode | null;
 }
 
-export function createCapys(scene: T.Scene, deck: T.Group, pilot: T.Group, softwareRasterizer: boolean) {
+export function createCapys(scene: T.Scene, deck: T.Group, pilot: T.Group, softwareRasterizer: boolean, load: LoadRider) {
   const riders: VisualRider[] = [];
   let driver: ReturnType<typeof decorate> | undefined;
   const target = new T.Vector3();
   const rotation = new T.Quaternion();
   const euler = new T.Euler(0, 0, 0, "YXZ");
 
-  const ready = createConfiguredGltfLoader().loadAsync(`./${modelPath}`).then(({ scene: character }) => {
+  const ready = load().then(({ scene: character }) => {
     character.name = "Reedlight capybara";
     driver = decorate(character, "#42837a", "#ffe7c4", softwareRasterizer);
     driver.body.scale.setScalar(.67);

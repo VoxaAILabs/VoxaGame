@@ -1,4 +1,4 @@
-import { officialCoverHashes, parseCreatePath, STUDIO_V2_ACCEPT } from "@pressmake/cloud-contract";
+import { officialCoverHashes, STUDIO_V2_ACCEPT } from "@pressmake/cloud-contract";
 
 type Locale = "zh-CN" | "en-US";
 function language(value?: string | null): Locale | undefined {
@@ -14,9 +14,19 @@ export function shellLocale(request: Request): Locale {
   const explicit = language(url.searchParams.get("lang"));
   const cookie = language(request.headers.get("cookie")?.match(/(?:^|;\s*)vg_lang=([^;]+)/)?.[1]);
   if (explicit || cookie) return (explicit ?? cookie)!;
-  const create = parseCreatePath(url.pathname);
-  if (create && create.kind !== "preview") return "zh-CN";
-  return "en-US";
+  // Public game links retain the published English edition by default.
+  if (url.pathname.startsWith("/g/") || url.pathname.startsWith("/p/")) return "en-US";
+  let best = 0, locale: Locale = "en-US";
+  for (const item of (request.headers.get("accept-language") ?? "").split(",")) {
+    const [tag, weight] = item.trim().split(/;\s*q=/i);
+    const choice = language(tag?.trim());
+    const priority = weight === undefined ? 1 : Number(weight);
+    if (choice && priority <= 1 && priority > best) {
+      best = priority;
+      locale = choice;
+    }
+  }
+  return locale;
 }
 
 export const shellCssPath = "/assets/vg-shell-v2.css";
@@ -103,7 +113,7 @@ export function renderShell(active: "play" | "community" | "create", locale: Loc
     )
     .join("");
   return `<header class="vg-nav" data-vg-shell="2" lang="${locale}" data-active="${active}">
-    <div class="vg-left"><a class="vg-brand" href="/" aria-label="VoxaGame"><svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M2 4 8 1l14 8-6 3.5Z"/><path opacity=".8" d="M2 5.5 8 9v14l-6-3.5Z"/><path opacity=".58" d="M9.5 16.7 22 9.5V16L9.5 23Z"/></svg><span>VoxaGame</span></a><div class="vg-context" id="vg-context"></div></div>
+    <div class="vg-left"><a class="vg-brand" href="/" aria-label="VoxaGame"><svg width="25" height="25" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none"><rect x="2" y="2" width="60" height="60" rx="14" fill="#FFD32E"/><rect x="3.5" y="3.5" width="57" height="57" rx="12.5" stroke="#14151A" stroke-width="3"/><g transform="rotate(-14 32 32)"><rect x="7" y="18.5" width="50" height="26" rx="13" fill="#14151A"/><path d="M18 24.5L30.5 31.5L18 38.5V24.5Z" fill="#FFD32E"/><rect x="38.5" y="24" width="4.5" height="15" rx="1.6" fill="#FF5333"/><rect x="33.25" y="29.25" width="15" height="4.5" rx="1.6" fill="#FF5333"/></g></svg><span>VoxaGame</span></a><div class="vg-context" id="vg-context"></div></div>
     <nav class="vg-tabs">${tabs}</nav>
     <div class="vg-end"><div class="vg-actions" id="vg-actions"></div>
       <button class="vg-locale" data-label="3" aria-label="${t[10]}">${t[3]}</button>

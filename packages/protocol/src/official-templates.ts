@@ -3,7 +3,7 @@ export const OFFICIAL_WEB_TEMPLATES = Object.freeze([
   {
     templateId: "pixel-dash",
     featuredRank: 7,
-    templateVersion: "wave-c2-v1",
+    templateVersion: "wave-c2-v2",
     title: "Pixel Dash",
     engine: "phaser-2d",
     description: "Crisp rooftop platformer with coyote time, jump buffering, and air dash.",
@@ -33,7 +33,7 @@ export const OFFICIAL_WEB_TEMPLATES = Object.freeze([
   {
     templateId: "reedlight-post",
     featuredRank: 5,
-    templateVersion: "wave-c2-v1",
+    templateVersion: "wave-c2-v2",
     title: "Reedlight Post",
     engine: "three-3d",
     description: "Pilot a river skiff and deliver passengers through the reeds.",

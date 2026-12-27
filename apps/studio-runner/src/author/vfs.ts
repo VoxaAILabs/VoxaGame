@@ -1,13 +1,13 @@
 import { z } from "zod";
 import { SourceManifestSchema, scanTextForSecrets, type SourceManifest } from "@pressmake/cloud-contract";
-import { BROWSER_PROJECT_PATH, DesignConstraintsSchema, directionProbe, type ExperienceProbe, type PlayDirection } from "@pressmake/protocol";
+import { BROWSER_PROJECT_PATH, DesignConstraintsSchema, DirectionPatchSchema, directionProbe, type ExperienceProbe, type PlayDirection } from "@pressmake/protocol";
 import { previewMetricSlots } from "@pressmake/cloud-contract/studio/device-rule";
-import { buildProjectMap, type ProjectMap } from "@pressmake/core/authoring";
+import { applyDirectionPatch, buildProjectMap, DIRECTION_PATCH_HINT, directionReceipt, type ProjectMap } from "@pressmake/core/authoring";
 import type { PreviewObservation } from "@pressmake/protocol/studio";
 import { decodeUtf8, sha256Hex } from "@pressmake/protocol/node";
 import { PlayDigestSchema } from "@pressmake/protocol/play";
 import { AuthorToolSchema, digest, SceneSchema, sourcePath, type Media, type TuningPatch } from "./tools.js";
-import { keepOmittedRule, projectJsonIssues, savedRule, schemaHint, validateTuning, type ProjectIssue } from "./project-json.js";
+import { designRecord, keepOmittedRule, projectJsonIssues, savedRule, schemaHint, validateTuning, type ProjectIssue } from "./project-json.js";
 
 type File = SourceManifest["files"][number];
 export interface BaseProject {
@@ -242,7 +242,7 @@ export class AuthorVfs {
     return usage;
   }
 
-  async execute(input: unknown, scene: unknown, signal: AbortSignal): Promise<ToolResult> {
+  async execute(input: unknown, scene: unknown, signal: AbortSignal, directionPatches: boolean | "source-only" = true): Promise<ToolResult> {
     signal.throwIfAborted();
     const parsed = AuthorToolSchema.safeParse(input);
     if (!parsed.success) throw Error("INVALID_TOOL");
@@ -326,7 +326,22 @@ export class AuthorVfs {
         content = JSON.stringify(tuning, null, 2) + "\n";
       }
     }
+    let direction;
     if (previous && path === "design-constraints.json") {
+      // A two-key subset can never be a valid complete design. Use the existing
+      // write_file envelope, including revision, CAS, budget and schema checks.
+      const patch = directionPatches && tool.name === "write_file" && designRecord(content);
+      if (patch && Object.keys(patch).every(key => key === "coreLoop" || key === "playDirection")) {
+        original = await this.text(path, signal);
+        try {
+          const merged = applyDirectionPatch(designRecord(original), patch);
+          direction = directionReceipt(merged);
+          content = JSON.stringify(merged, null, 2) + "\n";
+        } catch {
+          throw new EditRejected("SCHEMA_INVALID", { path, issues: [{ path: "playDirection", code: "invalid_patch",
+            message: "Check the current design and patch fields." }], hint: DIRECTION_PATCH_HINT });
+        }
+      }
       const prior = original === undefined ? await this.savedRule(signal) : savedRule(original);
       if (prior) content = keepOmittedRule(content, prior);
     }
@@ -334,13 +349,21 @@ export class AuthorVfs {
     const bytes = Buffer.from(content);
     if (bytes.length > this.#policy.maxTextBytes) throw Error("BUDGET_EXCEEDED");
     if (usage === "config") {
+      // A stale optional direction call has no target on a minimal root. Never
+      // create a placeholder or discard later code writes from the paid batch.
+      if (directionPatches === "source-only" && !previous && path === "design-constraints.json" && tool.name === "write_file" &&
+          DirectionPatchSchema.safeParse(designRecord(content)).success) {
+        return { output: { path, applied: false, reason: "No design file to patch. Continue in source." } };
+      }
       const issues = projectJsonIssues(path, content, this.#policy.tuningFiles.includes(path));
       if (issues.length) throw new EditRejected(tool.name === "apply_tuning_patch" ? "INVALID_TUNING" : "SCHEMA_INVALID",
         { path, issues, hint: schemaHint });
     }
     const file = { path, usage: previous?.usage ?? usage, bytes: bytes.length, digest: sha256Hex(bytes) };
     if (previous?.digest === file.digest) throw new EditRejected("EDIT_CONFLICT");
-    return this.changed({ path, previous: previous?.digest ?? null, file, blob: { kind: "file", bytes },
+    const result = this.changed({ path, previous: previous?.digest ?? null, file, blob: { kind: "file", bytes },
       ...(tool.name === "apply_tuning_patch" ? { preview: tool } : {}) });
+    if (direction) result.output = { path, digest: file.digest, direction };
+    return result;
   }
 }

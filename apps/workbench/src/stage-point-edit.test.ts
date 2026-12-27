@@ -1010,8 +1010,17 @@ describe("Batch 1A Stage Point-and-Edit ('指哪改哪')", () => {
         targetEntityId: "main-camera",
       });
 
+      for (const text of ["改成亮蓝色", "make this bright blue"]) {
+        expect(normalizePointEditPrompt({ text, pointedEntity: gearA, entities: doc.entities, cameraEntity: cam }))
+          .toMatchObject({ eligible: true, targetEntityId: "gear-a", normalizedText: "#6aa0f8" });
+      }
+
       // Strictly rejected -> fallback to coding Agent
       for (const bad of [
+        "不要改成亮蓝色",
+        "改成亮蓝色再加上金色条纹",
+        "make this bright blue and bigger",
+        "make that other gear bright blue",
         "镜头改为跟随这块",
         "把这个改成红色，并且点击后加10分",
         "make this red and add a particle trail",
@@ -1153,7 +1162,12 @@ describe("Batch 1A Stage Point-and-Edit ('指哪改哪')", () => {
 
     it("executes point-to-edit locally across two gears, camera zoom, zero-key, concurrent submits, fallbacks, stale guards, ACK faults, and undo/redo", async () => {
       vi.stubGlobal("window", globalThis);
-      vi.stubGlobal("document", { createElement: () => new FakeElement() });
+      const created: FakeElement[] = [];
+      vi.stubGlobal("document", { createElement: () => {
+        const el = new FakeElement();
+        created.push(el);
+        return el;
+      } });
       const elements = new Map<string, FakeElement>();
       const dom = new Proxy({}, {
         get(_target, key: string) {
@@ -1181,6 +1195,7 @@ describe("Batch 1A Stage Point-and-Edit ('指哪改哪')", () => {
 
       let mountGeneration = 10;
       let aiReady = false; // Zero-key by default!
+      let busy = false;
       let canEdit = true;
       let degraded = false;
       let bridgeMode: "connected" | "disconnected" = "connected";
@@ -1676,7 +1691,7 @@ describe("Batch 1A Stage Point-and-Edit ('指哪改哪')", () => {
         creatorSession,
         stage,
         shell: {
-          isAnyWriteRunning: () => false,
+          isAnyWriteRunning: () => busy,
           isSyncPendingSnapshot: () => false,
           isCurrentWorkspaceRevision: () => true,
           showToast,
@@ -1768,6 +1783,17 @@ describe("Batch 1A Stage Point-and-Edit ('指哪改哪')", () => {
         expect(notes.at(-2)?.text).toBe("把这个改成红色"); // Original verbatim sentence!
         expect(notes.at(-1)?.text).toContain("舞台已更新");
 
+        expect(attachGear("gear-a")).toEqual({ ok: true });
+        dom.composerInput!.value = "改成亮蓝色";
+        await controller.handleComposerSubmit();
+        expect(stageStateProps["gear-a"]?.color).toBe("#6aa0f8");
+        expect(stageStateProps["gear-b"]?.color).toBe("#94a3b8");
+        expect(notes.at(-2)?.text).toBe("改成亮蓝色");
+        expect(notes.at(-1)?.text).toContain("底色为#6aa0f8");
+        expect(submitAgentTurn).not.toHaveBeenCalled();
+        await creatorSession.undo();
+        expect(stageStateProps["gear-a"]?.color).toBe("#ef4444");
+
         // 2. Switch pick to gear-b + English color name -> ONLY gear-b mutates!
         expect(attachGear("gear-b")).toEqual({ ok: true });
         dom.composerInput!.value = "make this emerald";
@@ -1819,8 +1845,40 @@ describe("Batch 1A Stage Point-and-Edit ('指哪改哪')", () => {
         expect(dom.composerInput!.value).toBe("把这个改成蓝色，并且点击后加10分");
         controller.resetComposerAttachments();
 
-        // 7. Connected AI fallbacks: compound+new rules, negation, camera-follow, undeclared prop, next_restart, multiple attachments
         aiReady = true;
+        // A swatch inserts a local edit. A busy project must not turn that
+        // choice and the accompanying screenshot into a queued model call.
+        dom.composerInput!.value = "";
+        expect(attachGear("gear-a")).toEqual({ ok: true });
+        const swatch = created.findLast(el => el.style.backgroundColor === "#facc15")!;
+        swatch.dispatch("click");
+        expect(dom.composerInput!.value).toBe("改成黄色");
+        busy = true;
+        await controller.handleComposerSubmit();
+        busy = false;
+        controller.drainPromptQueueIfIdle();
+        await new Promise(resolve => setTimeout(resolve, 0));
+        expect(submitAgentTurn).not.toHaveBeenCalled();
+        expect(dom.composerInput!.value).toBe("改成黄色");
+        expect(controller.getDraftAttachments("workspace")).toHaveLength(1);
+        expect(dispatchEditCommand).not.toHaveBeenCalled();
+        const originalPick = controller.getDraftAttachments("workspace");
+        controller.setComposerMode("plan");
+        await controller.handleComposerSubmit();
+        expect(dom.composerInput!.value).toBe("改成黄色");
+        controller.setComposerMode("execute");
+        expect(attachGear("gear-b")).toEqual({ ok: true });
+        await controller.handleComposerSubmit();
+        expect(submitAgentTurn).not.toHaveBeenCalled();
+        expect(controller.getDraftAttachments("workspace")).toHaveLength(2);
+        controller.setDraftAttachments("workspace", originalPick);
+        await controller.handleComposerSubmit();
+        expect(stageStateProps["gear-a"]?.color).toBe("#facc15");
+        expect(notes.at(-2)?.text).toBe("改成黄色");
+        expect(notes.at(-1)?.text).toContain("底色为黄色");
+        expect(submitAgentTurn).not.toHaveBeenCalled();
+
+        // 7. Connected AI fallbacks: compound+new rules, negation, camera-follow, undeclared prop, next_restart, multiple attachments
         for (const fallbackPrompt of [
           "把这个改成蓝色，并且点击后加10分",
           "make this bigger smaller",
@@ -1984,6 +2042,20 @@ describe("Batch 1A Stage Point-and-Edit ('指哪改哪')", () => {
         bridgeMode = "connected";
         onResolveHook = null;
         await creatorSession.syncFromProject(state.project.snapshot);
+
+        // A failed local shade lookup must not silently start an agent turn.
+        dispatchEditCommand.mockClear();
+        submitAgentTurn.mockClear();
+        expect(attachGear("gear-a")).toEqual({ ok: true });
+        resolveDeclaredNaturalLanguageEdit.mockResolvedValueOnce({
+          kind: "not_declared", reason: "Not declared", impactScope: "unknown", suggestedPath: "coding_agent",
+        });
+        dom.composerInput!.value = "改成亮蓝色";
+        await controller.handleComposerSubmit();
+        expect(dispatchEditCommand).not.toHaveBeenCalled();
+        expect(submitAgentTurn).not.toHaveBeenCalled();
+        expect(dom.composerInput!.value).toBe("改成亮蓝色");
+        controller.resetComposerAttachments();
 
         // A late stale selection must not turn a Host fallback into an Agent write.
         dispatchEditCommand.mockClear();

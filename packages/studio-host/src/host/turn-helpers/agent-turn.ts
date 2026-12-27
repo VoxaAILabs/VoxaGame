@@ -1,4 +1,7 @@
-import { createRestrictedWorkspaceOps, mediaPermissionDigest, modelScope, stageModelVisible } from "@pressmake/core";
+import { authorTargets } from "../director-artwork.js";
+import { creatorTargets, type AuthorTarget } from "../author-references.js";
+import { packetShots, shotLinks } from "./author-shots.js";
+import { createRestrictedWorkspaceOps, mediaPermissionDigest, modelScope, stageModelVisible, probeImageBytes } from "@pressmake/core";
 import { editProjectContext } from "./project-map.js";
 import { TUNING_GUIDANCE, editDirection } from "../../director/play-direction.js";
 import { resolveHealthyTempDir } from "@pressmake/core";
@@ -8,7 +11,7 @@ import { cp, mkdtemp, readdir, realpath, rm } from "node:fs/promises";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import {
-  PLAY_DIRECTION_GUIDANCE, directionLabel, matchesDirectionLabel, directionObservation, DIRECTION_REPAIR, GAMEPLAY_RULE_GUIDANCE,
+  playDirectionGuidance, directionLabel, matchesDirectionLabel, directionObservation, DIRECTION_REPAIR, GAMEPLAY_RULE_GUIDANCE,
   boundGameplayContrast, firstPlayablePolicy, lightingGaps, requiresExperienceProbe, requiresRealisticLighting,
   PlaytestEvidenceSchema,
   hasPlayableCheckpointEvidence,
@@ -18,13 +21,10 @@ import {
   VisualCriticVerdictSchema,
   formatDirectorSpecPromptBlock,
   formatQuestionnaireAnswers,
-  effectiveMediaRules,
   formatCreatorMediaLimits,
   readCreatorMediaLimits,
-  creatorMediaPolicy,
   mediaBlocked,
   scopeMediaGuidance,
-  UserPromptImageAttachmentSchema,
   type CreatorMediaPolicy,
   type MediaOperationKind,
   type ProjectMeta,
@@ -457,6 +457,7 @@ export async function submitAgentTurnOp(
   let handoff: CreationJobManager | undefined;
   let measuredHead: CreationJobReceipt["refinementDraft"];
   let reviewSelection: SubmitAgentTurnRequest["selectedObject"];
+  let targets: ReturnType<typeof authorTargets>;
   const foreground = await host.trackProjectWrite(ctx, turnToken, async (abortController) => {
     const initialApproved = req.approvedPlanId ? requireApprovedPlanOp(host, ctx, req) : undefined;
     if (
@@ -856,6 +857,10 @@ export async function submitAgentTurnOp(
       void cleanupTurnPlaySessions().catch(() => {}); // finally awaits the original promise.
     };
     abortController.signal.addEventListener("abort", onAbortPlaySessions, { once: true });
+    if (revisionMatches && casMatches) targets = authorTargets({
+      host, ctx, images: req.userAttachments, originalRequest: originalCreateRequest,
+      initial: isBlankOriginalCreate && !req.resumeFromCandidateSourceRev, turnToken, signal: abortController.signal,
+    });
     const artwork = preparedPrompt && sealedConstraints && revisionMatches && casMatches
       ? startDirectorArtwork({ host, ctx, constraints: sealedConstraints, originalRequest: originalCreateRequest, turnToken, signal: abortController.signal })
       : undefined;
@@ -993,6 +998,8 @@ export async function submitAgentTurnOp(
         let proofSource: CachedVerifiedCandidatePlaytest | undefined;
         const result = await playtestCandidateWorkspaceOp(host, {
           candidateWorkspaceDir: workspace,
+          authorTargets: { brief: originalCreateRequest,
+            ...(targets ? { read: () => targets!.read(request.attemptId) } : {}) },
           ...(opts?.expectedCandidateSourceRev ? { expectedCandidateSourceRev: opts.expectedCandidateSourceRev } : {}),
           ...(opts?.seed !== undefined ? { seed: opts.seed } : {}),
           ...(opts?.sceneId ? { sceneId: opts.sceneId } : {}),
@@ -1245,7 +1252,10 @@ export async function submitAgentTurnOp(
             lastRequest = input;
             stageState.current?.beginRun();
             if (isBlankOriginalCreate && ctx.project.engineId !== "godot-4" && !input.repairFeedback) {
-              stageInput.userPrompt += "\n" + PLAY_DIRECTION_GUIDANCE + "\n" + TUNING_GUIDANCE + "\n" + GAMEPLAY_RULE_GUIDANCE +
+              if (!req.resumeFromCandidateSourceRev && sealedConstraints && !sealedConstraints.playDirection && creatorMessage !== null) {
+                stageInput.userPrompt += "\n" + playDirectionGuidance(toolSurface);
+              }
+              stageInput.userPrompt += "\n" + TUNING_GUIDANCE + "\n" + GAMEPLAY_RULE_GUIDANCE +
                 "\nOn playtest_candidate you can supply gameplayCheck as a JSON string containing {experienceProbe,gameplayRule}. It records both in the current draft and runs the check.";
             }
             if (!isInitialCreate && !input.repairFeedback && ctx.project.engineId !== "godot-4" &&
@@ -1289,6 +1299,7 @@ export async function submitAgentTurnOp(
             stageWorkspace = attemptWorkDir;
             const running = session.run({
               ...stageInput, creatorMessage,
+              ...(creatorMessage !== null && targets && !targets.images.length ? { authorStudyAvailable: true as const } : {}),
               ...(creatorMessage !== null && approvedQuestionnaire ? { approvedQuestionnaire } : {}),
               ...(editObservations ? { editObservations } : {}),
             }, (event) => {
@@ -1553,7 +1564,7 @@ export async function submitAgentTurnOp(
         ...(req.approvedPlanId ? { consumePlanId: req.approvedPlanId } : {}),
         ...(req.authorizedRuleChangeIds ? { authorizedRuleChangeIds: req.authorizedRuleChangeIds } : {}),
         ...(req.stageScreenshotDataUrl ? { stageScreenshotDataUrl: req.stageScreenshotDataUrl } : {}),
-        ...(req.userAttachments?.length ? { userAttachments: req.userAttachments } : {}),
+        ...(targets?.images.length ? { userAttachments: targets.images } : {}),
         ...(req.resumeFromCandidateSourceRev
           ? { resumeFromCandidateSourceRev: req.resumeFromCandidateSourceRev }
           : {}),
@@ -1735,7 +1746,7 @@ export async function submitAgentTurnOp(
     scheduleCreationReview(host, ctx, handoff, {
       ...turnOpts, measuredHead,
       ...(foreground.assistantMessage ? { authorSummary: foreground.assistantMessage } : {}),
-      ...(req.userAttachments ? { referenceImages: req.userAttachments } : {}),
+      ...(targets ? { authorTargets: targets } : {}),
       ...(reviewSelection ? { selectedObject: reviewSelection } : {}),
       ...(req.stageScreenshotDataUrl ? { stageScreenshotDataUrl: req.stageScreenshotDataUrl } : {}),
     });
@@ -1749,7 +1760,7 @@ type ReviewOptions = Parameters<typeof submitAgentTurnOp>[2] & {
   explicitResume?: boolean;
   coldReopen?: boolean;
   authorSummary?: string;
-  referenceImages?: SubmitAgentTurnRequest["userAttachments"];
+  authorTargets?: NonNullable<ReturnType<typeof authorTargets>>;
   selectedObject?: SubmitAgentTurnRequest["selectedObject"];
   stageScreenshotDataUrl?: string;
 };
@@ -1767,48 +1778,32 @@ function invalidRepair(receipt?: StageExecutionReceipt): boolean {
     receipt?.continuity === "workspace_changed";
 }
 
-const shotPhases = new Map<string, AuthorShot["phase"]>([
-  ["gameplay-action", "action"], ["hud-action", "action"], ["gameplay-start", "start"],
-  ["gameplay-before-input", "before input"], ["rear-quarter", "alternate view"],
-]);
-
-/** Project the verified packet into author-only hints without changing it or selecting frames again. */
+/** Project the verified packet into author-only hints without altering the blind set. */
 export function refinementAttachments(frames: readonly BlindVisualCriticFrame[], manifest: VisualReviewEvidenceManifest,
-  images: ReviewOptions["referenceImages"], policy: CreatorMediaPolicy) {
-  // An image generation restriction alone does not revoke creator-supplied images.
-  const denied = effectiveMediaRules(policy).filter(r => r.effect === "deny" && !r.provider && !r.slot);
-  // A single external-asset prohibition covers all three sources. Independent
-  // limits on paid generation and downloads still allow local creator files.
-  const noExternal = images?.length && denied.some(rule => {
-    if (rule.evidence === "strictZeroExternalAssets") return true;
-    // A previous ban can already own one of the sources in the merged policy.
-    const sources = creatorMediaPolicy(rule.evidence).rules.filter(r => r.effect === "deny").map(r => r.source);
-    return sources.includes("downloads") && sources.includes("image") && sources.includes("model3d");
-  });
-  const references = noExternal || denied.some(r => r.source === "reference") || mediaBlocked(policy, "user") ? [] :
-    (images ?? []).flatMap((image, index) => UserPromptImageAttachmentSchema.safeParse(image).success
-      ? [{ number: index + 1, image }] : []);
+  images: SubmitAgentTurnRequest["userAttachments"], policy: CreatorMediaPolicy) {
+  return authorPacket(frames, manifest, creatorTargets(images, policy));
+}
+
+function authorPacket(frames: readonly BlindVisualCriticFrame[], manifest: VisualReviewEvidenceManifest, targets: readonly AuthorTarget[]) {
+  const rows = packetShots(frames, manifest);
   const shots = frames.map(({ slotLabel: label, role, bytes }, index): AuthorShot => {
-    if (!references.length) return { label, role };
-    // Oversized manifests are sampled and reordered by the critic. Do not
-    // attribute an ambiguous repeated image to a specific viewport or phase.
-    const ordered = frames.length === manifest.frames.length;
-    const digest = ordered ? undefined : sha256Hex(bytes);
-    const candidates = ordered ? [manifest.frames[index]!] : manifest.frames.filter(f => f.sha256Hex === digest);
-    if (candidates.length !== 1) return { label, role };
-    const frame = candidates[0]!;
-    const viewport = frame.id.startsWith("mobile-landscape-") ? "mobile-landscape" :
-      frame.id.startsWith("mobile-") ? "mobile" : frame.id.startsWith("desktop-") ? "desktop" : manifest.viewport.id;
-    const phase = shotPhases.get(frame.cameraLabel ?? "");
-    return { label, role, viewport, ...(phase ? { phase } : {}) };
+    const shot = rows[index]?.shot ?? { label, role };
+    if (targets.some(t => !t.reference.viewport)) {
+      try {
+        const { width, height } = probeImageBytes(bytes, { stillOnly: true });
+        return { ...shot, width, height };
+      } catch {
+        // Keep the original frame, without guessing its shape.
+      }
+    }
+    return shot;
   });
   return {
-    shots,
-    references: references.map(({ number, image }) => ({ number, ...(image.name ? { name: image.name } : {}) })),
+    shots, rows, references: targets.map(t => t.reference),
     userAttachments: [
       ...frames.map(frame => ({ id: randomUUID(), name: frame.slotLabel, mediaType: frame.mimeType,
         dataUrl: "data:" + frame.mimeType + ";base64," + frame.base64 })),
-      ...references.map(r => r.image),
+      ...targets.map(t => t.image),
     ],
   };
 }
@@ -1911,7 +1906,9 @@ async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSess
       ? await refinementModels(ctx, source, baselineEvidence, selected.map(d => d.targetSlotOrModule))
       : undefined;
     const snapshot = resumeSource === rev.sourceRev ? ctx.ledger.getSessionSnapshot(projectId, baselineRevision) : undefined;
-    const { shots, references, userAttachments } = refinementAttachments(frames, manifest, assignments?.referenceImages, mediaPolicy);
+    const targets = assignments?.authorTargets && receipt.initialAttemptId
+      ? await assignments.authorTargets.read(receipt.initialAttemptId) : [];
+    const { shots, rows, references, userAttachments } = authorPacket(frames, manifest, targets);
     // A stage selection belongs to the original source. Never crop an earlier stage
     // screenshot against a replacement draft or a newly restricted media policy.
     const stageScreenshotDataUrl = !draft && !mediaBlocked(mediaPolicy, "reference") && !mediaBlocked(mediaPolicy, "user")
@@ -1936,7 +1933,7 @@ async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSess
       coverage: baselineVerdict.coverage,
       actionTargets: baselineVerdict.coverage?.items.filter(t => (t.kind === "action" || t.during) && t.status !== "seen").map(t => t.during ?? t.quote),
       problemDigests: baselineVerdict.coverage?.items.filter(t => t.status === "defect").flatMap(t => t.digests),
-      frames, userAttachments, models: models?.models, targets: selected.map(d => d.targetSlotOrModule),
+      frames, userAttachments, references, rows, models: models?.models, targets: selected.map(d => d.targetSlotOrModule),
       visualDirection: design?.visualDirection, artDirection: design?.artDirection,
       selectedObject: draft ? undefined : assignments?.selectedObject, stageScreenshotDataUrl,
     });
@@ -1984,6 +1981,8 @@ async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSess
         keyFiles: files.slice(0, 96), availableSkills: skills.map(skill => skill.slug),
         unmetRequirements: baselineVerdict.unmetUserRequirements,
         referenceCount: references.length,
+        ...(references.length ? { seed: manifest.seed, inputTraceDigest: manifest.inputTraceDigest,
+          shotLinks: shotLinks(receipt.originalPrompt, shots, references) } : {}),
       },
       readyTools: readyLocalAssetTools({ engineId: ctx.project.engineId, depthMode: receipt.depthMode,
         blenderCapability: blenderContext.blenderCapability, offlineCompiler: true, proceduralArtOnly }),
@@ -1999,7 +1998,8 @@ async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSess
         : [];
     const runAuthor = async (prior?: CodingRunResult, repairFeedback?: AiRepairFeedback, failedSourceRev?: string) => {
       if (!current() || !remaining()) throw new LedgerConflictError("Refinement grant expired");
-      const tools = refinementTools(host, ctx, workspaceDir, assets, receipt.originalPrompt, signal, current);
+      const tools = refinementTools(host, ctx, workspaceDir, assets, receipt.originalPrompt, signal, current,
+        { brief: receipt.originalPrompt, read: async () => targets, attached: true });
       const callbacks = geometryRefViews.length
         ? {
             ...tools.callbacks,

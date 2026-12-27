@@ -5,8 +5,8 @@
     "breakwater-ops": "5e577360e77de12b769a7b9abc9b742b7ee6be3d0b2a07653cb0a6c5816ca8b0",
     "gate-rush": "661ccac8587c4f525b9173919438a267a40fd30b6e7453a6246371f668c687b5",
     "open-world-racing": "6c46b4f4c24d33ec5255a881a593e369703b6b4ec4b189e7c93c3d2912f66265",
-    "pixel-dash": "f52609a175ec59196cd2c208f2c29516faf714da2ea0b830952bf80d3ac4d2f9",
-    "reedlight-post": "fff0d41745daadb21442930cf9e0da68c1f69fa871619bdeca1cf6073461b0f9",
+    "pixel-dash": "1b67e63593196a2560c2b496ff667d33884a36efcadb3b7e1063af42a6276e64",
+    "reedlight-post": "c5819473a4ca0c26e92525b48b86019bbcdf52242a772dde8d104cf64e8f7e78",
     "runespire-vale": "4cacdd5a5e1a1764a402f8835a4943922bee377336fb547560fa5c38399bf641"
   },
   "historical": {
@@ -46,6 +46,8 @@
     "e197278fb196f314b282aeddda80bdd498c9a038233e6d548c30045b30032b1a": "runespire-vale",
     "ee63f660f6c5617ee3018e78f1858ed183fa17e5d7d5567f8510936b4551f25f": "brasswind-skyport",
     "f096c02c1b3d23186252e77cc858ae0a1d117d4f3f6690c53169517c66c9cd29": "breakwater-ops",
-    "fb3ce478a644fa15ed1d62f90a43636a02f522522240950af128adf70fafc867": "gate-rush"
+    "f52609a175ec59196cd2c208f2c29516faf714da2ea0b830952bf80d3ac4d2f9": "pixel-dash",
+    "fb3ce478a644fa15ed1d62f90a43636a02f522522240950af128adf70fafc867": "gate-rush",
+    "fff0d41745daadb21442930cf9e0da68c1f69fa871619bdeca1cf6073461b0f9": "reedlight-post"
   }
 }

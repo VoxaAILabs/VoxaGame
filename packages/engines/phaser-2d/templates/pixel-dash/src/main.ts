@@ -1,5 +1,6 @@
 import playDeclarations from "./voxa-play.json";
 import Phaser from "phaser";
+import { createStageRetry } from "@pressmake/game-sdk/recent-play";
 import {
   createVoxaPlayRuntime,
   createPausableTimer,
@@ -19,6 +20,7 @@ import { PixelDashScene, type PixelDashAssetUrls } from "./game/phaserScene.js";
 import { initDormantPreviewBridge, type TuningSpecLike } from "./game/previewBridge.js";
 import {
   DASH_UPGRADES,
+  FIXED_DT,
   PixelDashSim,
   getJumpPadVisualState,
   type DashTuningValues,
@@ -351,6 +353,9 @@ function resolveEventToast(ev: SimEvent): string | undefined {
 
 function handleEvents(events: SimEvent[]): void {
   for (const ev of events) {
+    if (ev.event === "game_start" || ev.event === "game_restart" || ev.event === "upgrade_offered") {
+      recent.clear();
+    }
     audio.playEvent(ev);
     const toastMsg = resolveEventToast(ev);
     if (toastMsg) showToast(toastMsg);
@@ -361,9 +366,20 @@ function handleEvents(events: SimEvent[]): void {
   syncUI();
 }
 
+const recent = createStageRetry<typeof sim.state, SimInput>(1 / FIXED_DT, state => {
+  clearInputs();
+  sim.state = state;
+  phaserScene.handleJuiceEvents([{ event: "game_restart", tick: state.tick }]);
+  syncUI();
+});
+
 const phaserScene = new PixelDashScene(
   sim,
-  readInputs,
+  () => {
+    const input = readInputs();
+    if (sim.state.phase !== "playing") return input;
+    return recent.next(sim.state, input, Boolean(input.jump || input.dash || input.left || input.right || input.down));
+  },
   handleEvents,
   sceneAssetUrls,
   locale,
@@ -625,6 +641,7 @@ window.addEventListener("pagehide", (event) => {
 
 cleanupPreviewBridge = initDormantPreviewBridge({
   sim,
+  recent,
   specs: configFile.specs as readonly TuningSpecLike[],
   isReady: () => phaserScene.isSceneReady(),
   projectObjects: () => phaserScene.projectObjects(),

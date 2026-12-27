@@ -529,6 +529,12 @@
   visibility: hidden;
 }
 
+/* Keep the overlay drawer out of both the captured game and the pointer path.
+   A docked drawer sits outside the preview and can stay in place. */
+.stage-pane.point-edit-active.is-tuning-overlay > #view-tuning.is-tuning-overlay {
+  visibility: hidden;
+}
+
 #stage-frame-box.point-edit-capturing {
   border-radius: 0;
 }
@@ -572,6 +578,8 @@
   display: inline-flex;
   align-items: center;
   gap: 10px;
+  width: max-content;
+  box-sizing: border-box;
   max-width: calc(100% - 28px);
   padding: 6px 8px 6px 14px;
   border-radius: 999px;
@@ -586,7 +594,14 @@
   pointer-events: auto;
 }
 
+.point-edit-hint-bar > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .point-edit-cancel-btn {
+  flex: none;
+  white-space: nowrap;
   height: 24px;
   padding: 0 10px;
   border: 0;

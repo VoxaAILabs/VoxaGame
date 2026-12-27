@@ -112,7 +112,7 @@ export const validateTuning = (text: string) => validateJson(GameConfigSchema, t
 
 // Keep omitted fields in their original form. Parsing a whole design back
 // through Zod would also apply defaults to unrelated sections.
-function designRecord(text: string): Record<string, unknown> | undefined {
+export function designRecord(text: string): Record<string, unknown> | undefined {
   try {
     const value = JSON.parse(text);
     if (value && typeof value === "object" && !Array.isArray(value)) return value;

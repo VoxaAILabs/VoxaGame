@@ -56,6 +56,7 @@ export type InstantOriginalCreateErrorKind =
   | "other";
 
 export type InstantOriginalDraftState =
+  | "awaiting_connection"
   | "creating"
   | "saved_pending"
   | "dispatching"
@@ -212,6 +213,7 @@ const VALID_ENGINES = new Set<"phaser-2d" | "three-3d" | "godot-4">([
 ]);
 
 const VALID_INSTANT_STATES = new Set<InstantOriginalDraftState>([
+  "awaiting_connection",
   "creating",
   "saved_pending",
   "dispatching",
@@ -1377,7 +1379,15 @@ export function createWelcomeOriginalController(options: WelcomeOriginalControll
       variant: "primary-btn" | "outline-btn" | "text-link";
     }> = [];
 
-    if (draft.state === "disk_recovery") {
+    if (draft.state === "awaiting_connection") {
+      detailText = isEn
+        ? "Saved on this device. Restore the idea and send it when you're ready."
+        : "创意已保存在本机。恢复输入后，由你决定何时发送。";
+      buttons.push(
+        { action: "restore_input", label: copy.btnRestoreInput, variant: "primary-btn" },
+        { action: "dismiss", label: copy.btnDismiss, variant: "text-link" },
+      );
+    } else if (draft.state === "disk_recovery") {
       stageKey = "disk_recovery";
       badgeText = copy.badgeRecovery;
       detailText = draft.lastErrorMessage || copy.recoveryDiskIncomplete;
@@ -2259,6 +2269,23 @@ export function createWelcomeOriginalController(options: WelcomeOriginalControll
     return { epoch };
   }
 
+  function rememberHomeDraft(params: Pick<InstantOriginalDraftRecord,
+    "creationId" | "rawPrompt" | "decoratedPrompt" | "style" | "initialName" | "engineId" |
+    "attachmentDraftKey" | "attachmentCount" | "attachmentState">): boolean {
+    const now = nowFn();
+    const previous = findInstantOriginalDraftByCreationId(params.creationId, resolveStorage(), now);
+    if (previous && previous.state !== "awaiting_connection") return false;
+    const { savedToStorage } = upsertInstantOriginalDraft({
+      ...params, schemaVersion: 2, state: "awaiting_connection",
+      createdAtMs: previous?.createdAtMs ?? now, updatedAtMs: now, expiresAtMs: now + WELCOME_ORIGINAL_DRAFT_TTL_MS,
+    }, resolveStorage(), now);
+    if (savedToStorage && previous?.attachmentDraftKey !== params.attachmentDraftKey && previous?.attachmentDraftKey) {
+      options.onInstantDraftCleared?.(previous);
+    }
+    renderRecovery();
+    return savedToStorage;
+  }
+
   function beginInstantCreating(params: {
     creationId: string;
     rawPrompt: string;
@@ -2314,6 +2341,9 @@ export function createWelcomeOriginalController(options: WelcomeOriginalControll
       ...(params.verifying && prev?.attemptId ? { attemptId: prev.attemptId } : {}),
     };
     const { savedToStorage } = upsertInstantOriginalDraft(nextRecord, resolveStorage(), now);
+    if (savedToStorage && prev?.state === "awaiting_connection" && prev.attachmentDraftKey !== nextRecord.attachmentDraftKey) {
+      options.onInstantDraftCleared?.(prev);
+    }
     startElapsedTimer();
     render();
     return { epoch, savedToStorage, record: nextRecord };
@@ -2547,6 +2577,7 @@ export function createWelcomeOriginalController(options: WelcomeOriginalControll
     getState,
     beginSubmit,
     beginLocalCreatingStatus,
+    rememberHomeDraft,
     beginInstantCreating,
     updateInstantDraft,
     markInstantCreatedAfterCancel,

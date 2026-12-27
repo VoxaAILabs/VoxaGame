@@ -1,7 +1,8 @@
 import { z } from "zod";
-import { assertSafeRelativePosixPath, isValidSha256Hex } from "./codec.js";
+import { assertSafeRelativePosixPath, canonicalJson, isValidSha256Hex } from "./codec.js";
 import { ActionProbeSchema, ExperienceProbeSchema, type ActionProbe } from "./creative.js";
 import { ActionEvidenceSchema } from "./action-evidence.js";
+import type { ExperienceProbe } from "./creative.js";
 
 // Keep the old maximum (six actions on three viewports). A short, single
 // viewport path leaves room for other requested actions in the same run.
@@ -9,6 +10,12 @@ export const ACTION_BATCH_SIZE = 6;
 export const ACTION_RUN_LIMIT = ACTION_BATCH_SIZE * 3;
 const batch = z.array(ActionProbeSchema).max(ACTION_BATCH_SIZE);
 const viewports = ["desktop", "mobile", "mobile-landscape"] as const;
+const digest = z.string().refine(isValidSha256Hex);
+
+/** Wording, thresholds and other devices do not change the controls on this device. */
+export function replayPath(probe: ExperienceProbe, id: typeof viewports[number]) {
+  return canonicalJson(JSON.parse(JSON.stringify({ steps: probe[id] ?? probe.mobile, settleMs: probe.settleMs ?? 100 })));
+}
 
 /** Mirror the actual dispatch defaults, including the minimum per drag step.
  * A missing optional field and an explicitly undefined field mean the same. */
@@ -51,6 +58,12 @@ export const ExperienceReviewRequestSchema = z.object({
   coreLoop: z.string().optional(),
   keyChoices: z.array(z.string()).readonly().optional(),
   alternative: ExperienceProbeSchema.optional(),
+  /** Host-selected saved action. Only a changed input path needs a separate run. */
+  prior: z.object({
+    sourceRev: digest, evidenceId: z.string().min(1), probe: ExperienceProbeSchema,
+    metrics: z.array(z.string().min(1).max(80)).max(4).optional(),
+    only: z.boolean().optional(),
+  }).strict().optional(),
   actionProbes: batch.optional(),
   actionBatches: z.array(batch.min(1)).min(1).max(2).optional(),
   /** Host permission to inspect corroborated legacy controls. Never inferred from page data. */
@@ -63,7 +76,6 @@ export const ExperienceReviewRequestSchema = z.object({
 }, "Action batches require distinct ids, bounded work and an intended consequence");
 export type ExperienceReviewRequest = z.infer<typeof ExperienceReviewRequestSchema>;
 
-const digest = z.string().refine(isValidSha256Hex);
 const number = z.number().finite();
 const count = number.int().nonnegative();
 const file = z.object({
@@ -80,6 +92,18 @@ const finding = z.object({
 });
 const run = z.enum(["primary", "alternative"]);
 const stateValue = z.union([number, z.boolean(), z.string(), z.null()]);
+const reading = z.union([number, z.boolean(), z.string().max(120)]);
+/** Compact observations from a single action, excluding repeat and alternative.
+ * No screenshot paths, input coordinates or raw game objects cross this boundary. */
+export const ReplaySampleSchema = z.object({
+  viewportId: z.enum(viewports), width: count.positive(), height: count.positive(),
+  pathDigest: digest, controlsDigest: digest,
+  fromTick: count, toTick: count,
+  metrics: z.array(z.object({ name: z.string().min(1).max(80), from: reading, to: reading })).max(6),
+  objects: z.array(z.string().min(1).max(128)).max(4),
+  events: z.array(z.string().min(1).max(128)).max(4),
+});
+export type ReplaySample = z.infer<typeof ReplaySampleSchema>;
 export const ControlEventSchema = z.object({
   type: z.enum(["keydown", "keyup", "mousedown", "mouseup", "pointerdown", "pointermove", "pointerup",
     "pointercancel", "pointerlockchange", "blur"]),
@@ -140,7 +164,11 @@ export const ExperienceReviewSchema = z.object({
   mappedPhrases: z.array(z.string().trim().min(1).max(80)).min(1).max(2).optional(),
   actionsDigestHex: digest.optional(),
   sourceRev: digest.optional(),
-}).refine(r => !!(r.views.length || r.actions) && !!r.actions === !!r.actionsDigestHex &&
+  samples: z.array(ReplaySampleSchema).min(1).max(3).optional(),
+  prior: z.object({ sourceRev: digest, evidenceId: z.string().min(1),
+    samples: z.array(ReplaySampleSchema).max(3) }).optional(),
+}).refine(r => !!(r.views.length || r.actions || r.prior) && !!r.actions === !!r.actionsDigestHex &&
+  (!(r.samples || r.prior) || !!r.sourceRev) &&
   (!r.mappedPhrases || (r.actions && r.sourceRev)) &&
   (!r.actions || (!!r.intentDigestHex && r.actions.every(a => a.status !== "observed" || r.sourceRev) &&
     new Set(r.actions.map(a => JSON.stringify([a.id, a.viewportId]))).size === r.actions.length)),

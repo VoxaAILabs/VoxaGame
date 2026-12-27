@@ -70,7 +70,23 @@ await sim.clock.advance(40);
 await sim.dispose();
 ```
 
-## 4. Stable Error Handling
+## 4. Replay a recent move during local tuning
+
+Use the optional `@pressmake/game-sdk/recent-play` entry for games with a fixed
+simulation step, cloneable state and repeatable inputs. Keep rendering, live
+settings and audio handles outside the checkpoint. Pass only game actions to
+`next(state, controls, hasAction)` immediately before each step. Use its return
+value as that step's input. Rebuild the camera and interpolation state when
+restoring a checkpoint. Keep the current tuning.
+
+Use `createStageRetry(ticksPerSecond, restore)` for local preview. Connect it
+only after the normal bridge handshake. Send `recentTake: recent.take()` with
+the projection and route `handleStageRetry(message, port, recent, state,
+appliedRevision)` on the connected port. Clear on restart, scene changes and
+choices that cannot be replayed. Disconnect when the port closes. See the
+Pixel Dash and Reedlight Post templates for both engines.
+
+## 5. Stable Error Handling
 
 Always check errors with `isGameSdkError(err, code)`:
 - `conflict`: optimistic save `expectedVersion` mismatch -> re-read and merge.

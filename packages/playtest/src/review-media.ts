@@ -19,7 +19,7 @@ async function resolveBelow(root: string, name: string) {
 }
 
 /** Restrict even valid digests to host-generated media under the supplied evidence root. */
-async function loadReviewMedia(root: string, ref: ReviewFile) {
+async function loadReviewMedia(root: string, ref: ReviewFile, maxBytes?: number) {
   if (!/(?:^|\/)experience-[a-zA-Z0-9]+\/[a-f0-9]{64}\.(png|wav)$/.test(ref.path) ||
       !ref.path.endsWith("/" + ref.sha256Hex + path.extname(ref.path))) throw Error("Invalid review media reference");
   const file = await resolveBelow(root, ref.path);
@@ -27,7 +27,22 @@ async function loadReviewMedia(root: string, ref: ReviewFile) {
   try {
     const info = await fd.stat();
     if (!info.isFile() || info.nlink !== 1) throw Error("Invalid review media file");
-    const data = await fd.readFile();
+    let data: Buffer;
+    if (maxBytes === undefined) {
+      data = await fd.readFile();
+    } else {
+      if (!Number.isSafeInteger(maxBytes) || info.size > maxBytes) throw Error("Review image exceeds the attachment limit");
+      // Bound the read on the verified descriptor, including concurrent growth.
+      const buffer = Buffer.allocUnsafe(info.size + 1);
+      let offset = 0;
+      while (offset < buffer.length) {
+        const { bytesRead } = await fd.read(buffer, offset, buffer.length - offset, offset);
+        if (!bytesRead) break;
+        offset += bytesRead;
+      }
+      if (offset !== info.size) throw Error("Review image changed while reading");
+      data = buffer.subarray(0, offset);
+    }
     if (sha256Hex(data) !== ref.sha256Hex) throw Error("Review media digest mismatch");
     if (file.endsWith(".png")) return { data, image: decodeStandardPngRgba(data) };
     if (data.length <= 44 || data.toString("ascii", 0, 4) !== "RIFF" ||
@@ -38,18 +53,22 @@ async function loadReviewMedia(root: string, ref: ReviewFile) {
   }
 }
 
-export async function readReviewMedia(root: string, ref: ReviewFile) {
-  return (await loadReviewMedia(root, ref)).data;
+export async function readReviewMedia(root: string, ref: ReviewFile,
+  options?: { maxBytes: number; viewport: { width: number; height: number } }) {
+  const { data, image } = await loadReviewMedia(root, ref, options?.maxBytes);
+  const viewport = options?.viewport;
+  if (viewport && (image?.width !== viewport.width || image.height !== viewport.height)) throw Error("Wrong review viewport");
+  return data;
 }
 
 /** Re-open every native frame, including images omitted by attachment budgets.
  * A separately valid crop digest does not prove it came from this frame. */
-export async function readActionMedia(root: string, action: ActionEvidence, signal: AbortSignal) {
+export async function readActionMedia(root: string, action: ActionEvidence, signal: AbortSignal, maxBytes?: number) {
   const frames = [];
   let first: Pixels | undefined, previous: Pixels | undefined;
   for (const { crop, ...frame } of action.frames) {
     signal.throwIfAborted();
-    const { image, data: bytes } = await loadReviewMedia(root, frame);
+    const { image, data: bytes } = await loadReviewMedia(root, frame, maxBytes);
     if (!image || image.width !== action.width || image.height !== action.height) throw Error("Wrong action viewport");
     first ??= image;
     const change = compareReviewPixels(first, image)!;
@@ -60,7 +79,7 @@ export async function readActionMedia(root: string, action: ActionEvidence, sign
       throw Error("Action pixels disagree with evidence");
     }
     previous = image;
-    const detail = crop && await loadReviewMedia(root, crop);
+    const detail = crop && await loadReviewMedia(root, crop, maxBytes);
     if (crop && (!detail?.image || !matchesCrop(image, detail.image, crop))) throw Error("Action crop does not match original pixels");
     frames.push({ ...frame, bytes, ...(detail && crop ? { crop: { ...crop, bytes: detail.data } } : {}) });
   }
