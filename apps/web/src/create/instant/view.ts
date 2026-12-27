@@ -16,7 +16,7 @@ export function openSample(
   const { sample } = pick;
   const zh = sample.locale === "zh-CN";
   const t = (cn: string, en: string) => zh ? cn : en;
-  let value = pick.value, stage: Stage | undefined, lastShare = 0, playing = false;
+  let value = pick.value, stage: Stage | undefined, lastShare = 0;
   let saved = savedPick(win, sample)?.value;
   const session = new AbortController();
   const { signal } = session;
@@ -39,6 +39,7 @@ export function openSample(
       reflect();
       say(t("已保留在此浏览器，回到创作页可继续玩。", "Saved in this browser. Resume from Create."));
     } else say(t("浏览器没有保存成功。可以复制玩法链接。", "Unable to save locally. Copy the play link instead."));
+    focusGame();
   }, "vp-btn");
   const shareLabel = t("分享玩法", "Share");
   const share = button(doc, shareLabel, () => void shareLink(), "vp-btn vp-primary");
@@ -58,6 +59,7 @@ export function openSample(
     sound = !sound;
     stage?.sound?.(sound);
     updateSound();
+    focusGame();
   }, "vp-ghost");
   let sound = false;
   function updateSound() {
@@ -103,7 +105,6 @@ export function openSample(
   const controls = bindControls(pad, sample, signal, restart, () => {
     if (!stage) return;
     if (sound) stage.sound?.(true);
-    if (!playing) replay.textContent = t("重试刚才的操作", "Replay my move");
   });
   function say(text: string) { status.textContent = text; }
   function defaultHint() {
@@ -157,6 +158,7 @@ export function openSample(
       if (signal.aborted || id !== lastShare) return;
       share.textContent = t("已复制", "Copied");
       say(t("已复制。朋友打开就能玩和改，只分享所选手感。", "Copied. Friends can play and edit this setup. Only the setting is shared."));
+      if (doc.activeElement === share) focusGame();
     } catch {
       if (signal.aborted || id !== lastShare) return;
       manual.hidden = false;
@@ -189,8 +191,13 @@ export function openSample(
       node: mount, sample, controls, signal, initial: value,
       feedback(description) { note.textContent = description; },
       stats(description) { if (stat.textContent !== description) stat.textContent = description; },
+      // The first simulation step can interrupt a demo or replace an idle
+      // take. A keydown alone doesn't tell us which move can be replayed.
+      recorded() {
+        replay.dataset.source = "player";
+        replay.textContent = t("重试刚才的操作", "Replay my move");
+      },
       playback(source) {
-        playing = !!source;
         if (source) replay.dataset.source = source;
         replay.textContent = source === "player" ? t("正在重试你的操作", "Replaying your move")
           : source === "example" ? t("正在演示", "Playing demo")

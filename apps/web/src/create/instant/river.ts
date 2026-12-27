@@ -68,7 +68,9 @@ export async function mount(opts: SceneBindings): Promise<Stage> {
       const down = controls.read();
       const gas = Number(down.up) - Number(down.down);
       const steer = Number(down.right) - Number(down.left);
+      const priorTake = tape.take;
       const input = tape.next(run, { gas, steer }, !!(gas || steer));
+      if (tape.take !== priorTake) opts.recorded();
       const before = run.pile.order.length;
       const wasReplay = tape.playing;
       Object.assign(prev, run);
