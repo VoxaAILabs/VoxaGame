@@ -9,7 +9,7 @@ import { isClockMetricKey, isFrameTimingKey, isNonDeterministicAudioAmplitudeKey
 import type { ReviewSource } from "./experience-review.js";
 import type { StoreMedia } from "./review-audio.js";
 import {
-  compareDifferentialPixels, compareReviewPixels, cropOriginal, settledResultPatch, transientRegion, type DifferentialPixels, type Region,
+  compareDifferentialPixels, compareReviewPixels, cropOriginal, idleMotion, settledResultPatch, transientRegion, type DifferentialPixels, type Region,
 } from "./review-media.js";
 
 function gameplayMetric(key: string) {
@@ -219,50 +219,36 @@ function buildDiffMetrics(diff: DifferentialPixels, activePeak: number, passiveP
   };
 }
 
-async function matchedIdle(source: ReviewSource, ctx: Binding, plan: ActionPlan, baseline: Observation, targets: Observation[]) {
-  // The trusted edge can arrive well after the baseline capture (e.g. while
-  // resolving a control). Idle has no such edge, but animation kept running.
-  const starts = targets.map(s => s.start - baseline.end);
-  const first = await runAction(source, ctx, plan, starts);
-  // A slow compositor can miss the horizon even with matched starts. Use
-  // the measured skew to reschedule only once, without the final control.
-  // All idle samples can disprove the state claim, including the first run.
-  const skew = (idle: ActionRun, i: number) => idle.shots[i + 1]!.end - (targets[i]!.end - baseline.end);
-  const missed = (idle: ActionRun, i: number) => Math.abs(skew(idle, i)) > ANCHOR_TOLERANCE_MS;
-  const idle = targets.some((_, i) => missed(first, i))
-    ? await runAction(source, ctx, plan, starts.map((start, i) =>
-        missed(first, i) ? Math.max(0, start - skew(first, i)) : start))
-    : first;
-  return {
-    shots: idle.shots, checks: idle === first ? first.shots : first.shots.concat(idle.shots),
-    endAligned: !missed(idle, targets.length - 1), peakAligned: !missed(idle, 0),
-  };
-}
-
 /** Replay only the setup in a fresh document. Time, background animation,
  * a passive countdown or a project-reported metric alone cannot prove a pose. */
 async function compareIdle(source: ReviewSource, ctx: Binding, plan: ActionPlan, selected: Selected) {
   const { probe } = plan;
   const baseline = selected.rows[0]!.shot;
-  const idle = await matchedIdle(source, ctx, plan, baseline, selected.rows.slice(1).map(r => r.shot));
+  // Match request starts relative to the baseline, including input delivery.
+  // A screenshot can finish long after its pixels were sampled. Compare all
+  // actual idle poses instead of replacing a slow frame based on its ACK.
+  const idle = await runAction(source, ctx, plan, selected.rows.slice(1).map(r => r.shot.start - baseline.end));
   const initial = baseline.snapshot;
-  let idleMatchedContact = Boolean(probe.contact && idle.checks.some(s =>
+  let idleMatchedContact = Boolean(probe.contact && idle.shots.some(s =>
     satisfies(s.snapshot, probe.contact) || satisfies(s.endSnapshot, probe.contact)));
-  let idleMatchedOutcome = idle.checks.some(s =>
+  let idleMatchedOutcome = idle.shots.some(s =>
     satisfies(s.snapshot, probe.outcome) !== satisfies(initial, probe.outcome) ||
     satisfies(s.endSnapshot, probe.outcome) !== satisfies(initial, probe.outcome));
-  const a0 = decode(selected.rows[0]!.shot, source);
+  const a0 = decode(baseline, source);
   const aEnd = decode(selected.rows.at(-1)!.shot, source);
   const i0 = decode(idle.shots[0]!, source);
   const iEnd = decode(idle.shots.at(-1)!, source);
+  const iPeak = selected.rows.length === 3 ? decode(idle.shots[1]!, source) : undefined;
+  const motion = idle.shots.every(s => s.png.equals(baseline.png))
+    ? undefined : idleMotion(a0, iPeak ? [i0, iPeak, iEnd] : [i0, iEnd]);
   const passiveEnd = compareReviewPixels(i0, iEnd)!;
-  let resultDiff = compareDifferentialPixels(a0, aEnd, i0, iEnd)!;
-  let count = idle.checks.length;
-  const first = { before: a0, after: aEnd, idleBefore: i0, idleAfter: iEnd };
+  let resultDiff = compareDifferentialPixels(a0, aEnd, i0, iEnd, a0, i0, motion)!;
+  let count = idle.shots.length;
+  const first = { before: a0, after: aEnd, idleBefore: i0, idleAfter: iEnd, ...(motion ? { motion } : {}) };
   const observation = probe.observeMs ?? 900;
   // Only a local result masked by nearby animation gets a second pair.
   // Keep the declared control, the original terminal frame and the host deadline.
-  if (idle.endAligned && !resultDiff.distinct && !idleMatchedContact && !idleMatchedOutcome && observation >= 200 &&
+  if (!resultDiff.distinct && !idleMatchedContact && !idleMatchedOutcome && observation >= 200 &&
       settledResultPatch(first)) {
     // Separate the brackets even on slow compositors. An overlapping or
     // unfinished sample cannot corroborate the declared settled result.
@@ -272,12 +258,12 @@ async function compareIdle(source: ReviewSource, ctx: Binding, plan: ActionPlan,
     count += repeat.shots.length;
     if (last.end < selected.rows.at(-1)!.shot.start && satisfies(last.snapshot, probe.outcome) &&
         satisfies(last.endSnapshot, probe.outcome) && !satisfies(repeat.shots[0]!.snapshot, probe.outcome)) {
-      const passive = await matchedIdle(source, ctx, earlier, repeat.shots[0]!, [last]);
-      count += passive.checks.length;
-      const checks = passive.checks.flatMap(s => [s.snapshot, s.endSnapshot]);
+      const passive = await runAction(source, ctx, earlier, [last.start - repeat.shots[0]!.end]);
+      count += passive.shots.length;
+      const checks = passive.shots.flatMap(s => [s.snapshot, s.endSnapshot]);
       idleMatchedContact = Boolean(probe.contact && checks.some(s => satisfies(s, probe.contact)));
       idleMatchedOutcome = checks.some(s => satisfies(s, probe.outcome));
-      if (passive.endAligned && !idleMatchedOutcome && !idleMatchedContact) {
+      if (!idleMatchedOutcome && !idleMatchedContact) {
         const confirmed = settledResultPatch(first, {
           before: decode(repeat.shots[0]!, source), after: decode(last, source),
           idleBefore: decode(passive.shots[0]!, source), idleAfter: decode(passive.shots.at(-1)!, source),
@@ -286,18 +272,14 @@ async function compareIdle(source: ReviewSource, ctx: Binding, plan: ActionPlan,
       }
     }
   }
-  // Unmatched background motion cannot prove a response. A stationary
-  // control still supports comparison, even on a slow renderer.
-  const comparableEnd = idle.endAligned || !passiveEnd.visible;
-  const resultMetrics = buildDiffMetrics(resultDiff, selected.after.peak, passiveEnd.peak, resultDiff.distinct && comparableEnd);
+  const resultMetrics = buildDiffMetrics(resultDiff, selected.after.peak, passiveEnd.peak);
   let transitionMetrics: ActionDifferentialMetrics | undefined;
-  if (selected.rows.length === 3) {
+  if (iPeak) {
     const aPeak = decode(selected.rows[1]!.shot, source);
-    const iPeak = decode(idle.shots[1]!, source);
     const passivePeak = compareReviewPixels(i0, iPeak)!;
-    const fromStart = compareDifferentialPixels(a0, aPeak, i0, iPeak)!;
-    const fromEnd = compareDifferentialPixels(aEnd, aPeak, iEnd, iPeak, a0, i0)!;
-    const distinct = fromStart.distinct && fromEnd.distinct && comparableEnd && (idle.peakAligned || !passivePeak.visible);
+    const fromStart = compareDifferentialPixels(a0, aPeak, i0, iPeak, a0, i0, motion)!;
+    const fromEnd = compareDifferentialPixels(aEnd, aPeak, iEnd, iPeak, a0, i0, motion)!;
+    const distinct = fromStart.distinct && fromEnd.distinct;
     const limiting = !fromStart.distinct ? fromStart : !fromEnd.distinct ? fromEnd :
       fromStart.excessEnergy <= fromEnd.excessEnergy ? fromStart : fromEnd;
     transitionMetrics = buildDiffMetrics(limiting, selected.strongest.peak, passivePeak.peak, distinct);
