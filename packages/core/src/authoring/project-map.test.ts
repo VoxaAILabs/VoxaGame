@@ -6,6 +6,30 @@ function file(path: string, text: string | object) {
 }
 
 describe("project map", () => {
+  it("indexes declared action outcomes and keeps simultaneous changes and uncertain sources visible", () => {
+    const files = [
+      file("design-constraints.json", {
+        experienceProbe: { metric: { name: "score" } },
+        regressionProbes: [{ metric: { name: "old" } }],
+        actionProbes: ["stamp", "label", "signal", "lost"].map(metric => ({
+          action: "untrusted words", outcome: { metric, operator: "eq", value: 1 },
+        })),
+      }),
+      file("src/main.ts", "s.score++; s.stamp++; s.label++;"),
+      ...Array.from({ length: 10 }, (_, i) => file("display" + i + ".ts", "show(s.signal)")),
+    ];
+    const base = buildProjectMap({ files });
+    expect(base.preserve.metrics).toEqual(["score", "stamp", "label", "signal"]);
+    expect(base.locations.some(l => l.name === "signal")).toBe(true);
+    const sample = buildProjectMap({ files, observedMetrics: ["signal", "label", "lost", "notDeclared"] });
+    expect(sample.snapshot).toBe(base.snapshot);
+    expect(sample.observedMetrics).toEqual(["signal", "label", "lost"]);
+    expect(sample.locations.slice(0, 2).map(l => l.name)).toEqual(["signal", "label"]);
+    expect(sample.unknown).toEqual(expect.arrayContaining(["read clue only, write site not found",
+      "observed metric not located", "multiple possible metric sites"]));
+    expect(JSON.stringify(sample)).not.toMatch(/notDeclared|untrusted words|show\(s/);
+  });
+
   it("ranks co-used settings ahead of homonymous fields while retaining both as possible", () => {
     const files = [
       file("src/config.json", { values: { impulse: 2, drag: 3 } }),

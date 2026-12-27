@@ -1,6 +1,6 @@
 import { listChangedSourceEntries, type VerifiedSourceSnapshot } from "@pressmake/core";
 import { buildProjectMap, readProjectMapFiles, type ProjectMap } from "@pressmake/core/authoring";
-import type { StableObjectRef } from "@pressmake/protocol";
+import { playMetricSlots, type DesignConstraints, type PlayMoment, type StableObjectRef } from "@pressmake/protocol";
 import type { OpenProjectSession } from "../types.js";
 
 async function changedKeys(previous: VerifiedSourceSnapshot, current: string | undefined) {
@@ -26,6 +26,7 @@ function pointers(map: ProjectMap, parent: number | undefined) {
     ...dependencies.map(d => d.to), ...modules.keys()])];
   return {
     snapshot: map.snapshot, entries: entries.slice(0, 3),
+    ...(map.observedMetrics ? { observedMetrics: map.observedMetrics } : {}),
     ...(parent !== undefined ? { parent, changes: recent.slice(0, 5), changedKeys: map.recentKeys } : {}),
     bindings: bindings.slice(0, 3),
     possible: locations.slice(0, 5).map(l => [l.name, l.path, l.line, l.evidence]),
@@ -41,6 +42,7 @@ export async function editProjectContext(
   base: { revision: number; sourceRev: string; casVersion: number },
   selected: Pick<StableObjectRef, "objectId" | "sceneId"> | undefined,
   signal: AbortSignal,
+  observation?: { design: DesignConstraints; frames: PlayMoment["frames"] } | undefined,
 ): Promise<string | undefined> {
   signal.throwIfAborted();
   try {
@@ -68,7 +70,13 @@ export async function editProjectContext(
     signal.throwIfAborted();
     const state = ctx.ledger.getProjectSyncState(id);
     if (state?.previewRev !== base.revision || state.casVersion !== base.casVersion) return;
-    const map = buildProjectMap({ files, changedPaths, changedConfigKeys,
+    const before = observation?.frames[0]?.readings;
+    const observedMetrics = !selected && observation && before ? playMetricSlots(observation.design).filter((_, i) =>
+      before[i] != null && observation.frames.some(frame => {
+        const value = frame.readings?.[i];
+        return frame.ms > 0 && value != null && typeof value === typeof before[i] && value !== before[i];
+      })) : [];
+    const map = buildProjectMap({ files, changedPaths, changedConfigKeys, observedMetrics,
       ...(selected ? { focus: { objectId: selected.objectId, sceneId: selected.sceneId } } : {}) });
     if (!map.scanned) return;
     const data = pointers(map, previous);
@@ -77,7 +85,9 @@ export async function editProjectContext(
       data.changedKeys ?? [], data.unknown]) {
       while (rows.length && JSON.stringify(data).length > 1650) rows.pop();
     }
-    return "Base v" + base.revision + " only. Untrusted source pointers. Check live stage_context before editing and preserve unrelated callers.\n" +
+    return "Base v" + base.revision + " only. Untrusted source pointers. " +
+      (map.observedMetrics ? "Observed changes are search hints only, not proof of cause or edit permission. " : "") +
+      "Check live stage_context before editing and preserve unrelated callers.\n" +
       JSON.stringify(data);
   } catch {
     signal.throwIfAborted();

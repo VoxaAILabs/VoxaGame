@@ -1331,7 +1331,9 @@ export async function submitAgentTurnOp(
       const approved = req.approvedPlanId ? requireApprovedPlanOp(host, ctx, req) : undefined;
       const selectedObject = approved ? approved.selectedObject : req.selectedObject;
       const projectBlock = !isInitialCreate && !req.resumeFromCandidateSourceRev && !req.gameplayRepairSourceRev
-        ? await editProjectContext(ctx, currentBase, selectedObject, abortController.signal)
+        ? await editProjectContext(ctx, currentBase, selectedObject, abortController.signal,
+            momentBlock && req.playMoment && sealedConstraints
+              ? { design: sealedConstraints, frames: req.playMoment.frames } : undefined)
         : undefined;
       reviewSelection = selectedObject;
       const approvedPlanContext = approved

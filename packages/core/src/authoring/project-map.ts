@@ -45,8 +45,12 @@ function declarations(sources: Map<string, string>, unknown: Set<string>) {
       s.adoptedPath.startsWith("assets/") && safePath(s.adoptedPath)
       ? [{ path, slotId: s.slotId, adoptedPath: s.adoptedPath }] : []);
   });
-  const probes = [record(design.experienceProbe), record(design.gameplayRule), ...rows(design.regressionProbes), ...rows(design.actionProbes)];
-  const metrics = [...new Set(names(probes.flatMap(p => [record(p.metric).name, record(p.finalState).name])))];
+  const probeNames = (p: JsonObject) => [record(p.metric).name, record(p.finalState).name];
+  const metrics = [...new Set(names([
+    ...probeNames(record(design.experienceProbe)), ...probeNames(record(design.gameplayRule)),
+    ...rows(design.actionProbes).map(p => record(p.outcome).metric),
+    ...rows(design.regressionProbes).flatMap(probeNames),
+  ]))];
   const specs = names(rows(config.specs).map(s => s.key));
   const values = names(Object.keys(record(config.values)));
   return { project, objects, slots, metrics, specs, values,
@@ -146,7 +150,9 @@ export function buildProjectMap(input: ProjectMapInput) {
     (b.assetSlotId && sharedIds.has(b.assetSlotId)) || b.tuningKeys.some(k => keys.includes(k))));
   const bindings = focused ? [...selected, ...related] :
     all.sort((a, b) => Number(b.tuningKeys.some(k => recentKeys.includes(k))) - Number(a.tuningKeys.some(k => recentKeys.includes(k))));
-  const metrics = take(meta.metrics, 4);
+  const observed = focused ? [] : [...new Set(names(input.observedMetrics)
+    .filter(name => meta.metrics.includes(name)))].slice(0, 4);
+  const metrics = take([...new Set([...observed, ...meta.metrics])], 4);
   const terms = new Set(names([focus.event, focus.symbol, ...(mismatch ? [] : [focus.objectId]), ...sharedIds, ...keys,
     ...(!focused ? metrics : []), ...selected.flatMap(b => b.props ?? []).slice(0, 4)]));
   for (const slot of slots) {
@@ -179,12 +185,23 @@ export function buildProjectMap(input: ProjectMapInput) {
   // Keep the state transition even if many other modules display the same metric.
   const order = ["member write", "definition", "assignment", "member read", "literal", "declaration", "identifier"];
   const priority = new Set(focused ? names([focus.configKey, focus.event, focus.symbol, focus.assetSlotId]) :
-    recentKeys.length ? recentKeys : metrics);
+    observed.length ? observed : recentKeys.length ? recentKeys : metrics);
   const locationRank = (item: typeof locations[number]) =>
     order.indexOf(item.evidence) - (priority.has(item.name) ? 12 : 0) -
     (item.peerKeys && !metrics.includes(item.name) && !focus.symbol && !focus.event ? 4 : 0);
   locations.sort((a, b) => locationRank(a) - locationRank(b));
   const writes = new Set(locations.filter(l => l.evidence === "member write" || l.evidence === "assignment").map(l => l.name));
+  // Reserve one lead per changed metric before the compact host projection.
+  // A repeated spelling or a display field does not identify an edit target.
+  for (const name of [...observed].reverse()) {
+    const hits = locations.filter(item => item.name === name);
+    const first = hits[0];
+    if (!first) { unknown.add("observed metric not located"); continue; }
+    if (hits.length > 1 || first.alsoAt?.length) unknown.add("multiple possible metric sites");
+    if (!writes.has(name) && !reads.has(name)) unknown.add("metric write site unconfirmed");
+    locations.splice(locations.indexOf(first), 1);
+    locations.unshift(first);
+  }
   if ([...priority].some(name => reads.has(name) && !writes.has(name))) unknown.add("read clue only, write site not found");
   const config = keys.map(key => ({
     key, spec: meta.specs.includes(key), value: meta.values.includes(key),
@@ -225,6 +242,7 @@ export function buildProjectMap(input: ProjectMapInput) {
     (!focused || adjacent.has(path))).map(([path, parents]) => ({ path, importers: take([...parents], 5) }));
   return {
     snapshot, scanned: sources.size, entries: take(entries, 5), recentKeys,
+    ...(observed.length ? { observedMetrics: observed } : {}),
     recent: take(changed, 8).map(path => ({ path, status: sources.has(path) ? "changed" :
       paths.includes(path) ? "unread" : "absent" })),
     bindings: take(bindings, 5).map(b => ({

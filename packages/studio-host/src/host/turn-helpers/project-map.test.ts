@@ -2,8 +2,54 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRestrictedWorkspaceOps, LocalCasStore } from "@pressmake/core";
+import type { DesignConstraints, PlayMoment } from "@pressmake/protocol";
 import { expect, it } from "vitest";
 import { editProjectContext } from "./project-map.js";
+
+it("prioritizes a changed fourth action slot from the sealed base without inferring an object or permission", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pm-observed-pointers-"));
+  try {
+    const store = new LocalCasStore(join(root, "cas"));
+    await store.init();
+    const ops = createRestrictedWorkspaceOps(root);
+    const design = { actionProbes: ["shells", "tokens", "turned", "lanternLit"].map(metric => ({
+      id: metric, action: "untrusted game label", expected: "glow", outcome: { operator: "eq", metric, value: true },
+      desktop: [{ type: "key", code: "Space" }],
+    })) } as DesignConstraints;
+    await ops.writeText("game/design-constraints.json", JSON.stringify(design));
+    await ops.writeText("game/src/main.ts", "s.shells++; s.tokens++; s.turned++; const obj={objectId:'boat',sceneId:'sea'}");
+    await ops.writeText("game/src/scene.ts", "export function scene(lamp) {\n  return {lanternLit: lamp.enabled}\n}");
+    const { sourceRev } = await store.snapshotSource(join(root, "game"));
+    const base = { revision: 2, sourceRev, casVersion: 2 };
+    const ctx = { project: { projectId: "p" }, store, ledger: {
+      getRevision: () => ({ ...base, projectId: "p" }),
+      getProjectSyncState: () => ({ previewRev: 2, casVersion: 2 }),
+    } } as unknown as Parameters<typeof editProjectContext>[0];
+    const frame = { tick: 1, phase: "playing", score: 0, hull: 1, objects: [] };
+    const read = async (after?: PlayMoment["frames"][number]["readings"], selected = false) => {
+      const block = await editProjectContext(ctx, base, selected ? { objectId: "boat", sceneId: "sea" } : undefined,
+        new AbortController().signal, after ? { design, frames: [
+          { ...frame, ms: 0, readings: [0, null, false, false] }, { ...frame, ms: 200, readings: after },
+          { ...frame, ms: 400 },
+        ] } : undefined);
+      expect(block).not.toMatch(/untrusted game label|lamp.enabled|readings/);
+      const json = block!.split("\n")[1]!;
+      expect(json.length).toBeLessThanOrEqual(1650);
+      return JSON.parse(json);
+    };
+    const ordinary = await read();
+    expect(ordinary.observedMetrics).toBeUndefined();
+    expect(await read([0, 1, false, false])).toEqual(ordinary);
+    expect(await read([0, 1, false, 1])).toEqual(ordinary);
+    const recent = await read([0, 1, false, true]);
+    expect(recent.observedMetrics).toEqual(["lanternLit"]);
+    expect(recent.possible[0]).toEqual(["lanternLit", "src/scene.ts", 2, "declaration"]);
+    expect(recent.unknown).toContain("metric write site unconfirmed");
+    const selected = await read([0, 1, false, true], true);
+    expect(selected.observedMetrics).toBeUndefined();
+    expect(selected.bindings[0]).toMatchObject({ matchesId: true, objectId: "boat" });
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
 
 it("reopens verified snapshots, follows the actual parent across a branch and discards foreign or stale state", async () => {
   const root = await mkdtemp(join(tmpdir(), "pm-project-pointers-"));

@@ -29,6 +29,8 @@ export interface ProjectMapInput {
   focus?: ProjectFocus;
   changedPaths?: readonly string[];
   changedConfigKeys?: readonly string[];
+  /** Ranking hints from a scoped play observation, never access or edit authority. */
+  observedMetrics?: readonly string[];
 }
 
 export function safeName(value: unknown): value is string {
