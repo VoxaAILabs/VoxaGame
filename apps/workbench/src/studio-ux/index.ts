@@ -1,4 +1,5 @@
 import type { WorkbenchLocale } from "../i18n.js";
+import { bindStageRetry } from "../stage-retry.js";
 import { tr } from "../i18n/runtime-locale.js";
 import type { ProjectedStageObject, PressMakeDesktopBridge, StudioProjectSnapshot } from "../types.js";
 import type { CreatorSessionClient } from "../session/creator-session-client.js";
@@ -49,6 +50,7 @@ export interface StudioUxCoordinator {
 export function createStudioUxCoordinator(
   opts: StudioUxCoordinatorOptions,
 ): StudioUxCoordinator {
+  const retry = bindStageRetry(opts);
   const isStageBindingLive = () =>
     Boolean(
       opts.stage.getLastProjection()?.objects.some(
@@ -171,11 +173,13 @@ export function createStudioUxCoordinator(
       shareFeedbackPanel.render();
     },
     refreshLocale() {
+      retry.refresh();
       artRecipeSwitcher.refreshLocale();
       feelAbPanel.render();
       shareFeedbackPanel.render();
     },
     syncEditAvailability() {
+      retry.refresh();
       const key = JSON.stringify([
         opts.creatorSession.canEditLive(),
         opts.stage.getBridgeMode(),
@@ -187,6 +191,7 @@ export function createStudioUxCoordinator(
       this.renderAll();
     },
     dispose() {
+      retry.dispose();
       unsubscribeProjection?.();
       artRecipeSwitcher.dispose();
       feelAbPanel.reset();

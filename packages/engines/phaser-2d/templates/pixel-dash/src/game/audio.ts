@@ -8,7 +8,7 @@ import {
   type AudioMetrics,
 } from "@pressmake/game-sdk";
 import type { SimEvent } from "./sim.js";
-import manifest from "../assets.manifest.json";
+import manifest from "../assets.manifest.json" with { type: "json" };
 
 const COIN_SCALE = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5, 1174.66, 1318.51];
 
