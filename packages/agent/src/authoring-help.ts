@@ -134,6 +134,7 @@ export function threeStageReference(engineId?: string, policy?: CreatorMediaPoli
     "  getState(ctx) { return { metrics: { /* real scalar state */ } }; },",
     audio && "  starterAudio: true, // opt in for built-in effects and telemetry. Omit for silence.",
     "});",
+    "// In selfManagedWorld, call ctx.setFocalObject(subject) with the real visual focus (Object3D or Group). Frame it clearly across viewports, even in scenes without a player character.",
     "// selfManagedWorld keeps the default HUD. In play, reuse the top-right #btn-hud-restart.",
     audio && "// starterAudio adds #btn-mute beside it (at least 44 CSS px plus an 8 px gap).",
     "// On the next frame after start and on resize, measure visible buttons with getBoundingClientRect().",

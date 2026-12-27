@@ -27,8 +27,8 @@ lamp.onclick = () => {
 };
 document.getElementById("overlay-menu")!.appendChild(lamp);
 ` : JSON.stringify({...JSON.parse(original),
-      ...(process.env.VOXA_MAP_INTEGRATION ? {playDirection: {aim: "Reward timing",
-        chosen: "Hold to light a lamp", over: "A short tap", keep: "The bright lamp", compare: "quick"}} : {}),
+      playDirection: {aim: "Reward timing",
+        chosen: "Hold to light a lamp", over: "A short tap", keep: "The bright lamp", compare: "quick"},
       experienceProbe: {action: "Switch on the lamp", expected: "The lamp lights up",
         desktop: [step], mobile: [step], metric: {name: "lit", equals: true}}});
     await writeFile(join(dir, path), source);

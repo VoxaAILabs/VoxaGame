@@ -1,5 +1,5 @@
 import { createRestrictedWorkspaceOps, mediaPermissionDigest, modelScope, stageModelVisible } from "@pressmake/core";
-import * as turnRpc from "../../rpc.js";
+import { editProjectContext } from "./project-map.js";
 import { TUNING_GUIDANCE, editDirection } from "../../director/play-direction.js";
 import { resolveHealthyTempDir } from "@pressmake/core";
 import { creationMediaPolicy, projectMediaPolicy } from "@pressmake/protocol";
@@ -129,6 +129,7 @@ import { checkedDirectionHead, directionGain, directionLabel, sameDirection } fr
 import { replayGameplayRepair } from "./gameplay-repair.js";
 import { formatArtDirectionHint } from "../../project-lifecycle.js";
 import {
+  playMomentContext,
   SubmitAgentTurnRequestSchema,
   type SubmitAgentTurnRequest,
 } from "../../rpc.js";
@@ -506,10 +507,7 @@ export async function submitAgentTurnOp(
         : undefined;
     const currentBase = host.resolveCurrentSourceRev(ctx);
     const sealedConstraints = await readDesignConstraintsFromSourceRev(ctx.store, currentBase.sourceRev);
-    const momentBlock = "playMoment" in req && req.playMoment
-      ? (turnRpc as typeof turnRpc & { playMomentContext(host: StudioHostOpsContext, req: SubmitAgentTurnRequest,
-          design: typeof sealedConstraints): string }).playMomentContext(host, req, sealedConstraints)
-      : undefined;
+    const momentBlock = playMomentContext(host, req, sealedConstraints);
     const gameplayGuard = createGameplayGuard(sealedConstraints);
     const canProposeRule = req.expectedRevision > 0 && !req.approvedPlanId && !req.resumeFromCandidateSourceRev &&
       !req.resumeCandidateBaseline && !req.resumeFailureContext && !req.gameplayRepairSourceRev &&
@@ -1333,9 +1331,7 @@ export async function submitAgentTurnOp(
       const approved = req.approvedPlanId ? requireApprovedPlanOp(host, ctx, req) : undefined;
       const selectedObject = approved ? approved.selectedObject : req.selectedObject;
       const projectBlock = !isInitialCreate && !req.resumeFromCandidateSourceRev && !req.gameplayRepairSourceRev
-        ? await import("./project-map.js" as string)
-          .then(m => m.editProjectContext(ctx, currentBase, selectedObject, abortController.signal) as Promise<string | undefined>)
-          .catch(() => { abortController.signal.throwIfAborted(); return "Project map unavailable. Inspect the affected files."; })
+        ? await editProjectContext(ctx, currentBase, selectedObject, abortController.signal)
         : undefined;
       reviewSelection = selectedObject;
       const approvedPlanContext = approved

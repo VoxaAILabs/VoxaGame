@@ -10,7 +10,7 @@ export function localRepairLabel() {
 
 // Older hosts omit this capability. Never infer it from the quote or button.
 export function supportsLocalRetest(candidate: LiveStageProgressSnapshot["gameplayRepair"]) {
-  return !!candidate && "localRetest" in candidate && candidate.localRetest === true;
+  return candidate?.localRetest === true;
 }
 
 export function buildLocalRetest(snap: StudioProjectSnapshot, progress: LiveStageProgressSnapshot, turnToken: string):

@@ -2028,12 +2028,10 @@ it.runIf(process.env.VOXA_MOMENT_SCREENSHOTS && process.env.VOXA_WEB_SMOKE).each
           expect(input.baseProject.metricSlots).toEqual(["lit"]);
           expect(input.parentRevision).toBe(1);
           expect(body).not.toContain(cmd.change.moment.identity.mountId);
-          if (process.env.VOXA_MAP_INTEGRATION) {
-            expect(system.content).toContain("playDirection");
-            expect(input.baseProject.alternativeToTry).toMatchObject({compare: "quick", metric: "lit",
-              expected: true, observed: true, alternativeInputs: [{type: "tap", holdMs: 30}]});
-            expect(input.baseProject.map.locations).toContainEqual(expect.objectContaining({path: "src/main.ts", name: "lit"}));
-          }
+          expect(system.content).toContain("playDirection");
+          expect(input.baseProject.alternativeToTry).toMatchObject({compare: "quick", metric: "lit",
+            expected: true, observed: true, alternativeInputs: [{type: "tap", holdMs: 30}]});
+          expect(input.baseProject.map.locations).toContainEqual(expect.objectContaining({path: "src/main.ts", name: "lit"}));
         }
         expect((await client.loadWorkspace(projectId, signal)).project.currentRevision).toBe(2);
         const legacy = await data(api(h, "/projects/" + projectId, undefined, owner,

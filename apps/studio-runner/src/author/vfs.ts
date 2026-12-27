@@ -1,8 +1,8 @@
 import { z } from "zod";
 import { SourceManifestSchema, scanTextForSecrets, type SourceManifest } from "@pressmake/cloud-contract";
-import * as protocol from "@pressmake/protocol";
+import { BROWSER_PROJECT_PATH, DesignConstraintsSchema, directionProbe, type ExperienceProbe, type PlayDirection } from "@pressmake/protocol";
 import { previewMetricSlots } from "@pressmake/cloud-contract/studio/device-rule";
-import * as authoring from "@pressmake/core/authoring";
+import { buildProjectMap, type ProjectMap } from "@pressmake/core/authoring";
 import type { PreviewObservation } from "@pressmake/protocol/studio";
 import { decodeUtf8, sha256Hex } from "@pressmake/protocol/node";
 import { PlayDigestSchema } from "@pressmake/protocol/play";
@@ -10,6 +10,18 @@ import { AuthorToolSchema, digest, SceneSchema, sourcePath, type Media, type Tun
 import { keepOmittedRule, projectJsonIssues, savedRule, schemaHint, validateTuning, type ProjectIssue } from "./project-json.js";
 
 type File = SourceManifest["files"][number];
+export interface BaseProject {
+  map?: ProjectMap;
+  metricSlots?: string[];
+  alternativeToTry?: {
+    metric: string;
+    compare: NonNullable<PlayDirection["compare"]>;
+    observed: number | boolean;
+    expected: NonNullable<ExperienceProbe["metric"]>["equals"];
+    alternativeInputs: { type: ExperienceProbe["desktop"][number]["type"]; holdMs?: number }[];
+    instruction: string;
+  };
+}
 export interface Blob {
   kind: "file";
   bytes: Uint8Array;
@@ -161,17 +173,13 @@ export class AuthorVfs {
   }
 
   async projectMap(observation: PreviewObservation | undefined, signal: AbortSignal) {
-    const builder = "buildProjectMap" in authoring && typeof authoring.buildProjectMap === "function"
-      ? authoring.buildProjectMap : undefined;
-    if (!builder && !observation) return;
     // Restrict discovery to the same verified project text as read_file.
     // Index missing/oversize text as unknown. Never read media or locks.
     let remaining = 512 * 1024, reads = 24;
     const files: {path: string; digest: string; text?: string}[] = [];
-    const priority = (p: string) => ["design-constraints.json", protocol.BROWSER_PROJECT_PATH, "src/main.ts", "src/config.json"].includes(p) ? 0 : 1;
+    const priority = (p: string) => ["design-constraints.json", BROWSER_PROJECT_PATH, "src/main.ts", "src/config.json"].includes(p) ? 0 : 1;
     for (const file of [...this.#manifest.files].sort((a, b) => priority(a.path) - priority(b.path))) {
       if (file.usage !== "code" && file.usage !== "config") continue;
-      if (!builder && file.path !== "design-constraints.json") continue;
       const {path, digest, bytes} = file;
       const item: typeof files[number] = {path, digest};
       if (reads > 0 && bytes <= remaining && bytes <= this.#policy.maxTextBytes && !this.#pinned.has(path)) {
@@ -183,39 +191,35 @@ export class AuthorVfs {
       files.push(item);
     }
     const gesture = observation?.action !== "point" ? observation : undefined;
-    const context: { metricSlots?: string[]; map?: unknown; alternativeToTry?: unknown } = {};
+    const context: BaseProject = {};
     let symbol: string | undefined;
-    try {
-      const design = files.find(file => file.path === "design-constraints.json")?.text;
-      if (design && gesture) {
-        const raw = JSON.parse(design);
-        const slots = previewMetricSlots(raw);
-        if (slots.length) context.metricSlots = slots;
-        symbol = slots.find((_, i) => gesture.before?.declared?.[i] != null &&
-          gesture.after?.declared?.[i] != null && gesture.before.declared[i] !== gesture.after.declared[i]);
-        const parsed = protocol.DesignConstraintsSchema.safeParse(raw);
-        if (parsed.success && "directionProbe" in protocol && typeof protocol.directionProbe === "function") {
-          const variant = protocol.directionProbe(parsed.data);
-          if (variant && symbol && symbol === parsed.data.experienceProbe?.metric?.name) {
-            const observed = gesture.after?.declared?.[slots.indexOf(symbol)];
-            const steps: protocol.ExperienceProbe["desktop"] = gesture.pointer === "touch" ? variant.mobile : variant.desktop;
-            context.alternativeToTry = {metric: symbol, compare: raw.playDirection.compare,
-              observed, expected: parsed.data.experienceProbe.metric.equals,
-              alternativeInputs: steps.map(step => ({type: step.type,
-                ...("holdMs" in step && step.holdMs !== undefined ? {holdMs: step.holdMs} : {})})),
-              instruction: "Compare this gesture and outcome with the planned variant. Retest both paths. The sample alone cannot verify a contrast."};
-          }
-        }
+    const design = files.find(file => file.path === "design-constraints.json")?.text;
+    if (design && gesture) {
+      let raw: unknown;
+      try { raw = JSON.parse(design); } catch { /* Legacy projects can still send the gesture. */ }
+      const slots = previewMetricSlots(raw);
+      if (slots.length) context.metricSlots = slots;
+      const index = slots.findIndex((_, i) => gesture.before?.declared?.[i] != null &&
+        gesture.after?.declared?.[i] != null && gesture.before.declared[i] !== gesture.after.declared[i]);
+      symbol = slots[index];
+      const observed = gesture.after?.declared?.[index];
+      const parsed = DesignConstraintsSchema.safeParse(raw).data;
+      const variant = parsed && directionProbe(parsed);
+      const compare = parsed?.playDirection?.compare;
+      const metric = parsed?.experienceProbe?.metric;
+      if (variant && compare && metric && symbol === metric.name && observed != null) {
+        const steps = gesture.pointer === "touch" ? variant.mobile : variant.desktop;
+        context.alternativeToTry = { metric: symbol, compare, observed, expected: metric.equals,
+          alternativeInputs: steps.map(step => ({type: step.type,
+            ...("holdMs" in step && step.holdMs !== undefined ? {holdMs: step.holdMs} : {})})),
+          instruction: "Compare this gesture and outcome with the planned variant. Retest both paths. The sample alone cannot verify a contrast." };
       }
-    } catch { /* Invalid or legacy design. Keep the observed gesture. */ }
+    }
     const focus = gesture ? {event: gesture.action === "drag" ? "pointermove" : "pointerdown",
       ...(symbol ? {symbol} : {})} : undefined;
-    try {
-      if (builder) {
-        const encoded = JSON.stringify(builder({files, ...(focus ? {focus} : {})}));
-        if (Buffer.byteLength(encoded) <= 16384 && !scanTextForSecrets(encoded).length) context.map = JSON.parse(encoded);
-      }
-    } catch { /* An optional index cannot block an otherwise valid edit. */ }
+    const map = buildProjectMap({ files, ...(focus ? { focus } : {}) });
+    const encoded = JSON.stringify(map);
+    if (Buffer.byteLength(encoded) <= 16384 && !scanTextForSecrets(encoded).length) context.map = map;
     return Object.keys(context).length ? context : undefined;
   }
 
@@ -292,7 +296,7 @@ export class AuthorVfs {
       if (!previous) throw Error("INVALID_SOURCE");
       // A delete followed by a rejected rewrite would discard the last valid
       // copy. Both adapters require these files in their default layout.
-      if ((!this.entry(protocol.BROWSER_PROJECT_PATH) &&
+      if ((!this.entry(BROWSER_PROJECT_PATH) &&
           ["design-constraints.json", "src/config.json", "src/assets.manifest.json"].includes(path)) ||
           (path === "design-constraints.json" && await this.savedRule(signal))) {
         throw new EditRejected("SCHEMA_INVALID", { path, hint: schemaHint,

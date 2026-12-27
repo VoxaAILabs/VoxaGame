@@ -13,9 +13,9 @@ const allowed = new Set(["projectId", "projectSessionId", "expectedRevision", "e
   "gameplayRepairSourceRev", "applyVerifiedRepair", "verificationTrack", "maxAiRepairRounds"]);
 
 export function localRepairRequested(req: SubmitAgentTurnRequest) {
-  if (!("applyVerifiedRepair" in req) || req.applyVerifiedRepair !== true) return false;
+  if (!req.applyVerifiedRepair) return false;
   if (!req.projectSessionId || !req.gameplayRepairSourceRev || !prompts.includes(req.prompt) ||
-      Object.keys(req).some(k => !allowed.has(k) && req[k as keyof SubmitAgentTurnRequest] !== undefined) ||
+      Object.entries(req).some(([key, value]) => !allowed.has(key) && value !== undefined) ||
       (req.maxAiRepairRounds ?? 0) !== 0 || (req.verificationTrack ?? "full_gate") !== "full_gate")
     throw new LedgerConflictError("Select the repair alone for a full local replay.");
   return true;

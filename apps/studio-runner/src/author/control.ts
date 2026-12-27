@@ -1,7 +1,7 @@
 import type { CheckResult, RuleCheck, SourceManifest, StudioJob, StudioProject, StudioRevision } from "@pressmake/cloud-contract";
 import type { PreviewMoment, StudioModelChoice, StudioStart } from "@pressmake/protocol/studio";
 import type { CloudRouter, MediaInput, Operation, Provider, TextResult } from "./router.js";
-import type { Change, SourceAccess, SourcePolicy } from "./vfs.js";
+import type { BaseProject, Change, SourceAccess, SourcePolicy } from "./vfs.js";
 import type { Decision, PlaytestTarget, Review } from "./quality.js";
 import type { Media, TuningPatch } from "./tools.js";
 
@@ -41,7 +41,7 @@ export interface Checkpoint {
   version: 1;
   identity: string;
   priorEditsDigest?: string;
-  baseProject?: unknown;
+  baseProject?: BaseProject;
   step: number;
   policyDigest?: string;
   deferredMedia?: number;
