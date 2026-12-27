@@ -1,6 +1,6 @@
 import { sanitizeLocalPathsForStorage } from "@pressmake/core";
 import {
-  IterationPlanSchema, openVisualTargets, type CreationJobReceipt, type DesignConstraints, type DirectorSpec,
+  IterationPlanSchema, directionObservation, openVisualTargets, type CreationJobReceipt, type DesignConstraints, type DirectorSpec,
   type FailedCandidateBaseline, type IterationPlan, type PlaytestEvidence, type VisualCriticVerdict,
 } from "@pressmake/protocol";
 
@@ -57,7 +57,13 @@ export function observeIteration(plan: IterationPlan, input: {
   const { design, evidence, verdict } = input;
   const arc = design?.directorSpecApproved ? design.directorSpec?.progressionArc : design?.progressionArc;
   const action = evidence.experienceProbe;
+  const paired = design && evidence.experienceReview?.sourceRev === input.sourceRev &&
+    evidence.experienceReview.artifactDigestHex === evidence.artifactDigestHex ? evidence.experienceReview.views.flatMap(view => {
+      const item = directionObservation(design, view);
+      return item?.status === "concern" ? [view.viewportId + " skip concern " + item.observation.slice(0, 240)] : [];
+    }) : [];
   const findings = unique([
+    ...paired,
     ...(input.findings ?? []),
     ...evidence.assertions.filter(a => !a.passed).map(a => [a.viewportId, a.id, a.message].join(" ")),
   ]);
@@ -77,7 +83,8 @@ export function observeIteration(plan: IterationPlan, input: {
     pendingActionQuotes: coverage ? [...new Set(openVisualTargets(coverage).flatMap(item =>
       item.during ?? (item.kind === "action" ? item.quote : [])))] : plan.pendingActionQuotes,
     coreLoop: design?.coreLoop ?? plan.coreLoop, keyChoices: design?.keyChoices ?? plan.keyChoices,
-    signatureMoment: plan.signatureMoment ?? design?.signatureMoment,
+    signatureMoment: design?.directorSpecApproved ? plan.signatureMoment ?? design.signatureMoment :
+      design?.playDirection?.keep ?? design?.signatureMoment ?? plan.signatureMoment,
     beats: plan.beats.length ? plan.beats : arc?.beats ?? design?.directorSpec?.progressionArc?.beats ?? [],
     openIssues, next: input.complete ? "complete" : openIssues.length ? "revise" : verdict ? "review" : "exercise",
     observation: {
@@ -90,10 +97,10 @@ export function observeIteration(plan: IterationPlan, input: {
 
 /** Planning consumes no model call. The existing author edits the native design and verifies the next change. */
 export const VISUAL_ACTION_GUIDANCE = [
-  "Identify each main visible subject, required state and interaction from the original request and confirmed design, including procedural subjects outside asset slots. Preserve the chosen style.",
-  "For each explicitly requested interaction or transition, preserve the representative experienceProbe and add a separate design-constraints.json actionProbes entry. Keep every explicit target and order the most important first. The host can batch verified inputs. Leave unsupported actions open. Copy its short exact original phrase as action. Use a stable id, expected, actual desktop or mobile input steps ending in the main input, an observable outcome metric and where useful precondition, contact and peakMs. Use mode discrete only for an instantaneous state change. Do not invent actions for static work.",
-  'Use 1-6 steps per supported view. Omit unsupported views. Conditions read simulation snapshots, e.g. "outcome":{"operator":"eq","metric":"locked","value":true}. Use eq/gte/lte for metrics. peakMs is relative to the last input press, observeMs to release. For discrete omit anchor, contact and peakMs.',
-  "Replay missing evidence first. Inspect the peak and recovery at native resolution and from another relevant angle. Repair the actual source when needed, then verify again at the same input and phase.",
+  "Keep requested subjects, states and style, including procedural elements. For explicit interactions preserve experienceProbe and add design-constraints.json actionProbes, vital actions first.",
+  'Use stable id, action (exact original phrase), expected, 1-6 desktop or mobile steps ending with the target input and an outcome e.g. {"operator":"eq","metric":"locked","value":true}. Use eq/gte/lte. Omit unsupported views.',
+  "Where relevant add precondition, contact and peakMs from final press. observeMs starts at release. For instantaneous changes use mode discrete without anchor, contact or peakMs.",
+  "Inspect peak and recovery at native resolution, repair and replay. Leave missing proof open.",
 ].join(" ");
 
 export function iterationBrief(plan: IterationPlan) {

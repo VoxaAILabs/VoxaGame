@@ -1098,7 +1098,7 @@ export function isDeclaredNaturalLanguageEditCandidate(text: string): boolean {
   return true;
 }
 
-export function resolveDeclaredNaturalLanguageEdit(input: ResolveNaturalLanguageEditInput): NaturalLanguageEditResolution {
+function resolveSingleEdit(input: ResolveNaturalLanguageEditInput): NaturalLanguageEditResolution {
   const trimmed = input.text.trim();
   if (!trimmed) {
     return NaturalLanguageEditResolutionSchema.parse({
@@ -1136,4 +1136,105 @@ export function resolveDeclaredNaturalLanguageEdit(input: ResolveNaturalLanguage
     impactScope: "unknown",
     suggestedPath: "coding_agent",
   };
+}
+
+type NumberSpec = Extract<TuningParamSpec, { type: "number" }>;
+type FeelAxis = NonNullable<NumberSpec["liveFeel"]>["axis"];
+type Change = { spec: NumberSpec; value: number; owner: string | null };
+
+/** Whole utterances, independent of game vocabulary. A complaint without
+ * an explicit, directional control is never converted into a speed edit. */
+function feelRequest(text: string, selected: boolean): [FeelAxis, number] | undefined {
+  let phrase = text.replace(/^(?:请帮我|帮我|请|please\s+)\s*/i, "");
+  if (selected) phrase = phrase.replace(/^(?:(?:让|把)?(?:它|这个|这只|这个角色)(?:的)?|(?:make\s+)?(?:this|it)\s+)/i, "");
+  phrase = phrase.replace(/^(?:刚才(?:那一下)?|这里|这一下)\s*/, "").replace(/(?:一点儿?|一些|些|\s+(?:a little|a bit))$/i, "");
+  if (/^(?:(?:输入)?(?:反应|响应)(?:太慢了?|慢了|更快|快|灵敏|更灵敏)|更跟手|太迟钝了?|(?:response|input) (?:is |feels )?too slow|(?:feel )?(?:more responsive|snappier))$/i.test(phrase)) return ["response", 1];
+  if (/^(?:(?:反应|响应)太灵敏了?|less sensitive)$/i.test(phrase)) return ["response", -1];
+  if (/^(?:更?有生命力|更?生动|更?活泼|太僵硬了?|(?:feel )?(?:more alive|livelier|more lively))$/i.test(phrase)) return ["vitality", 1];
+  if (/^(?:动作收敛|动作幅度小|less animated)$/i.test(phrase)) return ["vitality", -1];
+  if (/^(?:更?有(?:冲击力|打击感)|打击感太弱了?|more impactful|punchier)$/i.test(phrase)) return ["impact", 1];
+  if (/^(?:节奏(?:太慢了?|快|更快)|faster pace)$/i.test(phrase)) return ["pace", 1];
+  if (/^(?:节奏(?:太快了?|慢|更慢)|slower pace)$/i.test(phrase)) return ["pace", -1];
+}
+
+// undefined means another edit grammar may recognize the request. An empty
+// result is a recognized control with an unsafe or ambiguous requested change.
+function liveChanges(input: ResolveNaturalLanguageEditInput, text: string): Change[] | undefined {
+  const doc = input.documentView;
+  const axis = feelRequest(text, Boolean(input.selectedEntityId));
+  let direction = axis?.[1];
+  let exact: number | undefined;
+  let specs: NumberSpec[];
+  const numbers = doc.specs.filter((s): s is NumberSpec => s.type === "number");
+  if (axis) {
+    specs = numbers.filter(s => s.liveFeel?.axis === axis[0] && (!input.selectedEntityId ||
+      doc.entities.some(e => e.entityId === input.selectedEntityId && e.tuningKeys.includes(s.key))));
+  } else {
+    // Match the entire declared label, including arbitrary localized labels.
+    const name = text.replace(/^(?:请帮我|帮我|请|please\s+)\s*/i, "");
+    const prefix = /^(提高|增加|降低|减少|调高|调低|increase\s+|raise\s+|decrease\s+|lower\s+|reduce\s+)(?:the\s+)?(.+?)(?:一点|一些|些|\s+a little|\s+a bit)?$/i.exec(name);
+    const suffix = /^(?:把|将)?(.+?)(?:再|稍微)?(提高|增加|降低|减少|调高|调低|调大|调小|大|小|高|低)(?:一点|一些|些)?$/i.exec(name);
+    const assignment = /^(?:把|将|set\s+(?:the\s+)?)?(.+?)\s*(?:调到|改成|设为|=|\s+to\s+)\s*([+-]?(?:\d+\.?\d*|\.\d+))$/i.exec(name);
+    const field = (prefix?.[2] ?? suffix?.[1] ?? assignment?.[1])?.trim().toLowerCase();
+    if (!field || field.length > 80 || !/^[\p{L}\p{N} _.-]+$/u.test(field)) return;
+    specs = numbers.filter(s => [s.key, s.label, s.labelEn].some(t => t?.trim().toLowerCase() === field));
+    if (!specs.length) return;
+    if (specs.length !== 1) return [];
+    if (assignment) exact = Number(assignment[2]);
+    else direction = /^(提高|增加|调高|调大|大|高|increase|raise)$/i.test((prefix?.[1] ?? suffix?.[2])!.trim()) ? 1 : -1;
+  }
+  if (!specs.length || specs.length > 6) return [];
+  const changes: Change[] = [];
+  for (const spec of specs) {
+    const owners = doc.entities.filter(e => e.tuningKeys.includes(spec.key));
+    const owner = owners[0];
+    if (owners.length > 1 || (axis && !owner) || (input.selectedEntityId && owner?.entityId !== input.selectedEntityId) ||
+        owner?.editableProps.some(p => p.key === spec.key && p.applyPolicy !== "live") ||
+        changes.length && changes[0]!.owner !== (owner?.entityId ?? null)) return [];
+    const current = doc.values[spec.key];
+    if (typeof current !== "number" || current < spec.min || current > spec.max) return [];
+    const sign = axis && spec.liveFeel?.higher === "less" ? -1 : 1;
+    const value = quantize(exact ?? current + direction! * sign * buildStepDelta(spec.min, spec.max, spec.step, .16),
+      spec.min, spec.max, spec.step);
+    if (!Number.isFinite(value) || value === current || (exact !== undefined && exact !== value)) return [];
+    changes.push({ spec, value, owner: owner?.entityId ?? null });
+  }
+  return changes;
+}
+
+export function resolveDeclaredNaturalLanguageEdit(input: ResolveNaturalLanguageEditInput): NaturalLanguageEditResolution {
+  if (!isDeclaredNaturalLanguageEditCandidate(input.text)) return resolveSingleEdit(input);
+  const text = input.text.trim().replace(/[.!。！]$/, "");
+  const clauses = text.split(/\s*(?:[，,；;]\s*(?:同时|并且|and\s+)?|同时|并且|\band\b)\s*/i);
+  const legacy = () => resolveSingleEdit(input);
+  if (clauses.length > 6 || clauses.some(c => !c || COMPOUND_OR_EXCLUSION_RE.test(c) ||
+      BEHAVIOR_CODE_PATTERNS.some(r => r.test(c)))) return legacy();
+  const changes: Change[] = [];
+  for (const clause of clauses) {
+    const updates = liveChanges(input, clause);
+    if (!updates) return legacy();
+    if (!updates.length) return { kind: "not_declared", impactScope: "unknown", suggestedPath: "coding_agent",
+      reason: "The declared control has no unambiguous live change in this selection." };
+    changes.push(...updates);
+  }
+  const keys = changes.map(c => c.spec.key);
+  if (changes.length > 6 || new Set(keys).size !== keys.length) return legacy();
+  const summary = changes.map(({ spec, value }) =>
+    (/[\u3400-\u9fff]/.test(text) ? spec.label : spec.labelEn ?? spec.label) + " " +
+      input.documentView.values[spec.key] + " → " + value).join(" · ");
+  const parsed = NaturalLanguageEditResolutionSchema.safeParse({
+    kind: "edit_command",
+    command: {
+      operationId: input.operationId ?? "nl-" + randomUUID().slice(0, 8),
+      projectSessionEpoch: input.projectSessionEpoch,
+      expectedDocumentRevision: input.documentView.documentRevision,
+      target: { kind: "param", ...(keys.length === 1 ? { key: keys[0] } : {}) },
+      patch: Object.fromEntries(changes.map(c => [c.spec.key, c.value])),
+      applyPolicy: "live", source: "chat", label: summary.slice(0, 200),
+    },
+    liveOwners: Object.fromEntries(changes.map(c => [c.spec.key, c.owner])),
+    matchedField: ("param." + keys.join("+")).slice(0, 160),
+    confidence: "alias", usedRemoteModel: false, summary: summary.slice(0, 400),
+  });
+  return parsed.success ? parsed.data : legacy();
 }

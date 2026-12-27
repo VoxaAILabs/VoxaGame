@@ -747,7 +747,9 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
 
       if (!bootOnly && !navigationError) {
         try {
-          clickedVisibleStart = await triggerRealStart(handle, vp, trace, signal, hookDetected && bootPhase === "menu");
+          clickedVisibleStart = await triggerRealStart(handle, vp, trace, signal, {
+            requirePlaying: hookDetected && bootPhase === "menu",
+          });
           if (clickedVisibleStart) {
             if (!useTouch) {
               trace.push({ tick: smokeTick ?? 1, action: "key_down", key: "Space" });
@@ -1474,9 +1476,8 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
     let latestRuntimeProbe: RuntimeProbeResult | null = null;
     let latestCanvasProbe: GameplayCanvasProbe | null = null;
     const gameplayMode = params.profile.gameplayMode ?? "action";
-    const hasExtendedProbes = Boolean(
-      params.profile.experienceProbe || params.profile.regressionProbes?.length,
-    );
+    const replayProbe = params.profile.experienceProbe ?? params.profile.regressionProbes?.[0];
+    const hasExtendedProbes = Boolean(replayProbe);
     const maxProbeControlMs = [
       ...(params.profile.experienceProbe ? [params.profile.experienceProbe] : []),
       ...(params.profile.regressionProbes ?? []),
@@ -1621,7 +1622,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
       if (!navigationError) {
         try {
           ctrlHandle.resetPaintCache();
-          await triggerRealStart(ctrlHandle, vp, trace, params.signal, probe.hasHook);
+          await triggerRealStart(ctrlHandle, vp, trace, params.signal, { requirePlaying: probe.hasHook, replayProbe });
         } catch (err) {
           if ((err as Error).name === "AbortError") throw err;
           startInteractionError = err instanceof Error ? err.message : String(err);
@@ -1735,7 +1736,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
       assertions.push({
         id: "start_transitions_to_playing",
         viewportId: vp.id,
-        name: "Real start interaction transitions game to playing phase",
+        name: "Game reaches playing phase automatically or through real start input",
         mandatory: isMandatory("start_transitions_to_playing"),
         passed: startOk,
         ...(capturedPlaying ? { screenshotPath: framePlaying } : {}),
@@ -1766,6 +1767,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
     let quality: ViewportQuality | undefined;
     let baseControl: DrainedTrajectory = ctrlDrained;
     let experienceAssertionIndex = -1;
+    let missingOutcomeTick: number | undefined;
     const inputTag = `${vp.id}:input`;
     const inputHandle = await this.openIsolatedPage({
       startMs: params.startMs,
@@ -1804,7 +1806,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
           await sleep(160, params.signal);
           await evalVoid(inputHandle, inPageInstallRecorder(gameplayMode, hasExtendedProbes), params.signal);
 
-          await triggerRealStart(inputHandle, vp, trace, params.signal);
+          await triggerRealStart(inputHandle, vp, trace, params.signal, { replayProbe });
 
           let snapInStartRes = await readSnapshotSafe(inputHandle, params.signal);
           const earliestCtrlTick = Math.min(
@@ -2152,6 +2154,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
         const outcome = await assessExperienceResult({
           probe: params.profile.experienceProbe, result: probeResult, error: probeError ?? inputInteractionError,
           control: ctrlDrained, active: inputDrained, deliveryTick: inputDelivery?.tick,
+          onMissingControl: tick => { missingOutcomeTick = tick; },
           before: beforeInputFrame, after: capturedAction ? frameAction : undefined,
         });
         experienceAssertionIndex = assertions.length;
@@ -2366,7 +2369,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
               await navigateWithTimeout(handle, url, timeout, retrySignal);
               await waitForBootReady(handle, timeout, params.profile.requiresPressMakeHook, retrySignal);
               await evalVoid(handle, inPageInstallRecorder(gameplayMode), retrySignal);
-              await triggerRealStart(handle, vp, [], retrySignal);
+              await triggerRealStart(handle, vp, [], retrySignal, { replayProbe });
               const started = await readSnapshotSafe(handle, retrySignal);
               if (!started.ok) return null;
               await waitForRecordedTick(handle, targetTick, 2800, retrySignal);
@@ -2391,25 +2394,35 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
       if (recoveredInput.recoveredControl) {
         baseControl = recoveredInput.recoveredControl;
       }
-      if (recoveredInput.recoveredControl && params.profile.experienceProbe && experienceAssertionIndex >= 0) {
+      // Reuse the idle-only collector after timing and restart captures. A recovered
+      // differential already includes a real retry, so never stack another pass.
+      const probe = params.profile.experienceProbe;
+      const outcomeControl = recoveredInput.recoveredControl ?? (inputCheck.ok && probe && missingOutcomeTick !== undefined
+        ? await this.collectRegressionIdleControl({
+          startMs: params.startMs, activeHandles: params.activeHandles, probeNum: 0,
+          viewport: vp, allowedOrigin, url, profile: params.profile, gameplayMode, probe,
+          targetTick: missingOutcomeTick + 4, consoleErrors, waivedConsoleErrors, pageErrors,
+          ...(params.signal ? { signal: params.signal } : {}),
+        }) : undefined);
+      if (outcomeControl && probe && experienceAssertionIndex >= 0) {
         const expAssertion = assertions[experienceAssertionIndex]!;
         let expPassedAfterRecovery = expAssertion.passed;
         if (!expAssertion.passed) {
           const reOutcome = await assessExperienceResult({
-            probe: params.profile.experienceProbe, result: probeResult, error: probeError ?? inputInteractionError,
-            control: recoveredInput.recoveredControl, active: inputDrained, deliveryTick: inputDelivery?.tick,
+            probe, result: probeResult, error: probeError ?? inputInteractionError,
+            control: outcomeControl, priorControl: ctrlDrained, active: inputDrained, deliveryTick: inputDelivery?.tick,
             before: beforeInputFrame, after: capturedAction ? frameAction : undefined,
           });
           expAssertion.passed = reOutcome.passed;
           expAssertion.message = reOutcome.message;
           expPassedAfterRecovery = reOutcome.passed;
         }
-        if (expPassedAfterRecovery && params.profile.experienceProbe.metric && !representativeAudio) {
+        if (recoveredInput.recoveredControl && expPassedAfterRecovery && probe.metric && !representativeAudio) {
           const recoveredIdleHostAudio = recoveredInput.recoveredIdleHostAudioComplete
             ? mergeHostAudioObservations(ctrlHostAudio, recoveredInput.recoveredIdleHostAudio)
             : undefined;
           const recoveredAudio = observeRepresentativeAudio({
-            metric: params.profile.experienceProbe.metric,
+            metric: probe.metric,
             delivery: inputDelivery,
             active: inputDrained,
             idle: recoveredInput.recoveredControl,
@@ -3022,7 +3035,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
       await evalVoid(probeHandle, inPageInstallRecorder(params.gameplayMode, true), params.signal);
 
       probeHandle.resetPaintCache();
-      await triggerRealStart(probeHandle, vp, params.trace, params.signal);
+      await triggerRealStart(probeHandle, vp, params.trace, params.signal, { replayProbe: params.probe });
 
       const startSnapRes = await readSnapshotSafe(probeHandle, params.signal);
       if (!startSnapRes.ok) {
@@ -3098,56 +3111,34 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
       await probeHandle.close();
     }
 
+    let missingTick: number | undefined;
+    const sample = {
+      probe: params.probe, result: probeResult, error: probeError,
+      active: activeDrained, deliveryTick: delivery?.tick,
+      before: capturedBefore ? beforePath : undefined, after: capturedAfter ? afterPath : undefined,
+    };
     let outcome = await assessExperienceResult({
-      probe: params.probe,
-      result: probeResult,
-      error: probeError,
-      control: params.baseControl,
-      active: activeDrained,
-      deliveryTick: delivery?.tick,
-      before: capturedBefore ? beforePath : undefined,
-      after: capturedAfter ? afterPath : undefined,
+      ...sample, control: params.baseControl, onMissingControl: tick => { missingTick = tick; },
     });
-
-    if (!outcome.passed && params.probe.metric && !probeError && probeResult && delivery !== null) {
-      const baseTicks = new Set(params.baseControl.points.map((p) => p.tick));
-      const uncoveredTicks = activeDrained.points
-        .filter(
-          (p) =>
-            p.tick >= delivery.tick &&
-            p.snapshot.metrics[params.probe.metric!.name] === params.probe.metric!.equals,
-        )
-        .map((p) => p.tick)
-        .filter((t) => !baseTicks.has(t));
-      if (uncoveredTicks.length > 0) {
-        const idleControl = await this.collectRegressionIdleControl({
-          startMs: params.startMs,
-          viewport: vp,
-          allowedOrigin: params.allowedOrigin,
-          url: params.url,
-          profile: params.profile,
-          gameplayMode: params.gameplayMode,
-          probe: params.probe,
-          probeNum: params.probeNum,
-          targetTick: Math.max(...uncoveredTicks) + 4,
-          consoleErrors: params.consoleErrors,
-          waivedConsoleErrors: params.waivedConsoleErrors,
-          pageErrors: params.pageErrors,
-          activeHandles: params.activeHandles,
-          ...(params.signal ? { signal: params.signal } : {}),
-        });
-        if (idleControl) {
-          outcome = await assessExperienceResult({
-            probe: params.probe,
-            result: probeResult,
-            error: probeError,
-            control: idleControl,
-            active: activeDrained,
-            deliveryTick: delivery.tick,
-            before: capturedBefore ? beforePath : undefined,
-            after: capturedAfter ? afterPath : undefined,
-          });
-        }
+    if (missingTick !== undefined) {
+      const idleControl = await this.collectRegressionIdleControl({
+        startMs: params.startMs,
+        viewport: vp,
+        allowedOrigin: params.allowedOrigin,
+        url: params.url,
+        profile: params.profile,
+        gameplayMode: params.gameplayMode,
+        probe: params.probe,
+        probeNum: params.probeNum,
+        targetTick: missingTick + 4,
+        consoleErrors: params.consoleErrors,
+        waivedConsoleErrors: params.waivedConsoleErrors,
+        pageErrors: params.pageErrors,
+        activeHandles: params.activeHandles,
+        ...(params.signal ? { signal: params.signal } : {}),
+      });
+      if (idleControl) {
+        outcome = await assessExperienceResult({ ...sample, control: idleControl, priorControl: params.baseControl });
       }
     }
 
@@ -3191,9 +3182,9 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
       await navigateWithTimeout(handle, params.url, params.profile.bootTimeoutMs, params.signal);
       await waitForBootReady(handle, params.profile.bootTimeoutMs, params.profile.requiresPressMakeHook, params.signal);
       await sleep(160, params.signal);
-      await evalVoid(handle, inPageInstallRecorder(params.gameplayMode, true), params.signal);
+      await evalVoid(handle, inPageInstallRecorder(params.gameplayMode, true, true), params.signal);
       handle.resetPaintCache();
-      await triggerRealStart(handle, params.viewport, [], params.signal);
+      await triggerRealStart(handle, params.viewport, [], params.signal, { replayProbe: params.probe });
       await waitForRecordedTick(
         handle,
         params.targetTick,
@@ -3728,10 +3719,12 @@ async function triggerRealStart(
   vp: ViewportPreset,
   trace: InputTraceStep[],
   signal?: AbortSignal,
-  requirePlaying = true,
+  { requirePlaying = true, replayProbe }: { requirePlaying?: boolean; replayProbe?: ExperienceProbe | undefined } = {},
 ): Promise<boolean> {
   const touch = vp.hasTouch || vp.isMobile;
+  const sequence = vp.id === "mobile-landscape" ? replayProbe?.[vp.id] ?? replayProbe?.mobile : replayProbe?.[vp.id];
   return runStartProbe({
+    hasReplayInput: sequence?.some(step => step.type !== "wait") ?? false,
     locate: () => evalJson<StartTarget>(handle, IN_PAGE_FIND_START_TARGET, signal),
     tap: (x, y) => touch ? cdpTouchHold(handle, x, y, 45, signal) : cdpMouseClick(handle, x, y, signal),
     space: async () => {

@@ -5,7 +5,7 @@ import {
 } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
 import { isClockMetricKey, isFrameTimingKey, isNonDeterministicAudioAmplitudeKey } from "./core-assertions.js";
-import { replayExperience, resolveExperienceProbeSequence } from "./experience-replay.js";
+import { replaySequence, resolveExperienceProbeSequence } from "./experience-replay.js";
 import { compareReviewPixels, createReviewStore, cropOriginal, readReviewPixels } from "./review-media.js";
 import { storeGameAudio, type ReviewFile, type StoreMedia } from "./review-audio.js";
 import { reviewFindings } from "./review-findings.js";
@@ -20,6 +20,7 @@ export { hostAudioProbeScript } from "./representative-audio.js";
 type AudioMode = ExperienceReviewRequest["audio"];
 type Frame = ExperienceReviewView["frames"][number];
 type Input = ExperienceReviewView["inputs"][number];
+const MAX_COMPARISON_PADDING_MS = 1500;
 export interface ReviewSource {
   viewport: ViewportPreset;
   url: string;
@@ -62,6 +63,19 @@ function chooseAlternative(ctx: ReviewContext, viewport: ViewportPreset, request
     omitted: true };
 }
 
+// A diagnostic variant can inherit the primary outcome wait even though it
+// has no required outcome of its own. Observe it at the primary horizon
+// instead. Keep the original plans for delivery checks and all other replays.
+function inheritsOutcomeWait(primary: ExperienceProbe, other: ExperienceProbe, viewport: ViewportPreset) {
+  if (!primary.metric || primary.finalState || other.metric || other.finalState) return false;
+  const last = resolveExperienceProbeSequence(primary, viewport).at(-1);
+  const inherited = resolveExperienceProbeSequence(other, viewport).at(-1);
+  if (last?.type !== "wait" || inherited?.type !== "wait" || canonicalJson(last) !== canonicalJson(inherited)) return false;
+  const { condition } = last.until;
+  return condition.operator === "eq" && condition.metric === primary.metric.name &&
+    condition.value === primary.metric.equals;
+}
+
 type Capture = { file: ReviewFile; role: Frame["role"]; start: number; end: number; snapshot: GameSnapshot | null };
 async function persistFrames(samples: Capture[], zero: number, run: Frame["run"], store: StoreMedia, ctx: ReviewContext) {
   const root = ctx.evidenceBaseDir ?? ctx.evidenceOutputDir;
@@ -96,7 +110,7 @@ async function persistFrames(samples: Capture[], zero: number, run: Frame["run"]
 }
 
 async function play(source: ReviewSource, ctx: ReviewContext, probe: ExperienceProbe,
-  run: Frame["run"], audio: AudioMode, store: StoreMedia) {
+  run: Frame["run"], audio: AudioMode, store: StoreMedia, horizonMs?: number) {
   const session = await source.open(audio);
   const { viewport } = source;
   const now = () => session.evaluate<number>("window.__pmReviewClock.now()");
@@ -133,6 +147,11 @@ async function play(source: ReviewSource, ctx: ReviewContext, probe: ExperienceP
     const legends = ctx.experienceReviewRequest?.discoverActions &&
       viewport.id === "desktop" && run === "primary" ? await readLegends(session).catch(() => []) : [];
     const sequence = resolveExperienceProbeSequence(probe, viewport);
+    const target = run === "alternative" && horizonMs !== undefined && ctx.profile.experienceProbe?.metric;
+    const watch = target ? { seed: ctx.seed, sceneId: ctx.startSceneId, metric: target } : undefined;
+    const sampleOutcome = run === "alternative" && horizonMs !== undefined && ctx.profile.experienceProbe &&
+      inheritsOutcomeWait(ctx.profile.experienceProbe, probe, viewport);
+    const playback = sampleOutcome ? sequence.slice(0, -1) : sequence;
     const firstControl = sequence.findIndex(step => step.type !== "wait");
     const replay = async (repeat: boolean) => {
       const { metric: _, finalState: _state, ...withoutMetric } = probe;
@@ -148,7 +167,7 @@ async function play(source: ReviewSource, ctx: ReviewContext, probe: ExperienceP
       };
       let flight: Promise<void> | undefined;
       try {
-        await replayExperience(repeat ? withoutMetric : probe, viewport, {
+        await replaySequence(repeat ? withoutMetric : probe, playback, viewport, {
           signal: ctx.signal,
           send: async (method, args) => {
             const receipt = await session.sendCdp(method, args);
@@ -159,7 +178,7 @@ async function play(source: ReviewSource, ctx: ReviewContext, probe: ExperienceP
           beforeStep: async (index) => {
             // A preparatory wait can span a countdown or a prior transition.
             if (!repeat && index === firstControl) {
-              await session.evaluate("window.__pmReviewClock.start()");
+              await session.evaluate("window.__pmReviewClock.start(" + (watch ? JSON.stringify(watch) : "") + ")");
               await capture("before");
             }
             await session.evaluate("window.__pmReviewClock.step(" + (index + (repeat ? sequence.length : 0)) + ")");
@@ -175,20 +194,42 @@ async function play(source: ReviewSource, ctx: ReviewContext, probe: ExperienceP
       }
     };
     const completed = await replay(false);
+    const start = samples.find(s => s.role === "before");
+    // A final screenshot also takes time. For a detached outcome wait, use
+    // up to the existing padding cap even if the gap just exceeds it. Only
+    // the measured end samples can establish comparability in reviewFindings.
+    if (start && completed && horizonMs !== undefined) {
+      const gap = horizonMs - (await now() - start.end);
+      if (gap > 0 && (sampleOutcome || gap <= MAX_COMPARISON_PADDING_MS)) {
+        await session.pause(Math.min(MAX_COMPARISON_PADDING_MS, Math.ceil(gap)));
+      }
+    }
     await capture(run === "primary" ? "after" : "alternative");
+    const end = samples.at(-1);
     if (completed && run === "primary" && (await validState())?.phase === "playing") {
       await replay(true);
       await capture("repeat");
     }
-    const report = await session.evaluate<{ inputs: (Input & { point?: [number, number] })[]; windows: unknown }>(
+    const report = await session.evaluate<{ inputs: (Input & { point?: [number, number] })[]; releases?: Input[]; windows: unknown;
+      outcome?: "reached" | "sampled" | "unknown" }>(
       "(() => { window.__PRESSMAKE_HOST_AUDIO_PROBE__?.read(); return window.__pmReviewClock.finish() })()");
     const zero = report.inputs[0]?.atMs;
     if (zero === undefined || !Number.isFinite(zero)) throw Error("No trusted input delivered");
     const inputs = report.inputs.map(({ control, atMs, step }) => ({ run, step, control, atMs: atMs - zero }));
+    const initialInputs = report.inputs.filter(i => i.step < sequence.length);
+    const holds = sequence.map((step, index) => {
+      if (step.type !== "key" && step.type !== "tap") return;
+      const input = initialInputs.find(i => i.step === index);
+      const release = report.releases?.find(r => r.step === index && r.control === input?.control);
+      return input && release && release.atMs >= input.atMs ? release.atMs - input.atMs : undefined;
+    });
     await session.drainPendingChecks?.();
     return {
       // Compare the actual delivered controls locally. Do not send coordinates or raw clocks to the reviewer.
-      controls: canonicalJson(report.inputs.map(i => [i.control, i.point ?? null])),
+      start: start?.snapshot, end: end?.snapshot, holds,
+      ...(watch ? { outcome: report.outcome ?? "unknown" as const } : {}),
+      horizonMs: end && start ? end.end - start.end : undefined,
+      controls: canonicalJson(initialInputs.map(i => [i.control, i.point ?? null])),
       mapped, legends,
       inputs, frames: await persistFrames(samples, zero, run, store, ctx),
       audio: await storeGameAudio(audio, report.windows, zero, store),
@@ -216,8 +257,10 @@ export async function collectExperienceReview(ctx: ReviewContext, sources: Revie
     const alternative = chooseAlternative(ctx, source.viewport, request, probe);
     const primary = store && await play(source, ctx, probe, "primary", request.audio, store).catch(unknown);
     if (primary?.completed && primary.legends.length) legends = primary.legends;
+    const paired = request.alternative && request.alternative === alternative?.probe;
+    const horizon = paired && primary?.completed ? primary.horizonMs : undefined;
     const other = primary && store && alternative &&
-      await play(source, ctx, alternative.probe, "alternative", "unavailable", store).catch(unknown);
+      await play(source, ctx, alternative.probe, "alternative", "unavailable", store, horizon).catch(unknown);
     const view: ExperienceReviewView = {
       viewportId, width, height, action: probe.action, expected: probe.expected,
       ...(alternative ? { alternative: alternative.probe.action } : {}),
@@ -231,6 +274,8 @@ export async function collectExperienceReview(ctx: ReviewContext, sources: Revie
       view, probe, sequence: resolveExperienceProbeSequence(probe, source.viewport), request,
       primaryCompleted: primary?.completed === true, otherCompleted: other?.completed === true,
       distinctInputs: Boolean(primary && other && primary.controls !== other.controls),
+      ...(paired && primary && other
+        ? { paired: { primary, other } } : {}),
       omitted: alternative?.omitted === true,
       assertions: assertions.filter(a => a.viewportId === viewportId),
       terminals: terminals.filter(t => t.viewportId === viewportId && t.sceneId === ctx.startSceneId && t.seed === ctx.seed),
@@ -245,6 +290,7 @@ export async function collectExperienceReview(ctx: ReviewContext, sources: Revie
   }
   const review: ExperienceReview = {
     version: 1, artifactDigestHex: ctx.artifact.artifactDigestHex, seed: ctx.seed, sceneId: ctx.startSceneId,
+    ...(request.alternative && ctx.artifact.builtFromSourceRev ? { sourceRev: ctx.artifact.builtFromSourceRev } : {}),
     ...(request.intent ? { intentDigestHex: sha256Hex(request.intent) } : {}), views,
   };
   if (request.intent && (request.actionProbes?.length || request.discoverActions)) {

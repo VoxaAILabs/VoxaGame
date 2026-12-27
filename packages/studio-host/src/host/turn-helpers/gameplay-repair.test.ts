@@ -66,3 +66,95 @@ it("requires a measured old mismatch and two independent full passes with the sa
     expect(measureGameplayRepair({ ...trial, ...patch })).toBeUndefined();
   }
 });
+
+it("uses the same editable hypothesis, paired samples and full device coverage for a private handoff", async () => {
+  const { directionGain } = await import("./direction-repair.js");
+  const { directionProbe, DIRECTION_OBSERVATION } = await import("@pressmake/protocol");
+  const { createGameplayGuard } = await import("@pressmake/core");
+  const directed = DesignConstraintsSchema.parse({ ...design, gameplayRule: { kind: "open" },
+    playDirection: { aim: "deliberation", chosen: "select then transmit", over: "auto-send",
+      keep: "pulse reaches the receiver", compare: "omit-last" } });
+  const alt = directionProbe(directed)!;
+  const sample = (fixed: boolean) => {
+    const sourceRev = (fixed ? "2" : "1").repeat(64);
+    const ev = observation(fixed ? "after" : "before", true);
+    const artifactDigestHex = fixed ? candidateDigest : baselineDigest;
+    const evidence = PlaytestEvidenceSchema.parse({ ...ev, artifactDigestHex, regressionProbes: [],
+      assertions: [...ev.assertions, ...profile.viewports.map(view => ({ viewportId: view.id,
+        id: "restart_resets_state_cleanly", name: "restart", mandatory: true, passed: true }))],
+      experienceReview: { version: 1, artifactDigestHex, sourceRev, seed: ev.seed, sceneId: ev.startSceneId,
+        intentDigestHex: "c".repeat(64), views: profile.viewports.map(view => ({
+          viewportId: view.id, width: view.width, height: view.height, action: "transmit", expected: "pulse",
+          alternative: alt.action, audio: { status: "unavailable", tracks: [], windows: [] },
+          inputs: ["primary", "alternative"].flatMap(run => (run === "primary" ? ["KeyE", "Space"] : ["KeyE"])
+            .map((key, step) => ({ run, step, control: view.id === "desktop" ? key : "touch", atMs: step * 160 }))),
+          frames: ["primary", "alternative"].flatMap(run => ["before", "during", run === "primary" ? "after" : "alternative"]
+            .map((role, n) => ({ run, role, path: run + n + ".png", sha256Hex: String(n).repeat(64),
+              atMs: n * 190 - 10, uncertaintyMs: 5, tick: n * 10, phase: "playing", changedFraction: n * 0.12, events: [],
+              changes: n ? [{ name: "result", from: 0, to: run === "primary" || !fixed ? 1 : -1 }] : [] }))),
+          findings: [{ aspect: "feedback", status: "observed", observation: "state changed", suggestion: "inspect" },
+            { aspect: "skip", status: fixed ? "observed" : "concern", observation: DIRECTION_OBSERVATION + " " + alt.action,
+              suggestion: "check the choice" }],
+        })) },
+    });
+    return { sourceRev, design: directed, evidence };
+  };
+  const a = sample(false), b = sample(true);
+  expect(directionGain(a, b)).toBe(true);
+  // A revisable comparison needs no exclusive creator rule. Missing fields in
+  // a later design should invalidate the comparison without aborting review.
+  const noRule = structuredClone(directed);
+  delete noRule.gameplayRule;
+  expect(directionGain({ ...a, design: noRule }, { ...b, design: noRule })).toBe(true);
+  expect(directionGain(a, { ...b, design: noRule })).toBe(false);
+  for (const mutate of [
+    (x: typeof b) => { delete x.design.playDirection; },
+    (x: typeof b) => { delete x.design.experienceProbe; },
+    (x: typeof b) => { x.evidence.experienceReview!.views.pop(); },
+    (x: typeof b) => { x.evidence.experienceReview!.views[0]!.inputs.pop(); },
+    (x: typeof b) => { x.evidence.experienceReview!.views[0]!.inputs[1]!.control = "KeyX"; },
+    (x: typeof b) => { x.evidence.experienceReview!.views[1]!.inputs.at(-1)!.control = "MouseLeft"; },
+    (x: typeof b) => { x.evidence.experienceReview!.views[1]!.frames.at(-1)!.changes[0]!.to = 1; },
+    // A legacy "observed" finding can describe a different endpoint even
+    // though the alternative already succeeded and then returned to rest.
+    (x: typeof b) => {
+      const frames = x.evidence.experienceReview!.views[1]!.frames;
+      frames.find(f => f.run === "alternative" && f.role === "during")!.changes[0]!.to = 1;
+      frames.at(-1)!.changes = [];
+    },
+    (x: typeof b) => { x.evidence.experienceReview!.views[0]!.frames.length = 0; },
+    (x: typeof b) => { x.evidence.experienceReview!.views[1]!.findings[1]!.status = "insufficient"; },
+    (x: typeof b) => { x.evidence.experienceReview!.sourceRev = a.sourceRev; },
+    (x: typeof b) => { x.evidence.seed++; },
+    (x: typeof b) => { x.design.playDirection!.compare = "quick"; },
+    (x: typeof b) => { x.evidence.needsFullShipCheck = true; },
+    (x: typeof b) => { x.evidence.experienceProbe!.metric!.equals = 2; },
+  ]) {
+    const candidate = structuredClone(b);
+    mutate(candidate);
+    expect(directionGain(a, candidate)).toBe(false);
+  }
+  const revised = structuredClone(directed);
+  delete revised.playDirection;
+  revised.experienceProbe!.desktop.shift();
+  expect(() => createGameplayGuard(directed)(revised)).not.toThrow();
+  expect(() => createGameplayGuard(design)(revised)).toThrow(/Preserve the creator rule/);
+});
+
+it("keeps local restoration separate from edits, model repairs and unbound selections", async () => {
+  const { localRepairRequested } = await import("./apply-repair.js");
+  const base = {
+    projectId: "lamp", projectSessionId: "80dd2977-bd28-47b0-af16-82b08c147091",
+    expectedRevision: 1, expectedCasVersion: 1, gameplayRepairSourceRev: "b".repeat(64),
+    prompt: "Retest and save the repair locally", verificationTrack: "full_gate" as const, maxAiRepairRounds: 0,
+  };
+  expect(localRepairRequested(base)).toBe(false);
+  const request = { ...base, applyVerifiedRepair: true as const };
+  expect(localRepairRequested(request)).toBe(true);
+  expect(localRepairRequested({ ...request, prompt: "在本机重测并保存修复稿" })).toBe(true);
+  for (const extra of [{ stageScreenshotDataUrl: "pixels" }, { prompt: "And change the colors" }, { maxAiRepairRounds: 1 },
+    { approvedPlanId: "plan" }, { verificationTrack: "auto" as const }, { gameplayRepairSourceRev: undefined },
+    { projectSessionId: undefined }, { authorizedRuleChangeIds: ["rule"] }]) {
+    expect(() => localRepairRequested({ ...request, ...extra })).toThrow(/repair alone/);
+  }
+});

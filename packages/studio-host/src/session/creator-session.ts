@@ -1425,8 +1425,13 @@ export class CreatorSession {
     return this.reject(operationId, "REVISION_CONFLICT", error.message, "unknown");
   }
 
-  dispatchEditCommand(rawCmd: EditCommandInput): Promise<DispatchEditCommandResponse> {
-    return this.serialize(() => this.dispatchEditCommandLocked(rawCmd))
+  dispatchEditCommand(rawCmd: EditCommandInput, isBaseCurrent?: () => boolean): Promise<DispatchEditCommandResponse> {
+    return this.serialize(async () => {
+      if (isBaseCurrent && !isBaseCurrent()) {
+        return this.reject(rawCmd.operationId, "REVISION_CONFLICT", "Stage version changed", "unknown");
+      }
+      return this.dispatchEditCommandLocked(rawCmd);
+    })
       .catch((error) => this.conflictResult(rawCmd.operationId, error));
   }
 

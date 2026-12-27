@@ -13,7 +13,7 @@ export function message(ctx: StudioContext, projectId: string, jobId: string, re
     ctx.now().toISOString(), ctx.ownerId, projectId);
 }
 
-export function turn(ctx: StudioContext, projectId: string, jobId: string, revision: number, prompt: string) {
+export function turn(ctx: StudioContext, projectId: string, jobId: string, revision: number, prompt: string, observation?: MessageMeta["observation"]) {
   if (!prompt.trim()) return message(ctx, projectId, jobId, revision, "start", "milestone",
     "Project created.", {v: 1, key: "project.created"});
   if (scanTextForSecrets(prompt).length) return message(ctx, projectId, jobId, revision, "turn", "user",
@@ -22,7 +22,7 @@ export function turn(ctx: StudioContext, projectId: string, jobId: string, revis
   const buffer = new Uint8Array(16384);
   const {read} = new TextEncoder().encodeInto(prompt, buffer);
   return message(ctx, projectId, jobId, revision, "turn", "user", prompt.slice(0, read),
-    read < prompt.length ? {v: 1, args: {truncated: true}} : {v: 1});
+    {v: 1, ...(observation ? {observation} : {}), ...(read < prompt.length ? {args: {truncated: true}} : {})});
 }
 
 export function draftDiff(ctx: StudioContext, projectId: string, jobId: string, beforeRevision: number,

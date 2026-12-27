@@ -715,10 +715,13 @@ export function buildLiveStageProgressSnapshot(
   return LiveStageProgressSnapshotSchema.parse({
     jobId: parsed.jobId,
     depthMode, hasOwner, terminal,
-    ...(parsed.refinementDraft?.kind === "gameplay_repair" && parsed.refinementDraft.ruleQuote &&
+    ...(parsed.targetedRefinementPlan?.stopReason !== "user_cancelled" && !stageReceipts.some(s => s.status === "cancelled") &&
+        parsed.refinementDraft?.kind === "gameplay_repair" && parsed.refinementDraft.ruleQuote &&
         parsed.refinementDraft.baselineRevision === parsed.activeDraftRevision ? { gameplayRepair: {
       sourceRev: parsed.refinementDraft.sourceRev, baselineRevision: parsed.refinementDraft.baselineRevision,
       quote: parsed.refinementDraft.ruleQuote,
+      ...(terminal && parsed.refinementDraft.authorRound === 0 && parsed.initialAttemptId &&
+          parsed.checkpoint?.attemptId === parsed.initialAttemptId ? { localRetest: true } : {}),
     } } : {}),
     visualDeliveryStatus: parsed.visualReviewStatus,
     inputTokens, outputTokens, totalTokens: inputTokens + outputTokens, stepCount,

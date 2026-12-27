@@ -484,25 +484,55 @@ function measureReplayResponse({ delivery, active, control }: ResponseInput): Re
 export async function assessExperienceResult(params: {
   probe: ExperienceProbe; result?: string | undefined; error?: string | undefined; deliveryTick?: number | undefined;
   control: DrainedTrajectory; active: DrainedTrajectory; before?: string | undefined; after?: string | undefined;
+  priorControl?: DrainedTrajectory;
+  /** Request at most one independent idle pass, only for a missing target sample. */
+  onMissingControl?: (tick: number) => void;
 }): Promise<{ passed: boolean; message: string; response?: ReplayResponse }> {
   if (params.error || !params.result) return { passed: false, message: params.error ?? "The representative action did not finish" };
   if (!params.before || !params.after || params.deliveryTick === undefined) {
     return { passed: false, message: "A real input and two frames from the same playthrough are required" };
   }
-  if (params.control.violations.length || params.active.violations.length) {
+  if (params.control.violations.length || params.active.violations.length || params.priorControl?.violations.length) {
     return { passed: false, message: "Invalid gameplay telemetry during representative replay" };
   }
+  const last = params.active.points.at(-1);
+  const delivery = last && "delivery" in last ? last.delivery as ResponseInput["delivery"] : undefined;
   const metric = params.probe.metric;
   if (metric) {
     if (!gameplayMetric(metric.name)) return { passed: false, message: "Timing or audio amplitude cannot establish a gameplay response" };
     const idle = new Map(params.control.points.map(p => [p.tick, p.snapshot]));
     const afterInput = params.deliveryTick;
-    const observed = params.active.points.some(p => {
-      const control = idle.get(p.tick);
-      return p.tick >= afterInput && control && control.seed === p.snapshot.seed && control.sceneId === p.snapshot.sceneId && p.snapshot.metrics[metric.name] === metric.equals &&
+    // Keep independent observations. A retry cannot erase a prior counterexample.
+    const first = params.active.points[0]?.snapshot;
+    if (params.priorControl) {
+      const invalid = ({ points }: DrainedTrajectory) => points.some(({ tick, snapshot }, index) =>
+        tick !== snapshot.tick || (index > 0 && tick <= points[index - 1]!.tick) ||
+        !first || snapshot.seed !== first.seed || snapshot.sceneId !== first.sceneId ||
+        !Object.hasOwn(snapshot.metrics, metric.name) || snapshot.metrics[metric.name] === metric.equals);
+      const differs = params.priorControl.points.some(({ tick, snapshot }) => {
+        const retry = idle.get(tick);
+        return retry && describeInteractiveSnapshotDiff(snapshot, retry, "idle", "retry", true).length > 0;
+      });
+      if (invalid(params.priorControl) || invalid(params.control) || differs)
+        return { passed: false, message: "Independent idle runs conflict or already show the requested " + metric.name };
+    }
+    let missing: number | undefined;
+    const observed = params.active.points.some(({ tick, snapshot }) => {
+      if (tick < afterInput || snapshot.metrics[metric.name] !== metric.equals) return false;
+      const control = idle.get(tick);
+      if (!control) { missing = tick; return false; }
+      return control.seed === snapshot.seed && control.sceneId === snapshot.sceneId &&
         Object.hasOwn(control.metrics, metric.name) && control.metrics[metric.name] !== metric.equals;
     });
-    if (!observed) return { passed: false, message: "Could not distinguish the requested " + metric.name + " result from an idle run at the same tick" };
+    if (!observed) {
+      // Both neighbors can be identical while the result toggles on every simulation
+      // step. Only an actual idle sample at the same tick can distinguish that case.
+      if (missing !== undefined && !params.control.points.some(({ snapshot }) => snapshot.metrics[metric.name] === metric.equals)) {
+        if (!params.priorControl) params.onMissingControl?.(missing);
+        return { passed: false, message: "Insufficient same-tick idle evidence for " + metric.name };
+      }
+      return { passed: false, message: "Could not distinguish the requested " + metric.name + " result from an idle run at the same tick" };
+    }
   }
   try {
     const [before, after] = await Promise.all([params.before, params.after].map(async file => decodeStandardPngRgba(await readFile(file))));
@@ -513,8 +543,6 @@ export async function assessExperienceResult(params: {
   } catch {
     return { passed: false, message: "Could not decode the representative-action frame pair" };
   }
-  const last = params.active.points.at(-1);
-  const delivery = last && "delivery" in last ? last.delivery as ResponseInput["delivery"] : undefined;
   const response = delivery && delivery.tick === params.deliveryTick
     ? measureReplayResponse({ delivery, control: params.control, active: params.active }) : undefined;
   return { passed: true, message: params.result, ...(response ? { response } : {}) };

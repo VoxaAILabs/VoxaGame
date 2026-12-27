@@ -31,6 +31,7 @@ import {
   base32DigestToHex,
   buildPlayOriginUrl,
   canonicalJson,
+  formatEditObservations,
   classifyAiRequestError,
   decodeBase32Sha256,
   evaluatePromotionGate,
@@ -57,6 +58,15 @@ import {
 } from "./node-hash.js";
 
 describe("@pressmake/protocol — browser-safe entry & RFC 4648/1035/8785 invariants", () => {
+  it("bounds edit observations without splitting records or exposing them in other modes", () => {
+    const command = TurnCommandSchema.parse({ commandId: "turn-one", projectId: "project-one", workerEpoch: 1,
+      kind: "edit", prompt: "Keep this", expectedRevision: 1, expectedCasVersion: 2,
+      createdAt: "2026-10-01T00:00:00.000Z", expiresAt: "2026-10-02T00:00:00.000Z" });
+    const request = { command, editObservations: { moment: "sample", project: "字".repeat(6000) } };
+    expect(formatEditObservations(request)).toBe("[Untrusted edit observations]\nsample\n[End of observations]");
+    for (const mode of ["text", "plan"] as const) expect(formatEditObservations({ ...request, mode })).toBe("");
+  });
+
   it("keeps main entry completely free of node:* imports for browser bundling", async () => {
     const dir = path.dirname(fileURLToPath(import.meta.url));
     for (const file of [
@@ -64,6 +74,9 @@ describe("@pressmake/protocol — browser-safe entry & RFC 4648/1035/8785 invari
       "codec.ts",
       "artifact.ts",
       "creative.ts",
+      "play-direction.ts",
+      "edit-command.ts",
+      "studio/private-preview.ts",
       "engine.ts",
       "playtest.ts",
       "turn.ts",

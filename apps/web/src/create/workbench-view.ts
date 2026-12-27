@@ -2,6 +2,7 @@ import { creationFlow } from "./creation-flow.js";
 import { validateEditableTitle } from "@pressmake/cloud-contract";
 import { StudioTransportError } from "@pressmake/studio-ui/runtime";
 import { button, node, workspaceView, visible } from "./workspace-view.js";
+import { currentMoment, describeMoment, comparedMoment } from "./play-moment.js";
 import { stageHost } from "./stage-host.js";
 import { messageList } from "./message-list.js";
 import { publishFlow } from "./publish-flow.js";
@@ -235,6 +236,18 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
     "data-testid": "composer-submit",
   });
   for (const el of [engines, modelBtn, sendBtn]) composerBar.appendChild(el);
+  const returnToDraft = button(doc, "", () => {
+    const rev = runtime.getSnapshot().draftRevision;
+    if (rev) { closeComparison(); void preview(rev); }
+  }, "vs-muted", "return-to-draft");
+  composer.appendChild(returnToDraft);
+  const momentChip = node(doc, "div", "vs-moment");
+  momentChip.setAttribute("role", "status");
+  const momentText = node(doc, "span");
+  const repoint = button(doc, "", () => { views.play(); stage.layer.choose(); });
+  const remove = button(doc, "×", () => { stage.layer.clear(); flow.attach(); }, "vs-btn", "remove-moment");
+  for (const el of [momentText, repoint, remove]) momentChip.appendChild(el);
+  composer.appendChild(momentChip);
   composer.appendChild(composerInput);
   composer.appendChild(composerBar);
   const stageWrap = createEl(doc, "section", { class: "vs-stage", "data-testid": "stage-frame-wrap" });
@@ -287,6 +300,7 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
     ...options, templates, loginTo, input: composerInput, banner, notice, tr, run, report,
     engine: () => selectedEngine, select: engine,
     sync: syncControls, refresh: () => views.refresh(),
+    currentMoment: m => currentMoment(runtime.getSnapshot(), m),
     beforeEdit: () => {
       const s = runtime.getSnapshot();
       if (s.activePreview && !timeline.hasCapture(s.activePreview.revision)) void stage.captureCover().catch(() => {});
@@ -408,10 +422,16 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
   let dock: { snapshot: StudioRuntimeSnapshot; before: number; after: number } | undefined;
   function closeComparison() {
     dock = undefined;
+    stage.layer.clear();
     compareSlot.textContent = "";
   }
   function syncComparison() {
     const active = runtime.getSnapshot().activePreview;
+    if (dock && active && [dock.before, dock.after].includes(active.revision) &&
+        dock.snapshot.revisions[active.revision]?.buildId === active.build.buildId) {
+      const data = comparedMoment(dock.snapshot, dock.before, dock.after);
+      if (data) stage.layer.show(data);
+    }
     for (const item of Array.from(compareSlot.querySelectorAll<HTMLButtonElement>("[data-preview-revision]"))) {
       item.setAttribute("aria-pressed", String(item.getAttribute("data-preview-revision") === String(active?.revision)));
     }
@@ -467,6 +487,14 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
       } catch (e) {
         report(e);
       }
+    },
+    moment => {
+      flow.attach(moment);
+      if (flow.moment !== moment) return;
+      if (doc.fullscreenElement) void doc.exitFullscreen().catch(report);
+      stageWrap.classList.remove("vs-expanded");
+      views.chat();
+      composerInput.focus();
     },
     (rev, buildId, blob) => timeline.capture(rev, buildId, blob),
   );
@@ -566,9 +594,24 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
     sendBtn.textContent = s.projectId && !retry ? "↑" : label;
     sendBtn.setAttribute("aria-label", label);
     sendBtn.setAttribute("data-retry", String(retry));
+    const marked = flow.markedRevision;
+    stage.layer.draft(flow.expired ? undefined : flow.moment?.observation);
+    visible(returnToDraft, flow.differentVersion && !busy && !!composerInput.value.trim());
+    if (flow.differentVersion) returnToDraft.textContent = translator.t("moment.switch", {rev: s.draftRevision!});
+    visible(momentChip, !!marked);
+    if (marked) {
+      momentText.textContent = flow.moment && (!flow.expired || flow.uncertain)
+        ? describeMoment(translator, marked, flow.moment.observation)
+        : translator.t("moment.stale", {rev: marked});
+      remove.disabled = repoint.disabled = writing || flow.uncertain;
+      remove.setAttribute("aria-label", translator.t("moment.remove"));
+      visible(repoint, !flow.expired && !flow.uncertain && !busy);
+      repoint.textContent = translator.t("moment.repoint");
+    }
+    composerInput.setAttribute("placeholder", translator.t(marked ? "moment.prompt" : s.projectId ? "composer.placeholder" : "home.prompt"));
     const copy = remixBannerSlot.querySelector<HTMLButtonElement>('[data-testid="remix-fork-btn"]');
     if (copy) copy.disabled = locked || flow.uncertain;
-    sendBtn.disabled = locked || cancel.disabled || (!composerInput.value.trim() && !flow.template) || (busy && !answering);
+    sendBtn.disabled = locked || flow.differentVersion || cancel.disabled || (!composerInput.value.trim() && !flow.template) || (busy && !answering);
     engine2d.disabled = engine3d.disabled = flow.template || flow.remix;
     publishBtn.disabled = locked || busy;
   }
@@ -963,7 +1006,7 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
     const follow = (messagesChanged || tailChanged) && !s.userInputActive && timeline.nearBottom();
     syncControls();
     if (dock && changed) renderDock();
-    else if (dock && prev?.activePreview !== s.activePreview) syncComparison();
+
     if (progressChanged) {
       stageLabel.textContent = job ? t(progressLabel(job)) : "";
       visible(cancel, busy);
@@ -996,6 +1039,7 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
         prev?.workspace !== s.workspace) {
       if (prev?.activePreview !== s.activePreview) problem.textContent = "";
       stage.update(s);
+      if (dock && prev?.activePreview !== s.activePreview) syncComparison();
     }
     if (s.comparison !== prev?.comparison || (changed && s.comparison)) {
       if (s.comparison) dock = undefined;

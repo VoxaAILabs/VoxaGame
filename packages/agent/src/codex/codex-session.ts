@@ -25,6 +25,7 @@ import {
   effectiveMediaRules,
   mediaBlocked,
   ExternalCliSnapshotSchema,
+  formatEditObservations,
   formatQuestionnaireAnswers,
   renderCreationRules,
   resolveEffectiveTurnEffort,
@@ -51,7 +52,7 @@ import {
 } from "../unified-tools.js";
 import { downscalePngDataUrlForAi } from "../media-tools.js";
 import { redactSecrets } from "../redact.js";
-import { extractPortableTranscript, formatTranscriptHandoffPrefix, type PortableTranscriptEntry } from "../snapshot-transcript.js";
+import { creatorTranscriptEntries, extractPortableTranscript, formatTranscriptHandoffPrefix, type PortableTranscriptEntry } from "../snapshot-transcript.js";
 import {
   CODEX_ISOLATION_CONFIG,
   CODEX_NO_DELEGATION,
@@ -650,6 +651,8 @@ export class CodexCodingSession implements CodingSession {
   private inTurnBranch: {
     attemptId: string;
     threadId: string;
+    lastTurnId: string | null;
+    hasMoment: boolean;
     server: CodexAppServer;
     workspaceDir: string;
     policyFingerprint: string;
@@ -1736,7 +1739,7 @@ export class CodexCodingSession implements CodingSession {
           this.memoryIsolationVersion === CODEX_MEMORY_ISOLATION_VERSION) {
         modelId = this.snapshotModel;
         activeThreadId = repairBranch.threadId;
-        previousTurnId = this.lastTurnId;
+        previousTurnId = repairBranch.lastTurnId;
         usedThreadContinuation = true;
       } else {
         const revisionAligned = refinement
@@ -1744,6 +1747,7 @@ export class CodexCodingSession implements CodingSession {
           : this.committedRevision === null || request.baseRevision === undefined || this.committedRevision === request.baseRevision;
         const isolationAligned = this.memoryIsolationVersion === CODEX_MEMORY_ISOLATION_VERSION;
         const forkThreadId = repairBranch?.threadId ?? (revisionAligned && isolationAligned ? this.threadId : null);
+        const forkTurnId = repairBranch ? repairBranch.lastTurnId : this.lastTurnId;
         const tryFork = mode === "execute" && forkThreadId && (!refinement || matchRepair) &&
           ((!refinement && this.toolSignature === undefined) || this.toolSignature === toolSignature);
         let started: {
@@ -1773,7 +1777,7 @@ export class CodexCodingSession implements CodingSession {
               "thread/fork",
               {
                 threadId: forkThreadId,
-                ...(this.lastTurnId ? { lastTurnId: this.lastTurnId } : {}),
+                ...(forkTurnId ? { lastTurnId: forkTurnId } : {}),
                 cwd: realIsolatedWs,
                 ephemeral: false,
                 approvalPolicy: "never",
@@ -1937,6 +1941,7 @@ export class CodexCodingSession implements CodingSession {
         : "";
       const answersBlock = formatQuestionnaireAnswers(request.questionnaireAnswers, request.questionnaireQuestions);
       const stripLegacyAssistantReplies = this.memoryIsolationVersion !== CODEX_MEMORY_ISOLATION_VERSION;
+      const observations = formatEditObservations(request);
       const fullPrompt = [
         `${usedThreadContinuation || refinement ? "" : buildHandoffPrefix(this.transcript, { userOnly: stripLegacyAssistantReplies })}${request.userPrompt}`,
         refinement && !usedThreadContinuation ? repairHandoff(request,
@@ -1945,6 +1950,7 @@ export class CodexCodingSession implements CodingSession {
         advice,
         attachmentCaption,
         answersBlock,
+        observations,
         // Repair rounds can reuse the thread while staging a fresh directory for each run.
         stagedSkills ? formatStagedSkillsReadHint(stagedSkills.root, "your filesystem tools") : "",
       ].filter(Boolean).join("\n\n");
@@ -2088,17 +2094,20 @@ export class CodexCodingSession implements CodingSession {
       // Advance accepted `(threadId, lastTurnId, transcript)` ONLY in execute mode; Plan Mode never mutates history!
       if (mode === "execute") {
         this.snapshotModel = modelId;
-        this.threadId = activeThreadId;
-        this.lastTurnId = attempt.turnId;
+        // Keep a live same-attempt repair branch, but never fork a later
+        // creator turn from a thread containing a gameplay attachment.
+        const hasMoment = Boolean((observations && request.editObservations?.moment) || repairBranch?.hasMoment);
+        this.threadId = hasMoment ? null : activeThreadId;
+        this.lastTurnId = hasMoment ? null : attempt.turnId;
         this.committedRevision = request.nextRevision ?? null;
         this.toolSignature = toolSignature;
         this.memoryIsolationVersion = CODEX_MEMORY_ISOLATION_VERSION;
-        this.inTurnBranch = { attemptId: request.attemptId, threadId: activeThreadId, server,
+        this.inTurnBranch = { attemptId: request.attemptId, threadId: activeThreadId, lastTurnId: attempt.turnId, hasMoment, server,
           workspaceDir: realIsolatedWs, policyFingerprint: policy.fingerprint };
         const now = new Date().toISOString();
         this.transcript = [
           ...(stripLegacyAssistantReplies ? this.transcript.filter(entry => entry.role === "user") : this.transcript),
-          { role: "user" as const, text: request.userPrompt.slice(0, 800), at: now },
+          ...creatorTranscriptEntries(request, now, 800),
           {
             role: "assistant" as const,
             text: (resolvedFinalText || "Applied requested changes.").slice(0, 800),

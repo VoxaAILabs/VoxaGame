@@ -4461,11 +4461,16 @@ export class StudioHost {
           }
           // Never accept a cached or caller-supplied audio grant.
           const { experienceReviewRequest: _previousReview, ...play } = p;
+          const repair = params.repairReplay;
+          if (repair && (!params.restoreTurn || p.fastSmoke || !sealedDesign))
+            throw new Error("Repair requires a full local verification.");
           const result = await this.playtest.run({
-            ...play, ...(!p.fastSmoke && sealedDesign ? experienceReviewOptions(ctx, sealedDesign) : {}),
+            ...play, ...(!p.fastSmoke && sealedDesign ? experienceReviewOptions(ctx, sealedDesign, undefined,
+              isCreatorVisibleExecute && "prompt" in params.command ? params.visibleUserPrompt ?? params.command.prompt : undefined, repair?.job) : {}),
             ...(params.turnToken ? { turnToken: params.turnToken } : {}),
           });
           assertCurrent?.();
+          if (repair) await repair.verify(result);
           return result;
         },
       },

@@ -2,6 +2,7 @@ import {
   AnswerSchema, KeepGuardSchema, RepairSchema, StudioForkResponseSchema, StudioModelChoiceSchema, validateEditableTitle,
   scanTextForSecrets, type CheckTarget, type StudioForkRequest, type StudioJob,
 } from "@pressmake/cloud-contract";
+import { PreviewMomentSchema, type PreviewMoment } from "@pressmake/protocol/studio";
 import { findStudioTemplate } from "@pressmake/protocol";
 import { currentPlayFeedback, message, playFailure, turn, type Feedback } from "./messages.js";
 import { generateOpaqueId, sha256Hex } from "../auth/pkce.js";
@@ -79,7 +80,7 @@ interface Edit {
   projectId: string;
   commandId: string;
   baseRevision: number;
-  change: {kind: "prompt"; prompt: string; modelChoice?: StudioStart["modelChoice"]}
+  change: {kind: "prompt"; prompt: string; moment?: PreviewMoment; modelChoice?: StudioStart["modelChoice"]}
     | {kind: "repair"; diagnosticId: string; modelChoice?: StudioStart["modelChoice"]}
     | {kind: "restore"; revision: number}
     | {kind: "keep"; revision: number; guard?: ReturnType<typeof KeepGuardSchema.parse>} | {kind: "build" | "check" | "publish"};
@@ -99,7 +100,8 @@ export function parseEdit(raw: unknown): Edit {
     case "prompt":
       requireStudio(typeof change.prompt === "string" && change.prompt.trim() && change.prompt.length <= 128000);
       if ("modelChoice" in change) parse(StudioModelChoiceSchema, change.modelChoice);
-      requireStudio(keys === ("modelChoice" in change ? 3 : 2));
+      if ("moment" in change) parse(PreviewMomentSchema, change.moment);
+      requireStudio(keys === 2 + Number("modelChoice" in change) + Number("moment" in change));
       break;
     case "restore": case "keep":
       if (change.kind === "keep" && "guard" in change) parse(KeepGuardSchema, change.guard);
@@ -160,6 +162,8 @@ export function edit(ctx: StudioContext, raw: unknown, options: {checkTarget?: C
       stage='review' AND generation=? AND base_revision=? AND status IN ('waiting','queued','running')`,
       projectId, ctx.ownerId, p.generation, baseRevision).first<string>("job_id");
     requireStudio(p.currentRevision === baseRevision && (!p.writerJobId || p.writerJobId === review), "REVISION_CONFLICT", 409);
+    const moment = change.kind === "prompt" ? change.moment : undefined;
+    if (moment) requireStudio(moment.revision === baseRevision, "REVISION_CONFLICT", 409);
     const jobId = generateOpaqueId("job");
     const now = ctx.now().toISOString();
     const target = "revision" in change ? await revision(ctx, projectId, change.revision) : null;
@@ -170,6 +174,23 @@ export function edit(ctx: StudioContext, raw: unknown, options: {checkTarget?: C
     }
     const restored = change.kind === "restore" && target ? {...target, revision: p.revisionCount + 1,
       parentRevision: baseRevision, jobId, createdAt: now} : null;
+    // Reject an invalid mount before storing the private prompt and gesture.
+    // Recheck in the writer transaction with a fresh clock after object I/O.
+    // Exact retries have already resolved through command().
+    const observed = moment?.identity;
+    const grantGuard = observed ? `AND EXISTS (
+      SELECT 1 FROM studio_preview_grants g JOIN studio_builds b USING(project_id,build_id)
+      JOIN studio_revisions r USING(project_id,revision,source_manifest_digest)
+      JOIN users u ON u.id=g.user_id AND u.suspended_at IS NULL
+      WHERE g.user_id=studio_projects.owner_id AND g.project_id=studio_projects.project_id
+      AND g.mount_id=? AND g.generation=? AND g.build_id=? AND b.artifact_digest=?
+      AND b.revision=studio_projects.current_revision AND b.status IN ('verified','sealed')
+      AND g.revoked_at IS NULL AND g.expires_at>?)` : "";
+    const grantArgs = () => observed ? [observed.mountId, observed.generation, observed.buildId,
+      observed.artifactDigest, ctx.now().toISOString()] : [];
+    if (observed) requireStudio(await sql(ctx, `SELECT 1 FROM studio_projects
+      WHERE project_id=? AND owner_id=? AND current_revision=? AND archived_at IS NULL ${grantGuard}`,
+      projectId, ctx.ownerId, baseRevision, ...grantArgs()).first(), "REVISION_CONFLICT", 409);
     await storeJson(ctx, payload);
     if (change.kind === "repair") {
       const prompt = await repairPrompt(ctx, projectId, baseRevision, change.diagnosticId);
@@ -190,12 +211,14 @@ export function edit(ctx: StudioContext, raw: unknown, options: {checkTarget?: C
         ${change.kind === "keep" ? "best_revision=?," : ""}
         generation=generation+? WHERE project_id=? AND owner_id=? AND writer_job_id IS ?
         AND archived_at IS NULL AND current_revision=? AND generation=? AND revision_count=? AND best_revision IS ?
-        ${change.kind === "keep" ? "AND EXISTS (SELECT 1 FROM studio_revisions WHERE project_id=? AND revision=? AND source_manifest_digest=?)" : ""}`,
+        ${change.kind === "keep" ? "AND EXISTS (SELECT 1 FROM studio_revisions WHERE project_id=? AND revision=? AND source_manifest_digest=?)" : ""} ${grantGuard}`,
         immediate ? null : jobId, now, ...(restored ? [restored.revision, restored.revision] : []),
         ...(change.kind === "keep" ? [change.revision] : []), immediate ? 1 : 0,
         projectId, ctx.ownerId, p.writerJobId, baseRevision, p.generation, p.revisionCount, p.bestRevision,
-        ...(change.kind === "keep" ? [projectId, change.revision, target!.sourceManifestDigest] : [])),
-      ...(change.kind === "prompt" ? [turn(ctx, projectId, jobId, baseRevision, change.prompt)] : []),
+        ...(change.kind === "keep" ? [projectId, change.revision, target!.sourceManifestDigest] : []),
+        ...grantArgs()),
+      ...(change.kind === "prompt" ? [turn(ctx, projectId, jobId, baseRevision, change.prompt,
+        moment ? {buildId: moment.identity.buildId, data: moment.observation} : undefined)] : []),
       ...(change.kind === "repair" ? [message(ctx, projectId, jobId, baseRevision, "turn", "user",
         "Fix this version.", {v: 1, key: "repair.requested"})] : []),
       event(ctx, jobId, immediate ? "terminal" : "stage", {revision: restored?.revision ?? baseRevision}),

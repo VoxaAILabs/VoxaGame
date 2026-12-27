@@ -6,10 +6,57 @@ import {
   ValidationReportSchema,
 } from "./artifact.js";
 import { canonicalJson, isValidBase32Digest, isValidSha256Hex } from "./codec.js";
-import { TuningParamSpecSchema } from "./creative.js";
+import { TuningParamSpecSchema, type DesignConstraints } from "./creative.js";
 import { UiSkinDescriptorBindingsSchema, UiSkinDescriptorPathSchema, UiSkinSlotIdSchema } from "./ui-skin.js";
 
 const FORBIDDEN_PATCH_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+// Bounded, non-executable observations. No game-provided prose or media.
+const UnitPoint = z.object({ x: z.number().min(0).max(1), y: z.number().min(0).max(1) }).strict();
+export function playMetricSlots(design?: DesignConstraints | null): string[] {
+  const rule = design?.gameplayRule;
+  const probe = design?.experienceProbe;
+  const names = [probe?.metric?.name, probe?.finalState?.name,
+    ...(rule?.kind === "contrast" ? [rule.metric?.name, rule.finalState?.name] : [])];
+  for (const action of design?.actionProbes?.slice(0, 4) ?? []) {
+    if (action.outcome && "metric" in action.outcome) names.push(action.outcome.metric);
+  }
+  return [...new Set(names.filter((name): name is string => !!name && /^[a-zA-Z][a-zA-Z0-9_.-]{0,63}$/.test(name)
+    && !FORBIDDEN_PATCH_KEYS.has(name)))].slice(0, 4);
+}
+export const PlayReadingsSchema = z.array(z.union([z.number().finite(), z.boolean(), z.null()])).max(4);
+const StageToken = z.string().regex(/^[a-zA-Z0-9_.:-]{1,64}$/);
+export const PlayActionSchema = z.object({
+  action: z.enum(["tap", "drag", "left", "right", "up", "down", "change"]),
+  from: UnitPoint.optional(),
+  to: UnitPoint.optional(),
+}).strict();
+
+export const PlayMomentSchema = PlayActionSchema.extend({
+  revision: SafeNonNegativeIntSchema,
+  casVersion: SafeNonNegativeIntSchema,
+  documentRevision: SafeNonNegativeIntSchema,
+  projectSessionEpoch: SafeNonNegativeIntSchema,
+  artifactDigestHex: z.string().refine(isValidSha256Hex),
+  mountProof: z.string().refine(isValidSha256Hex),
+  sceneId: StageToken,
+  seed: z.number().int().safe(),
+  frames: z.array(z.object({
+    ms: z.number().int().min(-1500).max(2500),
+    tick: SafeNonNegativeIntSchema,
+    phase: StageToken,
+    readings: PlayReadingsSchema.optional(),
+    score: z.number().finite(),
+    hull: z.number().finite(),
+    objects: z.array(UnitPoint.extend({ objectId: StageToken })).max(3),
+  }).strict()).min(2).max(5),
+}).strict().refine(({ frames, action, from, to }) =>
+  (action === "tap" || action === "drag" ? Boolean(from && to) : !from && !to) &&
+  frames[0]!.ms <= 0 && frames.at(-1)!.ms > 0 &&
+  frames.every((frame, i) => (i === 0 ||
+    (frame.ms > frames[i - 1]!.ms && frame.tick >= frames[i - 1]!.tick)) &&
+    new Set(frame.objects.map(o => o.objectId)).size === frame.objects.length));
+export type PlayMoment = z.infer<typeof PlayMomentSchema>;
 
 export const EditCommandTargetKindSchema = z.enum([
   "param",
@@ -466,6 +513,8 @@ export const NaturalLanguageEditResolutionSchema = z.discriminatedUnion("kind", 
       command: EditCommandSchema,
       summary: z.string().min(1).max(400),
       matchedField: z.string().min(1).max(160),
+      // Bound again against live projections and independent tuning readback.
+      liveOwners: z.record(EditPatchKeySchema, z.string().min(1).max(128).nullable()).optional(),
       confidence: z.enum(["exact", "alias"]),
       usedRemoteModel: z.literal(false),
     })

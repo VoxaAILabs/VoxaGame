@@ -1,4 +1,4 @@
-import type { SessionSnapshot } from "@pressmake/protocol";
+import type { CodingRunRequest, SessionSnapshot } from "@pressmake/protocol";
 import { redactSecrets } from "./redact.js";
 
 export interface PortableTranscriptEntry {
@@ -11,6 +11,13 @@ export interface PortableTranscriptEntry {
 export const DEFAULT_PORTABLE_TRANSCRIPT_ENTRY_CHARS = 1_200;
 export const DEFAULT_HANDOFF_CHARS_PER_TURN = 1_200;
 export const DEFAULT_COMPACTION_SUMMARY_CHARS = 4_000;
+
+/** User input may itself contain prompt delimiters or identical guidance.
+ * Only the host knows the original text before it assembled this turn. */
+export function creatorTranscriptEntries(request: CodingRunRequest, at: string, limit: number): PortableTranscriptEntry[] {
+  const text = request.creatorMessage === undefined ? request.userPrompt : request.creatorMessage;
+  return text === null ? [] : [{ role: "user", text: redactSecrets(text, []).slice(0, limit), at }];
+}
 
 function isLegacySummaryDuplicate(summary: string, text: string): boolean {
   return summary.trim().replace(/\s+/g, " ") === text.trim().replace(/\s+/g, " ");

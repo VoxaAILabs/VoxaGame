@@ -43,7 +43,7 @@ import {
   type MediaOperationKind,
 } from "@pressmake/protocol";
 import { AUDIO_PRESETS } from "./media-tools.js";
-import { gameplayEncoding, playtestHelp } from "./authoring-help.js";
+import { gameplayEncoding, playtestHelp, tuningHelp } from "./authoring-help.js";
 import type {
   CodexDynamicToolSpec,
   UnifiedHostToolCallbacks,
@@ -1820,6 +1820,7 @@ export class OperationRegistry {
       description: op.unifiedActionDoc ?? op.description,
       ...(op.operationId === "verify.playtest_candidate" && ctx.engineId !== "godot-4" ? playtestHelp() : {
         usage: op.action ? "Pass these fields alongside action at the top level." : "Pass these fields directly without action.",
+        ...(op.operationId === "tuning.update" ? tuningHelp(ctx.engineId) : undefined),
       }),
       parameters: structuredClone(op.inputSchema),
     };
@@ -2635,11 +2636,18 @@ const CANONICAL_CORE_OPERATIONS: readonly CanonicalOperationSpecInput[] = [
     impactScope: "read_only",
     idempotent: true,
     longRunning: false,
-    description: "Read src/config.json, src/assets.manifest.json, and design-constraints.json.",
-    unifiedActionDoc: "`stage_context` (default — reads src/config.json, src/assets.manifest.json, design-constraints.json)",
+    description: "Read live config, assets, constraints and projectMap with source locations and shared dependencies.",
+    unifiedActionDoc: "`stage_context` (default — config, assets, constraints and projectMap. Inspect entries, then focus on a selected object, event, tuning key or module)",
     legacyDescription: "Read src/config.json, src/assets.manifest.json, and design-constraints.json from the Press Make project.",
-    inputSchema: { type: "object", properties: {} },
-    resultSchema: makeResultSchema("JSON payload containing config, assets, constraints, mode, and engineId."),
+    inputSchema: { type: "object", properties: {
+      focus: {
+        type: "object", additionalProperties: false,
+        description: "Optional exact IDs or relative module path. Static leads only. Review shared uses before editing.",
+        properties: Object.fromEntries(["objectId", "sceneId", "assetSlotId", "configKey", "event", "path", "symbol"]
+          .map(key => [key, { type: "string", minLength: 1, maxLength: key === "path" ? 180 : 128 }])),
+      },
+    } },
+    resultSchema: makeResultSchema("JSON payload containing projectMap, config, assets, constraints, mode, and engineId."),
   },
   {
     operationId: "context.describe_action",

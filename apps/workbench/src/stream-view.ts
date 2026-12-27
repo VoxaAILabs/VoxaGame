@@ -1,4 +1,4 @@
-import { gameplayCandidate, gameplayFeedback, repairUsage } from "./live-growth/gameplay-feedback.js";
+import { gameplayCandidate, gameplayFeedback, localRepairDifference, localRepairLabel, repairUsage, supportsLocalRetest } from "./live-growth/gameplay-feedback.js";
 import {
   resolveVisualDeliveryStatus,
   resolveVisualGateMode,
@@ -2115,28 +2115,41 @@ export function createStreamView(context: StreamViewContext) {
       card.appendChild(hint);
     }
     const candidate = gameplayCandidate(snap, progress);
+    const difference = localRepairDifference(candidate, snap.constraints, rev, progress);
     const gameplay = gameplayFeedback(rev, ev) ??
-      (candidate && tr(`待验证 · ${candidate.quote}`, `Not yet verified · ${candidate.quote}`));
-    if (gameplay) {
+      (!difference && candidate && tr(`待验证 · ${candidate.quote}`, `Not yet verified · ${candidate.quote}`));
+    for (const text of [gameplay, difference]) {
+      if (!text) continue;
       const line = document.createElement("div");
       line.className = "stream-result-gap";
-      line.textContent = gameplay;
+      line.textContent = text;
       card.appendChild(line);
     }
     if (candidate && progress) {
       const info = document.createElement("div");
       info.className = "stream-result-gap";
-      const usage = repairUsage(settingsState.aiSettings);
+      const local = supportsLocalRetest(candidate);
+      const usage = local ? tr("在本机重新试玩，通过后保存。不调用模型。",
+        "Retest locally and save only if it passes. No model call.") : repairUsage(settingsState.aiSettings);
       info.textContent = tr(`当前仍是 ${version}。`, `Still on ${version}. `) + usage;
       const resume = document.createElement("button");
       resume.type = "button";
       resume.className = "outline-btn";
       resume.dataset.action = "repair-gameplay";
-      resume.textContent = tr("从修复稿继续并重测", "Continue from repair draft and retest");
+      resume.textContent = local ? localRepairLabel() : tr("从修复稿继续并重测", "Continue from repair draft and retest");
       resume.disabled = !isCurrent() || !!stage.getAbState()?.active;
       resume.addEventListener("click", () => {
         if (resume.disabled || !isCurrent() || progress !== settledProgress ||
-            !projectState.snapshot || gameplayCandidate(projectState.snapshot, progress) !== candidate) return;
+            stage.getAbState()?.active || !projectState.snapshot || gameplayCandidate(projectState.snapshot, progress) !== candidate) return;
+        if (local) {
+          resume.disabled = true;
+          void context.turns.runAiAgentTurn(localRepairLabel(), {
+            gameplayRepair: { progress, projectSessionId: snap.projectSessionId },
+            applyVerifiedRepair: true, disableAutoRetry: true,
+            initialPhaseLabel: tr("正在本机重测修复稿", "Retesting the repair locally"),
+          });
+          return;
+        }
         if (!context.settings.isAiReady()) {
           void context.settings.openAiSettingsModal();
           return;
@@ -2144,8 +2157,8 @@ export function createStreamView(context: StreamViewContext) {
         if (usage !== repairUsage(settingsState.aiSettings)) { renderStream(); return; }
         resume.disabled = true;
         void context.turns.runAiAgentTurn(tr(
-          `请从私有修复稿继续，保留其他玩法，修正并重新验证这条规则「${candidate.quote}」。`,
-          `Continue from the private repair draft. Preserve other gameplay and fix and retest this rule: “${candidate.quote}”.`,
+          `请从私有修复稿继续，保留其他玩法，继续验证这项玩法改动「${candidate.quote}」。`,
+          `Continue from the private repair draft. Preserve other gameplay and continue testing the change “${candidate.quote}”.`,
         ), {
           gameplayRepair: { progress, projectSessionId: snap.projectSessionId },
           disableAutoRetry: true,

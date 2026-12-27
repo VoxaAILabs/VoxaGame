@@ -1,4 +1,5 @@
-import { gameplayCandidate } from "./live-growth/gameplay-feedback.js";
+import { createRecentPlay } from "./recent-play.js";
+import { buildLocalRetest, gameplayCandidate, supportsLocalRetest } from "./live-growth/gameplay-feedback.js";
 import {
   LiveStageProgressSnapshotSchema,
   CREATION_LEASE_MS,
@@ -12,6 +13,7 @@ import {
   type FailedPlaytestDiagnosis,
   type LiveStageProgressSnapshot,
   type NaturalLanguageEditResolution,
+  type PlayMoment,
   type PostCommitDraftConflictDetail,
   type StableObjectRef,
   type TuningParamSpec,
@@ -49,6 +51,7 @@ import {
   canonicalizeEditablePropSpec,
   getAnnotatedProjectionEntities,
   isDeclaredNaturalLanguageEditCandidate,
+  matchesStageDocument,
   type ClientNaturalLanguageOutcome,
   type SyncStageProjectionOptions,
 } from "./session/creator-session-client.js";
@@ -1525,6 +1528,7 @@ export function createTurnController(context: TurnControllerContext) {
 
   function setComposerMode(mode: "execute" | "plan"): void {
     localState.composerMode = mode;
+    recentPlay?.render();
     dom.btnModeExecute.classList.toggle("active", mode === "execute");
     dom.btnModePlan.classList.toggle("active", mode === "plan");
     dom.composerPlanBanner.classList.toggle("hidden", mode !== "plan");
@@ -1580,6 +1584,8 @@ export function createTurnController(context: TurnControllerContext) {
     readonly verifiedEntityBinding?: VerifiedPointEditEntityBinding;
     readonly hadDeclaredDocEntity?: boolean;
     readonly attachedSessionEpoch?: number;
+    readonly attachedDocumentRevision?: number;
+    readonly attachedCasVersion?: number;
     attachmentHint: PointEditAttachmentHint;
     maxSeenTick?: number;
     invalidatedReason?: string | null;
@@ -1785,7 +1791,9 @@ export function createTurnController(context: TurnControllerContext) {
     }
     if (
       binding.appliedRevision === undefined ||
-      sessionSnap.documentRevision !== binding.appliedRevision ||
+      entry.attachedCasVersion !== snap.pointers.casVersion ||
+      entry.attachedDocumentRevision !== sessionSnap.documentRevision ||
+      !matchesStageDocument(snap, sessionSnap, binding.appliedRevision) ||
       (check.expectedDocumentRevision !== undefined && sessionSnap.documentRevision !== check.expectedDocumentRevision)
     ) {
       return { ok: false, reason: "草稿文档版本已变化，请重新点选目标。" };
@@ -1961,7 +1969,7 @@ export function createTurnController(context: TurnControllerContext) {
         const runtimeHasTuningKey = Boolean(liveFrame?.objects.some((o) => o.tuningKeys?.includes(key)));
         const configSpec = snap.config?.specs.find((s) => s.key === key);
         const needsRuntimeBinding = /speed$/i.test(key) && !/spin/i.test(key);
-        if (!runtimeHasTuningKey && (needsRuntimeBinding || !configSpec)) {
+        if (!runtimeHasTuningKey && ((needsRuntimeBinding && resolution.liveOwners?.[key] !== null) || !configSpec)) {
           return { ok: false, reason: "runtime_undeclared" };
         }
         if (configSpec && (configSpec.type !== docSpec.type ||
@@ -1981,6 +1989,7 @@ export function createTurnController(context: TurnControllerContext) {
     text: string,
     selectedObj: { readonly objectId: string } | null | undefined,
     onDispatchStart?: () => void,
+    stillIntended?: () => boolean,
   ): Promise<ClientNaturalLanguageOutcome> {
     if (!isDeclaredNaturalLanguageEditCandidate(text)) {
       localEditDiagnostics.sentenceUnmatched += 1;
@@ -2011,7 +2020,7 @@ export function createTurnController(context: TurnControllerContext) {
       const currentPreview = stage.getCurrentPreview();
       const currentSnap = creatorSession.getSnapshot();
       return Boolean(
-        !projectState.projectSwitching &&
+        stillIntended?.() !== false && !projectState.projectSwitching &&
           projectState.snapshot?.projectSessionId === snap.projectSessionId &&
           projectState.snapshot?.project.projectId === snap.project.projectId &&
           shell.isCurrentWorkspaceRevision(snap) &&
@@ -2072,7 +2081,7 @@ export function createTurnController(context: TurnControllerContext) {
       expectedDocumentRevision: origin.documentRevision,
       ...(onDispatchStart ? { onDispatchStart: () => onDispatchStart() } : {}),
       validateResolution: (resolution, sessionSnap) => {
-        if (resolution.kind === "edit_command" && liveFrame?.appliedRevision !== sessionSnap.documentRevision) {
+        if (resolution.kind === "edit_command" && !matchesStageDocument(snap, sessionSnap, liveFrame?.appliedRevision)) {
           return { ok: false, fallbackToAgent: false, reason: "舞台仍在同步草稿，已保留输入，请重试。" };
         }
         const verdict = validateRuntimeAndHostResolution(resolution, sessionSnap, liveFrame, snap);
@@ -2191,7 +2200,7 @@ export function createTurnController(context: TurnControllerContext) {
       editableProps: [],
       props: {},
     };
-    const normalized = normalizePointEditPrompt({
+    const pointIntent = normalizePointEditPrompt({
       text,
       pointedEntity: docEntity && stageEntity ? {
         ...docEntity,
@@ -2201,6 +2210,12 @@ export function createTurnController(context: TurnControllerContext) {
       entities: view.entities,
       cameraEntity: cameraEntity ?? null,
     });
+    // The host matches complete feel expressions against declared controls.
+    // Preserve the original words and restrict this path to the verified hit.
+    const tryTuning = !pointIntent.eligible && Boolean(docEntity?.tuningKeys.length && stageEntity?.tuningKeys?.length);
+    const normalized = tryTuning
+      ? { eligible: true, intent: "entity", targetEntityId: binding.entityId, normalizedText: text } as const
+      : pointIntent;
     if (!normalized.eligible || (normalized.intent === "entity" && !docEntity)) {
       if (normalized.eligible && normalized.intent === "entity" && !docEntity) {
         if (hasDeclaredLivePointEditProps(stageEntity)) {
@@ -2226,6 +2241,14 @@ export function createTurnController(context: TurnControllerContext) {
       sessionSnap: CreatorSessionSnapshot,
       frame: StageProjectionSnapshot,
     ) => {
+      if (tryTuning) {
+        if (resolution.kind !== "edit_command" || !resolution.liveOwners ||
+            resolution.command.target.kind !== "param" || resolution.command.applyPolicy !== "live") return false;
+        return Object.keys(resolution.command.patch).every(key =>
+          resolution.liveOwners?.[key] === binding.entityId &&
+          frame.objects.filter(o => o.tuningKeys?.includes(key)).length === 1 &&
+          frame.objects.find(o => o.objectId === binding.entityId)?.tuningKeys?.includes(key));
+      }
       const res = validatePointEditResolutionScope({
         resolution,
         intent: normalized.intent,
@@ -2345,6 +2368,9 @@ export function createTurnController(context: TurnControllerContext) {
 
   function pointEditPrompt(prompt: string, attachments?: readonly UserPromptImageAttachment[]): string {
     if (!attachments || !hasPointEditAttachments(attachments)) return prompt;
+    // A verified point is already carried as a typed selectedObject and an
+    // explicit crop. Don't prepend machine metadata to the creator's words.
+    if (attachments.length === 1 && pointEditSamples.get(attachments[0]!.id)?.verifiedEntityBinding) return prompt;
     const locations = attachments.flatMap(({ id }) => {
       const location = pointEditSamples.get(id)?.sample;
       return location ? [formatPointEditSummaryLine(location)] : [];
@@ -2355,6 +2381,9 @@ export function createTurnController(context: TurnControllerContext) {
 
   const drafts = projectState.drafts;
   let activeAttachmentOwner = "workspace";
+  const recentPlay = createRecentPlay(context, () =>
+    activeDraft() === drafts.workspace && localState.composerMode === "execute" &&
+    localState.composerAttachments.length === 0 && !stageState.selectedObject);
   let onHomeAttachmentsChanged: (() => void) | null = null;
 
   function activeDraft() {
@@ -2420,6 +2449,7 @@ export function createTurnController(context: TurnControllerContext) {
 
   function renderComposerAttachments(): void {
     const draft = activeDraft();
+    recentPlay?.render();
     if (draft.pendingNotice) {
       shell.showToast(draft.pendingNotice);
       draft.pendingNotice = "";
@@ -3157,6 +3187,8 @@ export function createTurnController(context: TurnControllerContext) {
     prompt: string,
     opts?: {
       titlePosterCandidateId?: string;
+      playMoment?: PlayMoment;
+      applyVerifiedRepair?: true;
       selectedObject?: StableObjectRef;
       userAttachments?: UserPromptImageAttachment[];
       gameplayRepair?: { progress: LiveStageProgressSnapshot; projectSessionId: string };
@@ -3188,16 +3220,30 @@ export function createTurnController(context: TurnControllerContext) {
     if (!snap || !validatePointEditAttachments(opts?.userAttachments, snap)) return;
     const selection = opts?.gameplayRepair;
     const candidate = selection && gameplayCandidate(snap, selection.progress);
+    const localRepair = opts?.applyVerifiedRepair === true;
+    const initialMount = localRepair ? stage.getMountGeneration() : undefined;
+    const initialActivity = recentPlay?.activity();
+    const keptPlaying = () => localRepair && (stage.getMountGeneration() !== initialMount ||
+      shellState.surface !== "workspace" || recentPlay?.activity() !== initialActivity ||
+      context.preview.isPointEditActive?.() || document.activeElement === dom.stageFrame);
+    const cannotRetest = () => context.stream.addNote("agent", tr(
+      "修复稿未能在本机通过重测，当前版本已保留。", "Local retest did not pass. Your version is unchanged."));
+    if (localRepair && (!selection || !supportsLocalRetest(candidate) || opts?.retryAttempt !== undefined ||
+        opts?.userAttachments?.length || opts?.playMoment || opts?.originalIntent || opts?.selectedObject ||
+        opts?.resumeFromCandidateSourceRev || opts?.approvedPlanId || opts?.titlePosterCandidateId)) return;
     const stillSelected = () => !selection || Boolean(candidate && projectState.snapshot &&
       selection.projectSessionId === projectState.snapshot.projectSessionId &&
       localState.latestStageProgress?.jobId === selection.progress.jobId &&
-      gameplayCandidate(projectState.snapshot, localState.latestStageProgress)?.sourceRev === candidate.sourceRev);
+      gameplayCandidate(projectState.snapshot, localState.latestStageProgress)?.sourceRev === candidate.sourceRev &&
+      (!localRepair || supportsLocalRetest(localState.latestStageProgress?.gameplayRepair) &&
+        !stage.getAbState()?.active && !stage.isCandidatePreview?.() && !stageState.aiPreviewPending &&
+        !context.creatorSession?.hasDirtyDraft() && !tuningState.dirtyKeys.size && !localEditPending));
     if (!stillSelected()) {
       shell.showToast(tr("修复稿已过期，请检查当前版本。", "Repair draft expired. Check the current version."));
       return;
     }
     const approvingLockedRules = Boolean(opts?.resumeFromCandidateSourceRev && opts?.authorizedRuleChangeIds?.length);
-    if (!approvingLockedRules && !context.settings.isAiReady()) {
+    if (!localRepair && !approvingLockedRules && !context.settings.isAiReady()) {
       shell.showToast(tr("请先连接 AI 引擎。", "Connect an AI engine first."));
       void context.settings.openAiSettingsModal();
       return;
@@ -3245,7 +3291,7 @@ export function createTurnController(context: TurnControllerContext) {
       let workingSnap = snap;
       // Capture current stage screenshot so multimodal models & Codex can visually inspect the game!
       const screenshot =
-        !hasPointEditAttachments(opts?.userAttachments) && !approvingLockedRules && context.preview.hasUsableStageBox() && Boolean(stage.getCurrentPreview())
+        !localRepair && !opts?.playMoment && !hasPointEditAttachments(opts?.userAttachments) && !approvingLockedRules && context.preview.hasUsableStageBox() && Boolean(stage.getCurrentPreview())
           ? await context.preview.captureStageFreezeUrl().catch(() => null)
           : null;
       if (getPendingAiSettingsWrite(state.settings)) await waitForAiSettingsWrites(state.settings);
@@ -3261,7 +3307,7 @@ export function createTurnController(context: TurnControllerContext) {
         return;
       }
       if (!shell.isCurrentWorkspaceRevision(workingSnap) || shell.isSyncPendingSnapshot(projectState.snapshot) ||
-          (!approvingLockedRules && !context.settings.isAiReady())) {
+          (!localRepair && !approvingLockedRules && !context.settings.isAiReady())) {
         shell.showToast("项目或 AI 连接状态已变更，请重试。");
         return;
       }
@@ -3292,7 +3338,7 @@ export function createTurnController(context: TurnControllerContext) {
       }
       const creatorPolicies = getCreatorPolicies();
       if (
-        !approvingLockedRules && !opts?.initialPhaseLabel && creatorPolicies?.silentAutoCompact &&
+        !localRepair && !approvingLockedRules && !opts?.initialPhaseLabel && creatorPolicies?.silentAutoCompact &&
         localState.latestContextTokens >= CONTEXT_PRESSURE_WARN_TOKENS &&
         typeof desktop.compactChatSession === "function"
       ) {
@@ -3335,7 +3381,7 @@ export function createTurnController(context: TurnControllerContext) {
       const latestSnapshot = projectState.snapshot;
       if (!latestSnapshot || latestSnapshot.projectSessionId !== origSessionId || projectState.projectSwitching ||
           !shell.isCurrentWorkspaceRevision(workingSnap) || shell.isSyncPendingSnapshot(latestSnapshot) ||
-          (!approvingLockedRules && !context.settings.isAiReady()) ||
+          (!localRepair && !approvingLockedRules && !context.settings.isAiReady()) ||
           !validatePointEditAttachments(opts?.userAttachments, latestSnapshot)) return;
       const soleAttachment = opts?.userAttachments?.length === 1 ? opts.userAttachments[0] : undefined;
       const pointSample = soleAttachment && pointEditSamples.get(soleAttachment.id);
@@ -3355,9 +3401,10 @@ export function createTurnController(context: TurnControllerContext) {
           return;
         }
         if (!validatePointEditAttachments(opts?.userAttachments, latestSnapshot) ||
-            (!approvingLockedRules && !context.settings.isAiReady())) return;
+            (!localRepair && !approvingLockedRules && !context.settings.isAiReady())) return;
       }
-      if (opts?.retryAttempt === undefined && !isExplicitRetry && opts?.beforeSubmit && !opts.beforeSubmit()) return;
+      if (opts?.playMoment && (!opts.beforeSubmit?.() || isExplicitRetry || opts.retryAttempt !== undefined)) return;
+      if (!opts?.playMoment && opts?.retryAttempt === undefined && !isExplicitRetry && opts?.beforeSubmit && !opts.beforeSubmit()) return;
       if (!stillSelected()) return;
       const continuation = opts?.resumeCandidateBaseline?.attemptId;
       if (opts?.onStarted || opts?.onAttemptStarted || continuation) {
@@ -3373,7 +3420,7 @@ export function createTurnController(context: TurnControllerContext) {
       // The display default is not a creator override. The Host owns initial classification.
       const effectiveDepthMode = opts?.depthMode ?? localState.explicitDepthMode ??
         (effectiveEffortMode === "auto" ? undefined : resolveCreationDepthMode(effectiveEffortMode));
-      if (effectiveDepthMode === "auto-refine" || effectiveDepthMode === "deep-aaa") agentTurn.creation = true;
+      if (!localRepair && (effectiveDepthMode === "auto-refine" || effectiveDepthMode === "deep-aaa")) agentTurn.creation = true;
       opts?.onTurnTokenAssigned?.(turnToken);
       agentTurnBeforeSubmitToken = null;
       const submitReq: Parameters<typeof desktop.submitAgentTurn>[0] & {
@@ -3382,6 +3429,7 @@ export function createTurnController(context: TurnControllerContext) {
         projectId: workingSnap.project.projectId,
         projectSessionId: workingSnap.projectSessionId,
         ...(opts?.titlePosterCandidateId ? { titlePosterCandidateId: opts.titlePosterCandidateId } : {}),
+        ...(opts?.playMoment ? { playMoment: opts.playMoment } : {}),
         prompt: pointEditPrompt(prompt, opts?.userAttachments),
         ...(opts?.originalIntent ? { originalPrompt: opts.originalIntent } : {}),
         expectedRevision: workingSnap.pointers.previewRev ?? 0,
@@ -3405,9 +3453,15 @@ export function createTurnController(context: TurnControllerContext) {
         maxAiRepairRounds: 2,
         turnToken,
       };
-      const res = await desktop.submitAgentTurn(submitReq);
+      const outbound = localRepair && selection ? buildLocalRetest(workingSnap, selection.progress, turnToken) : submitReq;
+      if (!outbound || !stillSelected()) return;
+      const res = await desktop.submitAgentTurn(outbound);
 
       if (projectState.snapshot?.projectSessionId !== origSessionId) {
+        return;
+      }
+      if (localRepair && !res.committed) {
+        cannotRetest();
         return;
       }
       if (res.committed) settleComposerTurnStart(turnToken, true);
@@ -3498,7 +3552,8 @@ export function createTurnController(context: TurnControllerContext) {
         context.revisions.resetDiffComparison();
         const playing = shellState.activeTab !== "game" || document.activeElement === dom.stageFrame ||
           context.liveGrowth?.isPlayingDraft?.() ||
-          Boolean(document.pointerLockElement || stage.getAbState()?.active || stage.getLastProjection()?.phase === "playing") ||
+          Boolean(document.pointerLockElement || stage.getAbState()?.active ||
+            (localRepair ? keptPlaying() : stage.getLastProjection()?.phase === "playing")) ||
           context.preview.isAnnotatorOpen() || context.preview.isStageRecording() || context.preview.isPickModeActive();
         stageState.aiPreviewPending = true;
         const repairNote =
@@ -3521,12 +3576,13 @@ export function createTurnController(context: TurnControllerContext) {
         const legacyRun = playing && mounted && !mounted.artifactDigestHex && !mounted.isDraft &&
           mounted.projectSessionId === origSessionId && mounted.revision !== revision;
         const details = [
-          legacyRun ? tr(`v${revision} 已可试玩，当前这局正在继续。`, `v${revision} is ready. Your current game continues.`) : "",
+          legacyRun || (localRepair && playing) ? tr(`v${revision} 已可试玩，当前这局正在继续。`, `v${revision} is ready. Your current game continues.`) : "",
           ...draftNotices,
         ].filter(Boolean).join(" ");
         context.stream.addNote(
           "agent",
-          `${res.assistantMessage || res.revision.summary}${repairNote}`,
+          localRepair ? tr(`重测通过，已保存为 v${revision}。`, `Retest passed. Saved v${revision}.`) :
+            `${res.assistantMessage || res.revision.summary}${repairNote}`,
           {
             ...settledTimeline,
             aiRevision: revision,
@@ -3544,13 +3600,17 @@ export function createTurnController(context: TurnControllerContext) {
           ok: true,
         }).catch(() => {});
         if (!playing) {
-          const preview = await context.preview.mountPreviewRevision({ projectSessionId: origSessionId, revision, captureFreeze: true }).catch((err: unknown) => {
+          const preview = await context.preview.mountPreviewRevision({
+            projectSessionId: origSessionId, revision, captureFreeze: !localRepair,
+            ...(localRepair ? { canSwap: () => shell.isCurrentWorkspaceRevision(latest) && !keptPlaying() } : {}),
+          }).catch((err: unknown) => {
             if (shell.isCurrentWorkspaceRevision(latest)) {
               shell.showToast(tr(`v${revision} 已保存。预览启动失败：${err instanceof Error ? err.message : String(err)}`, `v${revision} saved. Preview failed to start: ${err instanceof Error ? err.message : String(err)}`));
             }
             return null;
           });
-          if (preview) shell.showToast(tr(`已更新至 v${revision}`, `Updated to v${revision}`));
+          if (preview && stage.getCurrentPreview() === preview && preview.revision === revision &&
+              preview.artifactDigestHex === res.revision.artifactDigestHex) shell.showToast(tr(`已更新至 v${revision}`, `Updated to v${revision}`));
         }
       } else if (res.errorCode === "LOCKED_RULE_VIOLATION" && res.violatedRuleIds?.length && res.lockedRuleCandidate) {
         const { candidateSourceRev, ...baseline } = res.lockedRuleCandidate;
@@ -3738,6 +3798,10 @@ export function createTurnController(context: TurnControllerContext) {
       }
     } catch (err) {
       if (projectState.snapshot?.projectSessionId !== origSessionId) return;
+      if (localRepair) {
+        cannotRetest();
+        return;
+      }
       const msg = err instanceof Error ? err.message : String(err);
       if (msg.includes("PLAN_STALE")) {
         await showStalePlan(prompt, origSessionId, opts);
@@ -3879,6 +3943,11 @@ export function createTurnController(context: TurnControllerContext) {
       shell.showToast(tr("参考图仍在读取，请稍后发送。", "Wait for the reference images to load before sending."));
       return;
     }
+    const selectedMoment = recentPlay?.selected();
+    const momentCurrent = () => selectedMoment === undefined
+      ? recentPlay?.selected() === undefined : Boolean(selectedMoment && recentPlay?.valid(selectedMoment));
+    const expiredMoment = () => shell.showToast(tr("请移除已过期或与当前选择冲突的片段，再发送。", "Remove the expired or conflicting moment before sending."));
+    if (!momentCurrent()) return expiredMoment();
     const draft = dom.composerInput.value;
     const rawInput = draft.trim();
     const attachments = [...localState.composerAttachments];
@@ -3983,6 +4052,7 @@ export function createTurnController(context: TurnControllerContext) {
         recoveredFromBusy = true;
       }
     }
+    if (!momentCurrent()) return expiredMoment();
     const hasPointEdit = hasPointEditAttachments(attachments);
     if (hasPointEdit && !rawInput) {
       shell.showToast(tr("请先描述想改的内容。", "Describe what you want to change first."));
@@ -4018,6 +4088,10 @@ export function createTurnController(context: TurnControllerContext) {
       !shell.isSyncPendingSnapshot(activeSnap) &&
       !activeSnap.needsRepair
     ) {
+      if (selectedMoment) {
+        shell.showToast(tr("片段只适用于当前版本，请等本次修改结束。", "This moment belongs to the current version. Wait for this edit to finish."));
+        return;
+      }
       const mode = localState.composerMode;
       if (singlePointEditBinding && singlePointEditEntry && context.creatorSession?.isSupported()) {
         localEditPending = true;
@@ -4184,12 +4258,14 @@ export function createTurnController(context: TurnControllerContext) {
       }
     }
 
-    const beforeSubmit = shouldAutoEnhance || manualOriginal ? () =>
+    const beforeSubmit = selectedMoment ? () => draftIsCurrent() && momentCurrent() :
+      shouldAutoEnhance || manualOriginal ? () =>
       draftIsCurrent() && localState.composerMode === mode && stageState.selectedObject === selectedObj : undefined;
     let accepted = false;
     const onStarted = (consumePointEditSamples = false) => {
       if (accepted || submitted !== drafts.workspace || projectState.snapshot?.projectSessionId !== snap.projectSessionId) return;
       accepted = true;
+      if (selectedMoment) recentPlay?.clear();
       if (enhancedHandoff === draftIsCurrent) enhancedHandoff = null;
       consumeSubmitted();
       if (consumePointEditSamples) {
@@ -4221,8 +4297,33 @@ export function createTurnController(context: TurnControllerContext) {
       );
       if (liveStageConfirmed) {
         const ackedRev = outcome.stageAck?.appliedRevision ?? rev;
-        context.stream.addNote("agent", `舞台已更新：${nlOutcome.summary ?? raw}。`, {
-          subtext: `零编码回合 · 舞台已实时确认 r${ackedRev}（⌘Z 可即时撤销）。`,
+        const details = nlOutcome.summary ?? raw;
+        const isHistory = nlOutcome.kind === "undo" || nlOutcome.kind === "redo";
+        const action = nlOutcome.kind === "undo" ? tr("已撤销", "Undone") : tr("已重做", "Redone");
+        const allowUndo = !isHistory && nlOutcome.resolution?.kind === "edit_command" && nlOutcome.resolution.liveOwners;
+        const mount = allowUndo ? stage.getMountGeneration() : undefined;
+        context.stream.addNote("agent", isHistory ? action : tr(`舞台已更新：${details}。`, `Stage updated · ${details}`), {
+          subtext: allowUndo ? tr("草稿已暂存在本机，可以接着玩。要生成新版时再点下方的保存。", "Your draft is saved on this device. Keep playing and click Save below when you want a new version.") :
+            isHistory ? tr("可以接着试玩。", "Keep playing to try it.") :
+            tr(`零编码回合 · 舞台已实时确认 r${ackedRev}（⌘Z 可即时撤销）。`, `Live draft r${ackedRev} · Undo with Ctrl/⌘Z.`),
+          ...(allowUndo ? {
+            actionLabel: tr("撤销这次调整", "Undo change"),
+            onAction: async () => {
+              const client = context.creatorSession;
+              const session = client?.getSnapshot();
+              if (!client || !session || !shell.isCurrentWorkspaceRevision(snap) || shell.isAnyWriteRunning() ||
+                  session.projectSessionEpoch !== outcome.snapshot?.projectSessionEpoch ||
+                  session.documentRevision !== rev || stage.getMountGeneration() !== mount ||
+                  stage.getCurrentPreview()?.revision !== snap.pointers.previewRev ||
+                  stage.isCandidatePreview() || stage.getAbState()?.active) {
+                shell.showToast(tr("已切换版本或有更新的修改。", "The version or draft changed."));
+                return;
+              }
+              const undo = await client.undo(outcome.result!.operationId);
+              shell.showToast(undo.ok && undo.stageAckConfirmed ? tr("已撤销这次调整", "Change undone") :
+                tr("未能确认舞台已恢复，请检查草稿。", "Stage restoration unconfirmed. Check your draft."));
+            },
+          } : {}),
         });
       } else if (outcome.stageAckConfirmed && outcome.stageAck?.applyPolicy === "next_restart") {
         context.stream.addNote("agent", `草稿已保存（下次重开生效）：${nlOutcome.summary ?? raw}。`, {
@@ -4260,7 +4361,7 @@ export function createTurnController(context: TurnControllerContext) {
           ? await resolvePointEditPrompt(snap, attachments[0]!.id, singlePointEditEntry!, singlePointEditBinding!, raw)
           : await resolvePlainTextLocalEdit(snap, raw, selectedObj, () => {
               dispatchStarted = true;
-            });
+            }, () => momentCurrent() && draftIsCurrent() && stageState.selectedObject === selectedObj && localState.composerMode === mode);
       } catch (err) {
         const errorName = err instanceof Error ? err.name : typeof err;
         const errorMessage = (err instanceof Error ? err.message : String(err)).slice(0, 300);
@@ -4311,13 +4412,17 @@ export function createTurnController(context: TurnControllerContext) {
       }
     }
 
+    if (!momentCurrent()) return expiredMoment();
     if (!ownsDraft() || (beforeSubmit && !beforeSubmit())) return;
     const directTuning = !context.creatorSession?.isSupported() && localState.composerMode === "execute" && snap.config && !selectedObj && attachments.length === 0
       ? parseDirectTuning(raw, snap.config.specs, tuningState.draftValues)
       : undefined;
     if (context.settings.isAiReady() && !directTuning) {
       const selectedRef = hasPointEdit ? pointEditSelectedRef : toStableSelectedObject(selectedObj);
+      const playMoment = selectedMoment ? await recentPlay?.prepare(selectedMoment) : undefined;
+      if (selectedMoment && (!playMoment || !momentCurrent() || !draftIsCurrent())) return expiredMoment();
       const turnOpts = {
+        ...(playMoment ? { playMoment, disableAutoRetry: true } : {}),
         ...(selectedRef ? { selectedObject: selectedRef } : {}),
         ...(attachments.length > 0 ? { userAttachments: attachments } : {}),
         ...(promptToSend !== raw ? { originalIntent: raw } : {}),
@@ -4560,6 +4665,7 @@ export function createTurnController(context: TurnControllerContext) {
     dom.btnModePlan.addEventListener("click", () => setComposerMode("plan"));
     dom.btnComposerSend.addEventListener("click", () => void handleComposerSubmit());
     dom.btnStageRestart?.addEventListener("click", () => {
+      recentPlay?.reset();
       invalidateActivePointEditBindings("游戏已重新开始，圈选画面已失效，请重新点选目标。");
     });
     dom.btnClearPromptQueue.addEventListener("click", () => {
@@ -5461,7 +5567,8 @@ export function createTurnController(context: TurnControllerContext) {
     // Retain the old attachment strictly as a pixel reference and fetch the epoch for subsequent picks.
     const verifiedBinding = candidateBinding && epochProven && preview?.revision !== null &&
       !preview?.isPrebuiltSample && !preview?.isDraft && !preview?.candidateId && !stage.getAbState()?.active &&
-      sessionSnap?.documentRevision === candidateBinding.appliedRevision ? candidateBinding : undefined;
+      sessionSnap && projectState.snapshot && matchesStageDocument(projectState.snapshot, sessionSnap, candidateBinding.appliedRevision)
+      ? candidateBinding : undefined;
     if (candidateBinding && !epochProven && cs?.isSupported() && projectState.snapshot) {
       void cs.syncFromProject(projectState.snapshot);
     }
@@ -5474,6 +5581,9 @@ export function createTurnController(context: TurnControllerContext) {
       verifiedEntityBinding: verifiedBinding ?? null,
       hasProvenEpoch: epochProven,
       docEntity,
+      ...(stage.bridge?.supportsTuningReadback?.() && sessionSnap ? {
+        liveFeelKeys: sessionSnap.documentView.specs.filter(s => s.type === "number" && s.liveFeel).map(s => s.key),
+      } : {}),
       multipleAttachments: localState.composerAttachments.length > 0,
       synchronizing: Boolean(verifiedBinding && typeof cs?.syncStageProjection === "function"),
     });
@@ -5494,6 +5604,8 @@ export function createTurnController(context: TurnControllerContext) {
       ...(verifiedBinding
         ? {
             verifiedEntityBinding: verifiedBinding,
+            attachedCasVersion: projectState.snapshot!.pointers.casVersion,
+            attachedDocumentRevision: sessionSnap!.documentRevision,
             hadDeclaredDocEntity,
             ...(attachedSessionEpoch !== undefined ? { attachedSessionEpoch } : {}),
             maxSeenTick: verifiedBinding.tick,
@@ -5620,6 +5732,7 @@ export function createTurnController(context: TurnControllerContext) {
   }
 
   function onProjectDraftChanged(): void {
+    recentPlay?.clear();
     // Pixel references can be shown again, but a point binding cannot cross a host session.
     pointEditSamples.clear();
     if (activeAttachmentOwner !== "home") {
@@ -5655,6 +5768,7 @@ export function createTurnController(context: TurnControllerContext) {
   function disposePromptQueueAndRetry(): void {
     drafts.clear();
     pointEditSamples.clear();
+    recentPlay?.dispose();
     unsubscribePointEditProjection?.();
     retryAfter.dispose();
     promptQueue.clear();

@@ -203,3 +203,22 @@ it("rejects cached review after revocation, timing drift, path escape, changed s
     await rm(root, { recursive: true, force: true });
   }
 });
+
+it("runs a scoped author comparison in a regular edit without a background job or audio permission", () => {
+  const ctx = { project: { projectId: "one", mediaPolicy: creationMediaPolicy(goal) } } as unknown as OpenProjectSession;
+  const design = {
+    coreLoop: "Hold", keyChoices: ["release"], gameplayRule: { kind: "open" as const },
+    playDirection: { aim: "suspense", chosen: "hold", over: "tap", keep: "tension", compare: "quick" as const },
+    experienceProbe: { action: "press", expected: "open", metric: { name: "ready", equals: true },
+      desktop: [{ type: "key" as const, code: "Space", holdMs: 300 }],
+      mobile: [{ type: "tap" as const, at: { target: "trigger" }, holdMs: 300 }] },
+  };
+  expect(experienceReviewOptions(ctx, design)).toEqual({});
+  const scoped = () => experienceReviewOptions(ctx, design, undefined, goal).experienceReviewRequest;
+  expect(scoped()).toMatchObject({ intent: goal, audio: "unavailable", alternative: { desktop: [{ holdMs: 30 }] } });
+  expect(scoped()).not.toHaveProperty("discoverActions");
+  ctx.project.mediaPolicy = { version: 1, rules: [
+    { source: "local", effect: "deny", origin: "creator", evidence: "No local media" },
+  ] };
+  expect(scoped()).toBeUndefined();
+});

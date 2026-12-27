@@ -1,4 +1,5 @@
 import path from "node:path";
+import { readWithin } from "./replay-condition.js";
 import { sha256Hex } from "@pressmake/protocol/node";
 import { summarizeActionIntervals, type BehaviorSummary } from "./frame-cadence.js";
 export { compareBehavior, type BehaviorSummary } from "./frame-cadence.js";
@@ -2351,7 +2352,7 @@ export const IN_PAGE_ARM_INPUT_DELIVERY_FN = `(() => {
 
 export const IN_PAGE_READ_INPUT_DELIVERY_FN = "window.__pmInputDelivery ?? null";
 
-export function inPageInstallRecorder(gameplayMode: GameplayVerificationMode, extendedReplay = false): string {
+export function inPageInstallRecorder(gameplayMode: GameplayVerificationMode, extendedReplay = false, sampleSubsteps = false): string {
   return `(() => {
   if (window.__pmRecActive) return;
   const recordPhaseChanges = ${gameplayMode !== "action"};
@@ -2393,9 +2394,9 @@ export function inPageInstallRecorder(gameplayMode: GameplayVerificationMode, ex
     }
   };
   window.__pmSampleNow = sample;
-  // Only the action verifier needs exact intermediate fixed-step telemetry.
+  // Action trajectories and targeted idle retries can observe actual intermediate steps.
   // The recorder already coalesces repeated notifications for the same tick.
-  if (!recordPhaseChanges) window.__pmSampleFixedStep = sample;
+  if (!recordPhaseChanges || ${sampleSubsteps}) window.__pmSampleFixedStep = sample;
   if (typeof window.addEventListener === "function") {
     // Auto-running games can already be playing while the host measures the
     // first screen. Boot duration differs across runs. Anchor comparisons to
@@ -2504,6 +2505,7 @@ export async function runStartProbe(options: {
   touch: boolean;
   trace: InputTraceStep[];
   requirePlaying: boolean;
+  hasReplayInput?: boolean;
   width: number;
   height: number;
 }): Promise<boolean> {
@@ -2514,6 +2516,13 @@ export async function runStartProbe(options: {
     target = await options.locate();
   }
   if (target.visible && !target.enabled) throw new Error("Start control is " + target.reason);
+  // A canvas tap or Space can itself be a move. Leave an auto-started game
+  // untouched until the declared input, including in its independent idle run.
+  if (!target.visible && options.requirePlaying && options.hasReplayInput) {
+    const playing = await readWithin({ readSnapshot: options.isPlaying }, 2500);
+    if (playing === undefined) throw new Error("Timed out checking playing phase before start input");
+    if (playing) return false;
+  }
   if (target.visible || target.canvas) {
     options.trace.push(target.selector ? { tick: 0, action: "click_selector", selector: target.selector }
       : { tick: 0, action: "pointer_tap", xRatio: target.x / options.width, yRatio: target.y / options.height });

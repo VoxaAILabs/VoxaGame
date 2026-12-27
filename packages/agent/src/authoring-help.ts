@@ -1,8 +1,64 @@
 import {
-  DesignConstraintsSchema, ExperienceProbeSchema, GameplayRuleSchema,
+  DesignConstraintsSchema, ExperienceProbeSchema, GameConfigSchema, GameplayRuleSchema,
   formatExperienceProbeSchemaHint, proceduralAudioBlocked,
-  type CreatorMediaPolicy, type ExperienceProbe, type GameplayRule,
+  type CreatorMediaPolicy, type ExperienceProbe, type GameConfig, type GameplayRule,
 } from "@pressmake/protocol";
+
+// A config example is source data. Only the values patch is a tool invocation.
+const tuningExample = {
+  schemaVersion: 1,
+  specs: [
+    { key: "kick", label: "回弹幅度", labelEn: "Recoil", type: "number", category: "feel",
+      min: 0, max: 30, step: 1, defaultValue: 10, liveFeel: { axis: "impact", higher: "more" } },
+    { key: "gap", label: "节拍间隔", labelEn: "Beat interval", type: "number", category: "feel",
+      min: 200, max: 800, step: 20, defaultValue: 500, liveFeel: { axis: "pace", higher: "less" } },
+  ],
+  values: { kick: 10, gap: 500 },
+} satisfies GameConfig;
+
+function bindingHelp(engineId: string, keys: string) {
+  const owner = 'objectId:"pad",kind:"prop",label:"Pad",tuningKeys:[' + keys + ']';
+  return [
+    "One stable visible owner per key. Same-axis controls on that owner move together.",
+    engineId === "three-3d"
+      ? 'Pass config to mountOriginalThreeGame, use ctx.tuning in play and include {' + owner + ',object3d:mesh} in getState(ctx).objects for automatic screenBounds.'
+      : 'Bridge getObjects() example: {sceneId:"main",' + owner + ',screenBounds:{x,y,w,h}}.',
+    "For picking use current screenBounds {x,y,w,h} in 0–1. Keep tuningSpecs, apply onLiveTuningPatch without restart, return actual state via getTuning.",
+  ].join(" ");
+}
+
+export function tuningHelp(engineId?: string) {
+  if (engineId !== "three-3d" && engineId !== "phaser-2d") return;
+  return {
+    example: { patch: { kick: 14 } },
+    configExample: structuredClone(tuningExample),
+    usage: [
+      "Pass patch only for existing values. Edit src/config.json specs directly to declare optional liveFeel. Adapt to the creator's main cue.",
+      "higher describes increasing the number. More recoil gives more impact (更有冲击力一点), a longer interval gives less pace (节奏快一点 shortens it). Other axes are response and vitality.",
+      bindingHelp(engineId, '"kick","gap"'),
+      "Compare the same action at two legal values and undo. A config write or readback alone cannot verify the effect.",
+    ].join(" "),
+  };
+}
+
+export function stageTuningHint(engineId: string | undefined, config: unknown, configKey?: string) {
+  if (engineId !== "three-3d" && engineId !== "phaser-2d") return;
+  const parsed = GameConfigSchema.safeParse(config);
+  const controls = parsed.data?.specs.filter(s => s.type === "number" && s.max > s.min && s.category !== "accessibility" &&
+    (configKey === undefined || configKey === s.key));
+  if (configKey !== undefined && !controls?.length) return;
+  if (controls?.some(s => s.type === "number" && s.liveFeel)) return;
+  return [
+    !controls ? "Check src/config.json before tuning." : controls.length
+      ? "For numbers without liveFeel, prioritize the one driving the requested cue."
+      : "If useful, expose the main cue as a number in src/config.json specs (key, label, type, category feel, min/max/step/defaultValue) with matching values.",
+    'Optional on that spec: "liveFeel":' + JSON.stringify(tuningExample.specs[0]!.liveFeel) +
+      ' for stronger hits as recoil grows, or "liveFeel":' + JSON.stringify(tuningExample.specs[1]!.liveFeel) +
+      " when longer intervals slow play. Other axes: response, vitality. Omit if unclear.",
+    bindingHelp(engineId, '"yourKey"'),
+    "Compare the actual cue before claiming it works.",
+  ].join(" ");
+}
 
 // Returned on demand. Never expand the transport catalog or the caller's input schema.
 const sample = {
@@ -25,6 +81,18 @@ export const gameplayEncoding = "Send gameplayCheck as one JSON string encoding 
 const wait: ExperienceProbe["desktop"][number] = {
   type: "wait", until: { condition: { operator: "eq", metric: "finished", value: true }, timeoutMs: 10000 },
 };
+// On-demand only. The same sequence schema applies to both the primary and
+// the alternative, including steps and timeout sums after path expansion.
+const heldTouch: ExperienceProbe["mobile"][number] = {
+  type: "multiTap", points: [{ target: "pad" }],
+  until: { condition: { operator: "gte", metric: "charge", value: 1 }, timeoutMs: 2000 },
+};
+const replayLimits = [
+  "Each experienceProbe and gameplayRule.alternative device path takes 1–6 steps including waits and at least one real input. Mobile requires touch.",
+  "Fixed holdMs 0–1500. Instead, key/chord/drag/multiTap can hold until a condition (timeoutMs 100–5000).",
+  "tap takes at:{x,y} ratios 0–1 or at:{target} and optional holdMs only. For a conditional touch hold use multiTap with one point.",
+  "After release use a separate wait (until.timeoutMs 100–12000). Sum all until timeouts ≤12000 per path. Keep game timing.",
+].join(" ");
 const observation = "actionProbes[].observeMs (100–5000 ms) samples a short response. Keep game timing. " +
   "For later outcomes append this after real input in each experienceProbe path (12000 ms total waits per path) " +
   JSON.stringify(wait);
@@ -36,7 +104,8 @@ export function playtestHelp() {
     usage: [
       "For a partial check send viewports without gameplayCheck. To save and replay omit viewports.",
       "Adapt example controls and metrics. Copy a short exact quote from creatorRequest.",
-      "experienceProbe requires action, expected, desktop and mobile. Tap ratios 0–1. Keys take holdMs or until.",
+      "experienceProbe requires action, expected, desktop and mobile.", replayLimits,
+      "Conditional touch example " + JSON.stringify(heldTouch) + ". A key takes code and the same until. For timed chords use holdMs.",
       "metric is optional for inspection. A contrast needs a changing metric on each path. Optional finalState:{name,equals} protects an outcome.",
       "For repeat or omit-first omit alternative.", distinctWait, observation,
     ].join(" "),
@@ -58,11 +127,15 @@ export function parseGameplayCheck(raw: unknown, partial: boolean) {
     ];
     const fields = new Set(issues.map(i => i.field));
     const paths = [...fields].filter(f => !fields.has(f + ".code") && !fields.has(f + ".at"));
+    const timing = issues.some(i => /\.(holdMs|until|steps|durationMs)(\.|$)/.test(i.field) ||
+      (i.code === "unrecognized_keys" && i.keys.includes("until")) ||
+      (/\.(desktop|mobile|mobile-landscape)$/.test(i.field) && ["too_big", "too_small", "custom"].includes(i.code)));
     const hints = [
       paths.some(f => /\.(action|expected)$/.test(f)) && "Use non-empty action and expected strings.",
       paths.some(f => /^gameplayRule(\.(kind|quote|path))?$/.test(f)) &&
         "Use kind contrast with exact quote, path and expected, or pending with quote, or open.",
-      paths.some(f => /\.(desktop|mobile)/.test(f)) &&
+      timing && replayLimits,
+      !timing && paths.some(f => /\.(desktop|mobile)/.test(f)) &&
         'Use arrays of {"type":"key","code":"KeyA","holdMs":120} or {"type":"tap","at":{"x":0.25,"y":0.8}}. Keys take holdMs or until.',
       paths.some(f => /\.(metric|finalState)/.test(f)) && 'Use {"name":"score","equals":1}.',
       issues.find(i => i.code === "too_small" || i.code === "too_big" || i.code === "custom")?.message,
@@ -78,6 +151,9 @@ export function readGameplayDesign(raw: unknown) {
   if (result.success) return result.data;
   const issue = result.error.issues.find(i => i.path[0] === "actionProbes" && i.path[2] === "observeMs");
   if (issue) throw new Error("design-constraints.json actionProbes[" + issue.path[1] + "].observeMs. " + observation + " " + distinctWait);
+  const replayIssue = result.error.issues.find(i => i.path[0] === "experienceProbe" ||
+    (i.path[0] === "gameplayRule" && i.path[1] === "alternative"));
+  if (replayIssue) throw new Error("design-constraints.json " + replayIssue.path.join(".") + ". " + replayLimits);
   throw result.error;
 }
 
@@ -88,6 +164,7 @@ export function playtestFeedback(summary: string, failedAssertions: string[]) {
   // The host repeats the same example for every invalid path, then repeats it
   // in the summary. Keep the first example and all path-specific diagnostics.
   if (summary.startsWith("Candidate validation failed: SCHEMA_INVALID")) {
+    if (/experienceProbe|gameplayRule\.alternative/.test(summary)) summary += " | " + replayLimits;
     const example = " — " + formatExperienceProbeSchemaHint();
     const parts = summary.split(example);
     if (parts.length > 2) return {
@@ -113,6 +190,7 @@ export function threeStageReference(engineId?: string, policy?: CreatorMediaPoli
     "  getState(ctx) { return { metrics: { /* real scalar state */ } }; },",
     audio && "  starterAudio: true, // opt in for built-in effects and telemetry. Omit for silence.",
     "});",
+    "// In selfManagedWorld, call ctx.setFocalObject(subject) with the real visual focus (Object3D or Group). Frame it clearly across viewports, even in scenes without a player character.",
     "// selfManagedWorld keeps the default HUD. In play, reuse the top-right #btn-hud-restart.",
     audio && "// starterAudio adds #btn-mute beside it (at least 44 CSS px plus an 8 px gap).",
     "// On the next frame after start and on resize, measure visible buttons with getBoundingClientRect().",

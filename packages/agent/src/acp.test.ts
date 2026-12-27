@@ -1310,6 +1310,7 @@ describe("AcpCodingSession end-to-end lifecycle (execute, stdio relay, fork/fall
 
     const res1 = await session1.run(makeRunRequest(ws1, {
       effortMode: "auto", nextRevision: 1, stageRouting: { stage: "bootstrap-playable" },
+      editObservations: { project: "Base v0 only. untrusted_source_62" },
     }), (ev) => events1.push(ev));
     expect(res1.settled).toBe(true);
     expect(res1.finalText).toContain("Done via execute-http");
@@ -1341,6 +1342,8 @@ describe("AcpCodingSession end-to-end lifecycle (execute, stdio relay, fork/fall
     };
     expect(newRpc.params._meta?.antigravity?.systemPrompt?.append).toContain("Press Make test system prompt");
 
+    expect(JSON.stringify(newRpc)).not.toContain("untrusted_source_62");
+    expect(JSON.stringify(log1.find(e => e.method === "session/prompt"))).toContain("untrusted_source_62");
     // Verify snapshot format
     expect(res1.snapshot.adapterKind).toBe("acp-cli");
     if (res1.snapshot.adapterKind !== "acp-cli") throw new Error("expected acp-cli");
@@ -1375,7 +1378,8 @@ describe("AcpCodingSession end-to-end lifecycle (execute, stdio relay, fork/fall
     const res2 = await session2.run(
       makeRunRequest(ws2, { attemptId: "att-acp-2", userPrompt: "Add double jump", effortMode: "auto",
         userAttachments: Array.from({ length: 18 }, (_, i) => ({ id: String(i), mediaType: "image/png", dataUrl: makeTinyPngDataUrl() })),
-        baseRevision: 1, stageRouting: { stage: "targeted-refinement", isolatedRefinement: true } }),
+        editObservations: { project: "Base v1 only. second_source" },
+        baseRevision: 1, nextRevision: 2, stageRouting: { stage: "targeted-refinement", isolatedRefinement: true } }),
     );
     expect(res2.settled).toBe(true);
     const log2 = JSON.parse(await readFile(logPath2, "utf8")) as Array<Record<string, unknown>>;
@@ -1388,6 +1392,7 @@ describe("AcpCodingSession end-to-end lifecycle (execute, stdio relay, fork/fall
     expect(log2.some(e => e.method === "session/new")).toBe(false);
     const prompt = log2.find(e => e.method === "session/prompt") as { params: { prompt: { type: string }[] } };
     expect(prompt.params.prompt.filter(block => block.type === "image")).toHaveLength(18);
+    expect(JSON.stringify(prompt)).toContain("Base v1 only. second_source");
     if (res2.snapshot.adapterKind !== "acp-cli") throw new Error("expected acp-cli");
     expect(res2.snapshot.cliSessionId).not.toBe(res1.snapshot.cliSessionId);
 
@@ -1416,7 +1421,8 @@ describe("AcpCodingSession end-to-end lifecycle (execute, stdio relay, fork/fall
       },
     });
     const res3 = await session3.run(
-      makeRunRequest(ws2, { attemptId: "att-acp-3", userPrompt: "Fallback check" }),
+      makeRunRequest(ws2, { attemptId: "att-acp-3", baseRevision: 2, nextRevision: 3,
+        userPrompt: "Fallback check", editObservations: { project: "Base v2 only. third_source" } }),
     );
     expect(res3.settled).toBe(true);
     const log3 = JSON.parse(await readFile(logPath3, "utf8")) as Array<Record<string, unknown>>;
@@ -1427,6 +1433,50 @@ describe("AcpCodingSession end-to-end lifecycle (execute, stdio relay, fork/fall
     };
     const promptText = prompt3.params.prompt.map((b) => b.text ?? "").join("\n");
     expect(promptText).toContain("Polish jump feel");
+    expect(promptText).toContain("Base v2 only. third_source");
+    expect(promptText).not.toMatch(/second_source|untrusted_source_62/);
+
+    const observedRun = (initialSnapshot: typeof res3.snapshot, log: string) => new AcpCodingSession({
+      agentId: "antigravity", effort: "xhigh", modelId: "gemini-4-neon", toolSurface: "unified",
+      runtimeStateDir: runtimeDir, projectId: "proj-fork-test", initialSnapshot,
+      spawnSpec: { command: process.execPath, argsPrefix: [scriptPath] },
+      env: { ...baseTestEnv, FAKE_ACP_SCENARIO: "execute-http", FAKE_ACP_LOG: log },
+      hostToolCallbacks: { playtestCandidate: async () => ({ ok: true, promotable: true, passedCount: 1,
+        totalCount: 1, failedAssertions: [], consoleErrors: [], summary: "verified", screenshotDataUrls: [] }) },
+    });
+    const fourth = path.join(dir, "log4.json");
+    const observed = await observedRun(res3.snapshot, fourth).run(makeRunRequest(ws2, {
+      attemptId: "att-acp-4", baseRevision: 3, nextRevision: 4, creatorMessage: "Keep the jump",
+      userPrompt: "Keep the jump\nHost-only guidance", editObservations: { moment: "untrusted_action_53", project: "observed_map" },
+    }));
+    expect(observed.settled, observed.errorMessage).toBe(true);
+    const log4 = JSON.parse(await readFile(fourth, "utf8")) as Array<Record<string, unknown>>;
+    expect(log4.some(e => e.method === "session/fork")).toBe(true);
+    expect(JSON.stringify(log4.filter(e => e.method === "session/new" || e.method === "session/fork"))).not.toMatch(/untrusted_action_53|observed_map/);
+    expect(JSON.stringify(log4.find(e => e.method === "session/prompt"))).toContain("untrusted_action_53");
+    expect(observed.snapshot).toMatchObject({ restoreCapability: "transcript-only", cliSessionId: null });
+    const fifth = path.join(dir, "log5.json");
+    const later = await observedRun(observed.snapshot, fifth).run(makeRunRequest(ws2, {
+      attemptId: "att-acp-5", baseRevision: 4, nextRevision: 5, userPrompt: "Once more",
+      editObservations: { project: "Base v4 only. fresh_source" },
+    }));
+    expect(later.settled, later.errorMessage).toBe(true);
+    const log5 = JSON.parse(await readFile(fifth, "utf8")) as Array<Record<string, unknown>>;
+    expect(log5.some(e => e.method === "session/fork")).toBe(false);
+    const next = JSON.stringify(log5.find(e => e.method === "session/prompt"));
+    expect(next).toContain("[Creator]: Keep the jump");
+    expect(next).toContain("fresh_source");
+    expect(next).not.toMatch(/Host-only guidance|untrusted_action_53|observed_map/);
+    expect(later.snapshot).toMatchObject({ restoreCapability: "full" });
+    const sixth = path.join(dir, "log6.json");
+    const again = await observedRun(later.snapshot, sixth).run(makeRunRequest(ws2, {
+      attemptId: "att-acp-6", baseRevision: 5, nextRevision: 6, userPrompt: "Adjust the turn",
+      editObservations: { project: "Base v5 only. newest_source" },
+    }));
+    expect(again.settled, again.errorMessage).toBe(true);
+    const log6 = JSON.parse(await readFile(sixth, "utf8")) as Array<Record<string, unknown>>;
+    expect(log6.some(e => e.method === "session/fork")).toBe(true);
+    expect(JSON.stringify(log6)).not.toMatch(/untrusted_action_53|observed_map/);
   });
 
   it("automatically falls back to the built-in stdio-to-HTTP relay when an ACP agent lacks mcpCapabilities.http", async () => {

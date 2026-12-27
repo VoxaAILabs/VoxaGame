@@ -1,4 +1,4 @@
-import type { Api, AssistantMessage, ImageContent, Model } from "@earendil-works/pi-ai";
+import type { Api, AssistantMessage, ImageContent, Model, TextContent } from "@earendil-works/pi-ai";
 import {
   ModelRuntime,
   SessionManager,
@@ -25,6 +25,7 @@ import {
   MAX_REFERENCE_IMAGE_BASE64_CHARS,
   MAX_REFERENCE_IMAGE_RAW_BYTES,
   PiSessionSnapshotSchema,
+  formatEditObservations,
   formatQuestionnaireAnswers,
   resolveEffectiveTurnEffort,
   type ByokApiProtocol,
@@ -53,6 +54,31 @@ import { StreamingSecretRedactor, redactSecrets, redactSessionSnapshot } from ".
 import { extractPortableTranscript, formatTranscriptHandoffPrefix } from "./snapshot-transcript.js";
 import { createStage1WorkspaceTools } from "./tools.js";
 
+// Store captions and answers beside the message, outside the text quoted by
+// portable history and compact summaries. Pi sees them alongside the images.
+type PiHistoryEntry = SessionEntry & { pressmakeCreatorContext?: string };
+
+interface CreatorReference { name: string; index: number }
+
+function referenceCaption(refs: CreatorReference[], history = false): string {
+  const labels = refs.map(({ name, index }, i) => `${(history ? i : index) + 1}=${JSON.stringify(name)}`);
+  return labels.length ? `[Attached creator reference images (${labels.length}): ${labels.join(", ")}]` : "";
+}
+
+// Pi normalizes images in order but can omit an invalid image without giving
+// its index. In that case only pair surviving bytes we can identify exactly.
+function matchReferences(refs: CreatorReference[], input: ImageContent[], received: ImageContent[]) {
+  if (input.length === received.length) return refs;
+  let next = 0;
+  return refs.flatMap(({ name, index }) => {
+    const found = received.findIndex((image, i) => i >= next && image.data === input[index]?.data);
+    if (found < 0) return [];
+    next = found + 1;
+    return [{ name, index: found }];
+  });
+}
+
+const HOST_STEP = "Host continuation of the preceding request.";
 const MAX_STAGE_IMAGE_BYTES = MAX_REFERENCE_IMAGE_RAW_BYTES;
 export const MAX_PI_LENGTH_CONTINUATIONS = 5;
 
@@ -203,6 +229,7 @@ export class PiCodingSession implements CodingSession {
 
   private resolvedModel: Model<Api> | null = null;
   private pendingCrossEngineHandoff: string | null = null;
+  private readonly creatorContext = new WeakMap<object, string | null>();
 
   constructor(private readonly options: PiCodingSessionOptions) {
     if (options.initialSnapshot && options.initialSnapshot.adapterKind === "pi-sdk") {
@@ -518,9 +545,47 @@ export class PiCodingSession implements CodingSession {
           });
         }
       };
+      // Pi persists prompt() input and replays it on restore and compaction.
+      // Keep authored text in Pi and project guidance onto this run's model
+      // calls only. Match message identity, never markers in creator text.
+      const projected = new WeakMap<object, (TextContent | ImageContent)[]>();
+      let pending: { creator: string | null; prompt: string; withImages: boolean } | undefined;
+      const previous = session.agent.transformContext;
+      session.agent.transformContext = async (messages, signal) => {
+        const next = messages.map(message => {
+          if (message.role !== "user" || !Array.isArray(message.content)) return message;
+          const content = projected.get(message);
+          return content ? { ...message, content } : message;
+        });
+        return previous ? previous(next, signal) : next;
+      };
       unsubscribe = session.subscribe((event: AgentSessionEvent) => {
         const ts = new Date().toISOString();
         switch (event.type) {
+          case "message_start": {
+            const message = event.message;
+            if (pending && message.role === "user" && Array.isArray(message.content)) {
+              // Keep Pi's own image resize / omission notes on the wire.
+              const first = message.content[0];
+              const suffix = first?.type === "text" ? first.text.slice((pending.creator ?? HOST_STEP).length) : "";
+              const images = message.content.filter(block => block.type === "image");
+              const refs = pending.withImages ? matchReferences(references, promptImages, images) : [];
+              const prompt = pending.withImages && images.length !== promptImages.length ? renderPrompt(refs) : pending.prompt;
+              projected.set(message, [{ type: "text", text: prompt + suffix }, ...images]);
+              // Pi stores this message after message_start. Stage and failed
+              // check screenshots are only for the model calls above.
+              const context = pending.creator === null ? null : [
+                referenceCaption(refs, true),
+                request.approvedQuestionnaire ?? answersBlock,
+              ].filter(Boolean).join("\n\n");
+              message.content = [{ type: "text", text: pending.creator ?? HOST_STEP }];
+              if (context) message.content.push({ type: "text", text: context });
+              if (pending.creator !== null) message.content.push(...refs.map(ref => images[ref.index]!));
+              this.creatorContext.set(message, context);
+              pending = undefined;
+            }
+            break;
+          }
           case "message_update": {
             const ame = event.assistantMessageEvent;
             if (ame.type === "thinking_delta" && ame.delta) {
@@ -634,7 +699,7 @@ export class PiCodingSession implements CodingSession {
         0,
         request.stageRouting?.isolatedRefinement ? MAX_REFINEMENT_ORIGINALS : MAX_REFERENCE_IMAGE_ATTACHMENTS,
       );
-      const attachedNames: string[] = [];
+      const references: CreatorReference[] = [];
       if (model.input?.includes("image")) {
         const stageImage =
           parseStageScreenshotImage(request.stageScreenshotDataUrl) ??
@@ -646,8 +711,8 @@ export class PiCodingSession implements CodingSession {
           const compact = this.options.isolatedText ? att.dataUrl : downscalePngDataUrlForAi(att.dataUrl, 1280);
           const attImg = parseStageScreenshotImage(compact);
           if (attImg) {
+            references.push({ name: att.name?.trim() || att.id, index: promptImages.length });
             promptImages.push(attImg);
-            attachedNames.push(att.name?.trim() || att.id);
           }
         }
         for (const failUrl of (request.repairFeedback?.screenshotDataUrls ?? []).slice(0, 4)) {
@@ -664,17 +729,22 @@ export class PiCodingSession implements CodingSession {
           (userAttachments.length && (!this.options.modelMetadata?.supportsImages || promptImages.length !== userAttachments.length)))) {
         throw new Error("Unverified inline image or invalid isolated request");
       }
-      const attachmentCaption = attachedNames.length
-        ? `[Attached creator reference images (${attachedNames.length}): ${attachedNames.join(", ")}]`
-        : "";
       const answersBlock = formatQuestionnaireAnswers(request.questionnaireAnswers, request.questionnaireQuestions);
-      const effectivePrompt = [
+      if (mode === "execute" && this.pendingCrossEngineHandoff) {
+        // Keep prior-engine history available without folding it into the creator's next message.
+        await session.sendCustomMessage({ customType: "pressmake-handoff", display: false,
+          content: this.pendingCrossEngineHandoff, details: undefined });
+        this.pendingCrossEngineHandoff = null;
+      }
+      const renderPrompt = (refs: CreatorReference[]) => [
         `${this.pendingCrossEngineHandoff ?? ""}${request.userPrompt}`,
-        attachmentCaption,
+        referenceCaption(refs),
         answersBlock,
+        formatEditObservations(request),
       ]
         .filter(Boolean).join("\n\n");
-      const promptAndWait = async (promptText: string, images?: ImageContent[]) => {
+      const effectivePrompt = renderPrompt(references);
+      const promptAndWait = async (promptText: string, creator: string | null, images?: ImageContent[]) => {
         agentSettledFired = false;
         agentSettledAborted = false;
         lastPromptAssistantMessage = undefined;
@@ -684,7 +754,9 @@ export class PiCodingSession implements CodingSession {
           resolveNextSettled = resolve;
         });
         resolveAgentSettled = resolveNextSettled;
-        await session!.prompt(promptText, {
+        pending = creator === promptText && !request.approvedQuestionnaire && (!images?.length || mode === "text")
+          ? undefined : { creator, prompt: promptText, withImages: Boolean(images?.length) };
+        await session!.prompt(creator ?? HOST_STEP, {
           expandPromptTemplates: false,
           ...(images?.length ? { images } : {}),
           preflightResult: (disposition) => {
@@ -703,7 +775,9 @@ export class PiCodingSession implements CodingSession {
 
       try {
         waitTracker.start("provider");
-        await promptAndWait(effectivePrompt, promptImages);
+        const creator = mode === "text" ? effectivePrompt :
+          request.creatorMessage === undefined ? request.userPrompt : request.creatorMessage;
+        await promptAndWait(effectivePrompt, creator, promptImages);
         this.pendingCrossEngineHandoff = null;
 
         // If the model hit maxTokens mid-write (`stopReason === "length"`), auto-continue up to 5 times
@@ -714,6 +788,7 @@ export class PiCodingSession implements CodingSession {
           if (curLast?.stopReason !== "length") break;
           await promptAndWait(
             "Your previous response was truncated at the output token limit before finishing. Do NOT rewrite already-completed files; inspect which files remain incomplete (especially src/main.ts and window.__PRESSMAKE__) and finish the remaining edits concisely in smaller modular writes.",
+            null,
           );
         }
       } catch (err) {
@@ -814,7 +889,22 @@ export class PiCodingSession implements CodingSession {
       cwd: this.sessionManager.getCwd(),
     };
     // Workshop output is private source. It has no resumable transcript to scrub or store.
-    const entries: SessionEntry[] = this.options.isolatedText ? [] : this.sessionManager.getEntries();
+    const history: PiHistoryEntry[] = this.options.isolatedText ? [] : this.sessionManager.getEntries();
+    const entries = history.map((entry): PiHistoryEntry => {
+      if (entry.type !== "message" || entry.message.role !== "user") return entry;
+      const context = entry.pressmakeCreatorContext ?? this.creatorContext.get(entry.message);
+      if (context === null) {
+        // Preserve branch links and assistant turn boundaries without attributing
+        // a repair or length continuation (or its screenshots) to the creator.
+        const { id, parentId, timestamp } = entry;
+        return { type: "custom_message", customType: "pressmake-automatic-step",
+          id, parentId, timestamp, display: false, content: HOST_STEP };
+      }
+      const content = entry.message.content;
+      if (!context || !Array.isArray(content) || content[1]?.type !== "text") return entry;
+      return { ...entry, pressmakeCreatorContext: context,
+        message: { ...entry.message, content: content.filter((_, index) => index !== 1) } };
+    });
     const activeLeafId = this.options.isolatedText ? null : this.sessionManager.getLeafId();
 
     const rawSnap = PiSessionSnapshotSchema.parse({
@@ -868,7 +958,14 @@ export function buildSessionManagerFromSnapshot(
 ): SessionManager {
   const snapshot = PiSessionSnapshotSchema.parse(rawSnapshot);
   const header = JSON.parse(snapshot.headerJson) as SessionHeader;
-  const entries = JSON.parse(snapshot.entriesJson) as SessionEntry[];
+  const entries = JSON.parse(snapshot.entriesJson) as PiHistoryEntry[];
+  for (const entry of entries) {
+    const context = entry.pressmakeCreatorContext;
+    if (entry.type === "message" && entry.message.role === "user" && Array.isArray(entry.message.content) &&
+        typeof context === "string" && context) {
+      entry.message.content.splice(1, 0, { type: "text", text: context });
+    }
+  }
   const fileEntries: FileEntry[] = [header, ...entries];
 
   const sm = SessionManager.inMemory(cwd, { id: header.id }, fileEntries);

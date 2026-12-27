@@ -400,6 +400,7 @@ export function workspaceView(options: {
     refresh,
     gallery,
     play: () => setTab("play"),
+    chat: () => setTab("chat"),
     dispose() {
       disposed = true;
       bus?.close();

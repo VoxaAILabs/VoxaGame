@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { createRestrictedWorkspaceOps } from "@pressmake/core";
 import {
-  ActionProbeSchema, DesignConstraintsSchema, ExperienceProbeSchema, GameplayRuleSchema, boundGameplayContrast,
+  ActionProbeSchema, DesignConstraintsSchema, ExperienceProbeSchema, GameConfigSchema, GameplayRuleSchema, boundGameplayContrast,
   creatorMediaPolicy, formatExperienceProbeSchemaHint,
 } from "@pressmake/protocol";
 import { buildCodexDynamicToolSpecs, executeUnifiedHostTool } from "./host-tools.js";
@@ -13,6 +13,57 @@ import { createStage1WorkspaceTools } from "./tools.js";
 
 const help = { action: "describe_action", tool: "pressmake_verify", targetAction: "playtest_candidate" };
 const action = "playtest_candidate";
+
+it.each(["phaser-2d", "three-3d"])("shows optional directions and real %s bindings only on demand", async engineId => {
+  const workspaceDir = await mkdtemp(join(tmpdir(), "tuning-help-"));
+  try {
+    const ops = createRestrictedWorkspaceOps(workspaceDir);
+    const ctx = { workspaceDir, ops, engineId, mode: "execute" as const, toolSurface: "unified" as const };
+    const lookup = { action: "describe_action", tool: "pressmake_tuning", targetAction: "update" };
+    const describe = await executeUnifiedHostTool(ctx, "pressmake_context", lookup);
+    const { example, configExample, usage } = JSON.parse(describe.text);
+    expect(await ops.listFiles()).toEqual([]);
+    expect(JSON.stringify(buildCodexDynamicToolSpecs(ctx))).not.toContain("liveFeel");
+    expect((await executeUnifiedHostTool({ ...ctx, mode: "plan" }, "pressmake_context", lookup)).ok).toBe(false);
+    expect((await executeUnifiedHostTool({ ...ctx, engineId: "godot-4" }, "pressmake_context", lookup)).text)
+      .not.toContain("liveFeel");
+    expect(GameConfigSchema.parse(configExample)).toMatchObject({ specs: [
+      { liveFeel: { axis: "impact", higher: "more" } }, { liveFeel: { axis: "pace", higher: "less" } },
+    ] });
+    const legacy = createStage1WorkspaceTools(workspaceDir, undefined, { engineId }).find(t => t.name === "get_stage_context")!;
+    const file = "src/config.json";
+    const checkHints = async (config: unknown) => {
+      await ops.writeText(file, JSON.stringify(config));
+      const current = await executeUnifiedHostTool(ctx, "pressmake_context", { action: "stage_context" });
+      const other = await legacy.execute("lookup", {}, undefined, undefined, {} as never);
+      const hint = JSON.parse(current.text).tuningHint;
+      expect(JSON.parse((other.content[0] as { text: string }).text).tuningHint).toEqual(hint);
+      return hint;
+    };
+    const number = { key: "abc", label: "A", category: "feel", type: "number", min: 2, max: 8, step: 1, defaultValue: 4 };
+    const plain = { schemaVersion: 1, values: { abc: 4 }, specs: [number] };
+    const hint = await checkHints(plain);
+    for (const word of ["tuningKeys", "screenBounds", "onLiveTuningPatch", "getTuning",
+      engineId === "three-3d" ? "object3d:mesh" : "getObjects()"]) {
+      expect(usage).toContain(word);
+      expect(hint).toContain(word);
+    }
+    expect(hint).toContain("without liveFeel");
+    expect(await checkHints({ ...plain, specs: [{ ...number, min: 4, max: 4 }] })).toContain("If useful");
+    await checkHints({ ...configExample, specs: [...configExample.specs, number], values: { ...configExample.values, abc: 4 } });
+    const focused = async (configKey: string) => JSON.parse((await executeUnifiedHostTool(
+      ctx, "pressmake_context", { action: "stage_context", focus: { configKey } },
+    )).text).tuningHint;
+    expect(await focused("abc")).toContain("without liveFeel");
+    expect(await focused("kick")).toBeUndefined();
+    expect(await focused("unknown")).toBeUndefined();
+    expect(await checkHints(configExample)).toBeUndefined();
+    expect((await executeUnifiedHostTool(ctx, "pressmake_tuning", example)).ok).toBe(true);
+    expect(JSON.parse(await ops.readText(file))).toEqual({
+      ...configExample, values: { ...configExample.values, ...example.patch },
+    });
+  } finally { await rm(workspaceDir, { recursive: true, force: true }); }
+});
 
 it("exposes a runnable check on demand without expanding the catalog or writing during discovery", async () => {
   const workspaceDir = await mkdtemp(join(tmpdir(), "check-help-"));
@@ -28,6 +79,8 @@ it("exposes a runnable check on demand without expanding the catalog or writing 
     const { example, usage } = JSON.parse(describe.text);
     expect(usage).toContain("omit-first");
     expect(usage).toContain("success-only waits");
+    for (const limit of ["1–6", "0–1500", "100–5000", "100–12000", "After release", "multiTap"])
+      expect(usage).toContain(limit);
     expect(JSON.stringify(buildCodexDynamicToolSpecs(ctx))).not.toContain("success-only waits");
     expect((await executeUnifiedHostTool({ ...ctx, mode: "plan" }, "pressmake_context", help)).ok).toBe(false);
     expect((await executeUnifiedHostTool({ ...ctx, callbacks: {} }, "pressmake_context", help)).ok).toBe(false);
@@ -76,6 +129,22 @@ it("exposes a runnable check on demand without expanding the catalog or writing 
     const tooLong = { ...primary, desktop: [{ type: "key", code: "ArrowLeft", holdMs: 3000 }] };
     const overrun = await submit({ gameplayCheck: JSON.stringify({ ...selection, experienceProbe: tooLong }) });
     expect(overrun.text).toContain("1500");
+    const held = JSON.parse(usage.split("Conditional touch example ")[1].split(". A key takes")[0]);
+    const wait = JSON.parse(usage.slice(usage.indexOf('{"type":"wait"')));
+    expect(ExperienceProbeSchema.safeParse({ ...primary, mobile: [held, wait] }).success).toBe(true);
+    const invalidSteps = await submit({ gameplayCheck: JSON.stringify({
+      experienceProbe: { ...primary,
+        desktop: [{ type: "key", code: "KeyA", until: { ...held.until, timeoutMs: 5001 } }],
+        mobile: [{ type: "tap", at: { target: "pad" }, until: held.until }] },
+      gameplayRule: { ...rule, alternative: { ...selection.gameplayRule.alternative,
+        desktop: Array(7).fill(primary.desktop[0]) } },
+    }) });
+    expect(invalidSteps.ok).toBe(false);
+    for (const fragment of ["desktop.0.until.timeoutMs", "mobile.0", "gameplayRule.alternative.desktop",
+      "1–6", "1500", "5000", "12000", "tap takes at", "multiTap", "After release"]) {
+      expect(invalidSteps.text).toContain(fragment);
+    }
+    expect(playtestCandidate).not.toHaveBeenCalled();
     expect(await ops.readText(file)).toBe(initial);
     expect((await submit(example)).ok).toBe(true);
     expect(playtestCandidate).toHaveBeenCalledTimes(1);

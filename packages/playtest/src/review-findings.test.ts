@@ -75,3 +75,34 @@ it("does not attribute state drift to identical controls or a missing alternativ
   outcome.phase = outcome.tick = null;
   expect(reviewFindings(data).find(f => f.aspect === "choice")!.status).toBe("insufficient");
 });
+
+it("compares delivered holds and the same metric, without equating a shorter sample with a repair", () => {
+  const data = example();
+  data.omitted = false;
+  data.view.alternative = "Release a held control early";
+  data.sequence = [{ type: "key", code: "Space", holdMs: 410 }];
+  data.request.alternative = { ...data.probe, action: data.view.alternative, desktop: [{ type: "key", code: "Space", holdMs: 30 }] };
+  const snapshot = (tick: number, committed: boolean) => ({
+    schemaVersion: 1 as const, seed: 1, sceneId: "main", tick, phase: "playing" as const,
+    metrics: { committed }, objects: [], recentEvents: [],
+  });
+  const primary = { start: snapshot(1, false), end: snapshot(7, true), holds: [410], horizonMs: 510 };
+  const other = { ...primary, holds: [35] };
+  const status = (patch: Partial<typeof other>) => reviewFindings({ ...data, paired: { primary, other: { ...other, ...patch } } })
+    .find(f => f.observation.startsWith("Input comparison"));
+  expect(status({})).toMatchObject({ status: "concern", observation: expect.stringContaining("410 vs 35 ms") });
+  expect(status({ holds: [405] })?.status).toBe("insufficient");
+  expect(status({ start: snapshot(1, true) })?.status).toBe("insufficient");
+  expect(status({ horizonMs: 150 })?.status).toBe("insufficient");
+  const earlier = data.view.frames.find(f => f.run === "alternative" && f.role === "during")!;
+  data.view.frames.find(f => f.role === "alternative")!.changes = [];
+  expect(status({ end: snapshot(7, false) })).toMatchObject({ status: "insufficient",
+    observation: expect.stringContaining("also reached") });
+  earlier.changes = [{ name: "other", from: false, to: true }];
+  expect(status({ end: snapshot(7, false) })?.status).toBe("observed");
+  data.view.inputs.at(-1)!.control = "Enter";
+  expect(status({ end: snapshot(7, false) })?.status).toBe("insufficient");
+  data.view.inputs.at(-1)!.control = "Space";
+  data.otherCompleted = false;
+  expect(status({})?.status).toBe("insufficient");
+});

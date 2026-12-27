@@ -21,6 +21,7 @@ import * as core from "@pressmake/core";
 import { Godot4EngineAdapter } from "@pressmake/engine-godot-4";
 import { PlaywrightPlaytestRunner } from "@pressmake/playtest";
 import { createDeterministicStudioSession } from "./project-lifecycle.js";
+import * as projectMap from "./host/turn-helpers/project-map.js";
 import * as draftHandoff from "./session/post-commit-draft-handoff.js";
 import {
   EncryptedFileSecretStore,
@@ -2649,6 +2650,62 @@ describe("@pressmake/studio-host — M0 host lifecycle, env sandbox, credentials
     }
   }, 60_000);
 
+  it("rejects a same-revision remount during project discovery before opening the author session", async () => {
+    const requests: CodingRunRequest[] = [];
+    const factory = vi.fn(async () => {
+      const session = await createDeterministicStudioSession();
+      return { ...session, run: async (input: CodingRunRequest) => {
+        requests.push(input);
+        return session.run(input);
+      } };
+    });
+    const host = new StudioHost({ playtest: makePassingPlaytestExecutor(), codingSessionFactory: factory });
+    const readMap = projectMap.editProjectContext;
+    const map = vi.spyOn(projectMap, "editProjectContext");
+    try {
+      const created = await host.createProject({ targetDir: path.join(tmpRoot, "remount"), name: "Remount",
+        engineId: "phaser-2d", skeletonId: "blank", autoBootstrapV1: false });
+      const scope = { projectId: created.project.projectId, projectSessionId: created.projectSessionId };
+      await host.ensureV1Bootstrapped(scope);
+      const mount = (port: number) => host.startPreview({ ...scope, revision: 1,
+        frameAncestorsOrigin: "http://127.0.0.1:" + port });
+      const view = await mount(14561);
+      const draft = await host.getCreatorSessionState(scope);
+      const casVersion = (await host.getProjectState()).pointers.casVersion;
+      const frame = { tick: 1, phase: "playing", score: 0, hull: 1, objects: [] };
+      map.mockImplementationOnce(async (...args) => {
+        const block = await readMap(...args);
+        expect((await mount(14562)).bridgeNonce).not.toBe(view.bridgeNonce);
+        return block;
+      });
+      const request = { ...scope, prompt: "Change this", expectedRevision: 1, expectedCasVersion: casVersion,
+        playMoment: { action: "tap" as const, from: { x: .3, y: .2 }, to: { x: .3, y: .2 }, revision: 1, casVersion,
+          sceneId: "untrusted_scene_51", seed: 42, artifactDigestHex: view.artifactDigestHex, mountProof: sha256Hex(view.bridgeNonce),
+          documentRevision: draft.documentRevision, projectSessionEpoch: draft.projectSessionEpoch,
+          frames: [{ ...frame, ms: 0 }, { ...frame, ms: 90, tick: 2 }] } };
+      await expect(host.submitAgentTurn(request)).rejects.toThrow(/play moment expired/);
+      expect(map).toHaveBeenCalledOnce();
+      expect(factory).not.toHaveBeenCalled();
+
+      const current = await mount(14563);
+      await host.submitAgentTurn({ ...request, playMoment: { ...request.playMoment, mountProof: sha256Hex(current.bridgeNonce) } });
+      expect(requests).toHaveLength(1);
+      const turn = requests[0]!;
+      expect(turn.command).toMatchObject({ prompt: request.prompt });
+      expect(turn.creatorMessage).toBe(request.prompt);
+      expect(turn.userPrompt).toContain(request.prompt);
+      expect(turn.userPrompt).toContain("stage_context");
+      expect(turn.userPrompt + turn.systemPrompt).not.toMatch(/untrusted_scene_51|Untrusted source pointers/);
+      expect(turn.editObservations?.moment).toContain("untrusted_scene_51");
+      expect(turn.editObservations?.project).toContain("Base v1 only. Untrusted source pointers");
+      expect(turn.systemPrompt).toContain("Prior observations are historical only.");
+      expect(JSON.stringify(turn.editObservations)).not.toContain(current.bridgeNonce);
+    } finally {
+      map.mockRestore();
+      await host.close();
+    }
+  });
+
   it("M3.3: runs in-turn playtestCandidateWorkspace (read-only), Plan Mode + Questionnaire, and enforces PLAN_STALE guard", async () => {
     const projectDir = path.join(tmpRoot, "m33-plan-proj");
     const externalStaging = path.join(tmpRoot, "m33-ext-staging");
@@ -2734,6 +2791,11 @@ describe("@pressmake/studio-host — M0 host lifecycle, env sandbox, credentials
             };
           }
           prompts.push(req.userPrompt);
+          expect(req.creatorMessage).toBe("提升操控手感");
+          expect(req.approvedQuestionnaire).toContain("希望难度如何？");
+          expect(req.approvedQuestionnaire).toContain("硬核");
+          expect(req.approvedQuestionnaire).not.toContain("更新 config.json");
+          expect(req.userPrompt.split(req.approvedQuestionnaire!)).toHaveLength(2);
           const cfgPath = path.join(req.workspaceDir, "src", "config.json");
           const cfg = JSON.parse(await readFile(cfgPath, "utf8"));
           cfg.values.runSpeed = 340;
@@ -2892,6 +2954,20 @@ describe("@pressmake/studio-host — M0 host lifecycle, env sandbox, credentials
       }
       failNextFactory = true;
       await expect(host.submitAgentTurn(approval)).rejects.toThrow("temporary factory failure");
+      const readMap = projectMap.editProjectContext;
+      let cancellation: ReturnType<typeof host.cancelActiveTurn> | undefined;
+      const map = vi.spyOn(projectMap, "editProjectContext").mockImplementationOnce(async (...args) => {
+        const result = await readMap(...args);
+        cancellation = host.cancelActiveTurn({ ...base, turnToken: "cancel-at-map" });
+        return result;
+      });
+      try {
+        await expect(host.submitAgentTurn({ ...approval, turnToken: "cancel-at-map" })).rejects.toMatchObject({ name: "AbortError" });
+        expect((await cancellation)?.outcome).toBe("cancelled");
+        expect(tokens).not.toContain("cancel-at-map");
+      } finally {
+        map.mockRestore();
+      }
       pRes2.plan!.title = "tampered client title";
       const results = await Promise.allSettled([
         host.submitAgentTurn({ ...approval, turnToken: "approval-first" }),

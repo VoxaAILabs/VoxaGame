@@ -12,6 +12,7 @@ import {
   MAX_REFERENCE_IMAGE_BASE64_CHARS,
   MAX_REFERENCE_IMAGE_RAW_BYTES,
   TurnQuestionnaireSchema,
+  formatEditObservations,
   formatQuestionnaireAnswers,
   resolveEffectiveTurnEffort,
   type ClaudeCodeEffort,
@@ -29,7 +30,7 @@ import { formatStagedSkillsReadHint, stageCodingSkills } from "../coding-skills.
 import { normalizeDirectorSpecInput, type UnifiedHostToolCallbacks } from "../host-tools.js";
 import { downscalePngDataUrlForAi } from "../media-tools.js";
 import { StreamingSecretRedactor, redactSecrets } from "../redact.js";
-import { extractPortableTranscript, formatTranscriptHandoffPrefix, type PortableTranscriptEntry } from "../snapshot-transcript.js";
+import { creatorTranscriptEntries, extractPortableTranscript, formatTranscriptHandoffPrefix, type PortableTranscriptEntry } from "../snapshot-transcript.js";
 import {
   buildClaudeCodeChildEnv,
   buildClaudeExecSpec,
@@ -597,8 +598,12 @@ export class ClaudeCodeCodingSession implements CodingSession {
         this.committedRevision === null ||
         request.baseRevision === undefined ||
         this.committedRevision === request.baseRevision;
+      const observations = formatEditObservations(request);
+      const hasMoment = Boolean(observations && request.editObservations?.moment);
+      // --resume appends to the original conversation. Keep even a cancelled
+      // gameplay attachment out of the parent revision's native history.
       const resumeSessionId =
-        mode !== "text" && this.cliSessionId && revisionAligned ? this.cliSessionId : null;
+        !hasMoment && mode !== "text" && this.cliSessionId && revisionAligned ? this.cliSessionId : null;
 
       if (mode !== "text" && effectiveHostToolCallbacks && request.workspaceDir) {
         const ops = createRestrictedWorkspaceOps(request.workspaceDir);
@@ -730,6 +735,7 @@ export class ClaudeCodeCodingSession implements CodingSession {
       if (resumeSessionId) {
         cliArgs.push("--resume", resumeSessionId);
       }
+      if (hasMoment) cliArgs.push("--no-session-persistence");
       if (mode === "text") {
         cliArgs.push("--permission-mode", "plan", "--tools", "");
         if (this.options.isolatedText) cliArgs.push("--strict-mcp-config", "--no-session-persistence", "--disable-slash-commands", "--setting-sources", "");
@@ -769,6 +775,7 @@ export class ClaudeCodeCodingSession implements CodingSession {
       const fullPrompt = [
         `${resumeSessionId ? "" : formatTranscriptHandoffPrefix(this.transcript)}${request.userPrompt}`,
         answersBlock,
+        observations,
         visualContextBlock,
       ]
         .filter(Boolean)
@@ -1335,14 +1342,16 @@ export class ClaudeCodeCodingSession implements CodingSession {
 
       // Update persisted session continuity ONLY in execute mode so Plan Mode never mutates history
       if (mode === "execute") {
-        if (capturedSessionId) {
+        if (hasMoment) {
+          this.cliSessionId = null;
+        } else if (capturedSessionId) {
           this.cliSessionId = capturedSessionId;
         }
         this.committedRevision = request.nextRevision ?? this.committedRevision;
         const now = new Date().toISOString();
         this.transcript = [
           ...this.transcript,
-          { role: "user" as const, text: request.userPrompt.slice(0, 800), at: now },
+          ...creatorTranscriptEntries(request, now, 800),
           {
             role: "assistant" as const,
             text: (finalText || "Applied requested changes.").slice(0, 800),

@@ -8,7 +8,7 @@ import { canonicalJson } from "@pressmake/protocol";
 import { inspectGlbBufferAsync, probeImageBytes } from "@pressmake/core";
 import { probeAudioAsset } from "@pressmake/protocol/node";
 import { PlayDigestSchema, PlayIdSchema } from "@pressmake/protocol/play";
-import { StudioModelChoiceSchema, StudioStartSchema } from "@pressmake/protocol/studio";
+import { PreviewMomentSchema, StudioModelChoiceSchema, StudioStartSchema } from "@pressmake/protocol/studio";
 import { BuildDiagnosticsError, RepairExhausted, type IsolatedLauncher } from "../launcher.js";
 import { verifyDiagnostics, verifySchemaEvidence } from "../build/diagnostics.js";
 import { BuildDiagnosticDetailSchema, type BuildDiagnosticsEnvelope } from "../build/types.js";
@@ -66,7 +66,8 @@ function verifyLease(lease: AuthorLease) {
   const start = StudioStartSchema.parse(lease.start);
   const { source, policy, origin } = lease;
   const edit = lease.edit && z.object({ commandId: PlayIdSchema, prompt: z.string().min(1).max(128_000),
-    modelChoice: StudioModelChoiceSchema.optional() }).strict().parse(lease.edit);
+    modelChoice: StudioModelChoiceSchema.optional(), moment: PreviewMomentSchema.optional() }).strict().parse(lease.edit);
+  if (edit?.moment && edit.moment.revision !== job.baseRevision) throw Error("REVISION_CONFLICT");
   if (job.cancelledAt || job.status === "cancelled") throw Error("CANCELLED");
   if (job.status !== "running" || job.kind !== "author" || job.projectId !== project.projectId || job.userId !== project.ownerId ||
     (edit ?? start).commandId !== job.commandId || !job.leaseOwner || project.writerJobId !== job.jobId ||
@@ -287,8 +288,9 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
     const composed = compose();
     // Never restore host paths via a duplicate raw copy of the portable brief.
     const projected = composer === defaultComposeContext && checkpoint.decisions.length > 0;
+    const { moment, ...request } = edit ?? {};
     const brief = composed.includesBrief ? { decisions: projected ? [] : checkpoint.decisions } :
-      { start, ...(priorEdits.length ? { priorEdits } : {}), edit: edit ?? null, decisions: checkpoint.decisions };
+      { start, ...(priorEdits.length ? { priorEdits } : {}), edit: edit ? request : null, decisions: checkpoint.decisions };
     const changedFiles = checkpoint.manifest.files.filter(f => baseFiles.get(f.path) !== f.digest).slice(0, 64).map(f => f.path);
     const inspecting = checkpoint.history.length >= 12 && checkpoint.history.slice(-12).every(item => isRead(item.tool));
     const task = checkpoint.repeatedReads
@@ -303,8 +305,11 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
     checkpoint.policyDigest = policyDigest;
     const recent = checkpoint.history.map(entry => projected && entry.tool === "request_decision"
       && typeof entry.result === "string" ? { ...entry, result: { answered: true } } : entry);
+    let baseProject = checkpoint.baseProject;
     const encode = () => prepareText({ system: composed.system, prompt: canonicalJson({
       ...(composed.context !== undefined ? { context: composed.context } : {}),
+      ...(moment ? { previewAction: moment.observation } : {}),
+      ...(baseProject ? { baseProject } : {}),
       brief, parentRevision: job.baseRevision, engine: checkpoint.manifest.engine, recent, task,
       ...(changedFiles.length ? { changedFiles } : {}),
       ...(checkpoint.manifest.engine === "three-3d" ? { runtime: [
@@ -323,7 +328,11 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
       availableMedia: policy.allowExternalAssets && !checkpoint.repairCycles ? composed.availableMedia ?? Object.keys(policy.media) : [],
       tuningFiles: policy.source.tuningFiles,
     }) });
-    const prepared = encode();
+    let prepared = encode();
+    if (contextLimit && prepared.contextTokens > contextLimit && baseProject) {
+      baseProject = undefined;
+      prepared = encode();
+    }
     if (!contextLimit || prepared.contextTokens <= contextLimit) return prepared;
     // A single batch of reads can exceed the selected model's context even
     // after checkpoint eviction. Compact only the wire projection, oldest
@@ -421,6 +430,12 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
       case "editing": {
         if ((checkpoint.repairTextTurns ?? 0) >= maxRepairTurns) throw lastFailure(checkpoint);
         if ((checkpoint.repeatedReads ?? 0) >= 3) throw Error("MODEL_NO_PROGRESS");
+        // Freeze the base index in the same checkpoint as the first request.
+        // Never add or recompute observations during recovery of a paid turn.
+        if (!lease.checkpoint && checkpoint.step === 0 && edit && composer === defaultComposeContext) {
+          const map = await vfs.projectMap(edit.moment?.observation, signal);
+          if (map) checkpoint.baseProject = map;
+        }
         if (!lease.checkpoint && checkpoint.step === 0 && edit && lease.deviceChecks?.length) {
           // Read only the sealed base, before any tool writes. A declaration
           // is an observation, never a creator edit or media authorization.

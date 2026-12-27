@@ -1,4 +1,5 @@
-import { formatProjectDiagnostic, resolveHealthyTempDir } from "@pressmake/core";
+import { createRestrictedWorkspaceOps, formatProjectDiagnostic, resolveHealthyTempDir } from "@pressmake/core";
+import { buildProjectMap, readProjectMapFiles } from "@pressmake/core/authoring";
 import { renameSync } from "node:fs";
 import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -298,6 +299,43 @@ export function formatCandidateValidationFailure(errors: readonly string[]): str
   return `Candidate validation failed: ${enriched.join("; ")}`;
 }
 
+// Only inspect the prepared copy. A bounded source map can silence a redundant
+// suggestion, never grant edit scope or establish a runtime effect.
+async function candidateTuningHint(workCopy: string, signal?: AbortSignal) {
+  const ops = createRestrictedWorkspaceOps(workCopy);
+  const config = await ops.readText("src/config.json")
+    .then(text => GameConfigSchema.parse(JSON.parse(text))).catch(() => undefined);
+  if (!config) return "Optional live tuning: config unavailable or invalid. No controls inferred.";
+  const controls = config.specs.filter(s => s.type === "number" && s.max > s.min && s.category !== "accessibility");
+  if (!controls.length) return "No adjustable numeric gameplay or presentation specs found. If useful, wire the requested cue to a number in src/config.json specs and values.";
+  const declared = controls.flatMap(s => s.type === "number" && s.liveFeel ? [{ key: s.key, axis: s.liveFeel.axis }] : []);
+  if (!declared.length) return "Adjustable numbers found but no liveFeel. If the key cue has a clear direction, add liveFeel to its number spec, retaining one visible owner via tuningKeys. Compare the cue at two values.";
+  try {
+    const files = await readProjectMapFiles(await ops.listFiles(), (file, maxFileBytes) =>
+      ops.readBytes(file, { maxFileBytes, ...(signal ? { signal } : {}) }), signal ? { signal } : {});
+    const { bindings } = buildProjectMap({ files });
+    // Only repeat protocol enums, never author-controlled keys, labels or paths.
+    const missing = new Set<string>();
+    const shared = new Set<string>();
+    for (const { key, axis } of declared) {
+      const matches = bindings.filter(b => b.tuningKeys.includes(key));
+      if (!matches.length) missing.add(axis);
+      if (new Set(matches.map(b => b.objectId)).size > 1 ||
+          new Set(matches.flatMap(b => b.sceneId ?? [])).size > 1) shared.add(axis);
+    }
+    if (!missing.size && !shared.size) return;
+    return [
+      "liveFeel declared.",
+      missing.size && "Limited source evidence for " + [...missing].join(", ") + ". Dynamic bindings may already work.",
+      shared.size && "Multiple possible owners for " + [...shared].join(", ") + ".",
+      "Check one visible owner per key via tuningKeys, projected screenBounds for picking and actual getTuning after a live change.",
+    ].filter(Boolean).join(" ");
+  } catch {
+    signal?.throwIfAborted();
+    return "liveFeel declared. Source map unavailable. Check object tuningKeys and readback in play.";
+  }
+}
+
 export async function buildCandidateInspectionOp(
   ctx: Pick<OpenProjectSession, "engine" | "store">,
   candidateWorkspaceDir: string,
@@ -305,8 +343,8 @@ export async function buildCandidateInspectionOp(
   signal?: AbortSignal,
   prepareSnapshot?: (workspaceDir: string) => Promise<void>,
   compilationCache?: CompilationReceiptCache,
-  snapshot?: { expectedCandidateSourceRev?: string; sealPreparedSource?: boolean },
-): Promise<{ artifact: BuiltArtifact; design: DesignConstraints; candidateSourceDigest: string;
+  snapshot?: { expectedCandidateSourceRev?: string; sealPreparedSource?: boolean; inspectTuning?: boolean },
+): Promise<{ artifact: BuiltArtifact; design: DesignConstraints; tuningHint?: string; candidateSourceDigest: string;
   preparedSourceDigest: string } | { errors: string[]; candidateSourceDigest?: string; preparedSourceDigest?: string }> {
   const workCopy = path.join(tmpBase, "work");
   try {
@@ -348,12 +386,13 @@ export async function buildCandidateInspectionOp(
     };
     const checkedBuild = async (artifact: BuiltArtifact) => {
       signal?.throwIfAborted();
+      const tuningHint = snapshot?.inspectTuning ? await candidateTuningHint(workCopy, signal) : undefined;
       if ((artifact.builtFromSourceRev !== undefined && artifact.builtFromSourceRev !== preparedSourceDigest) ||
           await ctx.store.computeSourceDigest(workCopy, signal) !== preparedSourceDigest) {
         throw new Error("Candidate build does not match the prepared source snapshot");
       }
       return { design: parsedDesign.success ? parsedDesign.data : DesignConstraintsSchema.parse(designDoc),
-        candidateSourceDigest: copied, preparedSourceDigest, artifact };
+        ...(tuningHint ? { tuningHint } : {}), candidateSourceDigest: copied, preparedSourceDigest, artifact };
     };
     if (compilationCache) {
       const compiled = await compilationCache.validateAndBuildWithReceipt(

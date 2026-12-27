@@ -317,6 +317,106 @@ const DEFAULT_HIT_PADDING = 0.016;
 const PROJECTION_INTERVAL_MS = 80;
 const HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
 
+// Only the already connected private preview can request this feed. Observe
+// gestures on a game canvas, never document/window keys or editable elements.
+function observeCanvasActions(port: Pick<StagePortLike, "postMessage">, project: () => unknown, slots: unknown) {
+  if (typeof window === "undefined" || window.parent === window ||
+      !isLocalPreviewHost(window.location.hostname) ||
+      new URLSearchParams(window.location.search).get("pm_bridge") !== "1") return;
+  const controller = new AbortController();
+  const options = { passive: true, capture: true, signal: controller.signal };
+  const point = (e: PointerEvent) => ({
+    x: Math.round(1000 * e.clientX / window.innerWidth) / 1000,
+    y: Math.round(1000 * e.clientY / window.innerHeight) / 1000,
+  });
+  const names = Array.isArray(slots) ? slots.slice(0, 4) : [];
+  const sample = () => {
+    // Retain only positional fields, even while a pointer is held. A full
+    // inspector frame may include labels, editable strings or large overlays.
+    const raw = project() as StageProjectionPayload;
+    const { sceneId, seed, tick, phase, score, hull, appliedRevision, viewport } = raw;
+    const objects = raw.objects.slice(0, 128).flatMap(o => {
+      const b = o.screenBounds;
+      if (!b || o.visible === false || !/^[a-zA-Z0-9_.:-]{1,64}$/.test(o.objectId) ||
+          (o.sceneId && o.sceneId !== sceneId)) return [];
+      return [{ objectId: o.objectId, label: "", kind: "", screenBounds: { x: b.x, y: b.y, w: b.w, h: b.h } }];
+    });
+    const frame = { protocolVersion: 1, sceneId, seed, tick, phase, score, hull, appliedRevision, objects,
+      ringsPassed: 0, totalRings: 0, maxHull: 0, boostCharge: 0, selectedObjectId: null,
+      viewport: { cssWidth: viewport.cssWidth, cssHeight: viewport.cssHeight, dpr: viewport.dpr } };
+    if (!names.length) return { frame };
+    try {
+      const hook = (window as Window & { __PRESSMAKE__?: { getSnapshot?(): {
+        sceneId: string; seed: number; tick: number; metrics?: Record<string, unknown>;
+      } } }).__PRESSMAKE__;
+      const snap = hook?.getSnapshot?.();
+      if (snap && snap.sceneId === frame.sceneId && snap.seed === frame.seed && snap.tick === frame.tick) {
+        const readings = names.map(name => {
+          if (!snap.metrics || typeof name !== "string" || !isSafeKey(name) || name.length > 64 ||
+              !Object.hasOwn(snap.metrics, name)) return null;
+          const value = snap.metrics[name];
+          return typeof value === "boolean" || typeof value === "number" && Number.isFinite(value) ? value : null;
+        });
+        return { frame, readings };
+      }
+    } catch { /* Runtime telemetry is optional. */ }
+    return { frame };
+  };
+  let pending = 0;
+  const send = (gesture: unknown, before: unknown, duration: number) => {
+    if (pending >= 4) return;
+    const start = performance.now();
+    pending++;
+    setTimeout(() => {
+      pending--;
+      if (controller.signal.aborted) return;
+      try {
+        const after = sample();
+        const elapsed = Math.round(performance.now() - start);
+        port.postMessage({ type: "pm:bridge:play_action", gesture, before, after, duration, elapsed });
+      } catch { controller.abort(); }
+    }, names.length ? 240 : 60);
+  };
+  let down: { id: number; at: number; frame: unknown; from: ReturnType<typeof point> } | undefined;
+  // The renderer can replace the canvas during a scene transition.
+  const bound = new WeakSet<HTMLCanvasElement>();
+  const bind = () => {
+    for (const canvas of Array.from(document.querySelectorAll("canvas"))) {
+      if (bound.has(canvas)) continue;
+      bound.add(canvas);
+      canvas.addEventListener("pointerdown", e => {
+        if (!e.isTrusted || !e.isPrimary || e.button !== 0 || canvas.isContentEditable) return;
+        try { down = { id: e.pointerId, at: performance.now(), frame: sample(), from: point(e) }; }
+        catch { down = undefined; }
+      }, options);
+      canvas.addEventListener("pointercancel", () => { down = undefined; }, options);
+      canvas.addEventListener("pointerup", e => {
+        if (!e.isTrusted || !down || e.pointerId !== down.id || !e.isPrimary) return;
+        const { at, frame, from } = down;
+        down = undefined;
+        const duration = Math.round(performance.now() - at);
+        if (duration > 1500) return;
+        const to = point(e);
+        send({ action: Math.hypot(from.x - to.x, from.y - to.y) > 0.015 ? "drag" : "tap", from, to }, frame, duration);
+      }, options);
+      canvas.addEventListener("keydown", e => {
+        if (!e.isTrusted || e.target !== canvas || canvas.isContentEditable || e.repeat || e.isComposing ||
+            e.metaKey || e.altKey || e.ctrlKey || e.shiftKey) return;
+        switch (e.key) {
+          case "ArrowLeft": case "ArrowRight": case "ArrowUp": case "ArrowDown":
+            try { send({ action: e.key.slice(5).toLowerCase() }, sample(), 0); }
+            catch { /* Optional observation must not interrupt play. */ }
+        }
+      }, options);
+    }
+  };
+  bind();
+  const observer = new MutationObserver(bind);
+  observer.observe(document, { childList: true, subtree: true });
+  controller.signal.addEventListener("abort", () => observer.disconnect());
+  return { port, stop: () => controller.abort() };
+}
+
 function isSafeKey(key: string): boolean {
   return key.trim().length > 0 && !FORBIDDEN_KEYS.has(key);
 }
@@ -586,6 +686,7 @@ export function createStageDirectEditBridge(options: StageDirectEditBridgeOption
   let lastTuningOperation: { id: string; revision: number } | undefined;
   let disposed = false;
   const portDisposers = new Set<() => void>();
+  let actions: ReturnType<typeof observeCanvasActions>;
   let activeCleanup: (() => void) | null = null;
 
   const commitRevision = (candidate: number | undefined): number => {
@@ -1054,6 +1155,13 @@ export function createStageDirectEditBridge(options: StageDirectEditBridgeOption
     handleTuningMessage(msg, port, readProjection) {
       if (disposed) return false;
       const reqId = typeof msg.reqId === "string" ? msg.reqId : undefined;
+      if (msg.type === "pm:bridge:observe_play") {
+        if (msg.enabled === true || actions?.port === port) {
+          actions?.stop();
+          actions = msg.enabled === true ? observeCanvasActions(port, readProjection ?? api.buildProjection, msg.slots) : undefined;
+        }
+        return true;
+      }
       if (msg.type === "pm:bridge:read_tuning") {
         // A separate request on this port, received after the write reply. No
         // requested values or identity come from the reader. Sample the game
@@ -1223,6 +1331,7 @@ export function createStageDirectEditBridge(options: StageDirectEditBridgeOption
       const detach = () => {
         if (detached) return;
         detached = true;
+        if (actions?.port === port) { actions.stop(); actions = undefined; }
         portDisposers.delete(detach);
         try {
           port.onmessage = null;
@@ -1351,6 +1460,8 @@ export function createStageDirectEditBridge(options: StageDirectEditBridgeOption
 
     dispose() {
       disposed = true;
+      actions?.stop();
+      actions = undefined;
       activeCleanup?.();
       activeCleanup = null;
       for (const detach of portDisposers) detach();

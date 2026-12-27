@@ -4,9 +4,9 @@ import path from "node:path";
 import { actionPlanDigest, actionReviewDigest, readActionMedia, readReviewMedia } from "@pressmake/playtest/kernel";
 import { buildPlaytestProfileWithDesignProbes, createTempWorkspace, sanitizeLocalPathsForStorage } from "@pressmake/core";
 import {
-  ACTION_BATCH_SIZE, fitsActionBudget, type ActionProbe,
+  ACTION_BATCH_SIZE, directionProbe, fitsActionBudget, type ActionProbe,
   ExperienceReviewViewSchema, actionInputsMatch, canonicalJson, type RevisionRecord, REFINEMENT_IMAGE_TARGET, mediaBlocked, PlaytestEvidenceSchema, UserPromptImageAttachmentSchema,
-  type DesignConstraints, type ExperienceReviewRequest, type ExperienceReviewView,
+  type CreationJobReceipt, type DesignConstraints, type ExperienceReviewRequest, type ExperienceReviewView,
   type PlaytestEvidence, type UserPromptImageAttachment,
 } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
@@ -66,19 +66,26 @@ export function selectActionBatches(catalog: readonly ActionProbe[], intent: str
 /** Only a current project can authorize a diagnostic replay. The author and cached requests cannot.
  * Local measurements of game output are sufficient. Neither input devices nor recorded audio are requested. */
 export function experienceReviewOptions(ctx: ReviewContext, design?: Pick<DesignConstraints,
-  "coreLoop" | "keyChoices" | "actionProbes" | "experienceProbe" | "gameplayRule"> | null,
-  requestedIds?: readonly string[]): {
+  "coreLoop" | "keyChoices" | "actionProbes" | "experienceProbe" | "gameplayRule" | "playDirection"> | null,
+  requestedIds?: readonly string[], authorIntent?: string, replayJob?: CreationJobReceipt): {
   experienceReviewRequest?: ExperienceReviewRequest;
 } {
   const entry = ctx.activeCreationJob;
-  const receipt = entry?.manager.getReceipt();
+  const receipt = entry?.manager.getReceipt() ?? replayJob;
   const policy = ctx.project.mediaPolicy;
   const local = policy && !mediaBlocked(policy, "local");
   // A small original may have only a representative action. Its repeat and
   // omitted-input comparison don't require a visual action catalog.
+  const directed = local && design?.playDirection && design.experienceProbe;
+  const alternative = directed && directionProbe(design);
+  // Ordinary edits have a live author grant but no background creation
+  // receipt. Permit only that full check, without audio or action discovery.
+  if (!entry && !replayJob && authorIntent && directed && !requestedIds) return { experienceReviewRequest: {
+    intent: authorIntent, audio: "unavailable", ...(alternative ? { alternative } : {}),
+  } };
   const checkUnresolved = local && design?.experienceProbe?.metric &&
-    (!design.gameplayRule || design.gameplayRule.kind === "pending");
-  if (!entry || !receipt || entry.pauseRequested || receipt.paused || receipt.projectId !== ctx.project.projectId ||
+    (directed || !design.gameplayRule || design.gameplayRule.kind === "pending");
+  if (!receipt || entry?.pauseRequested || receipt.paused || receipt.projectId !== ctx.project.projectId ||
       receipt.depthMode === "fast-prototype" || (!receipt.iterationPlan && receipt.depthMode !== "deep-aaa" &&
         !(receipt.depthMode === "auto-refine" && (design?.actionProbes?.length || checkUnresolved)))) return {};
   const mute = policy && mediaBlocked(policy, "procedural-music") && mediaBlocked(policy, "procedural-sfx") &&
@@ -91,7 +98,7 @@ export function experienceReviewOptions(ctx: ReviewContext, design?: Pick<Design
     receipt.iterationPlan as ReviewTargets | undefined, requestedIds) : undefined;
   if (requestedIds && !selected?.actionProbes?.length) return {};
   return { experienceReviewRequest: {
-    audio, intent: receipt.originalPrompt, ...(loop ? { coreLoop: loop } : {}), ...(choices ? { keyChoices: choices } : {}),
+    audio, intent: receipt.originalPrompt, ...(alternative ? { alternative } : {}), ...(loop ? { coreLoop: loop } : {}), ...(choices ? { keyChoices: choices } : {}),
     ...(local && (!checkUnresolved || design?.actionProbes?.length || receipt.iterationPlan || receipt.depthMode === "deep-aaa")
       ? { discoverActions: !requestedIds, ...selected } : {}),
   } };
@@ -115,6 +122,8 @@ export function reviewMatchesRequest(ev: PlaytestEvidence, request?: ExperienceR
   const review = ev.experienceReview;
   if (!review) return !request?.actionProbes?.length;
   if (!request?.intent || !PlaytestEvidenceSchema.safeParse(ev).success) return false;
+  if (request.alternative && (!sourceRev || review.sourceRev !== sourceRev ||
+      review.views.some(v => v.alternative !== request.alternative!.action))) return false;
   const plans = [...request.actionProbes ?? [], ...request.actionBatches?.flat() ?? []];
   if (review.mappedPhrases && (!request.discoverActions ||
       review.mappedPhrases.some(phrase => !request.intent!.includes(phrase)))) return false;

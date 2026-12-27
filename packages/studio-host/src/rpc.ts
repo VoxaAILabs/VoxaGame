@@ -40,6 +40,7 @@ import {
   MAX_SKILL_FILE_BYTES,
   MediaOperationIdSchema,
   PlayableAdModeSchema,
+  PlayMomentSchema,
   PlaytestShareFeedbackSchema,
   Prop3DPresetIdSchema,
   SKILL_SLUG_PATTERN,
@@ -548,7 +549,9 @@ export const SubmitAgentTurnRequestSchema = z
     titlePosterCandidateId: z.string().uuid().optional(),
     expectedRevision: z.number().int().nonnegative(),
     expectedCasVersion: SafeNonNegativeIntSchema,
+    playMoment: PlayMomentSchema.optional(),
     gameplayRepairSourceRev: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+    applyVerifiedRepair: z.literal(true).optional(),
     selectedObject: StableObjectRefSchema.optional(),
     stageScreenshotDataUrl: z.string().max(MAX_REFERENCE_IMAGE_DATA_URL_CHARS).optional(),
     userAttachments: z.array(UserPromptImageAttachmentSchema).max(MAX_REFERENCE_IMAGE_ATTACHMENTS).optional(),
@@ -564,7 +567,21 @@ export const SubmitAgentTurnRequestSchema = z
     verificationTrack: TurnVerificationTrackSchema.optional(),
     turnToken: z.string().min(1).max(128).optional(),
   })
-  .strict();
+  .strict()
+  // Approval and candidate recovery can return before ordinary author context is built.
+  .refine(req => !req.playMoment || Boolean(
+    req.projectSessionId && req.expectedRevision > 0 && !req.approvedPlanId && !req.titlePosterCandidateId &&
+    !req.resumeFromCandidateSourceRev && !req.resumeCandidateBaseline && !req.resumeFailureContext &&
+    !req.gameplayRepairSourceRev && !req.authorizedRuleChangeIds?.length &&
+    req.stageScreenshotDataUrl === undefined && !req.userAttachments?.length),
+    "Play moments require an ordinary edit of the mounted version")
+  .refine(req => !req.applyVerifiedRepair || Boolean(
+    req.projectSessionId && req.gameplayRepairSourceRev && req.expectedRevision > 0 && req.turnToken &&
+    req.maxAiRepairRounds === 0 && req.verificationTrack === "full_gate" &&
+    !req.playMoment && !req.originalPrompt && !req.userAttachments && !req.stageScreenshotDataUrl &&
+    !req.titlePosterCandidateId && !req.selectedObject && !req.approvedPlanId && !req.authorizedRuleChangeIds &&
+    !req.resumeFromCandidateSourceRev && !req.resumeCandidateBaseline && !req.resumeFailureContext &&
+    !req.expectedBaseSourceRev && !req.depthMode && !req.effortMode), "Local repair must be isolated from author requests");
 export type SubmitAgentTurnRequest = z.infer<typeof SubmitAgentTurnRequestSchema>;
 
 export const RunFullShipVerificationRequestSchema = z
@@ -1354,6 +1371,11 @@ export const DispatchEditCommandRequestSchema = z
   .object({
     ...ProjectSessionFields,
     command: EditCommandSchema,
+    stageBase: z.object({
+      revision: SafeNonNegativeIntSchema,
+      casVersion: SafeNonNegativeIntSchema,
+      artifactDigestHex: z.string().refine(isValidSha256Hex),
+    }).strict().optional(),
   })
   .strict();
 export type DispatchEditCommandRequest = z.input<typeof DispatchEditCommandRequestSchema>;

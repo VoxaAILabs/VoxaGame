@@ -8,6 +8,17 @@ function setup() {
   const run = (input: unknown) => vfs.execute(input, { scene: "sky", objects: [] }, signal);
   return { vfs, run, manifest, policy, read };
 }
+it("indexes legacy edits without a gesture or design and propagates failures of the verified store", async () => {
+  const { vfs, manifest, policy } = setup();
+  const base = await vfs.projectMap(undefined, signal);
+  expect(base?.map?.entries).toContainEqual(expect.objectContaining({ path: "src/main.ts" }));
+  expect(base?.metricSlots).toBeUndefined();
+  expect(base?.alternativeToTry).toBeUndefined();
+  const corrupt = new AuthorVfs(manifest, 1, policy, { read: async () => ({ kind: "file", bytes: new Uint8Array() }) });
+  await expect(corrupt.projectMap(undefined, signal)).rejects.toThrow("INVALID_SOURCE");
+  await expect(vfs.projectMap(undefined, AbortSignal.abort())).rejects.toMatchObject({ name: "AbortError" });
+});
+
 it("reads, searches, lists, inspects and creates immutable edits and deletions", async () => {
   const { run, manifest, vfs } = setup();
   expect((await run({ name: "list_dir" })).output).toEqual(["src/", "studio.lock"]);

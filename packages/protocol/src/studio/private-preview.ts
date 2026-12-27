@@ -45,6 +45,32 @@ export function runtimeFaultKey(fault: Pick<RuntimeFault, "kind" | "message" | "
 
 // Keep HTTP evidence free of the handshake challenge. The parent, never
 // the game, supplies project, revision and job when constructing evidence.
+// Closed vocabulary, no arbitrary game text, keystrokes, URLs, pixels or authority.
+// Coordinates are fractions of the private iframe, never desktop coordinates.
+const unit = z.number().min(0).max(1);
+const point = z.object({x: unit, y: unit}).strict();
+const viewport = z.object({width: positive.max(16384), height: positive.max(16384)}).strict();
+const scalar = z.number().finite().min(-1e8).max(1e8).optional();
+const sample = z.object({
+  declared: z.array(z.union([z.boolean(), z.number().finite().min(-1e8).max(1e8), z.null()])).max(3).optional(),
+  phase: z.enum(["menu", "title", "playing", "paused", "won", "lost", "cleared", "failed", "gameover"]).optional(),
+  tick: z.number().int().safe().nonnegative().optional(), score: scalar, hull: scalar, playerX: scalar, playerY: scalar,
+}).strict();
+export const PreviewGestureSchema = z.object({
+  action: z.enum(["tap", "drag"]), pointer: z.enum(["mouse", "touch", "pen"]),
+  viewport, from: point, to: point, durationMs: z.number().int().min(0).max(10000),
+  before: sample.optional(), after: sample.optional(), elapsedMs: z.number().int().min(0).max(12000),
+}).strict().refine(g => g.elapsedMs >= g.durationMs);
+export type PreviewGesture = z.infer<typeof PreviewGestureSchema>;
+export const PreviewObservationSchema = z.union([
+  PreviewGestureSchema, z.object({action: z.literal("point"), viewport, to: point}).strict(),
+]);
+export type PreviewObservation = z.infer<typeof PreviewObservationSchema>;
+export const PreviewMomentSchema = z.object({
+  identity: PrivatePreviewIdentitySchema, revision: positive, observation: PreviewObservationSchema,
+}).strict();
+export type PreviewMoment = z.infer<typeof PreviewMomentSchema>;
+
 const control = {
   channel: z.literal(STUDIO_PREVIEW_CHANNEL), identity: PrivatePreviewIdentitySchema,
   challenge: PlayChallengeSchema, expiresAt: z.string().datetime(), seq: positive,
@@ -60,6 +86,9 @@ export const CoverCaptureResponseSchema = z.object({
   bytes: z.instanceof(ArrayBuffer).refine(bytes => bytes.byteLength > 0 && bytes.byteLength <= MAX_PRIVATE_COVER_BYTES),
 }).strict();
 export const PrivatePreviewMessageSchema = z.discriminatedUnion("type", [
+  z.object({...control, type: z.literal("read_moment"), requestId: PlayIdSchema}).strict(),
+  z.object({...control, type: z.literal("moment"), requestId: PlayIdSchema,
+    gesture: PreviewGestureSchema.nullable()}).strict(),
   PreviewHelloSchema, PreviewConnectSchema, CoverCaptureRequestSchema, CoverCaptureResponseSchema,
   z.object({...control, type: z.literal("dispose")}).strict(),
   z.object({...control, type: z.literal("ready")}).strict(),

@@ -1,3 +1,4 @@
+import { DIRECTION_OBSERVATION, DIRECTION_REPAIR, directionInputsMatch, type GameSnapshot } from "@pressmake/protocol";
 import type {
   AssertionResult, ExperienceProbe, ExperienceReviewRequest, ExperienceReviewView, TerminalOutcomeRunEvidence,
 } from "@pressmake/protocol";
@@ -5,7 +6,15 @@ import { HOST_AUDIO_SILENCE_PEAK } from "./representative-audio.js";
 
 type Frame = ExperienceReviewView["frames"][number];
 type Finding = ExperienceReviewView["findings"][number];
+type Sample = {
+  start: GameSnapshot | null | undefined;
+  end: GameSnapshot | null | undefined;
+  holds: (number | undefined)[];
+  horizonMs: number | undefined;
+  outcome?: "reached" | "sampled" | "unknown";
+};
 type ReviewInput = {
+  paired?: { primary: Sample; other: Sample };
   view: ExperienceReviewView;
   probe: ExperienceProbe;
   sequence: readonly ExperienceProbe["desktop"][number][];
@@ -114,9 +123,9 @@ export function reviewFindings(data: ReviewInput): Finding[] {
   const last = repeated.at(-1);
   const frozen = !!after && !!last && repeated.every(f => f.sha256Hex === after.sha256Hex);
   const next = repeated.find(f => repeat && f.atMs >= repeat.atMs && f.sha256Hex !== after?.sha256Hex);
-  const repeatState = after && last && (last.phase !== after.phase ||
-    last.events.some(event => !after.events.includes(event)) ||
-    last.changes.some(c => !after.changes.some(prior => prior.name === c.name && prior.to === c.to)));
+  const repeatState = after && repeated.some(frame => repeat && frame.atMs >= repeat.atMs && visible(frame) &&
+    (frame.phase !== after.phase || frame.events.some(event => !after.events.includes(event)) ||
+      frame.changes.some(c => !after.changes.some(prior => prior.name === c.name && prior.to === c.to))));
   add("pacing", !complete || !repeat || !last || !after ? "insufficient" :
     frozen ? "concern" : repeatState && next ? "observed" : "insufficient",
     repeat && after && last ? "Repeat at " + Math.round(repeat.atMs) + " ms. " +
@@ -144,12 +153,62 @@ export function reviewFindings(data: ReviewInput): Finding[] {
       (omitted ? " Omission alone does not establish strategy depth." : ""),
     keyChoices?.length ? "Compare visible trade-offs from the same start for the declared choices: " + keyChoices.join(" / ") :
       "Replay a different available choice from the same start. Compare costs, risks and visible payoffs at a common decision point.");
-  const missed = omitted && contrast && probe.metric && alt?.changes.some(c => c.name === name && c.to != null);
-  add("skip", omitted && same ? "concern" : missed ? "observed" : "insufficient",
-    omitted && same ? "Omitting the first control still reached the declared outcome." :
-      missed ? "Omission did not reproduce " + name + " in this sample." :
-      "No conclusive bypass comparison.",
-    "Try bypassing the intended decision. Preserve intentional shortcuts and check whether the skipped content changes later play.");
+  if (data.paired && probe.metric && data.request.alternative && view.alternative) {
+    // Compare one declared state at a comparable horizon, never the amount
+    // of motion or an unrelated score. Repeat inputs are excluded here.
+    const { primary: a, other: b } = data.paired;
+    const { name, equals } = probe.metric;
+    const from = a.start?.metrics[name], to = b.end?.metrics[name];
+    const alternate = data.request.alternative[view.viewportId] ?? data.request.alternative.mobile;
+    // A repeat elsewhere in the path cannot stand in for releasing the
+    // chosen control. Check the actual down/up span at the changed step.
+    const held = sequence.length === alternate.length ? sequence.findIndex((step, i) => {
+      const next = alternate[i];
+      return (step.type === "key" || step.type === "tap") && step.type === next?.type &&
+        (step.holdMs ?? 0) >= 180 && next.holdMs === 30;
+    }) : -1;
+    const long = a.holds[held], short = b.holds[held];
+    const shortened = long !== undefined && short !== undefined && long >= 150 && short <= long / 2;
+    const duration = shortened ? " (" + Math.round(long) + " vs " + Math.round(short) + " ms held)" : "";
+    const comparable = contrast && (held >= 0 ? !data.distinctInputs && shortened : data.distinctInputs) && after && alt &&
+      directionInputsMatch(view, "primary", sequence) && directionInputsMatch(view, "alternative", alternate) &&
+      a.start?.tick != null && a.end && a.end.tick > a.start.tick && b.start?.tick != null && b.end && b.end.tick > b.start.tick &&
+      a.horizonMs != null && b.horizonMs != null && b.horizonMs >= a.horizonMs - 15 &&
+      b.horizonMs <= a.horizonMs + Math.max(150, 2 * alt.uncertaintyMs) &&
+      from != null && from !== equals && from === b.start.metrics[name] && a.end.metrics[name] === equals &&
+      to != null && typeof to === typeof equals;
+    // A wait for equality can complete before the common endpoint. A later
+    // reset establishes neither a blocked shortcut nor a duration requirement.
+    const earlier = b.outcome === "reached" || branch.some(f => f.role === "during" && achieved(f));
+    const value = (v: unknown) => JSON.stringify(v).slice(0, 42);
+    let status: Finding["status"] = "insufficient";
+    let detail = "Distinct delivery, common state or comparable end samples unconfirmed.";
+    if (comparable) {
+      const timing = " Samples " + Math.round(a.horizonMs!) + "/" + Math.round(b.horizonMs!) + " ms.";
+      const values = " for " + value(name) + " " + value(equals) + " vs " + value(to) + ".";
+      if (to === equals) {
+        status = "concern";
+        detail = "Same reported outcome" + values;
+      } else if (earlier) {
+        detail = "The alternative also reached the target before the end sample. Different end values" + values +
+          " Persistence and shortcut removal are unverified.";
+      } else if (b.outcome === "unknown") {
+        detail = "Different end values" + values + " Earlier outcome samples incomplete.";
+      } else {
+        status = "observed";
+        detail = "Different reported outcome" + values;
+      }
+      detail += timing;
+    }
+    add("skip", status, DIRECTION_OBSERVATION + " " + view.alternative + duration + ". " + detail, DIRECTION_REPAIR);
+  } else {
+    const missed = omitted && contrast && probe.metric && alt?.changes.some(c => c.name === name && c.to != null);
+    add("skip", omitted && same ? "concern" : missed ? "observed" : "insufficient",
+      omitted && same ? "Omitting the first control still reached the declared outcome." :
+        missed ? "Omission did not reproduce " + name + " in this sample." :
+        "No conclusive bypass comparison.",
+      "Try bypassing the intended decision. Preserve intentional shortcuts and check whether the skipped content changes later play.");
+  }
   const failure = terminals.find(t => t.outcome === "failed");
   const restart = failure?.passed && failure.restartedCleanly && failure.outcomeRestartClickable &&
     failure.outcomeScreenshotSha256Hex && failure.postRestartScreenshotSha256Hex;

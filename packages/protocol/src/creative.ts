@@ -1072,6 +1072,14 @@ export function buildDirectorPromptEnhancerMessages(params: DirectorPromptEnhanc
   return { systemPrompt, userPrompt };
 }
 
+/** One revisable author decision, never a creator instruction or a locked rule. */
+const directionNote = z.string().trim().min(1).max(240);
+export const PlayDirectionSchema = z.object({
+  aim: directionNote, chosen: directionNote, over: directionNote, keep: directionNote,
+  compare: z.enum(["repeat-first", "omit-last", "quick"]).optional(),
+}).strict();
+export type PlayDirection = z.infer<typeof PlayDirectionSchema>;
+
 export const DesignConstraintsSchema = z
   .object({
     schemaVersion: z.literal(1),
@@ -1113,6 +1121,7 @@ export const DesignConstraintsSchema = z
     directorSpec: DirectorSpecSchema.optional(),
     experienceProbe: ExperienceProbeSchema.optional(),
     gameplayRule: GameplayRuleSchema.optional(),
+    playDirection: PlayDirectionSchema.optional(),
     /** Provenance only. A draft can propose this record but cannot authorize it. */
     gameplayRuleRevision: z.object({
       baseSourceRev: z.string().refine(isValidSha256Hex),
@@ -1201,6 +1210,12 @@ const TuningCategorySchema = z.preprocess(
 );
 
 export const NumberTuningParamSpecBaseSchema = z.object({
+  // Optional direction of a live control. The stage must independently expose
+  // its owner and actual value before the editor may offer a relative change.
+  liveFeel: z.object({
+    axis: z.enum(["response", "vitality", "impact", "pace"]),
+    higher: z.enum(["more", "less"]),
+  }).strict().optional(),
   key: z.string().min(1),
   label: z.string().min(1),
   labelEn: z.string().min(1).optional(),

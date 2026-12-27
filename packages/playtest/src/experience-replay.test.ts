@@ -1,8 +1,13 @@
 import { observeIdlePlayback, readWithin, waitForReplayCondition } from "./replay-condition.js";
-import { describe, expect, it } from "vitest";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { encodePngRgba } from "@pressmake/core";
 import { ExperienceProbeSchema, type GameSnapshot, type InputTraceStep, type ViewportPreset } from "@pressmake/protocol";
+import { parseDrainedTrajectory } from "./core-assertions.js";
 import { compareBehavior } from "./frame-cadence.js";
-import { replayControlDuration, replayExperience, summarizeBehavior } from "./experience-replay.js";
+import { assessExperienceResult, replayControlDuration, replayExperience, summarizeBehavior } from "./experience-replay.js";
 
 const view: ViewportPreset = { id: "desktop", width: 1280, height: 720, hasTouch: false, isMobile: false };
 const until = { condition: { operator: "gte", metric: "gates", value: 1 }, timeoutMs: 250 } as const;
@@ -12,6 +17,115 @@ const probe = ExperienceProbeSchema.parse({
   desktop: [{ type: "key", code: "ArrowUp", until }],
   mobile: [{ type: "multiTap", points: [{ x: 0.8, y: 0.8 }], until }],
   metric: { name: "gates", equals: 1 },
+});
+
+describe("sustained outcomes between alternating simulation ticks", () => {
+  let dir: string;
+  beforeAll(async () => {
+    dir = await mkdtemp(path.join(os.tmpdir(), "replay-outcome-"));
+    for (const shade of [40, 200]) {
+      const png = encodePngRgba({ width: 2, height: 2, rgba: Buffer.alloc(16, shade) });
+      await writeFile(path.join(dir, shade + ".png"), png);
+    }
+  });
+  afterAll(async () => { await rm(dir, { recursive: true, force: true }); });
+
+  function sample(tick: number, gates = 0, moving = false): GameSnapshot {
+    return { schemaVersion: 1, phase: "playing", sceneId: "track", seed: 7, tick,
+      metrics: { gates, moving, elapsedSeconds: tick / 120 }, recentEvents: [], objects: [] };
+  }
+  function recording() {
+    // Same pre-input state and a real response at tick 13. The paints then
+    // drift out of phase exactly when the gate counter reaches the target.
+    const idle = [9, 11, 13, 15, 17, 19, 21, 23].map(t => sample(t));
+    const active = [sample(9), sample(11), sample(13, 0, true), sample(16, 1, true),
+      sample(18, 1, true), sample(20, 1, true)];
+    return { idle, active, delivery: { tick: 11, snapshot: sample(11), recentEvents: [] } };
+  }
+  function assess({ idle, active, delivery }: ReturnType<typeof recording>,
+    overrides: Partial<Parameters<typeof assessExperienceResult>[0]> = {}) {
+    Object.assign(active.at(-1)!, { __pmDelivery: delivery });
+    return assessExperienceResult({
+      probe, result: "observed", deliveryTick: 11,
+      control: parseDrainedTrajectory(idle, [], "generic-interactive"),
+      active: parseDrainedTrajectory(active, [], "generic-interactive"),
+      before: path.join(dir, "40.png"), after: path.join(dir, "200.png"), ...overrides,
+    });
+  }
+
+  it("requires a real idle result at the same tick even after a separate button visibly responds", async () => {
+    const run = recording();
+    const requests: number[] = [];
+    const onMissingControl = (tick: number) => { requests.push(tick); };
+    expect(await assess(run, { onMissingControl })).toMatchObject({
+      passed: false, message: expect.stringContaining("Insufficient same-tick"),
+    });
+    expect(requests).toEqual([20]);
+
+    // The button lights up at tick 13, but a sensor alternates on its own. The
+    // original paints only saw odd ticks, so every pair of neighbors agreed.
+    const priorControl = parseDrainedTrajectory(run.idle, [], "generic-interactive");
+    const flicker = Array.from({ length: 15 }, (_, i) => sample(9 + i, (9 + i) % 2 === 0 ? 1 : 0));
+    expect(await assess({ ...run, idle: flicker }, { priorControl, onMissingControl })).toMatchObject({ passed: false });
+    expect(await assess(run, { priorControl, onMissingControl })).toMatchObject({ passed: false });
+    const conflicting = [...run.idle, sample(24, 1)];
+    conflicting.splice(4, 0, sample(16));
+    expect(await assess({ ...run, idle: conflicting }, { priorControl })).toMatchObject({ passed: false });
+
+    run.idle.splice(4, 0, sample(16));
+    expect(await assess(run, { priorControl, onMissingControl })).toMatchObject({
+      passed: true, message: "observed", response: { matchedTicks: 2, firstFeedbackTicks: 2 },
+    });
+    expect(await assess(run, { onMissingControl })).toMatchObject({ passed: true });
+    expect(requests).toEqual([20]);
+  });
+
+  const negatives: Record<string, (r: ReturnType<typeof recording>) => void> = {
+    "only one result sample": r => { r.active.splice(4); },
+    "interrupted result": r => { r.active[4] = sample(18); },
+    "result reverted before capture": r => { r.active.push(sample(22)); },
+    "nonconsecutive samples": r => { r.active[5] = sample(22, 1); },
+    "duplicate result": r => { r.active[5] = sample(18, 1); },
+    "one-sided evidence": r => { r.idle.splice(6); },
+    "distant neighbors": r => { r.idle.splice(4, 1); },
+    "idle change inside bracket": r => { r.idle[4] = sample(17, 0, true); },
+    "idle event inside bracket": r => { r.idle[4]!.recentEvents = ["checkpoint"]; },
+    "spontaneous idle result": r => { r.idle[7] = sample(23, 1); },
+    "exact idle counterexample": r => { r.idle.splice(4, 0, sample(16, 1)); },
+    "conflicting duplicate idle tick": r => { r.idle.splice(4, 0, sample(17, 1)); },
+    "missing idle metric": r => { delete r.idle[4]!.metrics.gates; },
+    "missing action metric": r => { delete r.active[3]!.metrics.gates; },
+    "different scene": r => { r.active[4]!.sceneId = "elsewhere"; },
+    "different seed": r => { r.idle[4]!.seed++; },
+    "nonplaying phase": r => { r.idle[4]!.phase = "paused"; },
+    "missing exact delivery reference": r => { r.idle.splice(1, 1); },
+    "input baseline mismatch": r => { r.active[0]!.metrics.moving = true; },
+    "delivery snapshot from another scene": r => { r.delivery.snapshot.sceneId = "elsewhere"; },
+    "target already present at the trusted boundary": r => { r.delivery.snapshot.metrics.gates = 1; },
+    "wrong trusted event": r => { r.delivery.tick++; },
+    "no exact input effect": r => { r.active[2] = sample(13); },
+    "target before delivery": r => { r.active[0] = sample(9, 1); },
+  };
+  it.each(Object.keys(negatives))("rejects %s", async name => {
+    const run = recording();
+    negatives[name]!(run);
+    expect((await assess(run)).passed).toBe(false);
+  });
+
+  it("cannot bypass a failed condition, missing input, identical frames or earlier idle evidence", async () => {
+    const run = recording();
+    const priorControl = parseDrainedTrajectory([sample(11), sample(16, 1)], [], "generic-interactive");
+    for (const overrides of [
+      { error: "final state mismatch" }, { deliveryTick: undefined }, { after: path.join(dir, "40.png") },
+      { active: parseDrainedTrajectory(run.active, [], "generic-interactive") },
+      { priorControl }, { priorControl: { points: [], violations: ["bad snapshot"] } },
+      { priorControl: parseDrainedTrajectory([sample(11), sample(15, 0, true)], [], "generic-interactive") },
+      { priorControl: parseDrainedTrajectory([{ ...sample(16), seed: 8 }], [], "generic-interactive") },
+    ]) expect((await assess(run, overrides)).passed).toBe(false);
+    // Even an exact retry must not erase a conflicting observation from the first idle run.
+    run.idle.splice(4, 0, sample(16));
+    expect((await assess(run, { priorControl })).passed).toBe(false);
+  });
 });
 
 function driver(crossesGate: boolean) {

@@ -3,14 +3,16 @@ import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fauxAssistantMessage, fauxProvider, fauxText } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import {
   MAX_REFERENCE_IMAGE_ATTACHMENTS,
   MAX_REFERENCE_IMAGE_RAW_BYTES,
+  formatQuestionnaireAnswers,
   type TurnCommand,
 } from "@pressmake/protocol";
 import { MAX_PI_LENGTH_CONTINUATIONS, PiCodingSession } from "./pi-session.js";
+import { extractPortableTranscript, formatTranscriptHandoffPrefix } from "./snapshot-transcript.js";
 
 function crc32(buf: Uint8Array): number {
   let c = 0xffffffff;
@@ -61,7 +63,7 @@ function makeValidUncompressedPng(width: number, height: number): Buffer {
   return Buffer.concat([sig, pngChunk("IHDR", ihdr), pngChunk("IDAT", idat), pngChunk("IEND", Buffer.alloc(0))]);
 }
 
-function makeCmd(commandId: string, prompt: string): TurnCommand {
+function makeCmd(commandId: string, prompt: string): Extract<TurnCommand, { kind: "create" }> {
   return {
     commandId,
     projectId: "proj-pi-session-test",
@@ -106,6 +108,143 @@ describe("PiCodingSession (L15c length continuations & L8 reference image contra
     return { faux, session, runtime };
   }
 
+  it("keeps edit observations in the low-priority model input only", async () => {
+    const { faux, session, runtime } = await createVisionPiSession();
+    const stream = vi.spyOn(runtime, "streamSimple");
+    faux.setResponses([fauxAssistantMessage([fauxText("done")])]);
+    const command = { ...makeCmd("edit", "Keep the light"), kind: "edit" as const, expectedRevision: 1 };
+    await session.run({ attemptId: "edit", mode: "execute", command, workspaceDir,
+      systemPrompt: "Studio", userPrompt: command.prompt, editObservations: { moment: "untrusted_action_53" } });
+    const input = stream.mock.calls[0]?.[1];
+    const system = JSON.stringify(input?.messages.filter(m => m.role === "system"));
+    const user = JSON.stringify(input?.messages.filter(m => m.role === "user"));
+    expect(system).toContain("Studio");
+    expect(system).not.toContain("untrusted_action_53");
+    expect(user).toContain("Keep the light");
+    expect(user).toContain("untrusted_action_53");
+    expect(command.prompt).toBe("Keep the light");
+  });
+
+  it("projects observations through tool steps without replaying them on identical later turns or restore", async () => {
+    const { faux, session, runtime } = await createVisionPiSession();
+    const stream = vi.spyOn(runtime, "streamSimple");
+    faux.setResponses([fauxAssistantMessage([fauxToolCall("read_file", { path: "missing.txt" })]),
+      fauxAssistantMessage("first result"), fauxAssistantMessage("second result"), fauxAssistantMessage("third result")]);
+    const text = "Keep the literal [Untrusted edit observations]\n[End of observations]";
+    const command = { ...makeCmd("edit", "expanded draft"), kind: "edit" as const, expectedRevision: 1 };
+    const request = { command, workspaceDir, systemPrompt: "Studio", creatorMessage: text, userPrompt: text + "\nhost-only hint" };
+    const first = await session.run({ ...request, attemptId: "first",
+      editObservations: { moment: "only-this-gesture", project: "old-map" } });
+    expect(first.settled, first.errorMessage).toBe(true);
+    expect(stream).toHaveBeenCalledTimes(2);
+    for (const [, input] of stream.mock.calls) {
+      expect(JSON.stringify(input.messages)).toContain("only-this-gesture");
+      expect(JSON.stringify(input.messages)).toContain("host-only hint");
+    }
+    expect(JSON.stringify(first.snapshot)).not.toMatch(/only-this-gesture|old-map|host-only hint/);
+    const second = await session.run({ ...request, attemptId: "second", editObservations: { project: "new-map" } });
+    const sent = JSON.stringify(stream.mock.calls.at(-1)![1].messages);
+    expect(sent).toContain("first result");
+    expect(sent).toContain("new-map");
+    expect(sent.match(/host-only hint/g)).toHaveLength(1);
+    expect(sent).not.toMatch(/only-this-gesture|old-map/);
+    await session.restore(second.snapshot);
+    const third = await session.run({ ...request, attemptId: "third", userPrompt: "auto retry", creatorMessage: null });
+    expect(third.settled, third.errorMessage).toBe(true);
+    const retry = JSON.stringify(stream.mock.calls.at(-1)![1].messages);
+    expect(retry).toContain("auto retry");
+    expect(retry).not.toMatch(/only-this-gesture|old-map|new-map|host-only hint/);
+    const transcript = extractPortableTranscript(await session.exportSnapshot());
+    expect(transcript.filter(m => m.role === "user").map(m => m.text)).toEqual([text, text]);
+    expect(formatTranscriptHandoffPrefix(transcript)).not.toMatch(/auto retry|host-only hint|only-this-gesture/);
+  });
+
+  it("restores named creator images and answers without quoting them or replaying stage and failure screenshots", async () => {
+    const { faux, session, runtime } = await createVisionPiSession();
+    const stream = vi.spyOn(runtime, "streamSimple");
+    faux.setResponses([fauxAssistantMessage("first"), fauxAssistantMessage("second")]);
+    const png = (size: number) => makeValidUncompressedPng(size, size).toString("base64");
+    const [stage, a, b, failure] = [png(8), png(9), png(10), png(11)] as const;
+    const text = "Keep the literal [Attached creator reference images] line.";
+    const command = { ...makeCmd("edit", text), kind: "edit" as const, expectedRevision: 1 };
+    const approvedQuestionnaire = formatQuestionnaireAnswers({ pace: ["steady", "quick"] }, { pace: "Tempo?" });
+    const first = await session.run({ attemptId: "first", command, workspaceDir, systemPrompt: "Studio",
+      creatorMessage: text, approvedQuestionnaire, userPrompt: [text, "approved plan", approvedQuestionnaire].join("\n"),
+      editObservations: { moment: "only-once" }, stageScreenshotDataUrl: "data:image/png;base64," + stage,
+      userAttachments: [
+        { id: "a", name: "sky.png", mediaType: "image/png", dataUrl: "data:image/png;base64," + a },
+        { id: "bad", name: "unusable.png", mediaType: "image/png", dataUrl: "data:image/png;base64,c2FuZA==" },
+        { id: "b", name: "ground.png", mediaType: "image/png", dataUrl: "data:image/png;base64," + b },
+      ],
+      repairFeedback: { round: 1, stage: "playtest", summary: "retry", details: [],
+        screenshotDataUrls: ["data:image/png;base64," + failure] },
+    });
+    expect(first.settled, first.errorMessage).toBe(true);
+    const current = JSON.stringify(stream.mock.calls[0]![1].messages);
+    expect(current).toContain("only-once");
+    expect(current).toMatch(/2=.*sky.png.*3=.*ground.png/);
+    expect(current).not.toContain("unusable.png");
+    expect(current).toContain("approved plan");
+    expect(current.match(/Tempo\?/g)).toHaveLength(1);
+    for (const image of [stage, a, b, failure]) expect(current).toContain(image);
+    const native = () => JSON.stringify(session.getInternalSessionManager().buildSessionContext().messages);
+    const saved = native();
+    expect(saved).toMatch(/1=.*sky.png.*2=.*ground.png/);
+    expect(saved).toContain("steady");
+    expect(saved).not.toMatch(/unusable.png|only-once|approved plan/);
+    for (const image of [stage, failure]) expect(saved).not.toContain(image);
+    expect(saved.indexOf(a)).toBeGreaterThan(-1);
+    expect(saved.indexOf(b)).toBeGreaterThan(saved.indexOf(a));
+    await session.restore(first.snapshot);
+    expect(native()).toBe(saved);
+    const restored = await session.exportSnapshot();
+    expect(extractPortableTranscript(restored).filter(m => m.role === "user").map(m => m.text)).toEqual([text]);
+    await session.restore(restored);
+    const second = await session.run({ attemptId: "second", command, workspaceDir, systemPrompt: "Studio", userPrompt: "Again" });
+    expect(second.settled, second.errorMessage).toBe(true);
+    const history = JSON.stringify(stream.mock.calls.at(-1)![1].messages);
+    for (const value of [a, b, "sky.png", "ground.png", "quick"]) expect(history).toContain(value);
+    for (const value of [stage, failure, "only-once", "approved plan"]) expect(history).not.toContain(value);
+    expect(history.match(/Tempo\?/g)).toHaveLength(1);
+  });
+
+  it("persists plan answers as context independently of the verbatim request", async () => {
+    const { faux, session, runtime } = await createVisionPiSession();
+    const stream = vi.spyOn(runtime, "streamSimple");
+    faux.setResponses([fauxAssistantMessage("planned")]);
+    const text = "Use the selected tempo";
+    const result = await session.run({ mode: "plan", attemptId: "plan", command: makeCmd("plan", text),
+      workspaceDir, systemPrompt: "Studio", userPrompt: text, questionnaireAnswers: { tempo: "steady" } });
+    expect(result.settled, result.errorMessage).toBe(true);
+    expect(JSON.stringify(stream.mock.calls[0]![1].messages).match(/steady/g)).toHaveLength(1);
+    await session.restore(result.snapshot);
+    expect(JSON.stringify(session.getInternalSessionManager().buildSessionContext().messages)).toContain("steady");
+    expect(extractPortableTranscript(result.snapshot)[0]?.text).toBe(text);
+  });
+
+  it("keeps an engine handoff available without attributing it to the next creator", async () => {
+    const { faux, session, runtime } = await createVisionPiSession();
+    const stream = vi.spyOn(runtime, "streamSimple");
+    faux.setResponses([fauxAssistantMessage("adjusted"), fauxAssistantMessage("done")]);
+    await session.restore({
+      adapterKind: "claude-code", provider: "claude-code", modelId: "test-model", formatVersion: 1,
+      cliSessionId: null, activeLeafId: null, restoreCapability: "transcript-only", savedAt: new Date().toISOString(),
+      payloadJson: JSON.stringify({ transcript: [{ role: "user", text: "Keep the light" }] }),
+    });
+    const command = { ...makeCmd("edit", "Tune it"), kind: "edit" as const, expectedRevision: 1 };
+    const request = { command, workspaceDir, systemPrompt: "Studio", userPrompt: "Tune it" };
+    const first = await session.run({ ...request, attemptId: "first" });
+    expect(first.settled, first.errorMessage).toBe(true);
+    expect(extractPortableTranscript(first.snapshot).filter(e => e.role === "user").map(e => e.text)).toEqual(["Tune it"]);
+    await session.restore(first.snapshot);
+    const second = await session.run({ ...request, attemptId: "second", userPrompt: "Again" });
+    expect(second.settled, second.errorMessage).toBe(true);
+    for (const [, input] of stream.mock.calls) {
+      expect(JSON.stringify(input.messages)).toContain("[Creator]: Keep the light");
+      expect(JSON.stringify(input.messages.at(-1))).not.toContain("Keep the light");
+    }
+  });
+
   it.each([true, false])("disables Pi's default HTTP idle timer only for isolated workshop text (%s)", async isolated => {
     const { faux, session, runtime } = await createVisionPiSession(16384, isolated);
     const stream = vi.spyOn(runtime, "streamSimple");
@@ -122,7 +261,8 @@ describe("PiCodingSession (L15c length continuations & L8 reference image contra
   it("L15c: auto-continues up to 5 times on stopReason='length' and succeeds on the 5th continuation", async () => {
     expect(MAX_PI_LENGTH_CONTINUATIONS).toBe(5);
     // Low maxTokens simulates genuine output-token-cap truncation (usage.output >= maxTokens)
-    const { faux, session } = await createVisionPiSession(2);
+    const { faux, session, runtime } = await createVisionPiSession(2);
+    const stream = vi.spyOn(runtime, "streamSimple");
 
     // Initial response + 4 truncated continuations (total 5 length stops), then final completion on 5th continuation
     faux.setResponses([
@@ -143,9 +283,15 @@ describe("PiCodingSession (L15c length continuations & L8 reference image contra
     });
 
     expect(faux.state.callCount).toBe(6);
+    for (const [, input] of stream.mock.calls.slice(1)) {
+      expect(JSON.stringify(input.messages.at(-1))).toContain("Your previous response was truncated");
+    }
+    expect(JSON.stringify(result.snapshot)).not.toContain("Your previous response was truncated");
     expect(result.settled).toBe(true);
     expect(result.disposition).toBe("settled");
     expect(result.finalText).toContain("Finished all modules cleanly.");
+    expect(extractPortableTranscript(result.snapshot).filter(m => m.role === "user").map(m => m.text))
+      .toEqual(["Generate a complete multi-module game"]);
     expect(result.errorMessage).toBeUndefined();
   });
 
