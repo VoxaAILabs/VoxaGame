@@ -1,4 +1,6 @@
-import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { actionReviewDigest, actionPlanDigest } from "@pressmake/playtest/kernel";
+import type { ActionProbe } from "@pressmake/protocol";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -117,4 +119,48 @@ it("checks the authorized receipt before collection and again after asynchronous
   expect(await reader.read("attempt")).toEqual([]);
   expect(await reader.read("attempt")).toEqual([]);
   expect(fetchJobArtifact).toHaveBeenCalledTimes(2);
+});
+
+it("keeps static views, a verified action peak and its own result on an independent input clock", async () => {
+  const input = await capture();
+  const { root, sourceRev } = input;
+  const intent = "Turn the wheel";
+  const plan: ActionProbe = { id: "rotate", action: intent, expected: "Opens", desktop: [{ type: "key", code: "KeyR" }],
+    outcome: { metric: "open", operator: "eq", value: true } };
+  await mkdir(path.join(root, "experience-one"));
+  const frames = await Promise.all((["before", "peak", "after"] as const).map(async (role, i) => {
+    const bytes = png(16, 9, 20 + i * 100);
+    const digest = sha256Hex(bytes);
+    const name = "experience-one/" + digest + ".png";
+    await writeFile(path.join(root, name), bytes);
+    return { role, path: name, sha256Hex: digest, atMs: i * 120 - 10, uncertaintyMs: 2, phase: "playing",
+      tick: i * 8, changes: [], changedFraction: Number(i > 0) };
+  }));
+  const action = { id: plan.id, action: plan.action, expected: plan.expected, viewportId: "desktop", width: 16, height: 9,
+    mode: "motion", status: "observed", reason: "verified", idleCompared: true, basis: "declared",
+    captures: 4, elapsedMs: 1000, planDigestHex: actionPlanDigest(plan, "desktop"), frames,
+    diagnostics: { outcome: "confirmed", result: "distinct", transition: "distinct", contactVisibility: "unverified" },
+    inputs: [{ step: 0, control: "KeyR", atMs: 0, down: true }, { step: 0, control: "KeyR", atMs: 96, down: false }] };
+  const evidence = {
+    ...input.evidence, evidenceId: "sample", testSuiteVersion: "test", verificationLevel: "gameplay_verified",
+    verificationTrack: "full_gate", hookDetected: true, promotable: true, contactSheetPaths: [],
+    consoleErrors: [], waivedConsoleErrors: [], pageErrors: [], durationMs: 50, createdAt: new Date().toISOString(),
+    assertions: [{ id: "boot_no_errors", viewportId: "desktop", name: "Boot", mandatory: true, passed: true }],
+    environments: input.evidence.environments.map(e => ({ ...e, browserName: "chromium", browserVersion: "1",
+      webgl2Available: true, gpuBackend: "test", renderMode: "hardware" })),
+    experienceReview: { version: 1, seed: input.seed, sceneId: input.scene, artifactDigestHex: artifact, sourceRev,
+      intentDigestHex: sha256Hex(intent), views: [], actions: [action] },
+  } as unknown as PlaytestEvidence;
+  evidence.experienceReview!.actionsDigestHex = actionReviewDigest(evidence.experienceReview!);
+  const request = { audio: "unavailable" as const, intent, actionProbes: [plan] };
+  const args = { ...input, evidence, keyFrame: intent, targets: { brief: intent }, request };
+  const result = await candidateShots(args);
+  expect(result?.comparison.captures.map(c => c.shot.phase)).toEqual(["action", "action", "peak", "after"]);
+  expect(result?.comparison).toMatchObject({ replay: { source: "declared replay", planDigestHex: action.planDigestHex } });
+  expect(result?.comparison).not.toHaveProperty("inputTraceDigest");
+  expect(result?.frames.slice(2).map(f => f.dataUrl)).toEqual([attachment(png(16, 9, 120)).dataUrl, attachment(png(16, 9, 220)).dataUrl]);
+  expect((await candidateShots({ ...args, sourceRev: "0".repeat(64) }))?.comparison).not.toHaveProperty("replay");
+  expect((await candidateShots({ ...args, request: { ...request, intent: "Another goal" } }))?.comparison).not.toHaveProperty("replay");
+  await writeFile(path.join(root, frames[1]!.path), png(16, 9, 139));
+  expect((await candidateShots(args))?.frames).toHaveLength(2);
 });

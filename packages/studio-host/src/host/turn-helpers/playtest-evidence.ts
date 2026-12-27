@@ -1,7 +1,7 @@
 import { candidateShots, type CandidateTargets } from "./author-shots.js";
 import { experienceReviewOptions, reviewMatchesRequest } from "./experience-review.js";
 import { surfaceFeedback, surfaceNotes } from "./surface-feedback.js";
-import { directionFeedback, formatExperienceProbeSchemaHint, lightingGaps, requiresRealisticLighting, summarizeGameplayRule } from "@pressmake/protocol";
+import { mediaBlocked, directionFeedback, formatExperienceProbeSchemaHint, lightingGaps, requiresRealisticLighting, summarizeGameplayRule } from "@pressmake/protocol";
 import { resolveHealthyTempDir, sanitizeLocalPathsForStorage } from "@pressmake/core";
 import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -1061,7 +1061,12 @@ export async function playtestCandidateWorkspaceOp(
     const keyFrame = (candidate.design.playDirection as { keyFrame?: string } | undefined)?.keyFrame;
     const paired = params.authorTargets && !failedAssertions.length && !pageErrors.length && !consoleErrors.length
       ? await candidateShots({ targets: params.authorTargets, evidence, root: tmpBase, evidenceDir: evDir,
-          sourceRev: candidate.preparedSourceDigest, seed: usedSeed, scene: usedSceneId, keyFrame, signal: params.signal })
+          sourceRev: candidate.preparedSourceDigest, seed: usedSeed, scene: usedSceneId, keyFrame, signal: params.signal,
+          request: coveredAllBaseViewports && evidence.experienceReview && ctx.project.mediaPolicy &&
+            !mediaBlocked(ctx.project.mediaPolicy, "local") && evidence.testSuiteVersion === policy.expectedSuiteVersion &&
+            canonicalJson(evidence.experienceProbe ?? null) === canonicalJson(profile.experienceProbe ?? null)
+            ? experienceReviewOptions(ctx, candidate.design, undefined, params.trustedCreatorRequest).experienceReviewRequest
+            : undefined })
       : undefined;
     const frames = paired?.frames.length ? paired.frames : await readPlaytestFailedFrames(evidence, evDir, tmpBase);
     params.signal?.throwIfAborted();
