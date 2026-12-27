@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { ExperienceProbeSchema, GameplayRuleSchema } from "./creative.js";
-import { directionProbe, directionFeedback } from "./play-direction.js";
+import { directionProbe, directionFeedback, directionInputsMatch } from "./play-direction.js";
 import { boundGameplayContrast, summarizeGameplayRule } from "./gameplay-rule.js";
 import { PlaytestEvidenceSchema, hasPlayableCheckpointEvidence, type PlaytestEvidence } from "./playtest.js";
 
@@ -50,6 +50,19 @@ function evidence() {
       })) },
   });
 }
+
+it("checks every chord and simultaneous touch without treating a repeat as the missing press", () => {
+  const [desktop, mobile] = evidence().experienceReview!.views;
+  const chord = [{ type: "chord" as const, codes: ["Space", "KeyE"] }];
+  const touches = [{ type: "multiTap" as const, points: [{ target: "a" }, { target: "b" }] }];
+  for (const [view, path] of [[desktop!, chord], [mobile!, touches]] as const) {
+    expect(directionInputsMatch(view, "primary", path)).toBe(false);
+    view.inputs[1]!.step = 0;
+    expect(directionInputsMatch(view, "primary", path)).toBe(true);
+    view.inputs[1]!.atMs = 99;
+    expect(directionInputsMatch(view, "primary", path)).toBe(false);
+  }
+});
 
 it("explains matched gameplay on a failed quality gate without changing eligibility", () => {
   const ev = evidence();

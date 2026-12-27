@@ -112,6 +112,8 @@ it("uses the same editable hypothesis, paired samples and full device coverage f
     (x: typeof b) => { delete x.design.experienceProbe; },
     (x: typeof b) => { x.evidence.experienceReview!.views.pop(); },
     (x: typeof b) => { x.evidence.experienceReview!.views[0]!.inputs.pop(); },
+    (x: typeof b) => { x.evidence.experienceReview!.views[0]!.inputs[1]!.control = "KeyX"; },
+    (x: typeof b) => { x.evidence.experienceReview!.views[1]!.inputs.at(-1)!.control = "MouseLeft"; },
     (x: typeof b) => { x.evidence.experienceReview!.views[1]!.frames.at(-1)!.changes[0]!.to = 1; },
     (x: typeof b) => { x.evidence.experienceReview!.views[0]!.frames.length = 0; },
     (x: typeof b) => { x.evidence.experienceReview!.views[1]!.findings[1]!.status = "insufficient"; },
