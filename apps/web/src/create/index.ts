@@ -18,6 +18,7 @@ import {
   type OfficialStudioTemplate,
 } from "./templates.js";
 import { mountCreateWorkbench, type CreateWorkbenchHandle } from "./workbench-view.js";
+import { suggestedEdit } from "./instant/catalog.js";
 
 export * from "./i18n.js";
 export * from "./styles.js";
@@ -173,6 +174,7 @@ export async function openCreate(root: HTMLElement, url: URL, options: OpenCreat
     query.set("template", route.templateId);
   if (route.remixReleaseId) query.set("remix", route.remixReleaseId);
   const loginTo = url.pathname + (query.size ? "?" + query : "");
+  const initialPrompt = route.prompt ?? suggestedEdit(url, route.locale);
   const handle = mountCreateWorkbench({
     ...(path.kind === "project" ? { projectId: path.projectId } : {}),
     ...(route.templateId ? { templateId: route.templateId } : {}),
@@ -194,7 +196,7 @@ export async function openCreate(root: HTMLElement, url: URL, options: OpenCreat
     ...(options.localeOverrides ? { localeOverrides: options.localeOverrides } : {}),
     templates: options.templates ?? OFFICIAL_STUDIO_TEMPLATES,
     ...(options.playFeedHref ? { playFeedHref: options.playFeedHref } : {}),
-    ...(route.prompt ? { initialPrompt: route.prompt } : {}),
+    ...(initialPrompt ? { initialPrompt } : {}),
     ...(options.onNavigate ? { onNavigate: options.onNavigate } : {}),
   });
 

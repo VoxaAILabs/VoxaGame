@@ -2,20 +2,10 @@ import type { Me, Page, Summary } from "@pressmake/cloud-contract";
 import { mergeProjects, StudioTransportError, type StudioRuntimeController } from "@pressmake/studio-ui/runtime";
 import type { CreateTranslator } from "./i18n.js";
 import { localizedTemplate, templateCovers, type OfficialStudioTemplate } from "./templates.js";
+import { sampleFor, sampleLink, savedPick } from "./instant/catalog.js";
 
-export function node<K extends keyof HTMLElementTagNameMap>(doc: Document, tag: K, cls = "", text = "") {
-  const el = doc.createElement(tag);
-  if (cls) el.setAttribute("class", cls);
-  if (text) el.textContent = text;
-  return el;
-}
-export function button(doc: Document, label: string, run: () => void, cls = "vs-btn", test?: string) {
-  const el = node(doc, "button", cls, label);
-  el.type = "button";
-  if (test) el.setAttribute("data-testid", test);
-  el.addEventListener("click", run);
-  return el;
-}
+import { node, button } from "./elements.js";
+export { node, button } from "./elements.js";
 export function visible(el: HTMLElement, show: boolean) {
   if (show) el.removeAttribute("hidden");
   else el.setAttribute("hidden", "");
@@ -340,12 +330,16 @@ export function workspaceView(options: {
     historyBtn.textContent = t("home.history") + "  ⌄";
     heading.textContent = t("entry.templatesHeading");
     grid.textContent = "";
-    const order = Object.keys(templateCovers);
+    const order = ["pixel-dash", "reedlight-post", ...Object.keys(templateCovers)];
     for (const original of [...options.templates].sort(
       (a, b) => order.indexOf(a.templateId) - order.indexOf(b.templateId),
     )) {
       const tpl = localizedTemplate(original, locale);
-      const tile = button(doc, "", () => options.start(tpl), "vs-tile", "template-card-" + tpl.templateId);
+      const sample = sampleFor(tpl.templateId, locale);
+      const saved = sample && win ? savedPick(win, sample) : undefined;
+      const tile = sample
+        ? button(doc, "", () => navigate(sampleLink(sample, saved?.value)), "vs-tile", "play-" + tpl.templateId)
+        : button(doc, "", () => options.start(tpl), "vs-tile", "template-card-" + tpl.templateId);
       const digest = templateCovers[tpl.templateId];
       tile.appendChild(
         artwork(
@@ -356,8 +350,19 @@ export function workspaceView(options: {
         ),
       );
       tile.appendChild(node(doc, "strong", "", tpl.title));
-      tile.appendChild(node(doc, "small", "", tpl.description));
-      grid.appendChild(tile);
+      if (sample) {
+        tile.appendChild(node(doc, "small", "", saved
+          ? sample.text(["继续玩 · ", "Resume · "]) + saved.title
+          : sample.text(["免登录 · ", "Play now · "]) + sample.label));
+        const entry = node(doc, "div", "vs-try-tile");
+        entry.appendChild(tile);
+        entry.appendChild(button(doc, sample.text(["从模板创作", "Use template"]), () => options.start(tpl),
+          "vs-use-template", "template-card-" + tpl.templateId));
+        grid.appendChild(entry);
+      } else {
+        tile.appendChild(node(doc, "small", "", tpl.description));
+        grid.appendChild(tile);
+      }
     }
     renderProjects();
     renderHistory();

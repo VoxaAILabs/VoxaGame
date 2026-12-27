@@ -34,6 +34,10 @@
       "types": "./dist/play/index.d.ts",
       "import": "./dist/play/index.js"
     },
+    "./official-templates": {
+      "types": "./dist/official-templates.d.ts",
+      "import": "./dist/official-templates.js"
+    },
     "./studio": {
       "types": "./dist/studio/index.d.ts",
       "import": "./dist/studio/index.js"
