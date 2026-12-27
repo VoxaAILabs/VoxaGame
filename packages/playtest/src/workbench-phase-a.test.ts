@@ -801,6 +801,7 @@ describe("Phase B — Quiet Workbench and creator flow", () => {
     const more = page.locator("#btn-stage-more");
     const popover = page.locator("#stage-more-popover");
     const visibleDevPopoverButtons = [
+      "btn-pick-mode",
       "btn-capture-cover",
       "btn-record-clip",
       "btn-stage-annotate",
@@ -819,7 +820,8 @@ describe("Phase B — Quiet Workbench and creator flow", () => {
     expect(await visibleStageHud.evaluateAll((buttons) => buttons.map((button) => button.id))).toEqual([
       "btn-stage-point-edit", "btn-stage-restart", "btn-aspect-toggle", "btn-stage-fullscreen", "btn-stage-more",
     ]);
-    expect(await page.locator("#btn-pick-mode").isVisible()).toBe(true);
+    expect(await page.locator("#btn-pick-mode").isVisible()).toBe(false);
+    expect(await page.locator("#btn-stage-point-edit").textContent()).toContain("改这里");
     expect(await page.locator("#btn-lan-preview").isVisible()).toBe(true);
     expect(await popover.isVisible()).toBe(false);
     await gameFrame().evaluate((workbenchOrigin) => {
@@ -1279,7 +1281,7 @@ describe("Phase B — Quiet Workbench and creator flow", () => {
     }
     expect(await page.locator("#btn-composer-send").isVisible()).toBe(true);
     expect(await page.locator("#btn-composer-attach").isVisible()).toBe(true);
-    expect(await page.locator("#btn-export-zip").textContent()).toContain("\u53d1\u5e03");
+    expect(await page.locator("#btn-export-zip").textContent()).toContain("分享");
 
     await page.locator("#btn-stage-more").click();
     await page.locator("#btn-rail-ai-settings").click();
@@ -1412,7 +1414,7 @@ describe("Phase B — Quiet Workbench and creator flow", () => {
     expect(await page.locator('#stage-tabs [data-tab="game"]').textContent()).toBe("Play");
     expect(await page.locator('#stage-tabs [data-tab="tuning"]').textContent()).toBe("Tuning");
     expect(await page.locator('#stage-tabs [data-tab="assets"]').textContent()).toBe("Assets");
-    expect(await page.locator("#btn-export-zip").textContent()).toContain("Publish");
+    expect(await page.locator("#btn-export-zip").textContent()).toContain("Share");
 
     await page.locator("#btn-stage-more").click();
     await page.locator("#btn-rail-ai-settings").click();
@@ -1426,11 +1428,11 @@ describe("Phase B — Quiet Workbench and creator flow", () => {
       lang: document.documentElement.lang,
     }))).toEqual({ stored: "zh-CN", lang: "zh-CN" });
     expect(await page.locator('#stage-tabs [data-tab="game"]').textContent()).toBe("\u8bd5\u73a9");
-    expect(await page.locator("#btn-export-zip").textContent()).toContain("\u53d1\u5e03");
+    expect(await page.locator("#btn-export-zip").textContent()).toContain("分享");
 
     await localeSelect.selectOption("system");
     expect(await page.evaluate(() => document.documentElement.lang)).toBe("en-US");
     expect(await page.locator('#stage-tabs [data-tab="game"]').textContent()).toBe("Play");
-    expect(await page.locator("#btn-export-zip").textContent()).toContain("Publish");
+    expect(await page.locator("#btn-export-zip").textContent()).toContain("Share");
   });
 });

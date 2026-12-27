@@ -100,30 +100,25 @@ describe("Welcome Remix-First Playable Gallery", () => {
     vi.unstubAllGlobals();
   });
 
-  it("orders Plan A curated 4-card gallery with the top 3D flagships first, keeps Home filters to 推荐/3D/2D, excludes Harbor Post, and counts selectable templates accurately", () => {
+  it("orders Plan A curated 4-card gallery with tunable 2D and 3D projects first, keeps Home filters to 推荐/3D/2D, excludes Harbor Post, and counts selectable templates accurately", () => {
     const featured4 = buildWelcomeRemixCards({ godotEnabled: false, filter: "all" });
     expect(featured4.map((c) => c.skeletonId)).toEqual([
-      "breakwater-ops",
-      "open-world-racing",
-      "runespire-vale",
-      "brasswind-skyport",
+      "pixel-dash", "unbound-nightline", "reedlight-post", "breakwater-ops",
     ]);
-    expect(featured4[0]!.coverImage).toBe("./media/tpl-breakwater-ops.webp");
-    expect(featured4[1]!.coverImage).toBe("./media/tpl-open-world-racing.webp");
-    expect(featured4[2]!.coverImage).toBe("./media/tpl-runespire-vale.webp");
+    for (const card of featured4) expect(card.coverImage).toBe("./media/tpl-" + card.skeletonId + ".webp");
 
     const defaultAll = buildWelcomeRemixCards({ godotEnabled: false, filter: "all", maxFeaturedAll: 20 });
     expect(defaultAll.length).toBe(10);
     expect(defaultAll.map((c) => c.skeletonId)).toEqual([
+      "pixel-dash",
+      "unbound-nightline",
+      "reedlight-post",
       "breakwater-ops",
       "open-world-racing",
       "runespire-vale",
       "brasswind-skyport",
       "atelier-chronometer",
-      "reedlight-post",
-      "unbound-nightline",
       "alpine-drift",
-      "pixel-dash",
       "gate-rush",
     ]);
     expect(defaultAll.some((c) => c.skeletonId === "harbor-post-pilot")).toBe(false);
@@ -278,15 +273,15 @@ describe("Welcome Remix-First Playable Gallery", () => {
       expect(text).not.toMatch(/[\u4e00-\u9fff]/);
     }
     expect(enSubtitles).toEqual([
+      "2D · Adjust jump height",
+      "3D · Adjust drift assist",
+      "3D · Adjust paddle power",
       "3D · Tactical FPS",
       "3D · Street Racing",
       "3D · 5v5 High-Fantasy MOBA",
       "3D · Bike, Train & Skyship",
       "3D · Horological Sculpture",
-      "3D · Cozy River Ferry",
-      "3D · Street Racing · Closed Circuit",
       "3D · Alpine Ski Action",
-      "2D · Side-Scrolling Platformer",
       "2D · 9:16 Legion Campaign",
     ]);
 
@@ -300,15 +295,15 @@ describe("Welcome Remix-First Playable Gallery", () => {
       .findAll((n) => n.tagName === "ARTICLE")
       .map((article) => article.querySelector(".welcome-remix-tag")?.textContent ?? "");
     expect(zhSubtitles).toEqual([
+      "2D · 可调跳跃高度",
+      "3D · 可调漂移辅助",
+      "3D · 可调划桨推力",
       "3D · 战术射击",
       "3D · 街头赛车",
       "3D · 5v5 峡谷竞技",
       "3D · 单车·小火车·飞艇",
       "3D · 精密机械雕塑",
-      "3D · 休闲摆渡",
-      "3D · 街头竞速 · 闭合赛道",
       "3D · 雪山滑雪动作",
-      "2D · 横版跳跃",
       "2D · 9:16 战团战役",
     ]);
 
@@ -316,15 +311,15 @@ describe("Welcome Remix-First Playable Gallery", () => {
       .findAll((n) => n.tagName === "ARTICLE")
       .map((article) => article.querySelector(".welcome-remix-title")?.textContent ?? "");
     expect(zhTitles).toEqual([
+      "像素跃迁",
+      "午夜赛线",
+      "苇灯邮航",
       "断潮行动",
       "开放世界赛车",
       "圣符峡谷",
       "铜风浮港",
       "星晷工坊",
-      "苇灯邮航",
-      "午夜赛线",
       "极雪御行",
-      "像素跃迁",
       "星门战团",
     ]);
     const zhQuickNames = zhContainer
@@ -340,15 +335,15 @@ describe("Welcome Remix-First Playable Gallery", () => {
       .findAll((n) => n.dataset.remixAction === "play")
       .map((btn) => btn.dataset.quickName);
     expect(enQuickNames).toEqual([
+      "Pixel Dash",
+      "Unbound Nightline",
+      "Reedlight Post",
       "Operation Breakwater",
       "Open-World Racing",
       "Aegis of Glory",
       "Brasswind Skyport",
       "Atelier Chronometer",
-      "Reedlight Post",
-      "Unbound Nightline",
       "Alpine Drift",
-      "Pixel Dash",
       "Gatefront Legion",
     ]);
   });

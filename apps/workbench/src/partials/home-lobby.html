@@ -16,6 +16,7 @@
           id="inp-welcome-hero-idea"
           class="pm-composer-input"
           rows="2"
+          aria-describedby="home-create-note"
           placeholder="用一句话描述你想做的玩法或画面，直接生成可玩版本…"
           aria-label="用一句话创意开始制作游戏"
           data-i18n-placeholder="home.heroPlaceholder"
@@ -26,6 +27,7 @@
           <button class="pm-send-btn" id="btn-welcome-hero-create" type="submit"><span data-i18n="home.heroCreate">开始创作</span><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7" /></svg></button>
         </div>
       </form>
+      <p id="home-create-note" data-i18n="home.createNote">原创需要连接 AI。连接后由你确认发送。</p>
 
       <div
         class="welcome-original-status hidden"
@@ -77,25 +79,25 @@
       </div>
     </div>
 
-    <!-- Section 1: Curated Templates (Borderless 16:9) -->
+    <!-- Recent Projects (Single Location, Borderless 16:9) -->
+    <section class="pm-section hidden" id="welcome-recents" aria-labelledby="home-recents-heading">
+      <div class="pm-sec-head">
+        <h2 class="pm-sec-title" id="home-recents-heading" data-i18n="home.recentsTitle">最近作品</h2>
+        <button class="pm-more-link" id="btn-welcome-see-all" type="button" data-i18n="home.recentsAll">全部作品 ›</button>
+      </div>
+      <div class="pm-grid-4 welcome-recents-list hidden" id="welcome-recents-list"></div>
+    </section>
+
+    <!-- Curated Templates (Borderless 16:9) -->
     <section class="pm-section" id="home-templates-section" aria-labelledby="home-templates-heading">
       <div class="pm-sec-head">
-        <h2 class="pm-sec-title" id="home-templates-heading" data-i18n="home.templatesTitle">精选模板</h2>
+        <h2 class="pm-sec-title" id="home-templates-heading" data-i18n="home.templatesTitle">直接试玩 · 无需配置</h2>
         <div class="pm-sec-controls">
           <div class="pm-filter-strip welcome-remix-filters" id="welcome-remix-filters" role="group" aria-label="按引擎筛选精选模板" data-i18n-aria-label="home.filterTemplatesAria"></div>
           <button class="pm-more-link" id="btn-welcome-start" type="button" data-i18n="home.templatesAllCount" data-i18n-params='{"count":12}'>全部 12 套 ›</button>
         </div>
       </div>
       <div class="pm-grid-4 welcome-quick-grid welcome-remix-grid" id="welcome-quick-templates"></div>
-    </section>
-
-    <!-- Section 2: Recent Projects (Single Location, Borderless 16:9) -->
-    <section class="pm-section" id="welcome-recents" aria-labelledby="home-recents-heading">
-      <div class="pm-sec-head">
-        <h2 class="pm-sec-title" id="home-recents-heading" data-i18n="home.recentsTitle">最近作品</h2>
-        <button class="pm-more-link" id="btn-welcome-see-all" type="button" data-i18n="home.recentsAll">全部作品 ›</button>
-      </div>
-      <div class="pm-grid-4 welcome-recents-list hidden" id="welcome-recents-list"></div>
     </section>
 
     <footer class="pm-lobby-footer" id="home-lobby-footer">
