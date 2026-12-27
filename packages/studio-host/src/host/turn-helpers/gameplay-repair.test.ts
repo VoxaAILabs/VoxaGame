@@ -115,6 +115,13 @@ it("uses the same editable hypothesis, paired samples and full device coverage f
     (x: typeof b) => { x.evidence.experienceReview!.views[0]!.inputs[1]!.control = "KeyX"; },
     (x: typeof b) => { x.evidence.experienceReview!.views[1]!.inputs.at(-1)!.control = "MouseLeft"; },
     (x: typeof b) => { x.evidence.experienceReview!.views[1]!.frames.at(-1)!.changes[0]!.to = 1; },
+    // A legacy "observed" finding can describe a different endpoint even
+    // though the alternative already succeeded and then returned to rest.
+    (x: typeof b) => {
+      const frames = x.evidence.experienceReview!.views[1]!.frames;
+      frames.find(f => f.run === "alternative" && f.role === "during")!.changes[0]!.to = 1;
+      frames.at(-1)!.changes = [];
+    },
     (x: typeof b) => { x.evidence.experienceReview!.views[0]!.frames.length = 0; },
     (x: typeof b) => { x.evidence.experienceReview!.views[1]!.findings[1]!.status = "insufficient"; },
     (x: typeof b) => { x.evidence.experienceReview!.sourceRev = a.sourceRev; },

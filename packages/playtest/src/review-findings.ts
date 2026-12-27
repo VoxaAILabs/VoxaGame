@@ -11,6 +11,7 @@ type Sample = {
   end: GameSnapshot | null | undefined;
   holds: (number | undefined)[];
   horizonMs: number | undefined;
+  outcome?: "reached" | "sampled" | "unknown";
 };
 type ReviewInput = {
   paired?: { primary: Sample; other: Sample };
@@ -176,13 +177,30 @@ export function reviewFindings(data: ReviewInput): Finding[] {
       b.horizonMs <= a.horizonMs + Math.max(150, 2 * alt.uncertaintyMs) &&
       from != null && from !== equals && from === b.start.metrics[name] && a.end.metrics[name] === equals &&
       to != null && typeof to === typeof equals;
+    // A wait for equality can complete before the common endpoint. A later
+    // reset establishes neither a blocked shortcut nor a duration requirement.
+    const earlier = b.outcome === "reached" || branch.some(f => f.role === "during" && achieved(f));
     const value = (v: unknown) => JSON.stringify(v).slice(0, 42);
-    const observation = DIRECTION_OBSERVATION + " " + view.alternative + duration + ". " + (comparable ?
-      (to === equals ? "Same reported outcome" : "Different reported outcome") + " for " +
-      value(name) + " " + value(equals) + " vs " + value(to) + ". Samples " +
-      Math.round(a.horizonMs!) + "/" + Math.round(b.horizonMs!) + " ms." :
-      "Distinct delivery, common state or comparable end samples unconfirmed.");
-    add("skip", !comparable ? "insufficient" : to === equals ? "concern" : "observed", observation, DIRECTION_REPAIR);
+    let status: Finding["status"] = "insufficient";
+    let detail = "Distinct delivery, common state or comparable end samples unconfirmed.";
+    if (comparable) {
+      const timing = " Samples " + Math.round(a.horizonMs!) + "/" + Math.round(b.horizonMs!) + " ms.";
+      const values = " for " + value(name) + " " + value(equals) + " vs " + value(to) + ".";
+      if (to === equals) {
+        status = "concern";
+        detail = "Same reported outcome" + values;
+      } else if (earlier) {
+        detail = "The alternative also reached the target before the end sample. Different end values" + values +
+          " Persistence and shortcut removal are unverified.";
+      } else if (b.outcome === "unknown") {
+        detail = "Different end values" + values + " Earlier outcome samples incomplete.";
+      } else {
+        status = "observed";
+        detail = "Different reported outcome" + values;
+      }
+      detail += timing;
+    }
+    add("skip", status, DIRECTION_OBSERVATION + " " + view.alternative + duration + ". " + detail, DIRECTION_REPAIR);
   } else {
     const missed = omitted && contrast && probe.metric && alt?.changes.some(c => c.name === name && c.to != null);
     add("skip", omitted && same ? "concern" : missed ? "observed" : "insufficient",
