@@ -14,7 +14,7 @@ const digest = z.string().refine(isValidSha256Hex);
 
 /** Wording, thresholds and other devices do not change the controls on this device. */
 export function replayPath(probe: ExperienceProbe, id: typeof viewports[number]) {
-  return canonicalJson({ steps: probe[id] ?? probe.mobile, settleMs: probe.settleMs ?? 100 });
+  return canonicalJson(JSON.parse(JSON.stringify({ steps: probe[id] ?? probe.mobile, settleMs: probe.settleMs ?? 100 })));
 }
 
 /** Mirror the actual dispatch defaults, including the minimum per drag step.
@@ -61,6 +61,7 @@ export const ExperienceReviewRequestSchema = z.object({
   /** Host-selected saved action. Only a changed input path needs a separate run. */
   prior: z.object({
     sourceRev: digest, evidenceId: z.string().min(1), probe: ExperienceProbeSchema,
+    metrics: z.array(z.string().min(1).max(80)).max(4).optional(),
     only: z.boolean().optional(),
   }).strict().optional(),
   actionProbes: batch.optional(),

@@ -499,6 +499,9 @@ export interface TurnOrchestratorDeps {
   session: CodingSession;
   /** Pass the verified loop and choices to the host separately from the executor's IPC payload. */
   playtest: Omit<PlaytestExecutor, "run"> & {
+    /** Optional edit diagnosis, independent of gate decisions and repair budgets. */
+    compareEdit?(previous: RevisionRecord, evidence: PlaytestEvidence, sourceRev: string,
+      artifactDigestHex: string): { detail: string; notice?: string } | undefined;
     run(params: Parameters<PlaytestExecutor["run"]>[0],
       design?: Pick<DesignConstraints, "coreLoop" | "keyChoices" | "experienceProbe" | "gameplayRule" | "playDirection" | "actionProbes">): Promise<PlaytestEvidence>;
   };
@@ -1941,6 +1944,9 @@ export class TurnOrchestrator {
           await this.deps.store.saveEvidenceBundle(evidence);
           assertNotAborted(options?.signal, "after evidence save");
 
+          const comparison = command.kind === "edit" && options?.recordVisibleChat && !resumeSourceRev && priorRev &&
+            priorRev.sourceRev === baselineSourceRev && !isFastTweak
+            ? this.deps.playtest.compareEdit?.(priorRev, evidence, sourceRev, sealedArtifact.artifactDigestHex) : undefined;
           if (!gate.promotable) {
             if (!stalled(canonicalJson(gate.reasons)) && round < maxAiRepairRounds && !options?.signal?.aborted) {
               const failedAssertions = evidence.assertions
@@ -1950,6 +1956,7 @@ export class TurnOrchestrator {
                 .slice(0, 5)
                 .map((e) => `console: ${e}`);
               const details = [...gate.reasons, ...failedAssertions, ...consoleErrors];
+              if (comparison) details.unshift(comparison.detail);
               const screenshotDataUrls = await readPlaytestScreenshotDataUrls(
                 evidence, evidenceOutDir, this.deps.store.storeRoot,
               );
@@ -2034,6 +2041,7 @@ export class TurnOrchestrator {
             };
           }
 
+          if (comparison?.notice) assistantMessage = (assistantMessage ?? summary) + "\n\n" + comparison.notice;
           break;
         }
 

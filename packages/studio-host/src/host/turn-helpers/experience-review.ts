@@ -4,7 +4,7 @@ import path from "node:path";
 import { actionPlanDigest, actionReviewDigest, readActionMedia, readReviewMedia } from "@pressmake/playtest/kernel";
 import { buildPlaytestProfileWithDesignProbes, createTempWorkspace, sanitizeLocalPathsForStorage } from "@pressmake/core";
 import {
-  ACTION_BATCH_SIZE, directionProbe, fitsActionBudget, type ActionProbe,
+  ACTION_BATCH_SIZE, directionProbe, fitsActionBudget, replayPath, type ActionProbe,
   ExperienceReviewViewSchema, actionInputsMatch, canonicalJson, type RevisionRecord, REFINEMENT_IMAGE_TARGET, mediaBlocked, PlaytestEvidenceSchema, UserPromptImageAttachmentSchema,
   type CreationJobReceipt, type DesignConstraints, type ExperienceReviewRequest, type ExperienceReviewView,
   type PlaytestEvidence, type UserPromptImageAttachment,
@@ -128,9 +128,12 @@ export function reviewMatchesRequest(ev: PlaytestEvidence, request?: ExperienceR
   if (!review) return !request?.actionProbes?.length;
   if (!request?.intent || !PlaytestEvidenceSchema.safeParse(ev).success) return false;
   if (review.samples && (!sourceRev || review.sourceRev !== sourceRev)) return false;
-  if (review.prior && (!request.prior || !sourceRev || review.sourceRev !== sourceRev ||
-      review.prior.sourceRev !== request.prior.sourceRev || review.prior.evidenceId !== request.prior.evidenceId))
-    return false;
+  if (review.prior) {
+    const prior = request.prior;
+    if (!prior || !sourceRev || review.sourceRev !== sourceRev ||
+        review.prior.sourceRev !== prior.sourceRev || review.prior.evidenceId !== prior.evidenceId ||
+        review.prior.samples.some(s => s.pathDigest !== sha256Hex(replayPath(prior.probe, s.viewportId)))) return false;
+  }
   if (request.alternative && (!sourceRev || review.sourceRev !== sourceRev ||
       review.views.some(v => v.alternative !== request.alternative!.action))) return false;
   const plans = [...request.actionProbes ?? [], ...request.actionBatches?.flat() ?? []];

@@ -121,12 +121,13 @@ export async function replaySequence(
 ): Promise<string> {
   const before = await driver.readSnapshot();
   if (!before || before.phase !== "playing") throw new Error("Representative action requires a playing frame");
-  let atInput: GameSnapshot | undefined;
+  let atInput: GameSnapshot | null | undefined;
   for (const [index, input] of sequence.entries()) {
     await driver.beforeStep?.(index);
-    const stepStart = (await driver.readSnapshot()) ?? before;
+    const measured = await driver.readSnapshot();
+    const stepStart = measured ?? before;
     if (stepStart.seed !== before.seed) throw new Error("Replay switched to a different game run");
-    if (input.type !== "wait") atInput ??= stepStart;
+    if (input.type !== "wait" && atInput === undefined) atInput = measured;
     const tick = stepStart.tick;
     if (input.type === "wait") {
       await waitForReplayCondition(input.until, driver, before);
