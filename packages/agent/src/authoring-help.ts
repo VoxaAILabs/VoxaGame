@@ -19,11 +19,11 @@ const tuningExample = {
 function bindingHelp(engineId: string, keys: string) {
   const owner = 'objectId:"pad",kind:"prop",label:"Pad",tuningKeys:[' + keys + ']';
   return [
-    "Bind each key to one stable visible object. Same-axis controls move together on that owner.",
+    "One stable visible owner per key. Same-axis controls on that owner move together.",
     engineId === "three-3d"
-      ? 'With mountOriginalThreeGame pass config, consume ctx.tuning in play and include {' + owner + ',object3d:mesh} in getState(ctx).objects for automatic projection.'
-      : 'In the stage bridge getObjects() include {sceneId:"main",' + owner + ',screenBounds:{x,y,w,h}}.',
-    "For manual picking bounds use current normalized screenBounds {x,y,w,h} in 0–1. Keep bridge tuningSpecs, apply onLiveTuningPatch to gameplay without restart and return actual state via getTuning.",
+      ? 'Pass config to mountOriginalThreeGame, use ctx.tuning in play and include {' + owner + ',object3d:mesh} in getState(ctx).objects for automatic screenBounds.'
+      : 'Bridge getObjects() example: {sceneId:"main",' + owner + ',screenBounds:{x,y,w,h}}.',
+    "For picking use current screenBounds {x,y,w,h} in 0–1. Keep tuningSpecs, apply onLiveTuningPatch without restart, return actual state via getTuning.",
   ].join(" ");
 }
 
@@ -31,7 +31,7 @@ export function tuningHelp(engineId?: string) {
   if (engineId !== "three-3d" && engineId !== "phaser-2d") return;
   return {
     example: { patch: { kick: 14 } },
-    configExample: tuningExample,
+    configExample: structuredClone(tuningExample),
     usage: [
       "Pass patch only for existing values. Edit src/config.json specs directly to declare optional liveFeel. Adapt to the creator's main cue.",
       "higher describes increasing the number. More recoil gives more impact (更有冲击力一点), a longer interval gives less pace (节奏快一点 shortens it). Other axes are response and vitality.",
@@ -41,14 +41,16 @@ export function tuningHelp(engineId?: string) {
   };
 }
 
-export function stageTuningHint(engineId: string | undefined, config: unknown) {
+export function stageTuningHint(engineId: string | undefined, config: unknown, configKey?: string) {
   if (engineId !== "three-3d" && engineId !== "phaser-2d") return;
   const parsed = GameConfigSchema.safeParse(config);
-  const controls = parsed.data?.specs.filter(s => s.type === "number" && s.max > s.min && s.category !== "accessibility");
+  const controls = parsed.data?.specs.filter(s => s.type === "number" && s.max > s.min && s.category !== "accessibility" &&
+    (configKey === undefined || configKey === s.key));
+  if (configKey !== undefined && !controls?.length) return;
   if (controls?.some(s => s.type === "number" && s.liveFeel)) return;
   return [
     !controls ? "Check src/config.json before tuning." : controls.length
-      ? "Adjustable numbers without liveFeel. Reuse the one driving the requested effect."
+      ? "For numbers without liveFeel, prioritize the one driving the requested cue."
       : "If useful, expose the main cue as a number in src/config.json specs (key, label, type, category feel, min/max/step/defaultValue) with matching values.",
     'Optional on that spec: "liveFeel":' + JSON.stringify(tuningExample.specs[0]!.liveFeel) +
       ' for stronger hits as recoil grows, or "liveFeel":' + JSON.stringify(tuningExample.specs[1]!.liveFeel) +
