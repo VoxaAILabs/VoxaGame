@@ -599,10 +599,37 @@ button, input {
   text-align: center;
 }
 
-.preset-hint a {
+.preset-actions {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.preset-hint a,
+.preset-hint button {
   color: var(--yellow);
   text-decoration: underline;
   text-underline-offset: 3px;
+}
+
+.preset-hint button {
+  background: none;
+  border: 0;
+  padding: 0;
+  min-width: 7.8em;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+#presetLink {
+  flex: 1 0 100%;
+  width: 0;
+  min-width: 0;
+  font-size: 16px;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 6px;
 }
 
 .preset-row {
@@ -1539,6 +1566,14 @@ button, input {
     gap: 3px 10px;
     padding: 8px 10px;
     border-radius: 18px;
+  }
+  .preset-hint > span {
+    flex-basis: 100%;
+  }
+  .preset-actions > * {
+    display: inline-flex;
+    align-items: center;
+    min-height: 32px;
   }
   .preset-row {
     gap: 5px;

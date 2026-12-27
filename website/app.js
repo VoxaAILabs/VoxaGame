@@ -304,7 +304,17 @@
     video.removeAttribute("data-src-active");
   }
 
+  let shareGeneration = 0;
+  function resetPresetShare() {
+    shareGeneration++;
+    const presetLink = document.getElementById("presetLink");
+    if (presetLink) presetLink.hidden = true;
+    const copy = document.getElementById("copyPreset");
+    if (copy) copy.textContent = localized("Copy scene link", "复制场景链接");
+  }
+
   function updatePresetButtons() {
+    resetPresetShare();
     document.querySelectorAll("[data-preset-id]").forEach((btn) => {
       const id = btn.getAttribute("data-preset-id");
       const isActive = id === activePreset;
@@ -402,6 +412,34 @@
       activePreset = urlPreset;
     }
 
+    const presetLink = document.getElementById("presetLink");
+    if (presetLink) {
+      presetLink.setAttribute("aria-label", localized("Scene link", "场景链接"));
+      presetLink.addEventListener("click", () => presetLink.select());
+      document.getElementById("copyPreset")?.addEventListener("click", async (event) => {
+        if (activeDemo !== "nightline") return;
+        const button = event.currentTarget;
+        const gen = ++shareGeneration;
+        const link = new URL(CFG.websiteUrl);
+        link.search = new URLSearchParams({ demo: "nightline", preset: activePreset, lang: localized("en-US", "zh-CN") });
+        link.hash = "";
+        presetLink.hidden = true;
+        try {
+          await navigator.clipboard.writeText(link.href);
+          if (gen !== shareGeneration) return;
+          button.textContent = localized("Link copied", "链接已复制");
+          setTimeout(() => { if (gen === shareGeneration) resetPresetShare(); }, 2200);
+        } catch {
+          if (gen !== shareGeneration) return;
+          presetLink.value = link.href;
+          presetLink.hidden = false;
+          button.textContent = localized("Copy link below", "请复制下方链接");
+          presetLink.focus({ preventScroll: true });
+          presetLink.select();
+        }
+      });
+    }
+
     const presetRow = document.getElementById("presetRow");
     if (presetRow) {
       presetRow.innerHTML =
@@ -432,6 +470,7 @@
     const heldKeys = new Map();
     const mountActiveDemo = (deferUntilIdle) => {
       heldKeys.clear();
+      resetPresetShare();
       const gen = ++demoGeneration;
       gameReady = false;
       lowFpsStreak = 0;

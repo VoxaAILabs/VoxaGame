@@ -1,6 +1,6 @@
 # VoxaGame Official Website (`website/`)
 
-Standalone, zero-dependency static website. The homepage embeds **Runespire Vale** and **Unbound Nightline**. The racing demo switches between four fixed scenes. Its new-game link opens a separate creation page without passing any text, project or preset. **Pixel Dash** opens the browser studio for play and editing.
+Standalone, zero-dependency static website. The homepage embeds **Runespire Vale** and **Unbound Nightline**. The racing demo switches between four fixed scenes. Copy scene link opens the selected preset for a friend. It carries only the demo, preset and language. The new-game link opens a separate creation page without passing any text, project or preset. **Pixel Dash** opens the browser studio for play and editing.
 
 ## Local Preview
 
@@ -26,7 +26,7 @@ Then open <http://localhost:4180>.
 
    The script reads the GitHub release, checks the uploaded Apple silicon DMG and its HTTP response size, then updates the three READMEs and `website/config.js` in write mode. If verification fails, keep the last verified links and check [GitHub Releases](https://github.com/VoxaAILabs/VoxaGame/releases). Review platform copy when additional installers appear. Visitors make no release API requests. Static HTML falls back to GitHub Releases if the configuration is missing.
 3. Confirm the existing site has both original game bundles, including `game/runespire/` and `assets/hero/hero-runespire.jpg`. If any assets are missing, restore the matching originals first. For a site on this baseline, replace **only** `index.html`, `developers.html`, `config.js`, `app.js` and `styles.css` together under `/voxagame/` and refresh those cache entries. Keep `game/` and `assets/` intact. The script and READMEs stay in the repository. For later version-only refreshes, only `config.js` needs to change on the site.
-4. Check the homepage in English and Chinese (`?lang=en-US`, `?lang=zh-CN`), both Mac links, both footer versions and `?demo=nightline` on desktop and mobile. Confirm the four presets and Undo still apply to Unbound Nightline.
+4. Check the homepage in English and Chinese (`?lang=en-US`, `?lang=zh-CN`), both Mac links, both footer versions and `?demo=nightline` on desktop and mobile. Confirm the four presets and Undo still apply to Unbound Nightline. Open a copied scene link in a fresh browser session and confirm the same scene is selected.
 
 ## Static Asset Sources
 

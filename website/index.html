@@ -184,7 +184,11 @@
         <div class="remix-dock">
           <div class="preset-hint">
             <span data-zh="《午夜赛线》仅限 4 种场景预设">Unbound Nightline · 4 presets only</span>
-            <a data-studio href="https://play.bigsmart.cc/create" target="_blank" rel="noopener noreferrer" data-zh="创作新游戏 ↗">Start a new game ↗</a>
+            <div class="preset-actions">
+              <button id="copyPreset" type="button" aria-live="polite" data-zh="复制场景链接">Copy scene link</button>
+              <a data-studio href="https://play.bigsmart.cc/create" target="_blank" rel="noopener noreferrer" data-zh="创作新游戏 ↗">Start a new game ↗</a>
+            </div>
+            <input id="presetLink" type="text" readonly hidden aria-label="Scene link" />
           </div>
           <div class="preset-row" id="presetRow" role="group" aria-label="Unbound Nightline scene presets"></div>
         </div>
