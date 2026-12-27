@@ -1,6 +1,7 @@
 import { prepareBlenderSource, stageModelPlan, type BlenderSourceOptions } from "@pressmake/core";
 import { parseGameplayCheck, playtestFeedback, readGameplayDesign, threeStageReference } from "./authoring-help.js";
 import { createTempWorkspace } from "@pressmake/core";
+import { buildProjectMap, readProjectMapFiles, type ProjectFocus } from "@pressmake/core/authoring";
 import { InteractiveInputSchema, checkInputSamples, mediaBlocked, type InteractiveInput } from "@pressmake/protocol";
 import { randomUUID } from "node:crypto";
 import { lstat, readFile, rm } from "node:fs/promises";
@@ -101,6 +102,7 @@ import {
   inferSlotAspectRatio,
   isOfflineArtSourcePath,
   isVoxaGenerationFeatureDisabled,
+  scrubMediaProviderText,
   sanitizeVfxRecipe,
   VFX_RECIPE_LIMITS,
   type ArtDirection,
@@ -2530,6 +2532,22 @@ async function executeRunBlenderAssetJobOperation(
   }
 }
 
+// buildUserPrompt includes this block on the current edit only. Treat even a well-formed
+// marker as a search query, never as pick validation. No selection survives on this tool.
+function selectedFocus(prompt: string | undefined): ProjectFocus | undefined {
+  if (!prompt || prompt.indexOf("\n[Selected Object]\n") !== prompt.lastIndexOf("\n[Selected Object]\n")) return;
+  const match = /\n\[Selected Object\]\nsceneId=(\S{1,128}) objectId=(\S{1,128}) kind=/.exec(prompt);
+  if (match) return { sceneId: match[1]!, objectId: match[2]! };
+}
+
+function stageField(key: string, value: unknown) {
+  if (/^(?:password|secret|token|authorization|cookie|(?:access|refresh)[_-]?token|api[_-]?key|client[_-]?secret|private[_-]?key)$/i.test(key))
+    return "[redacted]";
+  if (typeof value !== "string") return value;
+  if (/data:[^,]{0,256};base64,/i.test(value)) return "[media omitted]";
+  return scrubMediaProviderText(value);
+}
+
 async function executeHostOperation(
   ctx: UnifiedHostToolContext,
   rawArgs: Record<string, unknown>,
@@ -2548,9 +2566,12 @@ async function executeHostOperation(
     }
 
     if (canonicalOperationId === "context.stage_context") {
+      const documents = new Map<string, Buffer>();
       const readOpt = async (rel: string) => {
         try {
-          return JSON.parse(await ctx.ops.readText(rel));
+          const raw = await ctx.ops.readText(rel);
+          documents.set(rel, Buffer.from(raw));
+          return JSON.parse(raw);
         } catch {
           return null;
         }
@@ -2561,10 +2582,26 @@ async function executeHostOperation(
         readOpt("design-constraints.json"),
       ]);
       if (constraints?.productionStage === "critic-verified") constraints.productionStage = "vertical-slice";
+      const focus = (rawArgs.focus as ProjectFocus | undefined) ?? selectedFocus(ctx.userPrompt);
+      let projectMap;
+      try {
+        const paths = await ctx.ops.listFiles();
+        const files = await readProjectMapFiles(paths, async (path, maxFileBytes) =>
+          documents.get(path) ?? ctx.ops.readBytes(path, { maxFileBytes, ...(abortSignal ? { signal: abortSignal } : {}) }),
+          { ...(focus ? { focus } : {}), ...(abortSignal ? { signal: abortSignal } : {}) });
+        projectMap = buildProjectMap({ files, ...(focus ? { focus } : {}) });
+      } catch {
+        projectMap = { unknown: ["source inventory unavailable"] };
+      }
+      abortSignal?.throwIfAborted();
+      const sparse = Array.isArray(config?.specs) && config.specs.every((s: unknown) => asRecord(s)?.category === "accessibility");
+      const tuningHint = sparse && ["phaser-2d", "three-3d"].includes(ctx.engineId ?? constraints?.engineId)
+        ? "Config has no gameplay tuning specs. When relevant, expose two meaningful number specs/values, bind visible objects via tuningKeys, consume onLiveTuningPatch in play and report actual state via getTuning. Only for verified live controls, liveFeel can describe response, vitality, impact or pace with higher set to more or less."
+        : undefined;
       return {
         ok: true,
-        text: JSON.stringify({ config, assets, constraints, mode: ctx.mode, engineId: ctx.engineId ?? null,
-          ...threeStageReference(ctx.engineId ?? constraints?.engineId, ctx.mediaPolicy) }, null, 2),
+        text: JSON.stringify({ projectMap, tuningHint, config, assets, constraints, mode: ctx.mode, engineId: ctx.engineId ?? null,
+          ...threeStageReference(ctx.engineId ?? constraints?.engineId, ctx.mediaPolicy) }, stageField, 2),
       };
     }
 

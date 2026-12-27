@@ -1,4 +1,6 @@
 export { composeAuthorContext, type AuthorContextInput } from "./context.js";
+export { buildProjectMap, type ProjectMap } from "./project-map.js";
+export { readProjectMapFiles, type ProjectFocus, type ProjectMapFile, type ProjectMapInput } from "./project-map-input.js";
 export { AUTHORING_SKILL_INDEX } from "./skills.js";
 export { formatDesignConstraintsPromptBlock } from "./constraints.js";
 export {
