@@ -52,6 +52,7 @@ import {
   type WorkspaceEditConflict,
 } from "@pressmake/protocol";
 import { sha256Hex, verifyBuiltArtifactOnDisk } from "@pressmake/protocol/node";
+import { probeImageBytes } from "./image-probe.js";
 import { projectDependencyGuidance } from "./project-dependencies.js";
 import { adoptCandidateIntoSlot } from "./assets.js";
 import { hasCandidateProgress } from "./candidate-recovery.js";
@@ -296,9 +297,12 @@ async function readSafeEvidencePng(
           offset += bytesRead;
         }
         if (offset === st.size && bytes.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)) {
+          const png = bytes.subarray(0, offset);
+          // Reject corrupt chunks and trailing data before forwarding the original bytes.
+          probeImageBytes(png, { stillOnly: true, maxBytes: MAX_REPAIR_SCREENSHOT_BYTES });
           return {
             name: path.basename(checked),
-            dataUrl: PNG_PREFIX + bytes.subarray(0, offset).toString("base64"),
+            dataUrl: PNG_PREFIX + png.toString("base64"),
           };
         }
       } finally {

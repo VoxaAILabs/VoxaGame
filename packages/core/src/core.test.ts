@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { lstat, mkdtemp, mkdir, readdir, readFile, realpath, rename, rm, symlink, truncate, utimes, writeFile } from "node:fs/promises";
+import { lstat, mkdtemp, mkdir, readdir, readFile, realpath, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { deflateSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  FailedPlaytestFrameSchema,
   MOBILE_PORTRAIT_VIEWPORT_PRESET,
   PLAYTEST_SUITE_VERSION,
   PlaytestEvidenceSchema,
@@ -2829,18 +2830,32 @@ describe("@pressmake/core — fenced old-worker workspace isolation, DB-trusted 
       const mobile = makeRealValidPng(8, 8);
       await writeFile(path.join(sibling, "other.png"), desktop);
       await symlink(sibling, path.join(current, "alias"), process.platform === "win32" ? "junction" : "dir");
-      await writeFile(path.join(current, "oversize.png"), desktop);
-      await truncate(path.join(current, "oversize.png"), 1_500_001);
+      const prefix = "data:image/png;base64,";
+      const limit = Math.floor((FailedPlaytestFrameSchema.shape.dataUrl.maxLength! - prefix.length) / 4) * 3;
+      // A valid ancillary chunk reaches the exact wire boundary without trailing bytes.
+      const sizedPng = (size: number) => Buffer.concat([
+        desktop.subarray(0, -12), pngChunk("paDd", Buffer.alloc(size - desktop.length - 12)), desktop.subarray(-12),
+      ]);
+      const atLimit = sizedPng(limit);
+      await writeFile(path.join(current, "oversize.png"), sizedPng(limit + 1));
+      await writeFile(path.join(current, "trailing.png"), Buffer.concat([desktop, Buffer.from("extra")]));
       await writeFile(path.join(current, "frames", "desktop.png"), desktop);
       await writeFile(path.join(current, "frames", "mobile.png"), mobile);
       const evidence = makeEvidence("a".repeat(64), false);
       evidence.contactSheetPaths = [
-        "alias/other.png", "evidence/other/other.png", "oversize.png",
+        "alias/other.png", "evidence/other/other.png", "oversize.png", "trailing.png",
         "frames/desktop.png", "evidence/attempt/frames/mobile.png",
       ];
       expect(await readPlaytestScreenshotDataUrls(evidence, current, root)).toEqual(
         [desktop, mobile].map((buffer) => `data:image/png;base64,${buffer.toString("base64")}`),
       );
+      await writeFile(path.join(current, "boundary.png"), atLimit);
+      const frames = await readPlaytestFailedFrames({
+        ...evidence, assertions: [], contactSheetPaths: ["boundary.png", "oversize.png", "trailing.png"],
+      }, current, root);
+      expect(frames).toHaveLength(1);
+      expect(FailedPlaytestFrameSchema.safeParse(frames[0]).success).toBe(true);
+      expect(Buffer.from(frames[0]!.dataUrl.slice(prefix.length), "base64").equals(atLimit)).toBe(true);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
