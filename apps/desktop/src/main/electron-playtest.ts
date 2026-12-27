@@ -39,6 +39,10 @@ import {
   type CanvasTouchDrag,
   actionRecordingEndTick,
   postRestartRecordingEndTick,
+  restartCheckpoints,
+  type RestartBoundary,
+  IN_PAGE_ARM_RESTART_FN,
+  IN_PAGE_TAKE_RESTART_FN,
   IN_PAGE_CLEAR_RECORDER_FN,
   IN_PAGE_DRAIN_RECORDER_FN,
   IN_PAGE_FIND_LARGEST_CANVAS_RECT_FN,
@@ -2212,22 +2216,24 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
             });
           }
           const restartTick = snapBeforeRestart?.tick ?? 26;
-          await evalVoid(inputHandle, IN_PAGE_CLEAR_RECORDER_FN, params.signal);
+          await evalVoid(inputHandle, IN_PAGE_ARM_RESTART_FN, params.signal);
           await triggerRealRestart(inputHandle, vp.hasTouch, trace, restartTick, params.signal);
           await waitForBootReady(inputHandle, params.profile.bootTimeoutMs, true, params.signal);
-          await evalVoid(inputHandle, IN_PAGE_CLEAR_RECORDER_FN, params.signal);
+          const boundary = await evalJson<RestartBoundary | null>(inputHandle, IN_PAGE_TAKE_RESTART_FN, params.signal);
           await sleep(80, params.signal);
 
           const snapAfterRes = await readSnapshotSafe(inputHandle, params.signal);
-          snapAfterRestart = snapAfterRes.ok ? snapAfterRes.snapshot : null;
           if (!snapAfterRes.ok) {
             postRestartDrained.violations.push(`post-restart snapshot malformed: ${snapAfterRes.error}`);
+          } else {
+            ({ before: snapBeforeRestart, after: snapAfterRestart } =
+              restartCheckpoints(snapBeforeRestart, snapAfterRes.snapshot, boundary, gameplayMode));
           }
           const recordRestart = async (startTick: number) => {
             const drained = await recordRestartTrajectory(inputHandle, startTick, ctrlDrained.points, gameplayMode, params.signal);
             tracePt(params.startMs, inputTag, `post-restart trajectory endTick=${drained.points.at(-1)?.tick} samples=${drained.points.length}`);
             postRestartDrained = {
-              points: drained.points,
+              ...drained,
               violations: [...postRestartDrained.violations, ...drained.violations],
             };
           };
@@ -2254,8 +2260,8 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
               }
               await recordRestart(afterMenuStartRes.snapshot.tick);
             }
-          } else if (snapAfterRestart && snapAfterRestart.phase === "playing") {
-            await recordRestart(snapAfterRestart.tick);
+          } else if (snapAfterRestart?.phase === "playing" && snapAfterRes.ok) {
+            await recordRestart(snapAfterRes.snapshot.tick);
           }
         } catch (err) {
           if ((err as Error).name === "AbortError") throw err;
@@ -2303,7 +2309,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
         passed: restartCheck.ok,
         ...(capturedRestart ? { screenshotPath: frameRestart } : {}),
         ...(snapAfterRestart ? { tick: snapAfterRestart.tick } : {}),
-        ...(restartCheck.reason ? { message: restartCheck.reason } : {}),
+        ...((restartCheck.reason ?? restartCheck.detail) ? { message: restartCheck.reason ?? restartCheck.detail } : {}),
       });
 
       quality = await collectViewportQuality({
@@ -3393,7 +3399,9 @@ export async function recordRestartTrajectory(
     await evalVoid(handle, `window.__pmRestartEnds = new Set(${JSON.stringify([...ends])})`, signal);
   }
   await waitForRecordedTick(handle, target, 3000, signal, ends);
-  return drainRecordedTrajectory(handle, signal, gameplayMode);
+  const drained = await drainRecordedTrajectory(handle, signal, gameplayMode);
+  if (ends?.size) drained.restartTargetTick = ends.values().next().value!;
+  return drained;
 }
 
 async function waitForRecordedTick(

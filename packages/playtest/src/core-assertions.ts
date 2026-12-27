@@ -136,6 +136,31 @@ export function postRestartRecordingEndTick(
   return desired;
 }
 
+export interface RestartBoundary {
+  before: unknown;
+  after?: unknown;
+}
+
+// Keep the later live checkpoint for the recording horizon. A missing input
+// or rollback observation leaves the original strict checkpoint in force.
+export function restartCheckpoints(
+  before: GameSnapshot | null,
+  live: GameSnapshot,
+  boundary: RestartBoundary | null,
+  mode: GameplayVerificationMode,
+) {
+  if (!boundary?.after) return { before, after: live };
+  const delivered = GameSnapshotSchema.parse(boundary.before);
+  const reset = GameSnapshotSchema.parse(boundary.after);
+  if (!before || delivered.tick < before.tick || reset.tick >= delivered.tick) return { before, after: live };
+  if (delivered.seed !== before.seed || delivered.sceneId !== before.sceneId ||
+      live.seed !== reset.seed || live.sceneId !== reset.sceneId || live.phase !== reset.phase ||
+      live.tick < reset.tick || missingRequiredMetrics(live, mode).length) {
+    throw new Error("Inconsistent restart telemetry at input delivery, reset or live checkpoint");
+  }
+  return { before: delivered, after: reset };
+}
+
 function appendedEvents(before: readonly string[], after: readonly string[]): readonly string[] {
   // The telemetry event list retains a rolling tail. Match its surviving prefix before
   // attributing newly appended events, including a second occurrence of the same event.
@@ -1155,9 +1180,12 @@ export function evaluateRestartCleanliness(
         reason: `Post-restart gameplay drifted seed/scene at tick ${pt.tick}: got (seed=${pt.snapshot.seed}, scene=${pt.snapshot.sceneId}), expected (seed=${expectedSeed}, scene=${expectedSceneId})`,
       };
     }
-    if (pt.tick < 8) continue;
     const baseline = ctrlByTick.get(pt.tick);
     if (!baseline) continue;
+    if (pt.score !== baseline.score) {
+      return { ok: false, reason: `Post-restart score diverged at tick ${pt.tick} (ctrl=${baseline.score}, postRestart=${pt.score})` };
+    }
+    if (pt.tick < 8) continue;
     matchedPostRestartTicks.add(pt.tick);
     const dx = Math.abs(pt.x - baseline.x);
     const dy = Math.abs(pt.y - baseline.y);
@@ -1178,7 +1206,7 @@ export function evaluateRestartCleanliness(
     };
   }
 
-  return { ok: true, detail: `beforeTick=${inEnd.tick}, movedDist=${movedDist.toFixed(2)}, matchedDistinct=${matchedPostRestartTicks.size}` };
+  return { ok: true, detail: `beforeTick=${inEnd.tick}, beforeScore=${inScore}, resetTick=${afterRestart.tick}, resetScore=${score}, movedDist=${movedDist.toFixed(2)}, matchedDistinct=${matchedPostRestartTicks.size}` };
 }
 
 /**
@@ -2360,10 +2388,16 @@ export function inPageInstallRecorder(gameplayMode: GameplayVerificationMode, ex
   window.__pmSamples = [];
   window.__pmRecorderErrors = [];
   window.__pmSawPlaying = false;
+  let restart;
   const VALID_PHASES = new Set(["menu", "playing", "paused", "upgrade", "cleared", "failed"]);
   const sample = () => {
     try {
       const s = window.__PRESSMAKE__ && window.__PRESSMAKE__.getSnapshot ? window.__PRESSMAKE__.getSnapshot() : null;
+      if (restart && !restart.after) {
+        // Latch the first rollback regardless of score or other state.
+        if (!Number.isSafeInteger(s?.tick)) throw new Error("Invalid restart sample");
+        if (s.tick < restart.before.tick) restart.after = structuredClone(s);
+      }
       if (s?.phase !== "playing") window.__pmPauseActionTiming?.();
       if (!s || typeof s !== "object") {
         if (window.__pmSawPlaying) {
@@ -2397,6 +2431,27 @@ export function inPageInstallRecorder(gameplayMode: GameplayVerificationMode, ex
   // Action trajectories and targeted idle retries can observe actual intermediate steps.
   // The recorder already coalesces repeated notifications for the same tick.
   if (!recordPhaseChanges || ${sampleSubsteps}) window.__pmSampleFixedStep = sample;
+  // The trace runs before game handlers. Also sample on bubble while the
+  // host is still awaiting native input or the next round trip.
+  window.__pmRestart = {
+    get observed() { return !!restart?.after; },
+    arm() {
+      window.__pmControlTrace?.onDelivery(event => {
+        if (!event.isTrusted || !(event.code === "KeyR" || event.target?.closest?.('${REAL_RESTART_SELECTORS.join(",")}'))) return;
+        try {
+          restart = { before: structuredClone(window.__PRESSMAKE__.getSnapshot()) };
+        } catch (error) {
+          window.__pmRecorderErrors.push("Restart capture failed: " + error);
+        }
+      });
+    },
+    take() {
+      window.__pmControlTrace?.onDelivery(undefined);
+      const boundary = restart;
+      restart = undefined;
+      return boundary;
+    },
+  };
   if (typeof window.addEventListener === "function") {
     // Auto-running games can already be playing while the host measures the
     // first screen. Boot duration differs across runs. Anchor comparisons to
@@ -2413,8 +2468,13 @@ export function inPageInstallRecorder(gameplayMode: GameplayVerificationMode, ex
     };
     const startEvents = ["pointerdown", "touchstart", "mousedown", "keydown"];
     if (recordPhaseChanges) for (const name of startEvents) window.addEventListener(name, begin, true);
-    const sampleStart = () => {
+    const sampleRestart = event => {
+      if (restart && !restart.after && event.isTrusted) sample();
+    };
+    for (const type of [...startEvents, "keyup"]) window.addEventListener(type, sampleRestart);
+    const sampleStart = event => {
       if (!window.__pmSawPlaying) sample();
+      else sampleRestart(event);
     };
     window.addEventListener("click", sampleStart, false);
     window.addEventListener("touchend", sampleStart, false);
@@ -2552,6 +2612,18 @@ export async function runStartProbe(options: {
 }
 
 export const REAL_RESTART_SELECTORS = ['[data-pm-action="restart"]', "#btn-hud-restart", "#btn-restart"] as const;
+
+export const IN_PAGE_ARM_RESTART_FN = `(() => {
+  ${IN_PAGE_CLEAR_RECORDER_FN};
+  window.__pmRestart?.arm();
+})()`;
+
+export const IN_PAGE_TAKE_RESTART_FN = `(() => {
+  const boundary = window.__pmRestart?.take();
+  if (window.__pmRecorderErrors?.length) throw new Error(window.__pmRecorderErrors.slice(0, 3).join(" | "));
+  ${IN_PAGE_CLEAR_RECORDER_FN};
+  return boundary ?? null;
+})()`;
 
 // Return pointer control to the browser before clicking a restart control.
 // Pointer-locked games may expose that control in their pause overlay.

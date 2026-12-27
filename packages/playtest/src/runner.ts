@@ -68,6 +68,10 @@ import {
   type CanvasTouchDrag,
   actionRecordingEndTick,
   postRestartRecordingEndTick,
+  restartCheckpoints,
+  type RestartBoundary,
+  IN_PAGE_ARM_RESTART_FN,
+  IN_PAGE_TAKE_RESTART_FN,
   IN_PAGE_ARM_INPUT_DELIVERY_FN,
   IN_PAGE_CLEAR_RECORDER_FN,
   IN_PAGE_DRAIN_RECORDER_FN,
@@ -1973,12 +1977,13 @@ export class PlaywrightPlaytestRunner {
             });
           }
           const preRestartTick = snapBeforeRestart?.tick ?? 26;
-          await page.evaluate(IN_PAGE_CLEAR_RECORDER_FN);
+          await page.evaluate(IN_PAGE_ARM_RESTART_FN);
           await triggerRealRestart(inputContext, page, vp.hasTouch, trace, preRestartTick);
           const waitForReset = (timeout: number) =>
             page
               .waitForFunction(
                 (beforeTick: number) => {
+                  if ((window as unknown as { __pmRestart?: { observed: boolean } }).__pmRestart?.observed) return true;
                   const hook = (window as unknown as {
                     __PRESSMAKE__?: { getSnapshot?: () => { phase?: string; tick?: number } };
                   }).__PRESSMAKE__;
@@ -2002,12 +2007,14 @@ export class PlaywrightPlaytestRunner {
             }
           }
           await waitForPlaytestBootReady(page, true, effectiveBootTimeoutMs);
-          await page.evaluate(IN_PAGE_CLEAR_RECORDER_FN);
+          const boundary = await page.evaluate<RestartBoundary | null>(IN_PAGE_TAKE_RESTART_FN);
           await page.waitForTimeout(80);
           const snapAfterRes = await readCheckpoint(page);
-          snapAfterRestart = snapAfterRes.ok ? snapAfterRes.snapshot : null;
           if (!snapAfterRes.ok) {
             postRestartDrained.violations.push(`post-restart snapshot malformed: ${snapAfterRes.error}`);
+          } else {
+            ({ before: snapBeforeRestart, after: snapAfterRestart } =
+              restartCheckpoints(snapBeforeRestart, snapAfterRes.snapshot, boundary, gameplayMode));
           }
           // If restart returns to menu, re-enter playing via the real Start control so post-restart
           // dynamics and seed/scene binding are ALWAYS verified (never skipped!)
@@ -2069,8 +2076,8 @@ export class PlaywrightPlaytestRunner {
               }
               await recordRestart(afterMenuStartRes.snapshot);
             }
-          } else if (snapAfterRestart && snapAfterRestart.phase === "playing") {
-            await recordRestart(snapAfterRestart);
+          } else if (snapAfterRestart?.phase === "playing" && snapAfterRes.ok) {
+            await recordRestart(snapAfterRes.snapshot);
           }
         } catch (err) {
           if (params.signal?.aborted) throw err;

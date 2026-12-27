@@ -5,8 +5,11 @@ import {
   SANDBOX_CONTROL_END_TICK,
   actionRecordingEndTick,
   describeMetricsDiff,
+  IN_PAGE_ARM_RESTART_FN,
   IN_PAGE_INSTALL_CONTACT_OBSERVER,
+  IN_PAGE_TAKE_RESTART_FN,
   inPageInstallRecorder,
+  restartCheckpoints,
   evaluateSameTickDifferential,
   evaluateRestartCleanliness,
   isNonDeterministicAudioAmplitudeKey,
@@ -74,6 +77,47 @@ it("aligns automatic starts at the trusted gesture and keeps every post-start sa
   host.__pmSampleNow();
   expect(host.__pmSamples.map(s => s.tick)).toEqual([1, 2]);
   expect(host.__pmRecorderErrors).toEqual(["bad boot frame"]);
+});
+
+it("binds reset to the first rollback after trusted input, independently of late scoring and replay", () => {
+  const snap = (tick: number, score = 0) => makeSnapshot({
+    score, hull: 3, maxHull: 3, playerX: 0, playerY: tick, ringsPassed: 0, boostCharge: 1, upgradeCount: 0,
+  }, tick);
+  const before = snap(40, 36), late = snap(45, 270);
+  let current = before;
+  let deliver: ((event: object) => void) | undefined;
+  const host = Object.assign(new EventTarget(), {
+    __PRESSMAKE__: { getSnapshot: () => current },
+    __pmControlTrace: { onDelivery: (fn: typeof deliver) => { deliver = fn; } },
+    requestAnimationFrame() {}, __pmSampleNow() {},
+  });
+  const run = (script: string) => new Function("window", "return " + script)(host);
+  run(inPageInstallRecorder("action"));
+  const check = (score: number, trusted = true, later = 270) => {
+    current = before;
+    run(IN_PAGE_ARM_RESTART_FN);
+    deliver!({ code: "KeyR", isTrusted: trusted });
+    current = snap(0, score);
+    host.dispatchEvent(Object.defineProperty(new Event("keydown"), "isTrusted", { value: trusted }));
+    current.metrics.score = 0;
+    current = late;
+    host.__pmSampleNow();
+    const pair = restartCheckpoints(before, late, run(IN_PAGE_TAKE_RESTART_FN), "action");
+    const control = parseDrainedTrajectory([snap(0), late, snap(46, 270)], []);
+    const post = parseDrainedTrajectory([late, snap(46, later)], []);
+    return evaluateRestartCleanliness(snap(0), pair.before, pair.after, control.points, post, 42, "arena");
+  };
+  expect(check(0).ok).toBe(true);
+  expect(check(36).reason).toContain("got 36");
+  expect(check(0, false).reason).toContain("got 270");
+  expect(check(0, true, 306).reason).toContain("score diverged");
+  expect(() => restartCheckpoints(before, late, { before, after: { tick: 0 } }, "action")).toThrow();
+  expect(() => restartCheckpoints(before, { ...late, seed: 7 }, { before, after: snap(0) }, "action")).toThrow();
+  run(IN_PAGE_ARM_RESTART_FN);
+  deliver!({ code: "KeyR", isTrusted: true });
+  current = snap(NaN);
+  host.__pmSampleNow();
+  expect(() => run(IN_PAGE_TAKE_RESTART_FN)).toThrow("Invalid restart sample");
 });
 
 it("isolates restart projection jitter from logic, camera, collision and identity regressions", () => {
