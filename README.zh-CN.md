@@ -6,21 +6,16 @@
   <img alt="VOXAGAME" src="./docs/assets/readme/voxagame-lockup-dark.svg" width="340" />
 </picture>
 
-<p><strong>开源 2D / 3D 游戏创作工具。先玩一局《像素跃迁》，调高跳跃，再试试能不能跃上屋顶。</strong></p>
+<p><strong>从一句话创意到可玩 2D / 3D 游戏——在一个本地窗口里边聊边做、实时试玩、一键分享。</strong></p>
 
 <p>
-  <a href="https://play.bigsmart.cc/create?play=pixel-dash&amp;lang=zh-CN"><strong>在线试玩并改一改《像素跃迁》 ↗</strong></a><br />
-  <a href="https://github.com/VoxaAILabs/VoxaGame/releases/download/v0.3.8/VoxaGame-0.3.8-mac-arm64.dmg">下载 Mac 版（Apple 芯片）· DMG v0.3.8</a><br />
-  <sub>本版暂无 Windows 和 Intel Mac 安装包。 <a href="https://github.com/VoxaAILabs/VoxaGame/releases">全部版本</a> · <a href="#快速开始">从源码启动</a></sub>
-</p>
-
-<p>
-  <a href="https://voxa3d.ai/voxagame/?lang=zh-CN"><img src="https://img.shields.io/badge/Website-voxa3d.ai%2Fvoxagame-111827?style=flat-square" alt="官网 - voxa3d.ai/voxagame" /></a>
+  <a href="https://voxa3d.ai/voxagame/"><img src="https://img.shields.io/badge/Website-voxa3d.ai%2Fvoxagame-111827?style=flat-square" alt="官网 - voxa3d.ai/voxagame" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-2ea44f?style=flat-square" alt="Apache-2.0 协议" /></a>
   <img src="https://img.shields.io/badge/Three.js-3D-111827?style=flat-square" alt="Three.js 3D" />
   <a href="https://voxa3d.ai/?utm_source=voxagame&utm_medium=readme"><img src="https://img.shields.io/badge/3D_Assets-Voxa3D-111827?style=flat-square" alt="3D 资产 - Voxa3D" /></a>
   <img src="https://img.shields.io/badge/Phaser-2D-0284c7?style=flat-square" alt="Phaser 2D" />
   <img src="https://img.shields.io/badge/Godot-4-478cbf?style=flat-square" alt="Godot 4" />
+  <img src="https://img.shields.io/badge/OS-macOS%20%7C%20Windows-334155?style=flat-square" alt="macOS 与 Windows" />
 </p>
 
 <p align="center">
@@ -30,11 +25,22 @@
 </p>
 
 <p>
-  <a href="https://voxa3d.ai/voxagame/?lang=zh-CN"><strong>官网 ↗</strong></a> &nbsp;·&nbsp;
+  <a href="https://voxa3d.ai/voxagame/"><strong>官网 ↗</strong></a> &nbsp;·&nbsp;
   <a href="#实时创作工作台">工作台</a> &nbsp;·&nbsp;
   <a href="#旗舰模板画廊">旗舰模板</a> &nbsp;·&nbsp;
   <a href="#核心体验">核心体验</a> &nbsp;·&nbsp;
-  <a href="#工程架构">工程架构</a>
+  <a href="#工程架构">工程架构</a> &nbsp;·&nbsp;
+  <a href="#快速开始">快速开始</a>
+</p>
+
+<p>
+  <a href="https://voxa3d.ai/?utm_source=voxagame&utm_medium=readme">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/readme/voxa3d-banner-dark.svg" />
+      <source media="(prefers-color-scheme: light)" srcset="./docs/assets/readme/voxa3d-banner-light.svg" />
+      <img alt="Voxa3D — AI 3D 模型生成 · 自动绑骨与动画" src="./docs/assets/readme/voxa3d-banner-light.svg" width="640" />
+    </picture>
+  </a>
 </p>
 
 <img src="./docs/images/showcase-zh.jpg" alt="你的游戏，即刻开玩——月光浮空灯塔岛下，披风小主角从发光石台跃向星光。" width="100%" />
@@ -83,7 +89,7 @@
     </td>
     <td align="center" width="33.3%">
       <img src="./docs/assets/readme/templates/pixel-dash.webp" alt="像素跃迁 · Pixel Dash" width="100%" /><br />
-      <a href="https://play.bigsmart.cc/create?play=pixel-dash&amp;lang=zh-CN"><strong>像素跃迁 · Pixel Dash ↗</strong></a><br />
+      <strong>像素跃迁 · Pixel Dash</strong><br />
       <sub><code>Phaser 2D · 横版 3C 跑酷</code></sub>
     </td>
     <td align="center" width="33.3%">
@@ -125,16 +131,6 @@
   </tr>
 </table>
 
-<p align="center">
-  <a href="https://voxa3d.ai/?utm_source=voxagame&utm_medium=readme">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/readme/voxa3d-banner-dark.svg" />
-      <source media="(prefers-color-scheme: light)" srcset="./docs/assets/readme/voxa3d-banner-light.svg" />
-      <img alt="Voxa3D — AI 3D 模型生成 · 自动绑骨与动画" src="./docs/assets/readme/voxa3d-banner-light.svg" width="640" />
-    </picture>
-  </a>
-</p>
-
 ---
 
 ## 工程架构
@@ -174,7 +170,7 @@ pnpm --dir apps/desktop start
 
 ## Voxa AI Labs 生态
 
-| **[VoxaGame 官网 ↗](https://voxa3d.ai/voxagame/?lang=zh-CN)** | **[Voxa3D ↗](https://voxa3d.ai/?utm_source=voxagame&utm_medium=readme)** |
+| **[VoxaGame 官网 ↗](https://voxa3d.ai/voxagame/)** | **[Voxa3D ↗](https://voxa3d.ai/?utm_source=voxagame&utm_medium=readme)** |
 | :--- | :--- |
 | 开源、本地优先的 AI 2D / 3D 可玩游戏创作工作室。 | 面向生产的 AI 3D 模型生成、T-Pose 自动绑骨与动作平台，原生集成 VoxaGame MCP 与 API。 |
 
