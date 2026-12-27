@@ -1,0 +1,136 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { directionProbe, type ExperienceProbe, type GameSnapshot } from "@pressmake/protocol";
+import type { Browser } from "playwright-core";
+import { afterAll, beforeAll, expect, it } from "vitest";
+import { chromium, resolveChromiumBinary } from "./browser.js";
+import { collectExperienceReview, hostAudioProbeScript, type ReviewSource } from "./experience-review.js";
+
+let browser: Browser;
+beforeAll(async () => {
+  const { executablePath } = await resolveChromiumBinary();
+  browser = await chromium.launch({ headless: true, chromiumSandbox: true, ...(executablePath ? { executablePath } : {}) });
+});
+afterAll(async () => { await browser?.close(); });
+
+const key = { type: "key", code: "Space", holdMs: 450 } as const;
+const tap = { type: "tap", at: { x: 0.5, y: 0.5 }, holdMs: 450 } as const;
+const wait = { type: "wait", until: { condition: { operator: "eq", metric: "latched", value: true }, timeoutMs: 900 } } as const;
+const primary: ExperienceProbe = {
+  action: "Hold the switch", expected: "The latch clicks shut", metric: { name: "latched", equals: true },
+  desktop: [key, wait], mobile: [tap, wait],
+};
+const playDirection = { aim: "Lock", chosen: "Hold", over: "Tap", keep: "Click", compare: "quick" } as const;
+
+async function inspect(probe: ExperienceProbe, options: {
+  touch?: boolean; shortcutWorks?: boolean; required?: boolean; missingState?: boolean; delayMs?: number;
+} = {}) {
+  const touch = !!options.touch;
+  const viewport: ReviewSource["viewport"] = { id: touch ? "mobile" : "desktop", width: 320, height: 240, hasTouch: touch, isMobile: touch };
+  const root = await mkdtemp(path.join(os.tmpdir(), "paired-review-"));
+  const alternative = directionProbe({ playDirection, experienceProbe: probe })!;
+  if (options.required) alternative.metric = probe.metric;
+  const pauses: number[][] = [];
+  const source: ReviewSource = {
+    viewport, bootTimeoutMs: 5000,
+    url: "data:text/html," + encodeURIComponent(`<meta name="viewport" content="width=device-width,initial-scale=1">
+      <style>*{touch-action:none}</style><body><script>
+      let down, tick=0, latched=false, contacts=0;
+      requestAnimationFrame(function advance(){ tick++; requestAnimationFrame(advance) });
+      onkeydown=onpointerdown=e=>{ if(e.isTrusted) down=performance.now() };
+      onkeyup=onpointerup=e=>{
+        if(!e.isTrusted || down===undefined) return;
+        document.body.style.background="navy";
+        const held=performance.now()-down>=250;
+        down=undefined;
+        if(held) contacts++;
+        if(held || ${!!options.shortcutWorks}) setTimeout(()=>{
+          latched=true; document.body.style.background="orange";
+        }, ${options.delayMs ?? 240});
+        else if(${!!options.missingState}) latched=undefined;
+      };
+      window.snapshot=()=>({schemaVersion:1,seed:17,sceneId:"switch",phase:"playing",tick,
+        metrics:{contacts,engaged:contacts>0,...(latched===undefined?{}:{latched})},recentEvents:[],objects:[]});
+    </script>`),
+    async open(mode) {
+      const delays: number[] = [];
+      pauses.push(delays);
+      const page = await browser.newPage({ viewport, hasTouch: touch, isMobile: touch, offline: true });
+      const pageErrors: string[] = [];
+      page.on("pageerror", error => pageErrors.push(error.message));
+      await page.addInitScript(hostAudioProbeScript(mode));
+      const cdp = await page.context().newCDPSession(page);
+      return {
+        navigate: async url => { await page.goto(url); },
+        waitForBootReady: async () => {}, triggerRealStart: async () => {},
+        evaluate: <T>(script: string) => page.evaluate<T>(script),
+        readSnapshot: () => page.evaluate<GameSnapshot>("window.snapshot()"),
+        sendCdp: (method, args) => cdp.send(method as "Page.captureScreenshot", args),
+        pause: ms => { delays.push(ms); return page.waitForTimeout(ms); }, close: () => page.close(),
+        clickPoint: async () => {}, tapPoint: async () => {},
+        capturePngBytes: async () => undefined, pageErrors, consoleErrors: [], waivedConsoleErrors: [],
+      };
+    },
+  };
+  try {
+    const review = await collectExperienceReview({
+      artifact: { artifactDigestHex: "a".repeat(64) }, seed: 17, startSceneId: "switch", evidenceOutputDir: root,
+      profile: { engineId: "phaser-2d", viewports: [viewport], mandatoryAssertions: [], experienceProbe: probe,
+        bootTimeoutMs: 5000, requiresWebGL: false, requiresPressMakeHook: true, defaultSceneId: "switch", defaultSeed: 17 },
+      experienceReviewRequest: { audio: "unavailable", alternative },
+    }, [source], ["real_input_moves_player", "representative_action_replayed"].map(id =>
+      ({ id, name: id, mandatory: true, passed: true, viewportId: viewport.id })), []);
+    const view = review!.views[0]!;
+    expect(view.findings.find(f => f.aspect === "feedback")?.status).toBe("observed");
+    return { view, comparison: view.findings.find(f => f.aspect === "skip")!, alternativePauses: pauses[1]! };
+  } finally { await rm(root, { recursive: true, force: true }); }
+}
+
+it("samples a real short release at the delayed primary outcome without requiring it to succeed", async () => {
+  const ready = { type: "wait", until: { condition: { operator: "phase", value: "playing" }, timeoutMs: 400 } } as const;
+  const { comparison, view } = await inspect({ ...primary, desktop: [ready, key, wait] });
+  const after = view.frames.find(f => f.role === "after")!;
+  const other = view.frames.find(f => f.role === "alternative")!;
+  expect(comparison.status).toBe("observed");
+  expect(after.changes).toContainEqual({ name: "latched", from: false, to: true });
+  expect(other.changes.some(c => c.name === "latched")).toBe(false);
+  expect(Math.min(after.atMs, other.atMs)).toBeGreaterThan(650);
+  expect(view.inputs.map(i => i.step)).toEqual([1, 4, 1]);
+});
+
+it("flags a short touch that still achieves the delayed outcome", async () => {
+  const { comparison, view } = await inspect(primary, { touch: true, shortcutWorks: true });
+  expect(comparison.status).toBe("concern");
+  expect(view.frames.find(f => f.role === "alternative")!.changes).toContainEqual({ name: "latched", from: false, to: true });
+});
+
+it("retains a terminal wait for a different metric or an ordered threshold", async () => {
+  const engaged = { type: "wait", until: { condition: { operator: "eq", metric: "engaged", value: true }, timeoutMs: 400 } } as const;
+  expect((await inspect({ ...primary, desktop: [key, engaged] })).comparison.status).toBe("insufficient");
+  const contacts = { type: "wait", until: { condition: { operator: "gte", metric: "contacts", value: 1 }, timeoutMs: 400 } } as const;
+  const ordered = await inspect({ ...primary, metric: { name: "contacts", equals: 1 }, desktop: [key, contacts] });
+  expect(ordered.comparison.status).toBe("insufficient");
+});
+
+it("does not bypass the same wait before another control", async () => {
+  const middle = await inspect({ ...primary, desktop: [key, wait, key, wait] });
+  expect(middle.view.inputs.filter(i => i.run === "alternative").map(i => i.step)).toEqual([0]);
+  expect(middle.comparison.status).toBe("insufficient");
+});
+
+it("preserves required outcomes and extra postconditions", async () => {
+  expect((await inspect(primary, { required: true })).comparison.status).toBe("insufficient");
+  expect((await inspect({ ...primary, finalState: { name: "contacts", equals: 1 } })).comparison.status).toBe("insufficient");
+});
+
+it("uses at most the existing padding budget and leaves a still-short sample inconclusive", async () => {
+  const late = { ...wait, until: { ...wait.until, timeoutMs: 2000 } };
+  const result = await inspect({ ...primary, desktop: [{ ...key, holdMs: 1500 }, late] }, { delayMs: 1000 });
+  expect(Math.max(...result.alternativePauses)).toBe(1500);
+  expect(result.comparison.status).toBe("insufficient");
+});
+
+it("never substitutes elapsed time for missing endpoint state", async () => {
+  expect((await inspect(primary, { missingState: true })).comparison.status).toBe("insufficient");
+});

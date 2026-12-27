@@ -5,7 +5,7 @@ import {
 } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
 import { isClockMetricKey, isFrameTimingKey, isNonDeterministicAudioAmplitudeKey } from "./core-assertions.js";
-import { replayExperience, resolveExperienceProbeSequence } from "./experience-replay.js";
+import { replaySequence, resolveExperienceProbeSequence } from "./experience-replay.js";
 import { compareReviewPixels, createReviewStore, cropOriginal, readReviewPixels } from "./review-media.js";
 import { storeGameAudio, type ReviewFile, type StoreMedia } from "./review-audio.js";
 import { reviewFindings } from "./review-findings.js";
@@ -20,6 +20,7 @@ export { hostAudioProbeScript } from "./representative-audio.js";
 type AudioMode = ExperienceReviewRequest["audio"];
 type Frame = ExperienceReviewView["frames"][number];
 type Input = ExperienceReviewView["inputs"][number];
+const MAX_COMPARISON_PADDING_MS = 1500;
 export interface ReviewSource {
   viewport: ViewportPreset;
   url: string;
@@ -60,6 +61,19 @@ function chooseAlternative(ctx: ReviewContext, viewport: ViewportPreset, request
   const { metric: _, finalState: _state, ...base } = probe;
   return { probe: { ...base, action: "Omit first control and attempt the remaining inputs", [viewport.id]: rest },
     omitted: true };
+}
+
+// A diagnostic variant can inherit the primary outcome wait even though it
+// has no required outcome of its own. Observe it at the primary horizon
+// instead. Keep the original plans for delivery checks and all other replays.
+function inheritsOutcomeWait(primary: ExperienceProbe, other: ExperienceProbe, viewport: ViewportPreset) {
+  if (!primary.metric || primary.finalState || other.metric || other.finalState) return false;
+  const last = resolveExperienceProbeSequence(primary, viewport).at(-1);
+  const inherited = resolveExperienceProbeSequence(other, viewport).at(-1);
+  if (last?.type !== "wait" || inherited?.type !== "wait" || canonicalJson(last) !== canonicalJson(inherited)) return false;
+  const { condition } = last.until;
+  return condition.operator === "eq" && condition.metric === primary.metric.name &&
+    condition.value === primary.metric.equals;
 }
 
 type Capture = { file: ReviewFile; role: Frame["role"]; start: number; end: number; snapshot: GameSnapshot | null };
@@ -133,6 +147,9 @@ async function play(source: ReviewSource, ctx: ReviewContext, probe: ExperienceP
     const legends = ctx.experienceReviewRequest?.discoverActions &&
       viewport.id === "desktop" && run === "primary" ? await readLegends(session).catch(() => []) : [];
     const sequence = resolveExperienceProbeSequence(probe, viewport);
+    const sampleOutcome = run === "alternative" && horizonMs !== undefined && ctx.profile.experienceProbe &&
+      inheritsOutcomeWait(ctx.profile.experienceProbe, probe, viewport);
+    const playback = sampleOutcome ? sequence.slice(0, -1) : sequence;
     const firstControl = sequence.findIndex(step => step.type !== "wait");
     const replay = async (repeat: boolean) => {
       const { metric: _, finalState: _state, ...withoutMetric } = probe;
@@ -148,7 +165,7 @@ async function play(source: ReviewSource, ctx: ReviewContext, probe: ExperienceP
       };
       let flight: Promise<void> | undefined;
       try {
-        await replayExperience(repeat ? withoutMetric : probe, viewport, {
+        await replaySequence(repeat ? withoutMetric : probe, playback, viewport, {
           signal: ctx.signal,
           send: async (method, args) => {
             const receipt = await session.sendCdp(method, args);
@@ -176,11 +193,14 @@ async function play(source: ReviewSource, ctx: ReviewContext, probe: ExperienceP
     };
     const completed = await replay(false);
     const start = samples.find(s => s.role === "before");
-    // Stopping early must not get less time to reach the result. Only pad a
-    // short gap. Mark longer or uncertain comparisons inconclusive below.
+    // A final screenshot also takes time. For a detached outcome wait, use
+    // up to the existing padding cap even if the gap just exceeds it. Only
+    // the measured end samples can establish comparability in reviewFindings.
     if (start && completed && horizonMs !== undefined) {
       const gap = horizonMs - (await now() - start.end);
-      if (gap > 0 && gap <= 1500) await session.pause(Math.ceil(gap));
+      if (gap > 0 && (sampleOutcome || gap <= MAX_COMPARISON_PADDING_MS)) {
+        await session.pause(Math.min(MAX_COMPARISON_PADDING_MS, Math.ceil(gap)));
+      }
     }
     await capture(run === "primary" ? "after" : "alternative");
     const end = samples.at(-1);
@@ -233,9 +253,10 @@ export async function collectExperienceReview(ctx: ReviewContext, sources: Revie
     const alternative = chooseAlternative(ctx, source.viewport, request, probe);
     const primary = store && await play(source, ctx, probe, "primary", request.audio, store).catch(unknown);
     if (primary?.completed && primary.legends.length) legends = primary.legends;
+    const paired = request.alternative && request.alternative === alternative?.probe;
+    const horizon = paired && primary?.completed ? primary.horizonMs : undefined;
     const other = primary && store && alternative &&
-      await play(source, ctx, alternative.probe, "alternative", "unavailable", store,
-        request.alternative === alternative.probe ? primary.horizonMs : undefined).catch(unknown);
+      await play(source, ctx, alternative.probe, "alternative", "unavailable", store, horizon).catch(unknown);
     const view: ExperienceReviewView = {
       viewportId, width, height, action: probe.action, expected: probe.expected,
       ...(alternative ? { alternative: alternative.probe.action } : {}),
@@ -249,7 +270,7 @@ export async function collectExperienceReview(ctx: ReviewContext, sources: Revie
       view, probe, sequence: resolveExperienceProbeSequence(probe, source.viewport), request,
       primaryCompleted: primary?.completed === true, otherCompleted: other?.completed === true,
       distinctInputs: Boolean(primary && other && primary.controls !== other.controls),
-      ...(request.alternative && request.alternative === alternative?.probe && primary && other
+      ...(paired && primary && other
         ? { paired: { primary, other } } : {}),
       omitted: alternative?.omitted === true,
       assertions: assertions.filter(a => a.viewportId === viewportId),
