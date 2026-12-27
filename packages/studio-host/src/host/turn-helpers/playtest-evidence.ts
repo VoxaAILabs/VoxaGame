@@ -1,3 +1,4 @@
+import { candidateShots, type CandidateTargets } from "./author-shots.js";
 import { experienceReviewOptions, reviewMatchesRequest } from "./experience-review.js";
 import { surfaceFeedback, surfaceNotes } from "./surface-feedback.js";
 import { directionFeedback, formatExperienceProbeSchemaHint, lightingGaps, requiresRealisticLighting, summarizeGameplayRule } from "@pressmake/protocol";
@@ -832,6 +833,7 @@ export async function playtestCandidateWorkspaceOp(
     candidateWorkspaceDir: string;
     expectedCandidateSourceRev?: string;
     sealPreparedSource?: boolean;
+    authorTargets?: CandidateTargets;
     seed?: number;
     sceneId?: string;
     viewports?: readonly ViewportId[];
@@ -1056,7 +1058,12 @@ export async function playtestCandidateWorkspaceOp(
       ...consoleErrors.map((e) => `consoleError: ${e}`),
     ];
 
-    const frames = await readPlaytestFailedFrames(evidence, evDir, tmpBase);
+    const keyFrame = (candidate.design.playDirection as { keyFrame?: string } | undefined)?.keyFrame;
+    const paired = params.authorTargets && !failedAssertions.length && !pageErrors.length && !consoleErrors.length
+      ? await candidateShots({ targets: params.authorTargets, evidence, root: tmpBase, evidenceDir: evDir,
+          sourceRev: candidate.preparedSourceDigest, seed: usedSeed, scene: usedSceneId, keyFrame, signal: params.signal })
+      : undefined;
+    const frames = paired?.frames.length ? paired.frames : await readPlaytestFailedFrames(evidence, evDir, tmpBase);
     params.signal?.throwIfAborted();
     const worldTheme = profile.sceneAuditPolicy?.worldTheme ?? profile.worldTheme ?? ctx.project.worldTheme;
     const briefFidelityPolicy = profile.sceneAuditPolicy?.briefFidelity;
@@ -1184,7 +1191,9 @@ export async function playtestCandidateWorkspaceOp(
         ...candidateBehavior(ctx, params.candidateWorkspaceDir, built.artifactDigestHex, evidence),
       },
       screenshotDataUrls: frames.map((frame) => frame.dataUrl),
+      ...(paired?.authorReferenceDataUrl ? { authorReferenceDataUrl: paired.authorReferenceDataUrl } : {}),
       reviewContext: {
+        ...(paired ? { shotComparison: paired.comparison } : {}),
         ...(modelViews.length ? { modelViews } : {}),
         ...(trustedCreatorRequest ? { creatorRequest: trustedCreatorRequest } : {}),
         ...(candidate.design.signatureMoment ? { signatureMoment: candidate.design.signatureMoment } : {}),

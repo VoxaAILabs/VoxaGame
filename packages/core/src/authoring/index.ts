@@ -1,3 +1,4 @@
+export { authorShotIndex, linkAuthorShots, authorStudy, isAuthorStudyPath, type AuthorShot, type AuthorReference } from "./shot-comparison.js";
 export { composeAuthorContext, type AuthorContextInput } from "./context.js";
 export { buildProjectMap, type ProjectMap } from "./project-map.js";
 export { readProjectMapFiles, type ProjectFocus, type ProjectMapFile, type ProjectMapInput } from "./project-map-input.js";
