@@ -8,7 +8,7 @@ import { cp, mkdtemp, readdir, realpath, rm } from "node:fs/promises";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import {
-  PLAY_DIRECTION_GUIDANCE, directionLabel, matchesDirectionLabel, directionObservation, DIRECTION_REPAIR, GAMEPLAY_RULE_GUIDANCE,
+  playDirectionGuidance, directionLabel, matchesDirectionLabel, directionObservation, DIRECTION_REPAIR, GAMEPLAY_RULE_GUIDANCE,
   boundGameplayContrast, firstPlayablePolicy, lightingGaps, requiresExperienceProbe, requiresRealisticLighting,
   PlaytestEvidenceSchema,
   hasPlayableCheckpointEvidence,
@@ -1245,7 +1245,10 @@ export async function submitAgentTurnOp(
             lastRequest = input;
             stageState.current?.beginRun();
             if (isBlankOriginalCreate && ctx.project.engineId !== "godot-4" && !input.repairFeedback) {
-              stageInput.userPrompt += "\n" + PLAY_DIRECTION_GUIDANCE + "\n" + TUNING_GUIDANCE + "\n" + GAMEPLAY_RULE_GUIDANCE +
+              if (!req.resumeFromCandidateSourceRev && !sealedConstraints?.playDirection && creatorMessage !== null) {
+                stageInput.userPrompt += "\n" + playDirectionGuidance(toolSurface);
+              }
+              stageInput.userPrompt += "\n" + TUNING_GUIDANCE + "\n" + GAMEPLAY_RULE_GUIDANCE +
                 "\nOn playtest_candidate you can supply gameplayCheck as a JSON string containing {experienceProbe,gameplayRule}. It records both in the current draft and runs the check.";
             }
             if (!isInitialCreate && !input.repairFeedback && ctx.project.engineId !== "godot-4" &&

@@ -161,6 +161,7 @@ import {
   resolveToolSurface,
   type HostToolSurface,
 } from "./unified-tools.js";
+import { applyDirectionPatch, directionReceipt } from "@pressmake/core/authoring";
 
 /**
  * Maximum explicit per-call wait window for coding-agent media tools (90s leaves ample
@@ -2600,6 +2601,11 @@ async function executeHostOperation(
         text: JSON.stringify({ projectMap, tuningHint, config, assets, constraints, mode: ctx.mode, engineId: ctx.engineId ?? null,
           ...threeStageReference(ctx.engineId ?? constraints?.engineId, ctx.mediaPolicy) }, stageField, 2),
       };
+    }
+
+    if (canonicalOperationId === "tuning.record_direction") {
+      const design = await ctx.ops.updateJsonFile("design-constraints.json", raw => applyDirectionPatch(raw, rawArgs.patch));
+      return { ok: true, text: JSON.stringify({ direction: directionReceipt(design) }, stageField) };
     }
 
     if (canonicalOperationId === "tuning.update") {

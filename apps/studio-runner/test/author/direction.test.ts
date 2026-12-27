@@ -1,0 +1,122 @@
+import { createHash } from "node:crypto";
+import { expect, it, vi } from "vitest";
+import { sha256Hex } from "@pressmake/protocol/node";
+import { AuthorVfs, defaultComposeContext, digest, runAuthorLease, type AuthorTool } from "../../src/author/index.js";
+import { harness, play, signal, write } from "./support.js";
+
+const path = "design-constraints.json";
+const brief = "  用风在沙丘上织一张会动的毯子。\n别计分。  ";
+const base = {
+  schemaVersion: 1, engineId: "phaser-2d", gameTitle: "织风", creatorRequest: brief, coreFantasy: "织风",
+  coreLoop: "Unspecified", keyChoices: ["Weave"], directorSpecApproved: false,
+  lockedRules: [{ id: "score", statement: "别计分。", lockedAtRevision: 1, category: "rule" }],
+  gameplayRule: { kind: "open" }, userHardConstraints: ["别计分。"], extension: { unchanged: true },
+  visualDirection: { palette: [], camera: "side", readabilityHierarchy: ["wind"], uiSafeZones: "edges" },
+  audioDirection: { mood: "quiet" },
+};
+const choice = {
+  coreLoop: "指尖换风向，沙线交叉处长出织纹，再按住为下一道纹积风。",
+  playDirection: {
+    aim: "把短暂的风留下来", chosen: "让沙线随手势弯折成纹", over: "按节拍排列图块", keep: "蓄风时织线先绷紧再散开",
+    keyFrame: "低矮沙丘托起下半幅织毯，风从右上卷来，织线向左扬起",
+    implementation: { simulation: "按住时累计风力", presentation: "按风力画弧形线", reset: "松开指针且风力归零" },
+  },
+};
+const note = (patch: object) => ({ ...write, path, content: JSON.stringify(patch) });
+function setup(design: object = base) {
+  const h = harness();
+  h.lease.start.prompt = brief;
+  h.lease.policy.source.maxTextBytes = h.lease.policy.source.maxBytes = 8192;
+  const bytes = Buffer.from(JSON.stringify(design));
+  const hash = sha256Hex(bytes);
+  h.blobs.set(hash, bytes);
+  h.lease.source.files.push({ path, digest: hash, usage: "config", bytes: bytes.length });
+  h.lease.sourceManifestDigest = digest(h.lease.source);
+  return h;
+}
+function batch(...calls: AuthorTool[]) {
+  const tool_calls = calls.map(({name, ...fields}, index) => ({index, function: { name,
+    arguments: JSON.stringify(name === "write_file" ? fields : { payload: JSON.stringify(fields) }) }}));
+  return new Response([{choices: [{delta: {tool_calls}, finish_reason: "tool_calls"}]}, {choices: [], usage: {total_tokens: 45}}]
+    .map(frame => "data: " + JSON.stringify(frame) + "\n\n").join(""));
+}
+it("batches a direction, a readback, code and play in one real provider request and resumes the paid reply", async () => {
+  const h = setup();
+  const send = vi.fn<typeof fetch>().mockResolvedValueOnce(batch(note(choice), { name: "read_file", path }, write, play));
+  h.state.crashAfter = "reply";
+  await expect(runAuthorLease(h.launcher, h.runtime(send), h.snapshot())).rejects.toThrow("SIMULATED_CRASH");
+  const state = await runAuthorLease(h.launcher, h.runtime(send), h.reclaim());
+  expect(state.stage).toBe("waiting_playtest");
+  expect(send).toHaveBeenCalledOnce();
+  const body = JSON.parse(String(send.mock.calls[0]![1]!.body));
+  const system = body.messages[0].content;
+  expect(system).toContain("Before writing implementation");
+  expect(system).toContain("write_file on design-constraints.json");
+  expect(system).toContain("implementation:{simulation,presentation,reset}");
+  expect(system).not.toMatch(/success or failure|failure or completion|pressmake_tuning/);
+  expect(JSON.parse(body.messages[1].content).context).toContain(brief);
+  const mutations = h.commits.flatMap(c => c.change ? [c.change] : []);
+  expect(mutations.map(m => m.path)).toEqual([path, write.path]);
+  const saved = JSON.parse(Buffer.from(h.blobs.get(mutations[0]!.file!.digest)!).toString());
+  expect(saved).toEqual({ ...base, ...choice });
+  const recent = h.lease.checkpoint!.history;
+  expect(recent[0]!.result).toMatchObject({ direction: choice });
+  expect(JSON.parse((recent[1]!.result as {content: string}).content)).toEqual(saved);
+  expect(h.previews).toEqual([]);
+});
+
+it("keeps a direction-only draft out of preview and still accepts ordinary code without any direction", async () => {
+  for (const declare of [true, false]) {
+    const h = setup();
+    if (declare) h.commands.push(note(choice), play);
+    h.commands.push(write, play);
+    expect((await runAuthorLease(h.launcher, h.runtime(), h.snapshot())).stage).toBe("waiting_playtest");
+    expect(h.commits.filter(c => c.seal)).toHaveLength(1);
+    expect(h.commits.filter(c => c.change).map(c => c.change!.path)).toEqual(declare ? [path, write.path] : [write.path]);
+  }
+});
+
+it("patches older intent without changing approval, the exact quote or the trial unless withdrawn", async () => {
+  const original = { ...base, directorSpecApproved: true, ...choice, playDirection: { ...choice.playDirection, compare: "quick" } };
+  const h = setup(original);
+  h.lease.edit = { commandId: h.lease.job.commandId, prompt: "重来时也把织线收起" };
+  h.commands.push(note({ playDirection: { implementation: { reset: "清空风力和织线" } } }), write, play);
+  await runAuthorLease(h.launcher, h.runtime(), h.snapshot());
+  expect(JSON.parse(h.requests[0]!.body).messages[0].content).not.toContain("Before writing implementation");
+  const change = h.commits.find(c => c.change?.path === path)!.change!;
+  expect(JSON.parse(Buffer.from(change.blob!.bytes).toString())).toEqual({ ...original,
+    playDirection: { ...original.playDirection, implementation: { ...choice.playDirection.implementation, reset: "清空风力和织线" } } });
+
+  const vfs = new AuthorVfs(h.lease.source, 1, h.lease.policy.source, { read: async hash => ({ kind: "file", bytes: h.blobs.get(hash)! }) });
+  const clear = note({ playDirection: { compare: null } });
+  expect(JSON.parse(Buffer.from((await vfs.execute(clear, null, signal)).change!.blob!.bytes).toString()))
+    .toEqual({ ...original, playDirection: choice.playDirection });
+  await expect(vfs.execute(clear, null, signal, false)).rejects.toThrow("SCHEMA_INVALID");
+  await expect(vfs.execute({ ...clear, parentRevision: 0 }, null, signal)).rejects.toThrow("REVISION_CONFLICT");
+  for (const invalid of [{ ...choice, directorSpecApproved: false }, { coreLoop: "  " }, { playDirection: { implementation: {} } },
+    {playDirection: { keep: "x".repeat(241) }}, {playDirection: {lockedRules: []}}]) {
+    await expect(vfs.execute(note(invalid), null, signal)).rejects.toThrow("SCHEMA_INVALID");
+  }
+});
+
+it("reproduces the pre-patch policy and exact system bytes only for matching sealed inputs", () => {
+  // Captured from 06fe76c46 before changing the composer, including both legal phases.
+  const baseInput = { brief: "Make a garden with two gates", engine: "three-3d" as const,
+    locks: [], capabilities: ["deepseek" as const], mediaPolicy: {} };
+  for (const [edit, pinned] of [
+    [null, "fded9bf887042891826b426abc42057dffadf4a0d9b6b2ecd45c099d6e3ee9a9"],
+    ["Tint the water", "eb0f665a92473a371239d362cccd4d35e865c6d4d5e68f6f8b3d800689cc3332"],
+  ] as const) {
+    for (const phase of [edit ? "edit" : "create", "repair"] as const) {
+      const input = { ...baseInput, edit, phase };
+      const previous = defaultComposeContext(input, pinned);
+      expect(previous.directionPatches).toBe(false);
+      expect(previous.policyDigest).toBe(pinned);
+      expect(createHash("sha256").update(previous.system).digest("hex")).toBe(phase === "create"
+        ? "98e0044e922a8bdedd2aac9a4f445a5236a2f9c13b19a985a4e9ada0a682cad5"
+        : "117f6cefe29472f7757fabaf000a8591e85cda9c1bfecf669b7203dbdea59e5b");
+      expect(defaultComposeContext(input).policyDigest).not.toBe(pinned);
+      expect(defaultComposeContext({ ...input, locks: ["Keep all lights"] }, pinned).policyDigest).not.toBe(pinned);
+    }
+  }
+});

@@ -124,9 +124,9 @@ export interface AuthorControl {
 }
 export type ComposeContext = (input: {
   brief: string; priorEdits?: NonNullable<AuthorLease["priorEdits"]>; edit: string | null; engine: SourceManifest["engine"]; locks: string[];
-  skeleton?: string; mediaLicense?: string; decisions?: {question: string; answer: string}[];
+  skeleton?: string; remix?: boolean; mediaLicense?: string; decisions?: {question: string; answer: string}[];
   mediaPolicy: AuthorPolicy["media"]; phase: "create" | "edit" | "repair"; capabilities: Provider[];
-}) => { system: string; context?: unknown; includesBrief?: boolean; policyDigest: string; availableMedia?: readonly string[] };
+}) => { system: string; context?: unknown; includesBrief?: boolean; directionPatches?: boolean; policyDigest: string; availableMedia?: readonly string[] };
 
 export interface AuthorRuntime {
   composeContext?: ComposeContext;

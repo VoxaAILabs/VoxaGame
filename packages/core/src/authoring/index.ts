@@ -14,3 +14,4 @@ export {
   type ActionDeclaration, type CandidateActionEvidenceSummary, type CoverageRegressionCheckResult,
   type CandidateAdoptionHardGates, type ShouldAdoptRefinedCandidateInput, type CandidateAdoptionDecision,
 } from "./adoption.js";
+export { applyDirectionPatch, directionReceipt, DIRECTION_PATCH_HINT } from "./direction.js";

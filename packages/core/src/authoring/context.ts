@@ -136,7 +136,7 @@ function policyFingerprint(text: string) {
   return "authoring-v1-" + hash.toString(16).padStart(16, "0");
 }
 
-export function composeAuthorContext(input: AuthorContextInput, surface: HostSurface, recovery?: "cloud-v0.3.4") {
+export function composeAuthorContext(input: AuthorContextInput, surface: HostSurface, recovery?: "cloud-v0.3.4" | "cloud-v0.3.5" | "cloud-play-direction") {
   // The old cloud system, context, budget and policy fingerprint must all
   // come from the same projection when resuming a sealed checkpoint.
   const legacy = surface === "cloud" && recovery === "cloud-v0.3.4";
@@ -173,7 +173,9 @@ export function composeAuthorContext(input: AuthorContextInput, surface: HostSur
     "Keep the complete brief through every edit and repair. Apply ordered edits. Explicit art direction and locks override inferred presets and skill examples.",
     "Preserve the requested rules, numbers, units, exclusions and modes. Never substitute a template for an original design.",
     milestone.goal,
-    "First playable slice: input → visible goal feedback → success or failure → replay. Seal a reversible checkpoint without waiting for slow media.",
+    surface === "cloud" && recovery
+      ? "First playable slice: input → visible goal feedback → success or failure → replay. Seal a reversible checkpoint without waiting for slow media."
+      : "First playable slice: input → visible consequence → next choice or ending → replay. Seal a reversible checkpoint without waiting for slow media.",
     "A draft preview is unverified. Require real desktop and touch play, visible outcomes and repeated restarts before marking it playable.",
     milestone.verification, milestone.presentation, ASSET_PRIORITY,
     !legacy && engineId !== "godot-4" && (turn === "create" ? GAMEPLAY_RULE_GUIDANCE :
