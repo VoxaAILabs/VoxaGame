@@ -147,6 +147,8 @@ async function play(source: ReviewSource, ctx: ReviewContext, probe: ExperienceP
     const legends = ctx.experienceReviewRequest?.discoverActions &&
       viewport.id === "desktop" && run === "primary" ? await readLegends(session).catch(() => []) : [];
     const sequence = resolveExperienceProbeSequence(probe, viewport);
+    const target = run === "alternative" && horizonMs !== undefined && ctx.profile.experienceProbe?.metric;
+    const watch = target ? { seed: ctx.seed, sceneId: ctx.startSceneId, metric: target } : undefined;
     const sampleOutcome = run === "alternative" && horizonMs !== undefined && ctx.profile.experienceProbe &&
       inheritsOutcomeWait(ctx.profile.experienceProbe, probe, viewport);
     const playback = sampleOutcome ? sequence.slice(0, -1) : sequence;
@@ -176,7 +178,7 @@ async function play(source: ReviewSource, ctx: ReviewContext, probe: ExperienceP
           beforeStep: async (index) => {
             // A preparatory wait can span a countdown or a prior transition.
             if (!repeat && index === firstControl) {
-              await session.evaluate("window.__pmReviewClock.start()");
+              await session.evaluate("window.__pmReviewClock.start(" + (watch ? JSON.stringify(watch) : "") + ")");
               await capture("before");
             }
             await session.evaluate("window.__pmReviewClock.step(" + (index + (repeat ? sequence.length : 0)) + ")");
@@ -208,7 +210,8 @@ async function play(source: ReviewSource, ctx: ReviewContext, probe: ExperienceP
       await replay(true);
       await capture("repeat");
     }
-    const report = await session.evaluate<{ inputs: (Input & { point?: [number, number] })[]; releases?: Input[]; windows: unknown }>(
+    const report = await session.evaluate<{ inputs: (Input & { point?: [number, number] })[]; releases?: Input[]; windows: unknown;
+      outcome?: "reached" | "sampled" | "unknown" }>(
       "(() => { window.__PRESSMAKE_HOST_AUDIO_PROBE__?.read(); return window.__pmReviewClock.finish() })()");
     const zero = report.inputs[0]?.atMs;
     if (zero === undefined || !Number.isFinite(zero)) throw Error("No trusted input delivered");
@@ -224,6 +227,7 @@ async function play(source: ReviewSource, ctx: ReviewContext, probe: ExperienceP
     return {
       // Compare the actual delivered controls locally. Do not send coordinates or raw clocks to the reviewer.
       start: start?.snapshot, end: end?.snapshot, holds,
+      ...(watch ? { outcome: report.outcome ?? "unknown" as const } : {}),
       horizonMs: end && start ? end.end - start.end : undefined,
       controls: canonicalJson(initialInputs.map(i => [i.control, i.point ?? null])),
       mapped, legends,

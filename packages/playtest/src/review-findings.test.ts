@@ -94,6 +94,11 @@ it("compares delivered holds and the same metric, without equating a shorter sam
   expect(status({ holds: [405] })?.status).toBe("insufficient");
   expect(status({ start: snapshot(1, true) })?.status).toBe("insufficient");
   expect(status({ horizonMs: 150 })?.status).toBe("insufficient");
+  const earlier = data.view.frames.find(f => f.run === "alternative" && f.role === "during")!;
+  data.view.frames.find(f => f.role === "alternative")!.changes = [];
+  expect(status({ end: snapshot(7, false) })).toMatchObject({ status: "insufficient",
+    observation: expect.stringContaining("also reached") });
+  earlier.changes = [{ name: "other", from: false, to: true }];
   expect(status({ end: snapshot(7, false) })?.status).toBe("observed");
   data.view.inputs.at(-1)!.control = "Enter";
   expect(status({ end: snapshot(7, false) })?.status).toBe("insufficient");

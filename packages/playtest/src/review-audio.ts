@@ -13,6 +13,23 @@ export function reviewClockScript(mode: ExperienceReviewRequest["audio"]) {
       const tracks = new WeakMap();
       const inputs = [], windows = [], releases = [];
       let active = false, serial = 0, began = 0, step = 0;
+      // A short-lived success may fall between screenshots or during the
+      // remaining wait for the primary outcome. Keep only a rejection signal
+      // for this one metric. Never turn a missing read into a negative result.
+      let watch, outcome;
+      const sample = () => {
+        if (!active || !watch) return;
+        try {
+          const state = window.__PRESSMAKE__?.getSnapshot?.();
+          const value = state?.metrics?.[watch.metric.name];
+          if (state?.seed !== watch.seed || state?.sceneId !== watch.sceneId ||
+              !Object.hasOwn(state.metrics, watch.metric.name) || typeof value !== typeof watch.metric.equals ||
+              (typeof value === "number" && !Number.isFinite(value))) outcome = "unknown";
+          else if (value === watch.metric.equals) { outcome = "reached"; return; }
+          else outcome ??= "sampled";
+        } catch { outcome = "unknown"; }
+        requestAnimationFrame(sample);
+      };
       const listen = e => {
         if (!active || !e.isTrusted || e.repeat) return;
         // An additional pressed button on a live mouse pointer emits pointermove.
@@ -21,6 +38,7 @@ export function reviewClockScript(mode: ExperienceReviewRequest["audio"]) {
         inputs.push({ step, atMs: now(),
           ...(e.type !== "keydown" ? { point: [e.clientX, e.clientY] } : {}), control: e.type === "keydown" ? e.code :
           e.pointerType === "touch" ? "touch" : ["MouseLeft", "MouseMiddle", "MouseRight"][e.button] ?? "mouse" });
+        if (watch && inputs.length === 1) requestAnimationFrame(sample);
       };
       // Relative holds stay local to the comparison. Ignore all events outside
       // the bounded replay in this isolated verification page.
@@ -64,10 +82,10 @@ export function reviewClockScript(mode: ExperienceReviewRequest["audio"]) {
         state.end = end;
       };
       Object.defineProperty(window, "__pmReviewClock", {value: Object.freeze({
-        start() { if (!began) { began = now(); active = true; } },
+        start(target) { if (!began) { began = now(); active = true; watch = target; } },
         step(index) { step = index; },
         now,
-        finish() { if (!active) return null; active = false; return {inputs, releases, windows}; }
+        finish() { if (!active) return null; active = false; return {inputs, releases, windows, outcome}; }
       })});
       return { read };
     })();

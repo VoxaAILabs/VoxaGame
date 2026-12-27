@@ -25,6 +25,7 @@ const playDirection = { aim: "Lock", chosen: "Hold", over: "Tap", keep: "Click",
 
 async function inspect(probe: ExperienceProbe, options: {
   touch?: boolean; shortcutWorks?: boolean; required?: boolean; missingState?: boolean; delayMs?: number;
+  closeAfterMs?: number; missingDuring?: boolean;
 } = {}) {
   const touch = !!options.touch;
   const viewport: ReviewSource["viewport"] = { id: touch ? "mobile" : "desktop", width: 320, height: 240, hasTouch: touch, isMobile: touch };
@@ -47,11 +48,16 @@ async function inspect(probe: ExperienceProbe, options: {
         if(held) contacts++;
         if(held || ${!!options.shortcutWorks}) setTimeout(()=>{
           latched=true; document.body.style.background="orange";
+          if (${!!options.closeAfterMs}) setTimeout(()=>{
+            latched=false; document.body.style.background="navy";
+          }, ${options.closeAfterMs ?? 0});
         }, ${options.delayMs ?? 240});
         else if(${!!options.missingState}) latched=undefined;
+        else if(${!!options.missingDuring}) { latched=undefined; setTimeout(()=>latched=false,250); }
       };
       window.snapshot=()=>({schemaVersion:1,seed:17,sceneId:"switch",phase:"playing",tick,
         metrics:{contacts,engaged:contacts>0,...(latched===undefined?{}:{latched})},recentEvents:[],objects:[]});
+      window.__PRESSMAKE__={getSnapshot:window.snapshot};
     </script>`),
     async open(mode) {
       const delays: number[] = [];
@@ -103,6 +109,32 @@ it("flags a short touch that still achieves the delayed outcome", async () => {
   const { comparison, view } = await inspect(primary, { touch: true, shortcutWorks: true });
   expect(comparison.status).toBe("concern");
   expect(view.frames.find(f => f.role === "alternative")!.changes).toContainEqual({ name: "latched", from: false, to: true });
+});
+
+it.each([false, true])("does not credit a shortcut that pays out and resets before the paired endpoint (touch %s)", async touch => {
+  // The shortcut succeeds after its own input replay has finished collecting
+  // screenshots, inside the remaining wait for the primary outcome.
+  const { comparison, view } = await inspect(primary, { touch, shortcutWorks: true, delayMs: 430, closeAfterMs: 400 });
+  expect(view.frames.find(f => f.role === "after")!.changes).toContainEqual({ name: "latched", from: false, to: true });
+  expect(view.frames.find(f => f.role === "alternative")!.changes.some(c => c.name === "latched")).toBe(false);
+  expect(comparison).toMatchObject({ status: "insufficient", observation: expect.stringContaining("also reached") });
+});
+
+it("leaves missing intermediate readings unknown even when the endpoint is available", async () => {
+  const { comparison } = await inspect(primary, { missingDuring: true });
+  expect(comparison).toMatchObject({ status: "insufficient", observation: expect.stringContaining("incomplete") });
+});
+
+it.each([false, true])("keeps real chord and multi-touch delivery on a verified hold comparison (touch %s)", async touch => {
+  const { comparison, view } = await inspect({ ...primary,
+    desktop: [{ type: "chord", codes: ["KeyA", "KeyE"], holdMs: 80 }, key, wait],
+    mobile: [{ type: "multiTap", points: [{ x: .2, y: .3 }, { x: .7, y: .4 }], holdMs: 80 }, tap, wait],
+  }, { touch });
+  expect(comparison.status).toBe("observed");
+  for (const run of ["primary", "alternative"]) {
+    expect(view.inputs.filter(i => i.run === run && i.step === 0).map(i => i.control).sort())
+      .toEqual(touch ? ["touch", "touch"] : ["KeyA", "KeyE"]);
+  }
 });
 
 it("retains a terminal wait for a different metric or an ordered threshold", async () => {

@@ -26,8 +26,12 @@ function corroborated(view: ExperienceReviewView, design: DesignConstraints, sam
     const end = frames.find(f => f.role === (run === "primary" ? "after" : "alternative"));
     if (!first || first.phase !== "playing" || first.tick == null || end?.tick == null || first.tick >= end.tick ||
         !frames.some(f => f.role === "during") || (end.changedFraction ?? 0) <= 0 || end.sha256Hex === first.sha256Hex) return false;
-    const reached = end.changes.some(c => c.name === name && c.from != null && c.from !== equals && c.to === equals);
-    if (reached !== (run === "primary" || same)) return false;
+    const reached = (frame: typeof end) => frame.changes.some(c =>
+      c.name === name && c.from != null && c.from !== equals && c.to === equals);
+    if (reached(end) !== (run === "primary" || same)) return false;
+    // Older reviews recorded only the end comparison in the finding. A
+    // captured earlier success still contradicts a claimed shortcut repair.
+    if (run === "alternative" && !same && frames.some(f => f.role === "during" && reached(f))) return false;
   }
   return true;
 }
