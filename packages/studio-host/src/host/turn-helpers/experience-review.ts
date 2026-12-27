@@ -14,8 +14,9 @@ import { numberedActionFrames } from "../../verification/action-frames.js";
 import { emitLiveStageProgressForProjectOp } from "../creation-job-ops.js";
 import { liveProgress } from "../live-progress.js";
 import type { OpenProjectSession, StudioHostOpsContext } from "../types.js";
+import { editBaseline, priorAction } from "./edit-replay.js";
 
-type ReviewContext = Pick<OpenProjectSession, "activeCreationJob" | "project">;
+type ReviewContext = Pick<OpenProjectSession, "activeCreationJob" | "project" | "ledger">;
 type ReviewTargets = {
   approvedVisualSources?: readonly string[] | undefined;
   pendingActionQuotes?: readonly string[] | undefined;
@@ -80,9 +81,13 @@ export function experienceReviewOptions(ctx: ReviewContext, design?: Pick<Design
   const alternative = directed && directionProbe(design);
   // Ordinary edits have a live author grant but no background creation
   // receipt. Permit only that full check, without audio or action discovery.
-  if (!entry && !replayJob && authorIntent && directed && !requestedIds) return { experienceReviewRequest: {
-    intent: authorIntent, audio: "unavailable", ...(alternative ? { alternative } : {}),
-  } };
+  if (!entry && !replayJob && authorIntent && local && !requestedIds) {
+    const base = editBaseline(ctx);
+    const prior = base && priorAction(base, design?.experienceProbe, !!directed);
+    if (directed || prior) return { experienceReviewRequest: {
+      intent: authorIntent, audio: "unavailable", ...(alternative ? { alternative } : {}), ...(prior ? { prior } : {}),
+    } };
+  }
   const checkUnresolved = local && design?.experienceProbe?.metric &&
     (directed || !design.gameplayRule || design.gameplayRule.kind === "pending");
   if (!receipt || entry?.pauseRequested || receipt.paused || receipt.projectId !== ctx.project.projectId ||
@@ -122,6 +127,10 @@ export function reviewMatchesRequest(ev: PlaytestEvidence, request?: ExperienceR
   const review = ev.experienceReview;
   if (!review) return !request?.actionProbes?.length;
   if (!request?.intent || !PlaytestEvidenceSchema.safeParse(ev).success) return false;
+  if (review.samples && (!sourceRev || review.sourceRev !== sourceRev)) return false;
+  if (review.prior && (!request.prior || !sourceRev || review.sourceRev !== sourceRev ||
+      review.prior.sourceRev !== request.prior.sourceRev || review.prior.evidenceId !== request.prior.evidenceId))
+    return false;
   if (request.alternative && (!sourceRev || review.sourceRev !== sourceRev ||
       review.views.some(v => v.alternative !== request.alternative!.action))) return false;
   const plans = [...request.actionProbes ?? [], ...request.actionBatches?.flat() ?? []];
@@ -282,7 +291,7 @@ export async function supplementControlReview(host: StudioHostOpsContext, ctx: O
     if (!current() || result.artifactDigestHex !== ev.artifactDigestHex || result.seed !== ev.seed ||
         result.startSceneId !== ev.startSceneId || result.testSuiteVersion !== host.playtest.suiteVersion ||
         !result.experienceProbe || canonicalJson(result.experienceProbe) !== canonicalJson(ev.experienceProbe)) return previous;
-    const fresh = await readExperience(result, root, local, signal);
+    const fresh = await readExperience(result, root, local, signal, revision.sourceRev);
     const view = fresh?.views.find(v => v.viewport === "desktop");
     const findings = view?.findings.filter(f => f.aspect === controlAspect);
     if (!fresh || !view || !findings?.length || !current()) return previous;
