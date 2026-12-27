@@ -4303,7 +4303,7 @@ export function createTurnController(context: TurnControllerContext) {
         const allowUndo = !isHistory && nlOutcome.resolution?.kind === "edit_command" && nlOutcome.resolution.liveOwners;
         const mount = allowUndo ? stage.getMountGeneration() : undefined;
         context.stream.addNote("agent", isHistory ? action : tr(`舞台已更新：${details}。`, `Stage updated · ${details}`), {
-          subtext: allowUndo ? tr("现在就能接着玩。满意后，点击舞台下方的保存。", "Keep playing. Save below the stage when it feels right.") :
+          subtext: allowUndo ? tr("草稿已暂存在本机，可以接着玩。要生成新版时再点下方的保存。", "Your draft is saved on this device. Keep playing and click Save below when you want a new version.") :
             isHistory ? tr("可以接着试玩。", "Keep playing to try it.") :
             tr(`零编码回合 · 舞台已实时确认 r${ackedRev}（⌘Z 可即时撤销）。`, `Live draft r${ackedRev} · Undo with Ctrl/⌘Z.`),
           ...(allowUndo ? {
