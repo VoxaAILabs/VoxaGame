@@ -34,7 +34,7 @@ import {
   type EngineAdapter,
   type FailedCandidateBaseline,
   type FailedPlaytestDiagnosis,
-  type FailedPlaytestFrame,
+  FailedPlaytestFrameSchema, type FailedPlaytestFrame,
   type GeneratedTurnImage,
   type PersistedEditableDocument,
   type PlaytestEvidence,
@@ -254,7 +254,10 @@ export interface PlaytestExecutor {
   }): Promise<PlaytestEvidence>;
 }
 
-const MAX_REPAIR_SCREENSHOT_BYTES = 1_500_000;
+// The fallback may be serialized as a failed-playtest card. Its limit is
+// measured in data URL characters, including the prefix and base64 padding.
+const PNG_PREFIX = "data:image/png;base64,";
+const MAX_REPAIR_SCREENSHOT_BYTES = Math.floor((FailedPlaytestFrameSchema.shape.dataUrl.maxLength! - PNG_PREFIX.length) / 4) * 3;
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 async function readSafeEvidencePng(
@@ -295,7 +298,7 @@ async function readSafeEvidencePng(
         if (offset === st.size && bytes.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)) {
           return {
             name: path.basename(checked),
-            dataUrl: `data:image/png;base64,${bytes.subarray(0, offset).toString("base64")}`,
+            dataUrl: PNG_PREFIX + bytes.subarray(0, offset).toString("base64"),
           };
         }
       } finally {

@@ -1,7 +1,7 @@
 import { sanitizeLocalPathsForStorage } from "@pressmake/core";
 import type { AuthorShot } from "@pressmake/core/authoring";
 import { readActionMedia, readReviewMedia } from "@pressmake/playtest/kernel";
-import { canonicalJson, directionInputsMatch, type ExperienceReviewRequest, type PlaytestEvidence } from "@pressmake/protocol";
+import { MAX_REFERENCE_IMAGE_RAW_BYTES, canonicalJson, directionInputsMatch, type ExperienceReviewRequest, type PlaytestEvidence } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
 import { observedSequence } from "../../verification/action-frames.js";
 import { reviewMatchesRequest } from "./experience-review.js";
@@ -14,6 +14,7 @@ export async function authorReplay(input: {
   evidence: PlaytestEvidence;
   request: ExperienceReviewRequest;
   sourceRev: string;
+  remaining: number;
   root: string;
   viewport?: Viewport | undefined;
   keyFrame?: string | undefined;
@@ -44,10 +45,11 @@ export async function authorReplay(input: {
   const change = (run: typeof runs[number]) => run.frames.find(f => f.role === "peak")?.changedFraction ?? 0;
   const chosen = runs.sort((a, b) => priority(b) - priority(a) || change(b) - change(a))[0];
   if (chosen) {
-    const checked = await readActionMedia(root, chosen, signal);
+    const checked = await readActionMedia(root, chosen, signal, MAX_REFERENCE_IMAGE_RAW_BYTES);
     if (!observedSequence(checked)) return;
     const frames = checked.frames.filter(f => f.role === "after" || f.role === (chosen.mode === "motion" ? "peak" : "before"));
-    if (frames.length !== 2 || frames.some(f => f.bytes.length > 1_500_000)) return;
+    // Never present half a replay as a transition when its sibling does not fit.
+    if (frames.length !== 2 || frames[0]!.bytes.length + frames[1]!.bytes.length > input.remaining) return;
     return {
       frames, viewport: chosen.viewportId, width: chosen.width, height: chosen.height,
       action: sanitizeLocalPathsForStorage(chosen.action), planDigestHex: chosen.planDigestHex,
@@ -72,8 +74,8 @@ export async function authorReplay(input: {
     for (const frame of [during, after]) {
       signal.throwIfAborted();
       if (!frame.path.endsWith(".png")) return;
-      const bytes = await readReviewMedia(root, frame);
-      if (bytes.length > 1_500_000) return;
+      const maxBytes = Math.min(input.remaining - (frames[0]?.bytes.length ?? 0), MAX_REFERENCE_IMAGE_RAW_BYTES);
+      const bytes = await readReviewMedia(root, frame, { maxBytes, viewport: view });
       frames.push({ ...frame, bytes });
     }
     return { frames, viewport: view.viewportId, width: view.width, height: view.height,

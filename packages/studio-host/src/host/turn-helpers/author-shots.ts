@@ -2,7 +2,7 @@ import path from "node:path";
 import { isOutsideRoot, probeImageBytes, readRegularFileBounded, sanitizeLocalPathsForStorage } from "@pressmake/core";
 import { authorReplay } from "./author-replay.js";
 import { linkAuthorShots, viewportHint, type AuthorReference, type AuthorShot } from "@pressmake/core/authoring";
-import { reviewManifestForEvidence, type PlaytestEvidence, type ExperienceReviewRequest, type VisualReviewEvidenceFrame,
+import { MAX_REFERENCE_IMAGE_RAW_BYTES, MAX_VISUAL_REVIEW_BYTES, reviewManifestForEvidence, type PlaytestEvidence, type ExperienceReviewRequest, type VisualReviewEvidenceFrame,
   type VisualReviewEvidenceManifest } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
 import { selectManifestFramesForReview, type BlindVisualCriticFrame } from "../../verification/visual-critic.js";
@@ -73,25 +73,31 @@ export async function candidateShots(input: {
   const manifest = evidence.startSceneId === input.scene && evidence.seed === input.seed ? capturedManifest(evidence) : undefined;
   const picks = manifest?.frames.map((frame, i) => ({ frame, ...describe(frame, manifest, String(i)) })) ?? [];
   const choices = picks.map(p => p.shot);
-  const wanted = new Set(linkAuthorShots(targets.brief, choices, references).flatMap(r => r.matches));
-  const order = (shot: AuthorShot) => wanted.has(shot) ? 0 : shot.phase === "action" ?
+  const viewKey = (shot: AuthorShot) => [shot.viewport, shot.role, shot.phase].join("/");
+  const wanted = new Set(linkAuthorShots(targets.brief, choices, references).flatMap(r => r.matches.map(viewKey)));
+  const order = (shot: AuthorShot) => wanted.has(viewKey(shot)) ? 0 : shot.phase === "action" ?
     shot.role === "clean_gameplay" ? 1 : 2 : shot.phase === "before input" ? 3 : 4;
   const ordered = picks.filter(p => p.shot.phase).sort((a, b) => order(a.shot) - order(b.shot));
   const frames: { name: string; dataUrl: string }[] = [];
   const captures: ReturnType<typeof describe>[] = [];
   const views = new Set<string>();
+  const attempted = new Set<string>();
+  let remaining = MAX_VISUAL_REVIEW_BYTES;
   const add = async (entry: typeof picks[number]) => {
     const { frame, shot } = entry;
-    const key = [shot.viewport, shot.role, shot.phase].join("/");
-    if (views.has(key) || frames.length >= 4 || path.isAbsolute(frame.relPath)) return;
-    views.add(key);
+    const key = viewKey(shot);
+    if (views.has(key) || frames.length >= 4 || !remaining || attempted.has(frame.id) || path.isAbsolute(frame.relPath)) return;
+    attempted.add(frame.id);
     const file = path.resolve(root, frame.relPath);
     if (isOutsideRoot(path.relative(evidenceDir, file))) return;
     try {
-      const bytes = await readRegularFileBounded(file, 1_500_000, signal);
+      const bytes = await readRegularFileBounded(file, Math.min(remaining, MAX_REFERENCE_IMAGE_RAW_BYTES), signal);
       if (sha256Hex(bytes) !== frame.sha256Hex) return;
       const info = probeImageBytes(bytes, { stillOnly: true });
       if (info.mediaType !== "image/png") return;
+      // Only a readable, verified original consumes a shot or its byte allowance.
+      views.add(key);
+      remaining -= bytes.byteLength;
       const label = "Capture " + (frames.length + 1);
       const captured = describe(frame, manifest!, label);
       captured.shot.width = info.width;
@@ -104,15 +110,19 @@ export async function candidateShots(input: {
   };
   // Reserve a primary shot per device even for identical ticks and bytes.
   for (const viewport of ["desktop", "mobile", "mobile-landscape"]) {
-    const first = ordered.find(p => p.shot.viewport === viewport);
-    if (first) await add(first);
+    for (const entry of ordered) {
+      if (entry.shot.viewport !== viewport) continue;
+      const count = frames.length;
+      await add(entry);
+      if (frames.length > count) break;
+    }
   }
   const staticShots = captures.map(c => c.shot);
   const target = linkAuthorShots(targets.brief, staticShots, references).find(t =>
     t.role !== "UI" && (!t.phase || ["action", "peak", "after"].includes(t.phase)));
   const viewport = target?.viewport ?? viewportHint(input.keyFrame ?? "") ?? target?.matches[0]?.viewport;
   const pair = frames.length <= 2 && manifest && input.request && (!references.length || target)
-    ? await authorReplay({ ...input, request: input.request, viewport }).catch(() => {
+    ? await authorReplay({ ...input, request: input.request, viewport, remaining }).catch(() => {
         signal?.throwIfAborted();
         return undefined;
       }) : undefined;

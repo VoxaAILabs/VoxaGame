@@ -5,12 +5,13 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { createMediaJobAndIntakeAssetVerifier } from "../../session/creator-session.js";
-import { MediaJobJournal, encodePngRgba } from "@pressmake/core";
+import { MediaJobJournal, encodePngRgba, readPlaytestFailedFrames } from "@pressmake/core";
 import { authorStudy, linkAuthorShots } from "@pressmake/core/authoring";
-import { creationMediaPolicy, type PlaytestEvidence, type VisualReviewEvidenceManifest } from "@pressmake/protocol";
+import { FailedPlaytestFrameSchema, creationMediaPolicy, type PlaytestEvidence, type VisualReviewEvidenceManifest } from "@pressmake/protocol";
 import { computeCanonicalFingerprint, sha256Hex } from "@pressmake/protocol/node";
 import { creatorTargets } from "../author-references.js";
 import { authorTargets } from "../director-artwork.js";
+import { authorReplay } from "./author-replay.js";
 import { candidateShots, packetShots } from "./author-shots.js";
 
 const roots: string[] = [];
@@ -51,6 +52,37 @@ it("uses only local same-tick frames for an editable key frame, even without a p
   expect(result?.comparison.targets).toEqual([]);
   expect(result?.comparison.captures.map(c => [c.shot.viewport, c.tick])).toEqual([["desktop", 90], ["mobile", 90]]);
   expect(result?.frames.map(f => f.dataUrl)).toEqual([attachment(png(16, 9)).dataUrl, attachment(png(9, 16)).dataUrl]);
+});
+
+it("retains native desktop pixels above the old repair limit and retries a corrupt first view", async () => {
+  const input = await capture();
+  const { evidence, root } = input;
+  const desktop = evidence.visualReviewManifests![0]!;
+  const width = 1280, height = 720;
+  const rgba = new Uint8Array(width * height * 4);
+  // Two channels of deterministic texture keep the PNG larger than 1.5 MB.
+  let state = 1;
+  for (let i = 0; i < rgba.length; i += 4) {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    rgba[i] = state >>> 24;
+    rgba[i + 1] = state >>> 16;
+    rgba[i + 3] = 255;
+  }
+  const original = encodePngRgba({ width, height, rgba });
+  expect(original.length).toBeGreaterThan(1_500_000);
+  Object.assign(desktop.viewport, { width, height });
+  Object.assign(evidence.environments[0]!, { viewportWidth: width, viewportHeight: height });
+  await writeFile(path.join(root, "desktop-valid.png"), original);
+  const valid = { ...desktop.frames[0]!, id: "desktop-valid", relPath: "desktop-valid.png", sha256Hex: sha256Hex(original) };
+  desktop.frames[0]!.sha256Hex = valid.sha256Hex; // bad bytes at the first path
+  desktop.frames.push(valid);
+  const result = await candidateShots({ ...input, keyFrame: "Inspect both screens.", targets: { brief: "" } });
+  expect(result?.comparison.captures.map(c => c.shot.viewport)).toEqual(["desktop", "mobile"]);
+  expect(result?.comparison.captures[0]).toMatchObject({ sha256Hex: valid.sha256Hex, shot: { width, height } });
+  expect(result?.frames[0]!.dataUrl).toBe(attachment(original).dataUrl);
+  const fallback = await readPlaytestFailedFrames({ ...evidence, assertions: [], contactSheetPaths: [valid.relPath, "mobile.png"] }, root);
+  expect(fallback.map(frame => FailedPlaytestFrameSchema.parse(frame).viewportId)).toEqual(["desktop", "mobile"]);
+  expect(fallback[0]!.dataUrl).toBe(result?.frames[0]!.dataUrl);
 });
 
 it("uses the actual aspect as a suggestion, preserving both devices, original reference numbers and bytes", async () => {
@@ -166,6 +198,8 @@ it("keeps static views, a verified action peak and its own result on an independ
   expect(result?.comparison.captures.map(c => c.shot.phase)).toEqual(["action", "action", "peak", "after"]);
   expect(result?.comparison).toMatchObject({ replay: { source: "declared replay", planDigestHex: action.planDigestHex } });
   expect(result?.comparison).not.toHaveProperty("inputTraceDigest");
+  const pairSize = png(16, 9, 120).length + png(16, 9, 220).length;
+  expect(await authorReplay({ ...args, remaining: pairSize - 1 })).toBeUndefined();
   expect(result?.frames.slice(2).map(f => f.dataUrl)).toEqual([attachment(png(16, 9, 120)).dataUrl, attachment(png(16, 9, 220)).dataUrl]);
   expect((await candidateShots({ ...args, sourceRev: "0".repeat(64) }))?.comparison).not.toHaveProperty("replay");
   expect((await candidateShots({ ...args, request: { ...request, intent: "Another goal" } }))?.comparison).not.toHaveProperty("replay");
