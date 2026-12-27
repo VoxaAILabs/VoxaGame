@@ -14,6 +14,7 @@ import { el } from "./dom.js";
 import { tr, tt } from "./i18n/runtime-locale.js";
 import { createSlotAdoptionController } from "./slot-adoption/index.js";
 import { SingleStageController } from "./stage-controller.js";
+import { createViewportProjectionSync } from "./stage/viewport-projection.js";
 import { StageClipRecorder, type StageClip, type StageClipFrameSessionAdapter } from "./stage-recorder.js";
 import { StageAnnotatorController, type AnnotatorTool } from "./stage-annotator.js";
 import { createStagePointEditController } from "./stage-point-edit.js";
@@ -1217,6 +1218,7 @@ export function createPreviewStage(context: PreviewStageContext) {
   }
 
   function suspendForBackgroundSurface(): void {
+    viewportSync.reset();
     // Pause in-progress pointer stroke without calling closeStageAnnotator so
     // same-session annotation strokes and undo/redo stack survive parent hide.
     localState.annotatorDrawing = false;
@@ -1269,6 +1271,7 @@ export function createPreviewStage(context: PreviewStageContext) {
   }
 
   function pauseWave3ForInactiveTab(): void {
+    viewportSync.reset();
     closeStageAnnotator();
     pointEdit.cancel({ restoreFocus: false });
     slotAdoption.pauseForInactiveTab();
@@ -4221,6 +4224,10 @@ export function createPreviewStage(context: PreviewStageContext) {
     }
   }
 
+  const viewportSync = createViewportProjectionSync(stage, (preview) =>
+    !localState.stageTransitioning && !projectState.projectSwitching &&
+    preview.projectSessionId === projectState.snapshot?.projectSessionId && isLiveStageUnderlayVisible());
+
   function bindEvents(): void {
     const onStageViewportResize = () => {
       setStageMoreOpen(false);
@@ -4237,7 +4244,13 @@ export function createPreviewStage(context: PreviewStageContext) {
       context.liveGrowth?.refreshStageAvailability?.();
     }
     if (typeof ResizeObserver === "function") {
-      const hudObserver = new ResizeObserver(onStageLayout);
+      const hudObserver = new ResizeObserver((entries) => {
+        onStageLayout();
+        const frame = entries.find(entry => entry.target === dom.stageFrame);
+        if (!frame) return;
+        if (frame.contentRect.width && frame.contentRect.height) viewportSync.resize();
+        else viewportSync.reset();
+      });
       hudObserver.observe(dom.stageFrame);
       hudObserver.observe(dom.stageFrameBox);
       hudObserver.observe(dom.stageMorePopover);
@@ -4565,6 +4578,7 @@ export function createPreviewStage(context: PreviewStageContext) {
     stage.onPreviewTransition((changing) => {
       localState.stageTransitioning = changing;
       if (changing) {
+        viewportSync.reset();
         closeStageAnnotator();
         pointEdit.cancel({
           restoreFocus: false,
@@ -4577,6 +4591,8 @@ export function createPreviewStage(context: PreviewStageContext) {
     });
     stage.bridge.onProjection((proj) => {
       if (localState.stageTransitioning) return;
+      const now = performance.now();
+      viewportSync.onProjection(proj, now);
       const sessionId = projectState.snapshot?.projectSessionId ?? null;
       if (sessionId !== localState.profilerProjectSessionId) {
         localState.profilerProjectSessionId = sessionId;
@@ -4585,7 +4601,7 @@ export function createPreviewStage(context: PreviewStageContext) {
       localState.profilerSample = computeStageProfilerSample(
         localState.profilerSample,
         proj,
-        performance.now(),
+        now,
       );
       if (localState.diagnosticsOpen) {
         renderDiagnosticsDrawer();
@@ -4611,6 +4627,7 @@ export function createPreviewStage(context: PreviewStageContext) {
     });
     stage.bridge.onModeChange((mode: BridgeMode) => {
       if (mode !== "connected") {
+        viewportSync.reset();
         resetStageProfiler();
       }
       shell.updateStatusChrome();
