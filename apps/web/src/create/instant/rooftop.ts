@@ -41,7 +41,9 @@ export async function mount(opts: SceneBindings): Promise<Stage> {
     if (takeoff === undefined) return;
     const height = Math.round(apex);
     const result = landed ? (zh ? "落地" : "Landed") : (zh ? "贴墙下滑" : "Wall slide");
-    feedback(zh ? `这一跳离地 ${height} 像素 · ${result}` : `Jumped ${height} px · ${result}`);
+    const higher = !landed && sample.options.find(choice => choice.value > sim.getTuning().jumpVelocity);
+    const suggestion = higher ? (zh ? `，试试「${higher.title}」` : `. Try “${higher.title}”.`) : "";
+    feedback(zh ? `跳高 ${height} 像素 · ${result}${suggestion}` : `Jumped ${height} px · ${result}${suggestion}`);
     takeoff = undefined;
   }
   let disposed = false;

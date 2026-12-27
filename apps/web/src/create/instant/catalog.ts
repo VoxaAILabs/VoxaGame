@@ -17,7 +17,7 @@ const scenes = [
     key: "jumpVelocity",
     label: ["起跳力度", "Jump height"],
     controls: ["方向键移动，空格跳跃，Shift 冲刺", "Arrows to run, Space to jump, Shift to dash"],
-    goal: ["跃过第一个屋顶", "Cross the first gap"],
+    goal: ["跳到对面的屋顶", "Cross the first gap"],
     options: [[dash.values.jumpVelocity, "原版", "Original"], [560, "跳高一点", "Higher"], [600, "再高一点", "Highest"]],
     actions: [["left","←","向左","Left"],["right","→","向右","Right"],["dash","","冲刺","Dash"],["jump","","跳跃","Jump"]],
     load: () => import("./rooftop.js"),

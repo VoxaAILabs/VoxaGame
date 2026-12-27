@@ -3777,7 +3777,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
     const tplMeta = findCatalogTemplateBySkeleton(projectState.engineCatalog, snap.project.skeletonId);
     const label = isEnLocale
       ? (snap.project.skeletonId === "pixel-dash"
-        ? `${displayedName} · Move with A/D, jump with W/↑/Space and dash with Shift.`
+        ? `${displayedName} · A/D to move, W/↑/Space to jump. Hold to jump higher. Shift to dash.`
         : snap.project.skeletonId === "gate-rush"
           ? `${displayedName} (3-Stage Legion Campaign) is live! Switched to 9:16 portrait — swipe or press A/D to steer & shoot-charge gates, press 1 / 2 / 3 for tactical skills, and defeat bosses to forge field upgrades.`
           : snap.project.skeletonId === "reedlight-post"
@@ -3800,7 +3800,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
                     ? `${displayedName} (${tplMeta?.name ?? "Three.js 3D Project"}) is live!`
                     : `${displayedName} playable draft is live!`)
       : (snap.project.skeletonId === "pixel-dash"
-        ? `${displayedName} · A/D 移动，W / ↑ / 空格跳跃，Shift 空中冲刺。`
+        ? `${displayedName} · A/D 移动，W / ↑ / 空格跳跃，按住跳得更高。Shift 空中冲刺。`
         : snap.project.skeletonId === "gate-rush"
           ? `${displayedName}（星门战团 · 3 关战役模板）已启动！已自动切到 9:16 竖屏比例，滑屏或 A/D 走位射击养门进化武器，按 1 / 2 / 3 释放三大战术技能，击败 Boss 解锁战地强化三选一。`
           : snap.project.skeletonId === "reedlight-post"

@@ -108,7 +108,9 @@ export function openSample(
   });
   function say(text: string) { status.textContent = text; }
   function defaultHint() {
-    return t("直接玩，或先选一种力度看示范。", "Play now, or choose a setting to see a demo.");
+    return sample.key === "jumpVelocity"
+      ? t("按住跳得更高。选一种力度看示范。", "Hold jump to go higher. Pick a setting for a demo.")
+      : t("按住前进划船。选一种力度看示范。", "Hold forward to paddle. Pick a setting for a demo.");
   }
   function updateReady(ready: boolean) {
     for (const b of [again, replay, save, share, recall, ...choices]) b.disabled = !ready;
@@ -196,6 +198,7 @@ export function openSample(
       recorded() {
         replay.dataset.source = "player";
         replay.textContent = t("重试刚才的操作", "Replay my move");
+        note.textContent = t("换个力度，就能重试你刚才的动作。", "Choose another setting to replay your move.");
       },
       playback(source) {
         if (source) replay.dataset.source = source;
