@@ -1,4 +1,5 @@
 // Browser-safe UI entry for the local and cloud studio runtime adapters.
+export { changedNumber, dragMotion } from "./play-motion.js";
 export type { StudioEdit, StudioTransport } from "../transport.js";
 export {
   extractOriginFromPreviewUrl,

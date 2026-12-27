@@ -38,7 +38,7 @@ document.getElementById("overlay-menu")!.appendChild(lamp);
   }
 }
 
-type MarkedEdit = {change: {moment: PreviewMoment; prompt: string}};
+type MarkedEdit = {commandId: string; change: {moment: PreviewMoment; prompt: string}};
 
 export async function auditMoment(h: Awaited<ReturnType<typeof harness>>, projectId: string, mobile: boolean,
   author: (prompt: string, command: MarkedEdit) => Promise<void>, restore: () => Promise<void>) {
@@ -118,8 +118,20 @@ export async function auditMoment(h: Awaited<ReturnType<typeof harness>>, projec
       await page.mouse.up();
       await activate(here);
       await chip.waitFor();
-      expect(await chip.textContent()).toContain(t("moment.nearby", {to: t("moment.center.middle")}));
+      expect(await chip.textContent()).toContain(t("moment.short", {from: t("moment.center.middle"), direction: t("moment.right")}));
       await activate(page.getByTestId("remove-moment"));
+      const stage = (await page.locator(".vs-stage-iframe").boundingBox())!;
+      for (const [extent, end] of [["short", .385], ["long", .68]] as const) {
+        await page.mouse.move(stage.x + stage.width * .28, stage.y + stage.height * .5);
+        await page.mouse.down();
+        await page.mouse.move(stage.x + stage.width * end, stage.y + stage.height * .5, {steps: 8});
+        await page.mouse.up();
+        await activate(here);
+        await chip.waitFor();
+        expect(await chip.textContent()).toContain(t(`moment.${extent}`, {from: t("moment.center.left"), direction: t("moment.right")}));
+        await save(extent);
+        await activate(page.getByTestId("remove-moment"));
+      }
     }
     await checkLamp("● ○ ○");
     await page.waitForTimeout(280);

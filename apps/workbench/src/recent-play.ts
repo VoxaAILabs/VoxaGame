@@ -1,4 +1,5 @@
-import { playMetricSlots, PlayMomentSchema, type PlayMoment } from "@pressmake/protocol";
+import { playMetricSlots, PlayMomentSchema, type PlayMoment, type DesignConstraints } from "@pressmake/protocol";
+import { changedNumber, dragMotion } from "@pressmake/studio-ui/runtime";
 import type { WorkbenchAppContext } from "./app-context.js";
 import { hasCompleteStageObjectList } from "./bridge-client.js";
 import { matchesStageDocument } from "./session/creator-session-client.js";
@@ -9,7 +10,7 @@ type Context = Pick<WorkbenchAppContext, "stage" | "shell" | "state" | "dom"> &
   Partial<Pick<WorkbenchAppContext, "creatorSession">>;
 type Gesture = Pick<PlayMoment, "action" | "from" | "to">;
 type Frame = PlayMoment["frames"][number];
-type Clip = { gesture: Gesture; at: number; frames: Frame[] };
+type Clip = { gesture: Gesture; viewport?: StageProjectionSnapshot["viewport"]; at: number; frames: Frame[] };
 const id = /^[a-zA-Z0-9_.:-]{1,64}$/;
 const round = (v: number) => Math.round(1000 * Math.min(1, v)) / 1000;
 
@@ -26,29 +27,78 @@ export function samplePlayFrame(frame: StageProjectionSnapshot, ms: number, gest
   return { ms, tick: frame.tick, phase: frame.phase, score: frame.score, hull: frame.hull, objects };
 }
 
-export function describePlayAction(clip: Clip) {
+// Action notifications arrive after the SDK samples the outcome. Projections
+// already buffered during that delay may belong to the next input.
+export function endBeforeNextInput(clip: Clip, at: number, before: StageProjectionSnapshot, readings?: Frame["readings"]) {
+  const ms = Math.round(at - clip.at);
+  if (ms > 1800) return;
+  const frames = clip.frames;
+  while (frames.length > 1 && (frames.at(-1)!.ms >= ms || frames.at(-1)!.tick > before.tick)) frames.pop();
+  if (frames.length === 1 && ms > 0 && before.tick >= frames[0]!.tick) {
+    frames.push({ ...samplePlayFrame(before, ms, clip.gesture), ...(readings ? { readings } : {}) });
+  }
+}
+
+// Display-only quotation. The creator's own clause, the declared final
+// input and its measured transition must agree. Never attach this prose.
+function outcomeQuote(clip: Clip, design?: DesignConstraints | null) {
+  const { from, to, action } = clip.gesture;
+  if (!design?.creatorRequest || !from || !to) return;
+  const slots = playMetricSlots(design);
+  const clauses = design.creatorRequest.split(/[，。；！？,.!?;\n]/).map(s => s.trim());
+  const near = (p: {x: number; y: number}, q: {x: number; y: number} | {target: string}) =>
+    "x" in q && Math.hypot(p.x - q.x, p.y - q.y) <= .035;
+  const matches = new Set<string>();
+  const consider = (step: NonNullable<DesignConstraints["experienceProbe"]>["desktop"][number] | undefined,
+    expected: string, metric?: string, value?: unknown) => {
+    if (!step || (step.type !== "tap" && step.type !== "drag") || !metric || typeof value !== "boolean") return;
+    const phrase = expected.replace(/[。.]$/, "");
+    if (!clauses.includes(phrase) ||
+        !/^(?:[\p{Script=Han}]{3,16}|[A-Za-z]+(?: [A-Za-z]+){1,4})$/u.test(phrase) ||
+        phrase.length > 32 || slots.some(key => phrase.toLowerCase().includes(key.toLowerCase()))) return;
+    const index = slots.indexOf(metric);
+    const first = clip.frames[0]!;
+    if (first.readings?.[index] !== !value || clip.frames[1]?.readings?.[index] !== value ||
+        (step.holdMs && -first.ms < step.holdMs)) return;
+    if (step.type === "tap" && action === "tap" && near(from, step.at)) matches.add(phrase);
+    if (step.type === "drag" && action === "drag" && !step.cancel && "x" in step.from && "x" in step.to &&
+        near(from, step.from) && near(to, step.to) &&
+        (to.x - from.x) * (step.to.x - step.from.x) + (to.y - from.y) * (step.to.y - step.from.y) > 0) matches.add(phrase);
+  };
+  const probe = design.experienceProbe;
+  if (probe) consider(probe.desktop.at(-1), probe.expected, probe.metric?.name, probe.metric?.equals);
+  for (const p of design.actionProbes?.slice(0, 4) ?? []) {
+    if (p.outcome?.operator === "eq") consider(p.desktop?.at(-1), p.expected, p.outcome.metric, p.outcome.value);
+  }
+  return matches.size === 1 ? [...matches][0] : undefined;
+}
+
+export function describePlayAction(clip: Clip, design?: DesignConstraints | null) {
   const first = clip.frames[0]!, last = clip.frames.at(-1)!;
   const { action: kind, from, to } = clip.gesture;
   let action = tr("画面变化", "Stage change");
-  if (kind === "tap" && from) {
+  const directions = { up: "上", down: "下", left: "左", right: "右" };
+  if ((kind === "tap" || kind === "drag") && from) {
     const cell = Math.min(Math.floor(from.y * 3), 2) * 3 + Math.min(Math.floor(from.x * 3), 2);
-    action = tr("点了" + ["左上方", "上方", "右上方", "左边", "中间", "右边", "左下方", "下方", "右下方"][cell],
-      "Tap " + ["top left", "top", "top right", "left", "center", "right", "bottom left", "bottom", "bottom right"][cell]);
-  } else if (kind !== "change") {
-    const dx = (to?.x ?? 0) - (from?.x ?? 0), dy = (to?.y ?? 0) - (from?.y ?? 0);
-    const direction = kind === "drag" ? Math.abs(dx) > Math.abs(dy) ? dx > 0 ? "right" : "left" :
-      dy > 0 ? "down" : "up" : kind;
-    const zh = { up: "上", down: "下", left: "左", right: "右", tap: "" }[direction];
-    action = kind === "drag" ? tr("向" + zh + "拖动", "Drag " + direction) : tr("按了向" + zh + "键", "Arrow " + direction);
+    const place = tr(["左上方", "上方", "右上方", "左边", "中间", "右边", "左下方", "下方", "右下方"][cell]!,
+      ["top left", "top", "top right", "left", "center", "right", "bottom left", "bottom", "bottom right"][cell]!);
+    const drag = kind === "drag" && to && dragMotion(from, to, clip.viewport?.cssWidth ?? 1, clip.viewport?.cssHeight ?? 1);
+    if (drag) {
+      const extent = { short: "一小段", medium: "", long: "一大段" }[drag.extent];
+      const length = { short: "Short drag", medium: "Drag", long: "Long drag" }[drag.extent];
+      action = tr("从" + place + "向" + directions[drag.direction] + "拖动" + extent,
+        length + " " + drag.direction + " from " + place);
+    } else if (kind === "tap") action = tr("点了" + place, "Tap " + place);
+  } else if (kind !== "change" && kind !== "tap" && kind !== "drag") {
+    action = tr("按了向" + directions[kind] + "键", "Arrow " + kind);
   }
   if (first.score !== last.score) return action + tr(" · 得分 ", " · Score ") + first.score + " → " + last.score;
-  const firstRead = first.readings;
-  const changed = clip.frames.find(f => f.readings?.some((v, i) => v != null && firstRead?.[i] != null && firstRead[i] !== v));
-  if (changed) {
-    const i = changed.readings!.findIndex((v, i) => v != null && firstRead?.[i] != null && firstRead[i] !== v);
-    const value = (v: unknown) => typeof v === "boolean" ? v ? tr("开", "on") : tr("关", "off") : String(v);
-    return action + " · " + value(firstRead![i]) + " → " + value(changed.readings![i]);
+  for (const frame of clip.frames) {
+    const pair = changedNumber(first.readings, frame.readings);
+    if (pair) return action + " · " + pair.join(" → ");
   }
+  const quote = outcomeQuote(clip, design);
+  if (quote) return action + " · “" + quote + "”";
   if (kind === "change") {
     for (const point of last.objects) {
       const start = first.objects.find(o => o.objectId === point.objectId);
@@ -112,8 +162,8 @@ export function createRecentPlay(context: Context, available: () => boolean) {
     if (row!.classList.contains("hidden")) return;
     const selected = pinned ?? latest;
     const label = expired ? tr("片段已过期", "Moment expired") : pinned
-      ? tr("已附 · ", "Attached · ") + describePlayAction(pinned) + (ready.includes(pinned) && ready.length > 1 ? " · " + (ready.indexOf(pinned) + 1) + "/" + ready.length : "")
-      : tr("附上刚才 · ", "Attach · ") + describePlayAction(latest!);
+      ? tr("已附 · ", "Attached · ") + describePlayAction(pinned, state.project.snapshot?.constraints) + (ready.includes(pinned) && ready.length > 1 ? " · " + (ready.indexOf(pinned) + 1) + "/" + ready.length : "")
+      : tr("附上刚才 · ", "Attach · ") + describePlayAction(latest!, state.project.snapshot?.constraints);
     add.textContent = label;
     add.disabled = expired || Boolean(pinned);
     add.title = label + tr(" · 只附动作与画面变化数据，无截图或录屏", " · Action and stage data only, no images or video");
@@ -165,8 +215,13 @@ export function createRecentPlay(context: Context, available: () => boolean) {
         if (!valid() || shell.isAnyWriteRunning()) return;
         const now = performance.now() - elapsed;
         if (clips.at(-1)?.gesture.action === "change" && clips.at(-1)!.at >= now - duration - 300) clips.pop();
-        if (now - (clips.at(-1)?.at ?? -Infinity) < 80) return;
-        clips.push({ gesture, at: now, frames: [
+        const previous = clips.at(-1);
+        if (previous && now - previous.at < 80) return;
+        if (previous && previous !== pinned) {
+          endBeforeNextInput(previous, now - duration, before, start);
+          if (previous.frames.length < 2) clips.pop();
+        }
+        clips.push({ gesture, viewport: before.viewport, at: now, frames: [
           { ...samplePlayFrame(before, -duration, gesture), ...(start ? { readings: start } : {}) },
           { ...samplePlayFrame(after, elapsed, gesture), ...(end ? { readings: end } : {}) },
         ] });
@@ -187,15 +242,12 @@ export function createRecentPlay(context: Context, available: () => boolean) {
       if (clips.length > 6) clips.shift();
     }
     last = { frame: samplePlayFrame(frame, 0), time: now };
-    let changed = false;
-    for (const clip of clips) {
-      if (clip === pinned || clip.frames.length >= 5) continue;
-      const ms = Math.round(now - clip.at);
-      if (ms < [0, 1, 160, 460, 1050][clip.frames.length]! || ms > 1800 || ms <= clip.frames.at(-1)!.ms || frame.tick < clip.frames.at(-1)!.tick) continue;
-      clip.frames.push(samplePlayFrame(frame, ms, clip.gesture));
-      changed = true;
-    }
-    if (changed) render();
+    const clip = clips.at(-1);
+    if (!clip || clip === pinned || clip.frames.length >= 5) return;
+    const ms = Math.round(now - clip.at);
+    if (ms < [0, 1, 160, 460, 1050][clip.frames.length]! || ms > 1800 || ms <= clip.frames.at(-1)!.ms || frame.tick < clip.frames.at(-1)!.tick) return;
+    clip.frames.push(samplePlayFrame(frame, ms, clip.gesture));
+    render();
   }
   const unproject = bridge.onProjection(observe);
   const unsession = context.creatorSession?.subscribe?.(() => {

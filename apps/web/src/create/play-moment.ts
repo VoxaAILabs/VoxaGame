@@ -1,7 +1,7 @@
 import {
   PreviewMomentSchema, samePreviewIdentity, type PreviewMoment, type PreviewObservation,
 } from "@pressmake/protocol/studio";
-import type { StudioRuntimeSnapshot } from "@pressmake/studio-ui/runtime";
+import { changedNumber, dragMotion, type StudioRuntimeSnapshot } from "@pressmake/studio-ui/runtime";
 import type { CreateTranslator } from "./i18n.js";
 import { button, node, visible } from "./workspace-view.js";
 
@@ -22,13 +22,17 @@ export function describeMoment(tr: CreateTranslator, rev: number, data: PreviewO
   const to = point(data.to);
   const from = data.action === "drag" ? point(data.from) : "";
   const action = data.action === "drag" && from === to ? "nearby" : data.action;
-  const parts = ["v" + rev, t(`moment.${action}`, {from, to})];
+  const motion = data.action === "drag" && dragMotion(data.from, data.to, data.viewport.width, data.viewport.height);
+  const parts = ["v" + rev, motion ? t(`moment.${motion.extent}`, {from, direction: t(`moment.${motion.direction}`)})
+    : t(`moment.${action}`, {from, to})];
   if (data.action !== "point") {
     const {before, after} = data;
+    const pair = changedNumber(before?.declared, after?.declared);
     const index = before?.declared?.findIndex((v, i) => v != null &&
       after?.declared?.[i] != null && after.declared[i] !== v) ?? -1;
     if (before?.score !== undefined && after?.score !== undefined && before.score !== after.score)
       parts.push(t("moment.score") + " " + tr.formatNumber(before.score) + " → " + tr.formatNumber(after.score));
+    else if (pair) parts.push(pair.map(tr.formatNumber).join(" → "));
     else if (before?.phase && after?.phase && before.phase !== after.phase)
       parts.push(t(`moment.${before.phase}`) + " → " + t(`moment.${after.phase}`));
     else if (index >= 0) parts.push(t("moment.outcome"));

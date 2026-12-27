@@ -17,6 +17,9 @@ export const usageLabels: Readonly<Record<string, string>> = {
 
 export const CREATE_EN_MESSAGES = {
   "moment.outcome": "Game state changed",
+  "moment.up": "up", "moment.down": "down", "moment.left": "left", "moment.right": "right",
+  "moment.short": "Short drag {direction} from the {from}", "moment.medium": "Dragged {direction} from the {from}",
+  "moment.long": "Long drag {direction} from the {from}",
   "moment.switch": "Switch to v{rev} to edit",
   "moment.here": "Edit here",
   "moment.hint": "Attach your last tap or drag and observed changes, or point to a spot. No image.",
@@ -227,6 +230,9 @@ export type CreateMessageBundle = Partial<Record<CreateMessageKey, string>>;
 
 const CREATE_ZH_MESSAGES: Record<CreateMessageKey, string> = {
   "moment.outcome": "游戏状态变了",
+  "moment.up": "上", "moment.down": "下", "moment.left": "左", "moment.right": "右",
+  "moment.short": "从{from}向{direction}拖动一小段", "moment.medium": "从{from}向{direction}拖动",
+  "moment.long": "从{from}向{direction}拖动一大段",
   "moment.switch": "切到当前版本 v{rev} 再改",
   "moment.here": "改这里",
   "moment.hint": "带上刚才的点按或拖动和可见变化，也可以手动选点。不附截图。",

@@ -2020,8 +2020,22 @@ it.runIf(process.env.VOXA_MOMENT_SCREENSHOTS && process.env.VOXA_WEB_SMOKE).each
         expect(cmd.change.moment.identity.buildId).toBe(initial.build.buildId);
         await runNext(worker, signal);
         expect(requests).toHaveLength(2);
+        // The same job changes kind from author to build at handoff.
+        const edits = h.db.sqlite.prepare("SELECT job_id FROM studio_jobs WHERE project_id=? AND command_id=?")
+          .all(projectId, cmd.commandId);
+        expect(edits).toHaveLength(1);
+        const settlements = h.db.sqlite.prepare(`SELECT o.operation_id, o.actual, count(*) AS n
+          FROM studio_operations o JOIN studio_ledger l ON l.operation_id=o.operation_id
+          WHERE o.job_id=? AND l.kind='settle' GROUP BY o.operation_id`).all(edits[0]!.job_id!);
+        expect(settlements).toHaveLength(requests.length);
+        for (const entry of settlements) expect(entry).toMatchObject({actual: 57, n: 1});
         for (const body of requests) {
-          const [system, user] = JSON.parse(body).messages;
+          const wire = JSON.parse(body);
+          expect(wire.reasoning_effort).toBe("high");
+          const [system, user] = wire.messages;
+          expect([system.role, user.role]).toEqual(["system", "user"]);
+          expect(system.content).not.toContain(prompt);
+          expect(system.content).not.toContain('"declared":[');
           const input = JSON.parse(user.content);
           expect(input.context).toContain(prompt);
           expect(input.previewAction).toEqual(cmd.change.moment.observation);
