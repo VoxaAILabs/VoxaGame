@@ -5,6 +5,16 @@ const colors = COLOR_LEXICON.map(([pattern, hex]) => ({
   match: new RegExp("^(?:" + pattern.source + ")$", "i"), hex,
 }));
 
+const palette = [
+  ["#ef4444", "红色", "red"], ["#facc15", "黄色", "yellow"], ["#22c55e", "绿色", "green"],
+  ["#3b82f6", "蓝色", "blue"], ["#a855f7", "紫色", "purple"],
+] as const;
+
+export function pointPaintLabel(hex: string): string {
+  const color = palette.find(([key]) => key === hex.toLowerCase());
+  return color ? tr(color[1], color[2]) : hex;
+}
+
 // A brightness modifier is applied to the entire named shade. Never match a
 // substring or strip qualifiers from a compound request.
 export function pointPaintValue(phrase: string): string | undefined {
@@ -24,7 +34,7 @@ export function createPointPaintPicker(opts: {
   original: string;
   inserted?: string;
   input: HTMLTextAreaElement;
-  setText: (text: string) => void;
+  setText: (text: string, hex: string) => void;
   signal: AbortSignal;
 }): HTMLElement {
   const row = document.createElement("div");
@@ -44,9 +54,13 @@ export function createPointPaintPicker(opts: {
     const draft = opts.input.value.trim();
     const preview = pointPaintValue(draft);
     picker.value = preview ?? opts.original;
-    value.textContent = picker.value;
+    value.textContent = pointPaintLabel(picker.value);
+    value.title = picker.value;
     const locked = Boolean(draft && opts.input.value !== inserted);
-    for (const button of swatches) button.disabled = locked;
+    swatches.forEach((button, i) => {
+      button.disabled = locked;
+      button.setAttribute("aria-pressed", String(palette[i]![0] === picker.value));
+    });
     picker.disabled = locked;
     hint.textContent = locked && !preview
       ? tr("保留原话，清空后可选色", "Clear your draft to pick a color")
@@ -54,16 +68,16 @@ export function createPointPaintPicker(opts: {
   };
   const choose = (hex: string) => {
     if (opts.signal.aborted || (opts.input.value.trim() && opts.input.value !== inserted)) return;
-    inserted = tr("改成", "Set color to ") + hex;
-    opts.setText(inserted);
+    inserted = tr("改成", "Set color to ") + pointPaintLabel(hex);
+    opts.setText(inserted, hex);
     refresh();
   };
   row.append(caption);
-  for (const hex of ["#ef4444", "#facc15", "#22c55e", "#3b82f6", "#a855f7"]) {
+  for (const [hex] of palette) {
     const swatch = document.createElement("button");
     swatch.type = "button";
     swatch.style.backgroundColor = hex;
-    swatch.title = tr("选择底色 ", "Select color ") + hex;
+    swatch.title = tr("选择底色 ", "Select color ") + pointPaintLabel(hex);
     swatch.setAttribute("aria-label", swatch.title);
     swatch.addEventListener("click", () => choose(hex));
     swatches.push(swatch);

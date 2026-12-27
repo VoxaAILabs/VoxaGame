@@ -1525,6 +1525,7 @@
   cursor: pointer;
 }
 
+.pm-point-paint button[aria-pressed="true"],
 .pm-point-paint :enabled:hover {
   outline: 1px solid var(--pm-text);
   outline-offset: 1px;

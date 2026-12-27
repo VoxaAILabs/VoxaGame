@@ -1789,7 +1789,7 @@ describe("Batch 1A Stage Point-and-Edit ('指哪改哪')", () => {
         expect(stageStateProps["gear-a"]?.color).toBe("#6aa0f8");
         expect(stageStateProps["gear-b"]?.color).toBe("#94a3b8");
         expect(notes.at(-2)?.text).toBe("改成亮蓝色");
-        expect(notes.at(-1)?.text).toContain("底色参数");
+        expect(notes.at(-1)?.text).toContain("底色为#6aa0f8");
         expect(submitAgentTurn).not.toHaveBeenCalled();
         await creatorSession.undo();
         expect(stageStateProps["gear-a"]?.color).toBe("#ef4444");
@@ -1852,20 +1852,20 @@ describe("Batch 1A Stage Point-and-Edit ('指哪改哪')", () => {
         expect(attachGear("gear-a")).toEqual({ ok: true });
         const swatch = created.findLast(el => el.style.backgroundColor === "#facc15")!;
         swatch.dispatch("click");
-        expect(dom.composerInput!.value).toBe("改成#facc15");
+        expect(dom.composerInput!.value).toBe("改成黄色");
         busy = true;
         await controller.handleComposerSubmit();
         busy = false;
         controller.drainPromptQueueIfIdle();
         await new Promise(resolve => setTimeout(resolve, 0));
         expect(submitAgentTurn).not.toHaveBeenCalled();
-        expect(dom.composerInput!.value).toBe("改成#facc15");
+        expect(dom.composerInput!.value).toBe("改成黄色");
         expect(controller.getDraftAttachments("workspace")).toHaveLength(1);
         expect(dispatchEditCommand).not.toHaveBeenCalled();
         const originalPick = controller.getDraftAttachments("workspace");
         controller.setComposerMode("plan");
         await controller.handleComposerSubmit();
-        expect(dom.composerInput!.value).toBe("改成#facc15");
+        expect(dom.composerInput!.value).toBe("改成黄色");
         controller.setComposerMode("execute");
         expect(attachGear("gear-b")).toEqual({ ok: true });
         await controller.handleComposerSubmit();
@@ -1874,6 +1874,8 @@ describe("Batch 1A Stage Point-and-Edit ('指哪改哪')", () => {
         controller.setDraftAttachments("workspace", originalPick);
         await controller.handleComposerSubmit();
         expect(stageStateProps["gear-a"]?.color).toBe("#facc15");
+        expect(notes.at(-2)?.text).toBe("改成黄色");
+        expect(notes.at(-1)?.text).toContain("底色为黄色");
         expect(submitAgentTurn).not.toHaveBeenCalled();
 
         // 7. Connected AI fallbacks: compound+new rules, negation, camera-follow, undeclared prop, next_restart, multiple attachments

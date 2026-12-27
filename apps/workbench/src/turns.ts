@@ -1,4 +1,4 @@
-import { createPointPaintPicker, pointPaintValue } from "./studio-ux/point-paint.js";
+import { createPointPaintPicker, pointPaintLabel, pointPaintValue } from "./studio-ux/point-paint.js";
 import { createRecentPlay } from "./recent-play.js";
 import { buildLocalRetest, gameplayCandidate, supportsLocalRetest } from "./live-growth/gameplay-feedback.js";
 import {
@@ -2468,7 +2468,7 @@ export function createTurnController(context: TurnControllerContext) {
   let paintListener: AbortController | undefined;
   // A picker click is scoped to one local target. Keep that intent with the
   // draft if its attachments, composer mode, or active project change.
-  const pickedPaint = new WeakMap<typeof drafts.workspace, { attachmentId: string; text: string }>();
+  const pickedPaint = new WeakMap<typeof drafts.workspace, { attachmentId: string; text: string; hex: string }>();
   function renderComposerAttachments(): void {
     paintListener?.abort();
     const draft = activeDraft();
@@ -2536,7 +2536,7 @@ export function createTurnController(context: TurnControllerContext) {
           ...(picked?.attachmentId === att.id ? { inserted: picked.text } : {}),
           input: dom.composerInput,
           signal: paintListener.signal,
-          setText: (text) => {
+          setText: (text, hex) => {
             const snap = projectState.snapshot;
             if (!snap || !pointEntry.verifiedEntityBinding || activeDraft() !== draft ||
                 !draft.attachments.includes(att) || pointEditSamples.get(att.id) !== pointEntry ||
@@ -2545,7 +2545,7 @@ export function createTurnController(context: TurnControllerContext) {
               return;
             }
             setComposerPromptText(text);
-            pickedPaint.set(draft, { attachmentId: att.id, text });
+            pickedPaint.set(draft, { attachmentId: att.id, text, hex });
           },
         }));
       }
@@ -4368,7 +4368,7 @@ export function createTurnController(context: TurnControllerContext) {
           (nlOutcome.resolution.liveOwners || newColor);
         const mount = allowUndo ? stage.getMountGeneration() : undefined;
         const receipt = newColor && paint
-          ? tr(`舞台已更新底色参数 ${paint.original} → ${newColor}`, `Stage paint parameter updated · ${paint.original} → ${newColor}`)
+          ? tr(`舞台已更新底色为${pointPaintLabel(newColor)}。`, `Base color set to ${pointPaintLabel(newColor)}.`)
           : null;
         context.stream.addNote("agent", receipt ?? (isHistory ? action : tr(`舞台已更新：${details}。`, `Stage updated · ${details}`)), {
           subtext: receipt ? tr("光照和纹理会影响颜色，请看舞台上的效果。", "See the stage for the result under its lighting and texture.") :
@@ -4428,8 +4428,11 @@ export function createTurnController(context: TurnControllerContext) {
       let dispatchStarted = false;
       let nlOutcome: ClientNaturalLanguageOutcome;
       try {
+        // Keep the visible color name in the conversation and dispatch the
+        // exact chosen value only while the original selection still matches.
+        const localText = localPaint ? tr("改成", "Set color to ") + picked.hex : raw;
         nlOutcome = isPointEdit
-          ? await resolvePointEditPrompt(snap, attachments[0]!.id, singlePointEditEntry!, singlePointEditBinding!, raw)
+          ? await resolvePointEditPrompt(snap, attachments[0]!.id, singlePointEditEntry!, singlePointEditBinding!, localText)
           : await resolvePlainTextLocalEdit(snap, raw, selectedObj, () => {
               dispatchStarted = true;
             }, () => momentCurrent() && draftIsCurrent() && stageState.selectedObject === selectedObj && localState.composerMode === mode);

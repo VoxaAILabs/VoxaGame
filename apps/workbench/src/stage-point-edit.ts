@@ -1592,10 +1592,10 @@ export function createStagePointEditController(
         );
       } else {
         deps.hintText.textContent = hasEditableTargets
-          ? tr("单击想调整的物体，或拖框附上位置参考图 · Esc 取消", "Click an object to edit, or drag a box as a reference · Esc to cancel")
+          ? tr("点选物体直接改，或框出想改的地方", "Pick an object to edit or drag to mark an area")
           : objectListIncomplete
-            ? tr("当前画面无法确认点选目标：单击或拖框将作为位置参考图 · Esc 取消", "Selectable objects unavailable: click or drag to attach a position reference · Esc to cancel")
-            : tr("当前画面未声明可点改物体：单击或拖框将作为位置参考图 · Esc 取消", "No direct-edit objects declared: click or drag to attach a position reference · Esc to cancel");
+            ? tr("暂时认不出物体，点一下或框选位置附图", "Can't identify objects here. Click or drag to attach a reference.")
+            : tr("点一下或框选想改的地方，附到对话里", "Click or drag to attach this area to your message");
       }
       return true;
     } catch {
