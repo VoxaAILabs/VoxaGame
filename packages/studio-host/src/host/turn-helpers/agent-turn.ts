@@ -128,7 +128,7 @@ import { localRepairRequested, applyRepair } from "./apply-repair.js";
 import { checkedDirectionHead, directionGain, sameDirection } from "./direction-repair.js";
 import { replayGameplayRepair } from "./gameplay-repair.js";
 import { formatArtDirectionHint } from "../../project-lifecycle.js";
-import { playMomentContext } from "../../session/play-moment.js";
+import { currentPlayObservation, playMomentContext } from "../../session/play-moment.js";
 import {
   SubmitAgentTurnRequestSchema,
   type SubmitAgentTurnRequest,
@@ -507,7 +507,7 @@ export async function submitAgentTurnOp(
         : undefined;
     const currentBase = host.resolveCurrentSourceRev(ctx);
     const sealedConstraints = await readDesignConstraintsFromSourceRev(ctx.store, currentBase.sourceRev);
-    const momentBlock = playMomentContext(host, req, sealedConstraints);
+    const observation = currentPlayObservation(host, req);
     const gameplayGuard = createGameplayGuard(sealedConstraints);
     const canProposeRule = req.expectedRevision > 0 && !req.approvedPlanId && !req.resumeFromCandidateSourceRev &&
       !req.resumeCandidateBaseline && !req.resumeFailureContext && !req.gameplayRepairSourceRev &&
@@ -866,6 +866,16 @@ export async function submitAgentTurnOp(
         }
       : artwork?.apply;
     try {
+      // Complete asynchronous source discovery before opening the author session.
+      const selectedObject = initialApproved ? initialApproved.selectedObject : req.selectedObject;
+      const projectBlock = !isInitialCreate && !req.resumeFromCandidateSourceRev && !req.gameplayRepairSourceRev
+        ? await editProjectContext(ctx, currentBase, selectedObject, abortController.signal,
+            observation && sealedConstraints
+              ? { design: sealedConstraints, frames: observation.frames } : undefined)
+        : undefined;
+      abortController.signal.throwIfAborted();
+      host.assertNotClosing(ctx);
+      const momentBlock = playMomentContext(host, req, sealedConstraints);
       const session = await host.codingSessionFactory!({
         project: ctx.project,
         workspaceDir: ctx.canonicalWorkspaceDir,
@@ -1268,6 +1278,9 @@ export async function submitAgentTurnOp(
                   ? authorObservation(previous, proof, receipt.unmetRequirements) : null,
               });
             }
+            // Staging and restoring the session can outlive the selected mount.
+            abortController.signal.throwIfAborted();
+            if (momentBlock) currentPlayObservation(host, req);
             stageWorkspace = attemptWorkDir;
             const running = session.run(stageInput, (event) => {
               onEvent?.(event);
@@ -1328,13 +1341,10 @@ export async function submitAgentTurnOp(
       }
       abortController.signal.throwIfAborted();
       host.assertNotClosing(ctx);
+      // Do not yield between this recheck and acquiring the turn.
+      if (momentBlock) currentPlayObservation(host, req);
       const approved = req.approvedPlanId ? requireApprovedPlanOp(host, ctx, req) : undefined;
-      const selectedObject = approved ? approved.selectedObject : req.selectedObject;
-      const projectBlock = !isInitialCreate && !req.resumeFromCandidateSourceRev && !req.gameplayRepairSourceRev
-        ? await editProjectContext(ctx, currentBase, selectedObject, abortController.signal,
-            momentBlock && req.playMoment && sealedConstraints
-              ? { design: sealedConstraints, frames: req.playMoment.frames } : undefined)
-        : undefined;
+      if (approved !== initialApproved) throw new PlanStaleError();
       reviewSelection = selectedObject;
       const approvedPlanContext = approved
         ? [

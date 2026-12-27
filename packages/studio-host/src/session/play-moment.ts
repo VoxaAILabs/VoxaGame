@@ -5,7 +5,7 @@ import type { StudioHostOpsContext } from "../host/types.js";
 
 /** Called inside the project write lease. Never include a bridge credential,
  * user text or game labels in the observation sent to the author. */
-export function playMomentContext(host: StudioHostOpsContext, req: SubmitAgentTurnRequest, design?: DesignConstraints | null): string | undefined {
+export function currentPlayObservation(host: StudioHostOpsContext, req: SubmitAgentTurnRequest) {
   const evidence = req.playMoment;
   if (!evidence) return;
   const ctx = host.requireProject();
@@ -30,6 +30,12 @@ export function playMomentContext(host: StudioHostOpsContext, req: SubmitAgentTu
       evidence.documentRevision !== draft.documentRevision || evidence.projectSessionEpoch !== draft.projectSessionEpoch) {
     throw new Error("The selected play moment expired. Select a new moment or remove it.");
   }
+  return observation;
+}
+
+export function playMomentContext(host: StudioHostOpsContext, req: SubmitAgentTurnRequest, design?: DesignConstraints | null): string | undefined {
+  const observation = currentPlayObservation(host, req);
+  if (!observation) return;
   const slots = playMetricSlots(design);
   const frames = observation.frames.map(({ readings, ...fields }) => ({
     ...fields, ...(readings ? { metrics: slots.flatMap((name, i) => {
