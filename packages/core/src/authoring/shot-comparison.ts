@@ -8,7 +8,8 @@ export interface AuthorShot {
   height?: number;
   role: "clean_gameplay" | "hud_overlay" | "action_burst";
   viewport?: "desktop" | "mobile" | "mobile-landscape";
-  phase?: "action" | "start" | "before input" | "alternate view" | "peak" | "after";
+  replay?: true;
+  phase?: "action" | "start" | "before input" | "alternate view" | "peak" | "during" | "after";
 }
 
 export interface AuthorReference {
@@ -57,12 +58,13 @@ export function linkAuthorShots(brief: string, shots: readonly AuthorShot[], ref
     viewport ??= viewportHint(hint) ?? viewportHint(file);
     phase ??= phaseHint(hint) ?? phaseHint(file);
     const applicable = shots.filter(s => s.viewport && (!viewport || s.viewport === viewport) && s.phase &&
-      (phase ? s.phase === phase : s.phase === "action" || s.phase === "start"));
+      (phase ? s.phase === phase || (phase === "action" && (s.phase === "peak" || s.phase === "during"))
+        : s.phase === "action" || s.phase === "start" || (s.replay && s.phase !== "before input")));
     const ui = (s: AuthorShot) => s.role === "hud_overlay";
     const choices = applicable.filter(s => role === "unclassified" || (role === "UI") === ui(s));
     const picks = new Map<string, AuthorShot>();
     for (const shot of choices) {
-      const key = shot.viewport + "/" + ui(shot);
+      const key = shot.viewport + "/" + (shot.replay ? shot.phase : ui(shot));
       if (!picks.has(key) || (shot.phase === "action" && picks.get(key)?.phase !== "action")) picks.set(key, shot);
     }
     // An anonymous portrait could be a tall asset or a handset screenshot.

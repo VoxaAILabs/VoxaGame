@@ -1,7 +1,8 @@
 import path from "node:path";
 import { isOutsideRoot, probeImageBytes, readRegularFileBounded, sanitizeLocalPathsForStorage } from "@pressmake/core";
-import { linkAuthorShots, type AuthorReference, type AuthorShot } from "@pressmake/core/authoring";
-import { reviewManifestForEvidence, type PlaytestEvidence, type VisualReviewEvidenceFrame,
+import { authorReplay } from "./author-replay.js";
+import { linkAuthorShots, viewportHint, type AuthorReference, type AuthorShot } from "@pressmake/core/authoring";
+import { reviewManifestForEvidence, type PlaytestEvidence, type ExperienceReviewRequest, type VisualReviewEvidenceFrame,
   type VisualReviewEvidenceManifest } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
 import { selectManifestFramesForReview, type BlindVisualCriticFrame } from "../../verification/visual-critic.js";
@@ -55,6 +56,7 @@ function capturedManifest(evidence: PlaytestEvidence) {
  * four existing image slots. No browser launch, media submission or wait. */
 export async function candidateShots(input: {
   targets: CandidateTargets;
+  request?: ExperienceReviewRequest | undefined;
   evidence: PlaytestEvidence;
   root: string;
   evidenceDir: string;
@@ -105,13 +107,37 @@ export async function candidateShots(input: {
     const first = ordered.find(p => p.shot.viewport === viewport);
     if (first) await add(first);
   }
-  for (const entry of ordered) await add(entry);
+  const staticShots = captures.map(c => c.shot);
+  const target = linkAuthorShots(targets.brief, staticShots, references).find(t =>
+    t.role !== "UI" && (!t.phase || ["action", "peak", "after"].includes(t.phase)));
+  const viewport = target?.viewport ?? viewportHint(input.keyFrame ?? "") ?? target?.matches[0]?.viewport;
+  const pair = frames.length <= 2 && manifest && input.request && (!references.length || target)
+    ? await authorReplay({ ...input, request: input.request, viewport }).catch(() => {
+        signal?.throwIfAborted();
+        return undefined;
+      }) : undefined;
+  const replay = pair && pair.frames.map(frame => {
+    const phase = frame.role === "before" ? "before input" : frame.role === "after" ? "after" :
+      frame.role === "peak" ? "peak" : "during";
+    const shot: AuthorShot = { label: "Capture " + (frames.length + 1), viewport: pair.viewport, phase,
+      role: "action_burst", width: pair.width, height: pair.height, replay: true };
+    frames.push({ name: [shot.label, pair.viewport, pair.source, phase].join(" "),
+      dataUrl: "data:image/png;base64," + frame.bytes.toString("base64") });
+    return { shot, tick: frame.tick, atMs: frame.atMs, uncertaintyMs: frame.uncertaintyMs,
+      camera: "replay view unconfirmed", sha256Hex: frame.sha256Hex, planDigestHex: pair.planDigestHex };
+  });
+  if (!pair) for (const entry of ordered) await add(entry);
   const generated = !targets.attached && resolved.find(t => t.reference.source === "generated-study");
   const comparison = {
-    sourceRev, artifactDigestHex: evidence.artifactDigestHex, seed: evidence.seed, inputTraceDigest: manifest?.inputTraceDigest,
+    sourceRev, artifactDigestHex: evidence.artifactDigestHex, seed: evidence.seed,
+    ...(pair ? {
+      representativeTraceDigest: manifest?.inputTraceDigest,
+      replay: { source: pair.source, action: pair.action, basis: pair.basis, planDigestHex: pair.planDigestHex,
+        eligibleRuns: pair.eligibleRuns, status: "Candidate only. Independent replay clock in ms. Verify the intended moment and view visually." },
+    } : { inputTraceDigest: manifest?.inputTraceDigest }),
     ...(input.keyFrame ? { keyFrame: sanitizeLocalPathsForStorage(input.keyFrame) } : {}),
-    captures,
-    targets: shotLinks(targets.brief, captures.map(c => c.shot), references),
+    captures: [...captures, ...replay ?? []],
+    targets: shotLinks(targets.brief, [...captures.map(c => c.shot), ...replay?.map(c => c.shot) ?? []], references),
     guidance: (references.length ? "Match target ordinal in author attachments or the separate generated study. " :
       "Key frame is editable design intent only. ") +
       "Compare size, contrast and visible consequences only if view and pose agree. No exact lens match. Missing or mismatched shots are unverified. Replay the same input and viewport.",
