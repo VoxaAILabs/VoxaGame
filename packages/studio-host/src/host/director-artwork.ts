@@ -118,7 +118,9 @@ export function authorTargets(params: {
         const result = await handle.provider.fetchJobArtifact({ providerAccountId: handle.providerAccountId, idempotencyKey }, signal);
         const bytes = Buffer.from(result.bytes);
         const info = probeImageBytes(bytes, { maxBytes: MAX_REFERENCE_IMAGE_RAW_BYTES, stillOnly: true });
-        if (!current() || lookup()?.version !== job.version || info.mediaType !== result.mediaType ||
+        const latest = lookup();
+        if (!current() || !latest || latest.jobId !== job.jobId || latest.version !== job.version ||
+            latest.status !== "completed" || latest.contentHash !== job.contentHash || info.mediaType !== result.mediaType ||
             job.mediaType !== info.mediaType || sha256Hex(bytes) !== job.contentHash) return [];
         return [{
           image: { id: randomUUID(), name: "Generated composition study", mediaType: result.mediaType,

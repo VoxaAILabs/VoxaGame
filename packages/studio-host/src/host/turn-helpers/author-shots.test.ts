@@ -4,7 +4,8 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { encodePngRgba } from "@pressmake/core";
+import { createMediaJobAndIntakeAssetVerifier } from "../../session/creator-session.js";
+import { MediaJobJournal, encodePngRgba } from "@pressmake/core";
 import { authorStudy, linkAuthorShots } from "@pressmake/core/authoring";
 import { creationMediaPolicy, type PlaytestEvidence, type VisualReviewEvidenceManifest } from "@pressmake/protocol";
 import { computeCanonicalFingerprint, sha256Hex } from "@pressmake/protocol/node";
@@ -163,4 +164,30 @@ it("keeps static views, a verified action peak and its own result on an independ
   expect((await candidateShots({ ...args, request: { ...request, intent: "Another goal" } }))?.comparison).not.toHaveProperty("replay");
   await writeFile(path.join(root, frames[1]!.path), png(16, 9, 139));
   expect((await candidateShots(args))?.frames).toHaveLength(2);
+});
+
+it("cannot turn a private reference receipt into a production asset even when its bytes match", async () => {
+  const { root } = await capture();
+  const mediaJobJournal = new MediaJobJournal(":memory:");
+  const projectId = "one";
+  const verify = createMediaJobAndIntakeAssetVerifier({ projectId, mediaJobJournal, assetRootDir: root });
+  const study = authorStudy(creationMediaPolicy("Generate a reference image"), "create", "")!;
+  const bytes = png(16, 9);
+  const contentHash = sha256Hex(bytes);
+  try {
+    for (const adoptedPath of ["assets/background.png", study.outputPath]) {
+      await mkdir(path.dirname(path.join(root, adoptedPath)), { recursive: true });
+      await writeFile(path.join(root, adoptedPath), bytes);
+      const { job } = mediaJobJournal.claimSubmission({
+        projectId, providerId: "offline", model: "offline", kind: "image", idempotencyKey: sha256Hex(adoptedPath),
+        requestFingerprint: contentHash, collectionOptions: { outputPath: adoptedPath },
+      });
+      mediaJobJournal.recordCompleted(job.jobId, { contentHash, mediaType: "image/png" });
+      const check = await verify({ projectId, adoptedPath, assetId: job.jobId, slotId: "back", slotKind: "background",
+        contentHash, verificationSource: "media_job_journal" });
+      expect(check.verified).toBe(adoptedPath !== study.outputPath);
+    }
+  } finally {
+    mediaJobJournal.close();
+  }
 });

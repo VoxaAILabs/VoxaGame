@@ -1359,7 +1359,8 @@ export async function runDesktopAgentTurn(
     // Opt in through the existing image tool, never by dispatching from the Host.
     const study = stageRouting?.stage === "bootstrap-playable" && routing?.jobId && params.request.baseRevision === 0 &&
       !params.request.repairFeedback && !params.request.userAttachments?.length && params.request.creatorMessage &&
-      mediaCaps.imageAvailable && !blocked.includes("image") && routing.mediaBudgetAvailable !== false &&
+      resolvedStageTarget?.assignment.capabilities.multimodalVision && mediaCaps.imageAvailable &&
+      !blocked.includes("image") && routing.mediaBudgetAvailable === true &&
       routing.deepCreationBudget?.maxCostUsd === undefined && toolSurface === "unified" && playtestCandidate
       ? authorStudy(mediaPolicy, params.request.attemptId, params.request.creatorMessage) : undefined;
     const hostToolCallbacks: UnifiedHostToolCallbacks & {
