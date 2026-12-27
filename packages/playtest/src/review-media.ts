@@ -192,18 +192,86 @@ export interface DifferentialPixels {
   distinct: boolean;
 }
 
+/** A moving patch can be many cells away by the next screenshot. Retain
+ * the strongest observed colour change per idle cell. A displaced sample
+ * along the same colour ramp (including a blended edge) is background
+ * evidence, not additional contrast. Only compare within a common strip. */
+export function idleMotion(before: Pixels, samples: [Pixels, Pixels] | [Pixels, Pixels, Pixels]) {
+  const { width, height } = before;
+  const size = Math.ceil(Math.min(width, height) / 16);
+  const cols = Math.ceil(width / size), rows = Math.ceil(height / size);
+  const cells = new Array<{ a: Pixels; b: Pixels; i: number; energy: number } | undefined>(cols * rows);
+  const changes = new Uint32Array(cells.length);
+  const frames = [before, ...samples];
+  const noise = new Uint16Array(width * height);
+  for (let y = 0, i = 0; y < height; y++) for (let x = 0; x < width; x++, i++) {
+    const cell = Math.floor(y / size) * cols + Math.floor(x / size);
+    for (let j = 1; j < frames.length; j++) for (let k = 0; k < j; k++) {
+      const a = frames[k]!, b = frames[j]!;
+      const energy = distance(a, b, i);
+      if (energy <= noise[i]!) continue;
+      noise[i] = energy;
+      if (energy > (cells[cell]?.energy ?? 0)) cells[cell] = { a, b, i, energy };
+    }
+    if (noise[i]! >= 8) changes[cell]!++;
+  }
+  const strips = Array.from({ length: rows + cols }, () => ({
+    lo: Infinity, hi: -Infinity, ramps: [] as ((image: Pixels, i: number) => boolean)[],
+  }));
+  cells.forEach((pair, cell) => {
+    if (!pair || changes[cell]! < 4) return;
+    const { a, b, i } = pair;
+    const ak = i * a.channels, bk = i * b.channels;
+    const r = a.pixels[ak]!, g = a.pixels[ak + 1]!, blue = a.pixels[ak + 2]!;
+    const dr = b.pixels[bk]! - r, dg = b.pixels[bk + 1]! - g, db = b.pixels[bk + 2]! - blue;
+    const lengthSquared = dr * dr + dg * dg + db * db;
+    // Project onto the RGB segment between the two observed endpoints.
+    const matches = (image: Pixels, index: number) => {
+      const p = index * image.channels;
+      const x = image.pixels[p]! - r, y = image.pixels[p + 1]! - g, z = image.pixels[p + 2]! - blue;
+      const t = Math.max(0, Math.min(1, (x * dr + y * dg + z * db) / lengthSquared));
+      return Math.abs(x - t * dr) + Math.abs(y - t * dg) + Math.abs(z - t * db) < 8;
+    };
+    const row = Math.floor(cell / cols), col = cell % cols;
+    for (const [band, pos] of [[row, col], [rows + col, row]] as const) {
+      const strip = strips[band]!;
+      strip.lo = Math.min(strip.lo, pos);
+      strip.hi = Math.max(strip.hi, pos);
+      strip.ramps.push(matches);
+    }
+  });
+  function explains(ref: Pixels, target: Pixels, i: number) {
+    const row = Math.floor(i / (width * size)), col = Math.floor((i % width) / size);
+    for (let axis = 0; axis < 2; axis++) {
+      const strip = strips[axis ? rows + col : row]!;
+      const pos = axis ? row : col;
+      // Extrapolate by at most one average step across the observed span.
+      // A single blinking cell cannot veto a remote same-colour response.
+      const drift = (strip.hi - strip.lo) / (samples.length - 1);
+      if (pos < strip.lo - drift || pos > strip.hi + drift) continue;
+      for (const matches of strip.ramps) if (matches(target, i) && matches(ref, i)) return true;
+    }
+    return false;
+  }
+  return { noise, explains, multiple: samples.length > 2 };
+}
+
 /** Local spatial difference-in-differences across matched active and idle frames.
  * A dynamic background can move similarly in both runs and shift by a few ticks
  * between sessions; taking the 3x3 neighborhood noise floor suppresses moving-edge
  * jitter while preserving genuine local indicators and foreground transitions. */
 export function compareDifferentialPixels(
   activeRef: Pixels, activeTarget: Pixels, idleRef: Pixels, idleTarget: Pixels,
-  activeBaseline: Pixels = activeRef, idleBaseline: Pixels = idleRef,
+  activeBaseline: Pixels = activeRef, idleBaseline: Pixels = idleRef, motion?: ReturnType<typeof idleMotion>,
 ): DifferentialPixels | undefined {
   const { width, height } = activeRef;
   if ([activeTarget, idleRef, idleTarget, activeBaseline, idleBaseline].some(
     p => p.width !== width || p.height !== height)) return;
-  const size = Math.max(1, Math.ceil(Math.min(width, height) / 16));
+  // Three idle phases give a per-pixel temporal noise floor. Keep the
+  // spatial guard local too, so neighbouring animation cannot mask a
+  // separate response. With just one pair retain the broad noise guard.
+  const cellSize = Math.max(1, Math.ceil(Math.min(width, height) / 16));
+  const size = motion?.multiple ? Math.min(8, cellSize) : cellSize;
   const cols = Math.ceil(width / size), rows = Math.ceil(height / size);
   const total = cols * rows;
   const actE = new Float64Array(total), crsE = new Float64Array(total);
@@ -233,8 +301,8 @@ export function compareDifferentialPixels(
       pasE[noiseCell]! += dPas;
       basE[noiseCell]! += dBas;
       const sig = Math.min(dAct, dCrs);
-      const bg = Math.max(dPas, dBas);
-      if (sig >= 8 && sig >= bg + 8 && sig >= bg * 1.5) purePx[row + col]!++;
+      const bg = Math.max(dPas, dBas, motion?.noise[idx] ?? 0);
+      if (sig >= 8 && sig >= bg + 8 && sig >= bg * 1.5 && !motion?.explains(activeRef, activeTarget, idx)) purePx[row + col]!++;
     }
   }
   const windowEnergy = (bins: Float64Array, k: number) =>
@@ -289,7 +357,7 @@ export function compareDifferentialPixels(
   return best ?? { signalEnergy: 0, noiseEnergy: 0, excessEnergy: 0, signalRatio: 1, contrastingPixels: 0, distinct: false };
 }
 
-export type ResultPair = { before: Pixels; after: Pixels; idleBefore: Pixels; idleAfter: Pixels };
+export type ResultPair = { before: Pixels; after: Pixels; idleBefore: Pixels; idleAfter: Pixels; motion?: ReturnType<typeof idleMotion> };
 
 function distance(a: Pixels, b: Pixels, i: number) {
   const x = i * a.channels, y = i * b.channels;
@@ -308,7 +376,7 @@ function distance(a: Pixels, b: Pixels, i: number) {
 export function settledResultPatch(first: ResultPair, second?: ResultPair): DifferentialPixels | undefined {
   const { width, height } = first.before;
   const pairs = second ? [first, second] : [first];
-  if (pairs.some(pair => Object.values(pair).some(p => p.width !== width || p.height !== height))) return;
+  if (pairs.some(pair => [pair.before, pair.after, pair.idleBefore, pair.idleAfter].some(p => p.width !== width || p.height !== height))) return;
   const quiet = new Uint16Array(width);
   const changed = new Uint16Array(width);
   // Dynamic programming over square suffixes. Retain the row containing
@@ -322,12 +390,13 @@ export function settledResultPatch(first: ResultPair, second?: ResultPair): Diff
       const q = quiet[x]!, c = changed[x]!;
       let stable = true, signal = true;
       for (const pair of pairs) {
-        if (distance(pair.before, pair.idleBefore, i) > 3 || distance(pair.before, pair.idleAfter, i) > 3 ||
+        if ((pair.motion?.noise[i] ?? 0) > 3 || distance(pair.before, pair.idleBefore, i) > 3 || distance(pair.before, pair.idleAfter, i) > 3 ||
             distance(first.before, pair.before, i) > 3) {
           stable = false;
           break;
         }
-        if (distance(pair.before, pair.after, i) < 32 || distance(first.after, pair.after, i) > 3) signal = false;
+        if (distance(pair.before, pair.after, i) < 32 || distance(first.after, pair.after, i) > 3 ||
+            pair.motion?.explains(pair.before, pair.after, i)) signal = false;
       }
       quiet[x] = stable ? 1 + Math.min(diagQuiet, q, x ? quiet[x - 1]! : 0) : 0;
       changed[x] = stable && signal ? 1 + Math.min(diagChanged, c, x ? changed[x - 1]! : 0) : 0;
