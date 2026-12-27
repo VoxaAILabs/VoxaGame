@@ -1,5 +1,5 @@
 import { prepareBlenderSource, stageModelPlan, type BlenderSourceOptions } from "@pressmake/core";
-import { parseGameplayCheck, playtestFeedback, readGameplayDesign, threeStageReference } from "./authoring-help.js";
+import { parseGameplayCheck, playtestFeedback, readGameplayDesign, stageTuningHint, threeStageReference } from "./authoring-help.js";
 import { createTempWorkspace } from "@pressmake/core";
 import { buildProjectMap, readProjectMapFiles, type ProjectFocus } from "@pressmake/core/authoring";
 import { InteractiveInputSchema, checkInputSamples, mediaBlocked, type InteractiveInput } from "@pressmake/protocol";
@@ -2594,10 +2594,7 @@ async function executeHostOperation(
         projectMap = { unknown: ["source inventory unavailable"] };
       }
       abortSignal?.throwIfAborted();
-      const sparse = Array.isArray(config?.specs) && config.specs.every((s: unknown) => asRecord(s)?.category === "accessibility");
-      const tuningHint = sparse && ["phaser-2d", "three-3d"].includes(ctx.engineId ?? constraints?.engineId)
-        ? "Config has no gameplay tuning specs. When relevant, expose two meaningful number specs/values, bind visible objects via tuningKeys, consume onLiveTuningPatch in play and report actual state via getTuning. Only for verified live controls, liveFeel can describe response, vitality, impact or pace with higher set to more or less."
-        : undefined;
+      const tuningHint = stageTuningHint(ctx.engineId ?? constraints?.engineId, config);
       return {
         ok: true,
         text: JSON.stringify({ projectMap, tuningHint, config, assets, constraints, mode: ctx.mode, engineId: ctx.engineId ?? null,

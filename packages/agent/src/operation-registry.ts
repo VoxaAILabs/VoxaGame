@@ -43,7 +43,7 @@ import {
   type MediaOperationKind,
 } from "@pressmake/protocol";
 import { AUDIO_PRESETS } from "./media-tools.js";
-import { gameplayEncoding, playtestHelp } from "./authoring-help.js";
+import { gameplayEncoding, playtestHelp, tuningHelp } from "./authoring-help.js";
 import type {
   CodexDynamicToolSpec,
   UnifiedHostToolCallbacks,
@@ -1820,6 +1820,7 @@ export class OperationRegistry {
       description: op.unifiedActionDoc ?? op.description,
       ...(op.operationId === "verify.playtest_candidate" && ctx.engineId !== "godot-4" ? playtestHelp() : {
         usage: op.action ? "Pass these fields alongside action at the top level." : "Pass these fields directly without action.",
+        ...(op.operationId === "tuning.update" ? tuningHelp(ctx.engineId) : undefined),
       }),
       parameters: structuredClone(op.inputSchema),
     };

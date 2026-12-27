@@ -897,7 +897,7 @@ export async function playtestCandidateWorkspaceOp(
   let playback: Promise<PlaytestEvidence> | undefined;
   try {
     const candidate = await buildCandidateInspectionOp(ctx, params.candidateWorkspaceDir, tmpBase, params.signal,
-      params.prepareSnapshot, host.compilationCache, params);
+      params.prepareSnapshot, host.compilationCache, { ...params, inspectTuning: ctx.project.engineId !== "godot-4" });
     params.signal?.throwIfAborted();
     if ("errors" in candidate) {
       const errs = candidate.errors;
@@ -1143,8 +1143,7 @@ export async function playtestCandidateWorkspaceOp(
     const uiSummaryNotes = [
       ...ruleNotes,
       coveredAllBaseViewports && sanitizeLocalPathsForStorage(directionFeedback(candidate.design, evidence)),
-      ctx.project.engineId !== "godot-4" && candidate.numericControls === 0 &&
-        "No adjustable numeric gameplay or presentation specs found. Where useful wire the actual cue to config values, object tuningKeys and live updates. Test in play before claiming support.",
+      candidate.tuningHint,
       ...actionEvidence(evidence).map(run => sanitizeLocalPathsForStorage(
         [run.viewportId, run.action, run.status, run.reason].join(" "))),
       ...evidence.experienceReview?.views.flatMap(view =>
