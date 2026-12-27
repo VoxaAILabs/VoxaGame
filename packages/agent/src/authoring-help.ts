@@ -25,6 +25,18 @@ export const gameplayEncoding = "Send gameplayCheck as one JSON string encoding 
 const wait: ExperienceProbe["desktop"][number] = {
   type: "wait", until: { condition: { operator: "eq", metric: "finished", value: true }, timeoutMs: 10000 },
 };
+// On-demand only. The same sequence schema applies to both the primary and
+// the alternative, including steps and timeout sums after path expansion.
+const heldTouch: ExperienceProbe["mobile"][number] = {
+  type: "multiTap", points: [{ target: "pad" }],
+  until: { condition: { operator: "gte", metric: "charge", value: 1 }, timeoutMs: 2000 },
+};
+const replayLimits = [
+  "Each experienceProbe and gameplayRule.alternative device path takes 1–6 steps including waits and at least one real input. Mobile requires touch.",
+  "Fixed holdMs 0–1500. Instead, key/chord/drag/multiTap can hold until a condition (timeoutMs 100–5000).",
+  "tap takes at:{x,y} ratios 0–1 or at:{target} and optional holdMs only. For a conditional touch hold use multiTap with one point.",
+  "After release use a separate wait (until.timeoutMs 100–12000). Sum all until timeouts ≤12000 per path. Keep game timing.",
+].join(" ");
 const observation = "actionProbes[].observeMs (100–5000 ms) samples a short response. Keep game timing. " +
   "For later outcomes append this after real input in each experienceProbe path (12000 ms total waits per path) " +
   JSON.stringify(wait);
@@ -36,7 +48,8 @@ export function playtestHelp() {
     usage: [
       "For a partial check send viewports without gameplayCheck. To save and replay omit viewports.",
       "Adapt example controls and metrics. Copy a short exact quote from creatorRequest.",
-      "experienceProbe requires action, expected, desktop and mobile. Tap ratios 0–1. Keys take holdMs or until.",
+      "experienceProbe requires action, expected, desktop and mobile.", replayLimits,
+      "Conditional touch example " + JSON.stringify(heldTouch) + ". A key takes code and the same until. For timed chords use holdMs.",
       "metric is optional for inspection. A contrast needs a changing metric on each path. Optional finalState:{name,equals} protects an outcome.",
       "For repeat or omit-first omit alternative.", distinctWait, observation,
     ].join(" "),
@@ -58,11 +71,15 @@ export function parseGameplayCheck(raw: unknown, partial: boolean) {
     ];
     const fields = new Set(issues.map(i => i.field));
     const paths = [...fields].filter(f => !fields.has(f + ".code") && !fields.has(f + ".at"));
+    const timing = issues.some(i => /\.(holdMs|until|steps|durationMs)(\.|$)/.test(i.field) ||
+      (i.code === "unrecognized_keys" && i.keys.includes("until")) ||
+      (/\.(desktop|mobile|mobile-landscape)$/.test(i.field) && ["too_big", "too_small", "custom"].includes(i.code)));
     const hints = [
       paths.some(f => /\.(action|expected)$/.test(f)) && "Use non-empty action and expected strings.",
       paths.some(f => /^gameplayRule(\.(kind|quote|path))?$/.test(f)) &&
         "Use kind contrast with exact quote, path and expected, or pending with quote, or open.",
-      paths.some(f => /\.(desktop|mobile)/.test(f)) &&
+      timing && replayLimits,
+      !timing && paths.some(f => /\.(desktop|mobile)/.test(f)) &&
         'Use arrays of {"type":"key","code":"KeyA","holdMs":120} or {"type":"tap","at":{"x":0.25,"y":0.8}}. Keys take holdMs or until.',
       paths.some(f => /\.(metric|finalState)/.test(f)) && 'Use {"name":"score","equals":1}.',
       issues.find(i => i.code === "too_small" || i.code === "too_big" || i.code === "custom")?.message,
@@ -78,6 +95,9 @@ export function readGameplayDesign(raw: unknown) {
   if (result.success) return result.data;
   const issue = result.error.issues.find(i => i.path[0] === "actionProbes" && i.path[2] === "observeMs");
   if (issue) throw new Error("design-constraints.json actionProbes[" + issue.path[1] + "].observeMs. " + observation + " " + distinctWait);
+  const replayIssue = result.error.issues.find(i => i.path[0] === "experienceProbe" ||
+    (i.path[0] === "gameplayRule" && i.path[1] === "alternative"));
+  if (replayIssue) throw new Error("design-constraints.json " + replayIssue.path.join(".") + ". " + replayLimits);
   throw result.error;
 }
 
@@ -88,6 +108,7 @@ export function playtestFeedback(summary: string, failedAssertions: string[]) {
   // The host repeats the same example for every invalid path, then repeats it
   // in the summary. Keep the first example and all path-specific diagnostics.
   if (summary.startsWith("Candidate validation failed: SCHEMA_INVALID")) {
+    if (/experienceProbe|gameplayRule\.alternative/.test(summary)) summary += " | " + replayLimits;
     const example = " — " + formatExperienceProbeSchemaHint();
     const parts = summary.split(example);
     if (parts.length > 2) return {

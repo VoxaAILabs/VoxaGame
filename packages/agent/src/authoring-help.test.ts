@@ -28,6 +28,8 @@ it("exposes a runnable check on demand without expanding the catalog or writing 
     const { example, usage } = JSON.parse(describe.text);
     expect(usage).toContain("omit-first");
     expect(usage).toContain("success-only waits");
+    for (const limit of ["1–6", "0–1500", "100–5000", "100–12000", "After release", "multiTap"])
+      expect(usage).toContain(limit);
     expect(JSON.stringify(buildCodexDynamicToolSpecs(ctx))).not.toContain("success-only waits");
     expect((await executeUnifiedHostTool({ ...ctx, mode: "plan" }, "pressmake_context", help)).ok).toBe(false);
     expect((await executeUnifiedHostTool({ ...ctx, callbacks: {} }, "pressmake_context", help)).ok).toBe(false);
@@ -76,6 +78,22 @@ it("exposes a runnable check on demand without expanding the catalog or writing 
     const tooLong = { ...primary, desktop: [{ type: "key", code: "ArrowLeft", holdMs: 3000 }] };
     const overrun = await submit({ gameplayCheck: JSON.stringify({ ...selection, experienceProbe: tooLong }) });
     expect(overrun.text).toContain("1500");
+    const held = JSON.parse(usage.split("Conditional touch example ")[1].split(". A key takes")[0]);
+    const wait = JSON.parse(usage.slice(usage.indexOf('{"type":"wait"')));
+    expect(ExperienceProbeSchema.safeParse({ ...primary, mobile: [held, wait] }).success).toBe(true);
+    const invalidSteps = await submit({ gameplayCheck: JSON.stringify({
+      experienceProbe: { ...primary,
+        desktop: [{ type: "key", code: "KeyA", until: { ...held.until, timeoutMs: 5001 } }],
+        mobile: [{ type: "tap", at: { target: "pad" }, until: held.until }] },
+      gameplayRule: { ...rule, alternative: { ...selection.gameplayRule.alternative,
+        desktop: Array(7).fill(primary.desktop[0]) } },
+    }) });
+    expect(invalidSteps.ok).toBe(false);
+    for (const fragment of ["desktop.0.until.timeoutMs", "mobile.0", "gameplayRule.alternative.desktop",
+      "1–6", "1500", "5000", "12000", "tap takes at", "multiTap", "After release"]) {
+      expect(invalidSteps.text).toContain(fragment);
+    }
+    expect(playtestCandidate).not.toHaveBeenCalled();
     expect(await ops.readText(file)).toBe(initial);
     expect((await submit(example)).ok).toBe(true);
     expect(playtestCandidate).toHaveBeenCalledTimes(1);

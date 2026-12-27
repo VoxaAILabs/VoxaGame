@@ -306,7 +306,7 @@ export async function buildCandidateInspectionOp(
   prepareSnapshot?: (workspaceDir: string) => Promise<void>,
   compilationCache?: CompilationReceiptCache,
   snapshot?: { expectedCandidateSourceRev?: string; sealPreparedSource?: boolean },
-): Promise<{ artifact: BuiltArtifact; design: DesignConstraints; candidateSourceDigest: string;
+): Promise<{ artifact: BuiltArtifact; design: DesignConstraints; numericControls?: number; candidateSourceDigest: string;
   preparedSourceDigest: string } | { errors: string[]; candidateSourceDigest?: string; preparedSourceDigest?: string }> {
   const workCopy = path.join(tmpBase, "work");
   try {
@@ -331,6 +331,12 @@ export async function buildCandidateInspectionOp(
     const limits = signal ? { signal } : {};
     const designDoc: unknown = JSON.parse(await readFile(path.join(workCopy, "design-constraints.json"), "utf8"));
     const parsedDesign = DesignConstraintsSchema.safeParse(designDoc);
+    // Read only declarations on the same isolated snapshot passed to the
+    // compiler. No static scan can prove a live control changes the scene.
+    const numericControls = await readFile(path.join(workCopy, "src/config.json"), "utf8")
+      .then(text => GameConfigSchema.parse(JSON.parse(text)).specs.filter(s =>
+        s.type === "number" && s.max > s.min && s.category !== "accessibility").length)
+      .catch(() => undefined);
     // Keep the engine's full issue list. Supply the protocol example even for
     // adapters that omit per-field validation diagnostics.
     const probeIssues: ValidationIssue[] = parsedDesign.success ? [] : parsedDesign.error.issues
@@ -353,7 +359,7 @@ export async function buildCandidateInspectionOp(
         throw new Error("Candidate build does not match the prepared source snapshot");
       }
       return { design: parsedDesign.success ? parsedDesign.data : DesignConstraintsSchema.parse(designDoc),
-        candidateSourceDigest: copied, preparedSourceDigest, artifact };
+        ...(numericControls !== undefined ? { numericControls } : {}), candidateSourceDigest: copied, preparedSourceDigest, artifact };
     };
     if (compilationCache) {
       const compiled = await compilationCache.validateAndBuildWithReceipt(

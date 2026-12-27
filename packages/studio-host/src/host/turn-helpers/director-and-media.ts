@@ -67,6 +67,7 @@ import {
 import type { PrepareOriginalStageObserver } from "../prepare-original-telemetry.js";
 
 export interface InTurnEvidenceCacheController {
+  verifiedHead: (sourceRev: string) => CachedVerifiedCandidatePlaytest | undefined;
   recordVerifiedEvidence: (verified: {
     preparedSourceDigest: string;
     order: number;
@@ -102,6 +103,10 @@ export function createInTurnEvidenceCache(currentReview?: () => import("@pressma
   let closed = false;
 
   return {
+    verifiedHead(sourceRev) {
+      return !closed && cachedPlaytest?.preparedSourceDigest === sourceRev &&
+        !cachedPlaytest.grant?.aborted ? cachedPlaytest : undefined;
+    },
     async recordVerifiedEvidence(verified) {
       if (closed || verified.grant?.aborted) return;
       const nextCacheRoot = await mkdtemp(path.join(resolveHealthyTempDir(), "pm-inturn-pt-cache-"));

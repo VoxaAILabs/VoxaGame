@@ -85,3 +85,33 @@ it("withholds the positive observation for partial, mismatched or uncorroborated
     expect(result.detail).not.toContain("matched");
   }
 });
+
+it("keeps the author's differential outside the creator rule, including touch and landscape paths", async () => {
+  const { directionProbe, directionFeedback } = await import("./gameplay-rule.js");
+  const playDirection = { aim: "discovery", chosen: "select then move", over: "hold to fill", keep: "ripple", compare: "omit-last" as const };
+  const primary = design.experienceProbe;
+  const sample = { ...design, playDirection, experienceProbe: { ...primary, "mobile-landscape": [...primary.mobile].reverse() } };
+  const before = structuredClone(sample);
+  const path = directionProbe(sample)!;
+  expect(path.desktop).toEqual(primary.desktop.slice(0, 1));
+  expect(path.mobile).toEqual(primary.mobile.slice(0, 1));
+  expect(path["mobile-landscape"]).toEqual(primary.mobile.slice(1));
+  expect(path.metric).toBeUndefined();
+  expect(boundGameplayContrast(sample)).toEqual(boundGameplayContrast(before));
+  expect(sample).toEqual(before);
+  expect(directionProbe({ ...sample, playDirection: { ...playDirection, compare: "repeat-first" } })?.desktop)
+    .toEqual([primary.desktop[0], primary.desktop[0]]);
+  const tap = { ...sample, experienceProbe: { ...primary, desktop: primary.desktop.slice(0, 1) } };
+  expect(directionProbe(tap)).toBeUndefined();
+  expect(directionFeedback(tap, evidence())).toContain("include it in the main path");
+  expect(directionProbe({ ...tap, playDirection: { ...playDirection, compare: undefined } })).toBeUndefined();
+  const quick = { ...sample, playDirection: { ...playDirection, compare: "quick" as const } };
+  expect(directionProbe(quick)).toBeUndefined();
+  const held = ExperienceProbeSchema.parse({ ...primary, desktop: [{ type: "key", code: "Space", holdMs: 300 }],
+    mobile: [{ type: "tap", at: { target: "bar" }, holdMs: 500 }] });
+  expect(directionProbe({ ...quick, experienceProbe: held })).toMatchObject({
+    desktop: [{ holdMs: 30 }], mobile: [{ holdMs: 30 }],
+  });
+  expect(directionProbe({ ...sample, experienceProbe: { ...primary, desktop: [...primary.desktop,
+    { type: "wait", until: { condition: { operator: "eq", metric: "result", value: 1 }, timeoutMs: 500 } }] } })).toBeUndefined();
+});

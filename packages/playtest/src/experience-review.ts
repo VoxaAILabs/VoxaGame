@@ -96,7 +96,7 @@ async function persistFrames(samples: Capture[], zero: number, run: Frame["run"]
 }
 
 async function play(source: ReviewSource, ctx: ReviewContext, probe: ExperienceProbe,
-  run: Frame["run"], audio: AudioMode, store: StoreMedia) {
+  run: Frame["run"], audio: AudioMode, store: StoreMedia, horizonMs?: number) {
   const session = await source.open(audio);
   const { viewport } = source;
   const now = () => session.evaluate<number>("window.__pmReviewClock.now()");
@@ -175,20 +175,37 @@ async function play(source: ReviewSource, ctx: ReviewContext, probe: ExperienceP
       }
     };
     const completed = await replay(false);
+    const start = samples.find(s => s.role === "before");
+    // Stopping early must not get less time to reach the result. Only pad a
+    // short gap. Mark longer or uncertain comparisons inconclusive below.
+    if (start && completed && horizonMs !== undefined) {
+      const gap = horizonMs - (await now() - start.end);
+      if (gap > 0 && gap <= 1500) await session.pause(Math.ceil(gap));
+    }
     await capture(run === "primary" ? "after" : "alternative");
+    const end = samples.at(-1);
     if (completed && run === "primary" && (await validState())?.phase === "playing") {
       await replay(true);
       await capture("repeat");
     }
-    const report = await session.evaluate<{ inputs: (Input & { point?: [number, number] })[]; windows: unknown }>(
+    const report = await session.evaluate<{ inputs: (Input & { point?: [number, number] })[]; releases?: Input[]; windows: unknown }>(
       "(() => { window.__PRESSMAKE_HOST_AUDIO_PROBE__?.read(); return window.__pmReviewClock.finish() })()");
     const zero = report.inputs[0]?.atMs;
     if (zero === undefined || !Number.isFinite(zero)) throw Error("No trusted input delivered");
     const inputs = report.inputs.map(({ control, atMs, step }) => ({ run, step, control, atMs: atMs - zero }));
+    const initialInputs = report.inputs.filter(i => i.step < sequence.length);
+    const holds = sequence.map((step, index) => {
+      if (step.type !== "key" && step.type !== "tap") return;
+      const input = initialInputs.find(i => i.step === index);
+      const release = report.releases?.find(r => r.step === index && r.control === input?.control);
+      return input && release && release.atMs >= input.atMs ? release.atMs - input.atMs : undefined;
+    });
     await session.drainPendingChecks?.();
     return {
       // Compare the actual delivered controls locally. Do not send coordinates or raw clocks to the reviewer.
-      controls: canonicalJson(report.inputs.map(i => [i.control, i.point ?? null])),
+      start: start?.snapshot, end: end?.snapshot, holds,
+      horizonMs: end && start ? end.end - start.end : undefined,
+      controls: canonicalJson(initialInputs.map(i => [i.control, i.point ?? null])),
       mapped, legends,
       inputs, frames: await persistFrames(samples, zero, run, store, ctx),
       audio: await storeGameAudio(audio, report.windows, zero, store),
@@ -217,7 +234,8 @@ export async function collectExperienceReview(ctx: ReviewContext, sources: Revie
     const primary = store && await play(source, ctx, probe, "primary", request.audio, store).catch(unknown);
     if (primary?.completed && primary.legends.length) legends = primary.legends;
     const other = primary && store && alternative &&
-      await play(source, ctx, alternative.probe, "alternative", "unavailable", store).catch(unknown);
+      await play(source, ctx, alternative.probe, "alternative", "unavailable", store,
+        request.alternative === alternative.probe ? primary.horizonMs : undefined).catch(unknown);
     const view: ExperienceReviewView = {
       viewportId, width, height, action: probe.action, expected: probe.expected,
       ...(alternative ? { alternative: alternative.probe.action } : {}),
@@ -231,6 +249,8 @@ export async function collectExperienceReview(ctx: ReviewContext, sources: Revie
       view, probe, sequence: resolveExperienceProbeSequence(probe, source.viewport), request,
       primaryCompleted: primary?.completed === true, otherCompleted: other?.completed === true,
       distinctInputs: Boolean(primary && other && primary.controls !== other.controls),
+      ...(request.alternative && request.alternative === alternative?.probe && primary && other
+        ? { paired: { primary, other } } : {}),
       omitted: alternative?.omitted === true,
       assertions: assertions.filter(a => a.viewportId === viewportId),
       terminals: terminals.filter(t => t.viewportId === viewportId && t.sceneId === ctx.startSceneId && t.seed === ctx.seed),
@@ -245,6 +265,7 @@ export async function collectExperienceReview(ctx: ReviewContext, sources: Revie
   }
   const review: ExperienceReview = {
     version: 1, artifactDigestHex: ctx.artifact.artifactDigestHex, seed: ctx.seed, sceneId: ctx.startSceneId,
+    ...(request.alternative && ctx.artifact.builtFromSourceRev ? { sourceRev: ctx.artifact.builtFromSourceRev } : {}),
     ...(request.intent ? { intentDigestHex: sha256Hex(request.intent) } : {}), views,
   };
   if (request.intent && (request.actionProbes?.length || request.discoverActions)) {
