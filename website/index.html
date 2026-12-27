@@ -4,9 +4,9 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>VoxaGame — Turn your ideas into playable games.</title>
-  <meta name="description" content="Turn your ideas into playable 2D and 3D games. No coding needed. Change anything as you go, and undo back whenever you break it. Free and open source." />
+  <meta name="description" content="Play and edit Pixel Dash in your browser. Download the open-source VoxaGame studio for Apple silicon Macs or run it from source." />
   <meta property="og:title" content="VoxaGame — Turn your ideas into playable games." />
-  <meta property="og:description" content="Play real 3D worlds right on the homepage — from a 5v5 fantasy MOBA to neon street racing — remix scenes live, and run VoxaGame free on your own computer." />
+  <meta property="og:description" content="Play Runespire Vale or switch between four Unbound Nightline racing presets. Open Pixel Dash in your browser to tune your jump." />
   <meta property="og:image" content="./assets/brand/voxagame-banner-1200x400.png" />
   <meta property="og:type" content="website" />
   <link rel="icon" type="image/svg+xml" href="./assets/brand/voxagame-favicon.svg" />
@@ -25,9 +25,9 @@
       </a>
 
       <nav class="nav-links" aria-label="Primary">
-        <a href="#how">How it works</a>
-        <a href="#games">Games</a>
-        <a href="#download">Download</a>
+        <a href="#how" data-zh="创作流程">How it works</a>
+        <a href="#games" data-zh="游戏">Games</a>
+        <a href="#download" data-zh="下载">Download</a>
         <a class="nav-ext" href="https://voxa3d.ai/?utm_source=voxagame&amp;utm_medium=website" target="_blank" rel="noopener noreferrer"><img class="nav-ext-logo" src="./assets/icons/voxa3d-logo.svg" alt="" width="16" height="16" aria-hidden="true" /><span>Voxa3D <span aria-hidden="true">↗</span></span></a>
       </nav>
 
@@ -81,15 +81,17 @@
       <div class="hero-top-row">
         <div class="hero-copy">
           <h1 class="hero-title">
-            Turn your ideas<br />into playable games<span class="accent-dot">.</span>
+            <span data-zh="先玩一局，">Play a game. </span><br /><span data-zh="再改出你的手感">Make it yours</span><span class="accent-dot" data-zh="。">.</span>
           </h1>
-          <p class="hero-sub">
-            No coding needed. Tweak anything as you go, and undo back to a working version whenever you break it.
+          <p class="hero-sub" data-zh="把《像素跃迁》的跳跃调高一点，再试一次。">
+            Turn up the jump height in Pixel Dash.
           </p>
-          <div class="drive-hint-line" id="driveHintLine">
-            <span id="driveHintText">
-              Press <span class="kbd">WASD</span> to move · <span class="kbd">1–4</span> cast · <span class="kbd">Space</span> attack · Click battlefield to play
-            </span>
+          <div class="hero-actions">
+            <a class="btn-yellow" id="playPixelDash" data-studio href="https://play.bigsmart.cc/create?play=pixel-dash" data-zh="试玩并改编《像素跃迁》 ↗">Play &amp; edit Pixel Dash ↗</a>
+            <a class="hero-download" data-mac-download href="https://github.com/VoxaAILabs/VoxaGame/releases/latest">
+              <span data-zh="下载 Mac 版 ↓">Download for Mac ↓</span>
+              <span data-zh="Apple 芯片">Apple silicon</span>
+            </a>
           </div>
         </div>
 
@@ -102,7 +104,7 @@
               aria-selected="true"
               data-demo-id="runespire"
             >
-              <span class="demo-seg-title">Runespire Vale</span>
+              <span class="demo-seg-title" data-zh="圣符峡谷">Runespire Vale</span>
               <span class="demo-seg-sub">5v5 MOBA</span>
             </button>
             <button
@@ -112,9 +114,13 @@
               aria-selected="false"
               data-demo-id="nightline"
             >
-              <span class="demo-seg-title">Unbound Nightline</span>
-              <span class="demo-seg-sub">3D Racing</span>
+              <span class="demo-seg-title" data-zh="午夜赛线">Unbound Nightline</span>
+              <span class="demo-seg-sub" data-zh="3D 赛车">3D Racing</span>
             </button>
+          </div>
+
+          <div class="drive-hint-line" id="driveHintLine">
+            <span id="driveHintText"></span>
           </div>
 
           <div class="live-hud-pill stage-loading-pill" id="stageLoadingPill" role="status" aria-live="polite" hidden>
@@ -147,9 +153,9 @@
           </div>
 
           <div class="live-hud-pill" id="liveHudPill" hidden>
-            <span id="liveModeLabel">Auto-Cruise</span>
+            <span id="liveModeLabel" data-zh="自动驾驶">Auto-Cruise</span>
             <span class="live-speed" id="liveSpeedVal">0 KM/H</span>
-            <button type="button" class="hud-reset-btn" id="hudResetBtn">Reset</button>
+            <button type="button" class="hud-reset-btn" id="hudResetBtn" data-zh="重置">Reset</button>
             <button
               type="button"
               class="hud-mute-btn is-muted"
@@ -173,26 +179,14 @@
         </div>
       </div>
 
-      <!-- Context-matched live remix dock (shown only for Unbound Nightline) -->
+      <!-- Only the original Unbound Nightline scenes are available here. -->
       <div class="remix-dock-wrap" id="remixDockWrap" hidden>
-        <div class="remix-feedback" id="remixFeedback" role="status" aria-live="polite" hidden></div>
-
         <div class="remix-dock">
-          <form class="remix-form" id="remixForm" autocomplete="off">
-            <label for="remixInput" class="sr-only" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)">
-              What would you change about this game?
-            </label>
-            <input
-              id="remixInput"
-              class="remix-input"
-              type="text"
-              placeholder="What would you change about this game?"
-              aria-label="What would you change about this game?"
-            />
-            <button type="submit" class="remix-submit">Try it</button>
-          </form>
-
-          <div class="preset-row" id="presetRow" role="group" aria-label="Instant scene presets"></div>
+          <div class="preset-hint">
+            <span data-zh="《午夜赛线》仅限 4 种场景预设">Unbound Nightline · 4 presets only</span>
+            <a data-studio href="https://play.bigsmart.cc/create" target="_blank" rel="noopener noreferrer" data-zh="创作新游戏 ↗">Start a new game ↗</a>
+          </div>
+          <div class="preset-row" id="presetRow" role="group" aria-label="Unbound Nightline scene presets"></div>
         </div>
       </div>
     </div>
@@ -205,18 +199,18 @@
     <!-- SECTION 1: HOW IT WORKS (3 Real Workbench Steps) -->
     <section class="section" id="how">
       <div class="wrap">
-        <p class="eyebrow">How it works</p>
+        <p class="eyebrow" data-zh="创作流程">How it works</p>
         <h2 class="section-title">
-          Make a game the way <span class="soft">you’d explain it to a friend.</span>
+          <span data-zh="像跟朋友聊天一样，">Make a game the way </span><span class="soft" data-zh="说出你想玩的游戏。">you’d explain it to a friend.</span>
         </h2>
 
         <div class="steps-list">
           <article class="step-row">
             <div class="step-text">
               <span class="step-num">01</span>
-              <h3>Start with a sentence</h3>
-              <p>
-                Open VoxaGame, type what you feel like playing, or pick one of the six ready-to-play worlds waiting inside. No blank canvas, no setup screen to fight through.
+              <h3 data-zh="用一句话开始">Start with a sentence</h3>
+              <p data-zh="打开 VoxaGame，描述你想玩的游戏，或从内置作品开始改编。">
+                Open VoxaGame and describe what you feel like playing, or pick a built-in game to remix.
               </p>
             </div>
             <div class="step-media">
@@ -231,8 +225,8 @@
           <article class="step-row reverse">
             <div class="step-text">
               <span class="step-num">02</span>
-              <h3>Watch it come alive — and play as it builds</h3>
-              <p>
+              <h3 data-zh="边做边玩，随手调整">Watch it come alive — and play as it builds</h3>
+              <p data-zh="左边说出想法，右边试玩。拖动滑条，调整漂移抓地力、氮气加速或跳跃手感。">
                 Chat on the left while your game runs smoothly on the right. Drag live sliders for drift grip, boost, or jump feel until it clicks in your hands.
               </p>
             </div>
@@ -248,8 +242,8 @@
           <article class="step-row">
             <div class="step-text">
               <span class="step-num">03</span>
-              <h3>Point to tweak, undo anytime, share on your phone</h3>
-              <p>
+              <h3 data-zh="暂停指出要改的地方，随时撤销，扫码试玩">Point to tweak, undo anytime, share on your phone</h3>
+              <p data-zh="暂停画面，点出想改的地方。如果不满意，可以退回上一个版本。用手机扫码，就能试试操作手感。">
                 Pause any frame and point straight at what feels off. Every edit keeps your last working copy safe so you can step back in one click — then scan a code to play it on your phone.
               </p>
             </div>
@@ -270,13 +264,13 @@
       <div class="wrap">
         <div class="worlds-header">
           <div>
-            <p class="eyebrow">Built-in worlds</p>
+            <p class="eyebrow" data-zh="桌面版内置游戏">Built-in worlds</p>
             <h2 class="section-title">
-              Six playable games <span class="soft">ready to remix from day one.</span>
+              <span data-zh="六款内置游戏，">Six desktop games </span><span class="soft" data-zh="打开就能改。">ready to remix.</span>
             </h2>
           </div>
-          <p class="worlds-note">
-            Every single one is playable out of the box — drive them, break them, or turn one into something completely your own.
+          <p class="worlds-note" data-zh="在这里试驾《午夜赛线》，或在浏览器里改一改《像素跃迁》。六款作品都可以在桌面版中打开。">
+            Drive Unbound Nightline here or tune Pixel Dash in your browser. All six games are included in the desktop app.
           </p>
         </div>
 
@@ -289,46 +283,33 @@
       <div class="wrap">
         <div class="download-grid">
           <div>
-            <p class="eyebrow">Free &amp; open source · Apache 2.0</p>
-            <h2 class="section-title">Run it on your own computer.</h2>
-            <p class="section-lead">
-              VoxaGame is completely open source and runs right on your Mac or Windows machine. Your games stay in your own folders — no subscriptions, no credit walls, no revenue cut.
+            <p class="eyebrow" data-zh="开源 · Apache 2.0">Open source · Apache 2.0</p>
+            <h2 class="section-title" data-zh="VoxaGame 桌面版">VoxaGame for Mac</h2>
+            <p class="section-lead" data-zh="在本地制作 2D 和 3D 游戏，把项目保存在自己的电脑上。">
+              Make 2D and 3D games locally. Keep your projects in your own folders.
             </p>
 
             <div class="dl-actions">
-              <a
-                class="btn-yellow"
-                href="https://github.com/VoxaAILabs/VoxaGame"
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                  <path d="M12 2C6.48 2 2 6.58 2 12.26c0 4.53 2.87 8.37 6.84 9.73.5.09.68-.22.68-.49 0-.24-.01-.88-.01-1.73-2.78.62-3.37-1.37-3.37-1.37-.46-1.18-1.11-1.5-1.11-1.5-.91-.64.07-.62.07-.62 1 .07 1.53 1.06 1.53 1.06.89 1.57 2.34 1.12 2.91.85.09-.66.35-1.12.63-1.37-2.22-.26-4.55-1.14-4.55-5.08 0-1.12.39-2.04 1.03-2.76-.1-.26-.45-1.31.1-2.73 0 0 .84-.28 2.75 1.05A9.3 9.3 0 0 1 12 6.84c.85 0 1.71.12 2.51.35 1.91-1.33 2.75-1.05 2.75-1.05.55 1.42.2 2.47.1 2.73.64.72 1.03 1.64 1.03 2.76 0 3.95-2.34 4.82-4.57 5.07.36.32.68.94.68 1.9 0 1.37-.01 2.48-.01 2.82 0 .27.18.59.69.49A10.27 10.27 0 0 0 22 12.26C22 6.58 17.52 2 12 2Z"/>
-                </svg>
-                <span>Star &amp; clone on GitHub</span>
+              <a class="btn-yellow" data-mac-download href="https://github.com/VoxaAILabs/VoxaGame/releases/latest">
+                <span data-zh="下载 DMG · Apple 芯片">Download DMG · Apple silicon</span>
+                <span data-release-version></span>
               </a>
-
-              <a
-                class="btn-outline"
-                href="https://github.com/VoxaAILabs/VoxaGame/releases"
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                Releases
-              </a>
+              <a class="btn-outline" href="https://github.com/VoxaAILabs/VoxaGame/releases" data-zh="全部版本">All releases</a>
             </div>
+            <p class="installer-status">
+              <span data-platform-note hidden data-zh="本版暂无 Windows 或 Intel Mac 安装包。">This release has no installer for Windows or Intel Macs.</span>
+              <a class="spec-inline-link" data-studio href="https://play.bigsmart.cc/create?play=pixel-dash" data-zh="在浏览器里试玩并改一改《像素跃迁》 ↗">Play &amp; edit Pixel Dash in your browser ↗</a>
+            </p>
 
-            <div class="installer-status" id="installerStatus"></div>
-
-            <a class="dev-bridge-link" href="./developers.html">
-              Under the hood: engines, CLI &amp; extensions →
+            <a class="dev-bridge-link" href="./developers.html" data-zh="引擎、命令行与扩展（英文）→">
+              Explore the engines, CLI &amp; extensions →
             </a>
           </div>
 
           <div class="launch-plate" aria-label="Start from source commands">
             <div class="launch-plate-head">
-              <span class="launch-plate-label">Quick start from source</span>
-              <button type="button" class="copy-cmd-btn" data-copy-source>Copy</button>
+              <span class="launch-plate-label" data-zh="从源码启动">Quick start from source</span>
+              <button type="button" class="copy-cmd-btn" data-copy-source data-zh="复制">Copy</button>
             </div>
             <pre><span class="cmd-accent">git clone</span> https://github.com/VoxaAILabs/VoxaGame.git
 <span class="cmd-accent">cd</span> VoxaGame
@@ -355,10 +336,10 @@
               <span class="ecosystem-brand-sep" aria-hidden="true">·</span>
               <p class="ecosystem-eyebrow">BY VOXA AI LABS</p>
             </div>
-            <h2 class="ecosystem-title" id="ecosystem-heading">
+            <h2 class="ecosystem-title" id="ecosystem-heading" data-zh="想为游戏添加 3D 模型和角色动画？">
               Need hero 3D models, rigged characters &amp; animations?
             </h2>
-            <p class="ecosystem-desc">
+            <p class="ecosystem-desc" data-zh="用一张参考图生成 10 万面 PBR 模型，在 VoxaGame 工作台中使用 Voxa3D 绑骨和动画功能。">
               Generate 100K PBR 3D assets from a single reference image with automatic T-Pose rigging and motion — wired natively into the VoxaGame workbench.
             </p>
             <div class="ecosystem-actions">
@@ -368,7 +349,7 @@
                 target="_blank"
                 rel="noopener noreferrer"
               >
-                <span>Explore Voxa3D</span>
+                <span data-zh="探索 Voxa3D">Explore Voxa3D</span>
                 <span aria-hidden="true">↗</span>
               </a>
             </div>
@@ -393,16 +374,16 @@
       </a>
 
       <div class="footer-links">
-        <a href="#how">How it works</a>
-        <a href="#games">Games</a>
-        <a href="#download">Download</a>
-        <a href="./developers.html">Developers</a>
+        <a href="#how" data-zh="创作流程">How it works</a>
+        <a href="#games" data-zh="游戏">Games</a>
+        <a href="#download" data-zh="下载">Download</a>
+        <a href="./developers.html" data-zh="开发者文档（英文）">Developers</a>
         <a href="https://voxa3d.ai/?utm_source=voxagame&amp;utm_medium=website" target="_blank" rel="noopener noreferrer">Voxa3D ↗</a>
         <a href="https://github.com/VoxaAILabs/VoxaGame" target="_blank" rel="noopener noreferrer">GitHub</a>
         <a href="https://github.com/VoxaAILabs/VoxaGame/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">Apache 2.0</a>
       </div>
 
-      <span class="footer-meta">v0.1.0</span>
+      <a class="footer-meta" data-release-version href="https://github.com/VoxaAILabs/VoxaGame/releases">Releases</a>
     </div>
   </footer>
 

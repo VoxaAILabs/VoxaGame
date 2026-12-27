@@ -291,7 +291,6 @@ button, input {
 
 .hero-copy {
   max-width: 580px;
-  pointer-events: auto;
 }
 
 .hero-title {
@@ -319,8 +318,36 @@ button, input {
   text-shadow: 0 2px 18px rgba(0, 0, 0, 0.72);
 }
 
+.hero-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 20px;
+  margin-top: 20px;
+}
+
+.hero-actions a {
+  pointer-events: auto;
+}
+
+.hero-download {
+  padding: 8px 0;
+  line-height: 1.35;
+  font-size: 14px;
+  font-weight: 600;
+  text-shadow: 0 2px 8px #070a12;
+}
+
+.hero-download span + span::before {
+  content: "· ";
+}
+
+.hero-download:hover {
+  color: var(--yellow);
+}
+
 .drive-hint-line {
-  margin-top: 14px;
+  text-align: right;
   display: flex;
   align-items: baseline;
   gap: 8px;
@@ -328,7 +355,7 @@ button, input {
   font-weight: 500;
   line-height: 1.48;
   color: rgba(255, 255, 255, 0.92);
-  text-shadow: 0 2px 14px rgba(0, 0, 0, 0.82);
+  text-shadow: 0 1px 4px #070a12, 0 0 8px #070a12;
 }
 
 .hero-controls-col {
@@ -539,7 +566,7 @@ button, input {
   }
 }
 
-/* Bottom "Change it in one sentence" remix dock */
+/* Unbound Nightline scene presets */
 .remix-dock-wrap {
   display: flex;
   flex-direction: column;
@@ -557,62 +584,25 @@ button, input {
   gap: 10px;
 }
 
-.remix-form {
+.preset-hint {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  padding: 6px 6px 6px 18px;
-  border-radius: 999px;
-  background: rgba(10, 12, 18, 0.8);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.42);
-  transition: border-color 0.18s ease, box-shadow 0.18s ease;
+  justify-content: center;
+  gap: 4px 20px;
+  align-self: center;
+  padding: 9px 18px;
+  border-radius: 24px;
+  background: rgba(10, 12, 18, 0.84);
+  font-size: 14px;
+  font-weight: 600;
+  text-align: center;
 }
 
-.remix-form:focus-within {
-  border-color: var(--yellow);
-  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.55), 0 0 0 2px rgba(255, 212, 59, 0.22);
-}
-
-.remix-input {
-  flex: 1;
-  min-width: 0;
-  border: 0;
-  outline: 0;
-  background: transparent;
-  color: var(--white);
-  font-size: 15px;
-  line-height: 1.4;
-  padding: 8px 0;
-}
-
-.remix-input::placeholder {
-  color: rgba(255, 255, 255, 0.58);
-}
-
-.remix-submit {
-  appearance: none;
-  border: 0;
-  cursor: pointer;
-  padding: 10px 18px;
-  border-radius: 999px;
-  background: var(--yellow);
-  color: var(--ink);
-  font-weight: 700;
-  font-size: 13.5px;
-  letter-spacing: -0.01em;
-  flex-shrink: 0;
-  transition: background 0.15s ease, transform 0.12s ease;
-}
-
-.remix-submit:hover {
-  background: var(--yellow-hover);
-}
-
-.remix-submit:active {
-  transform: scale(0.97);
+.preset-hint a {
+  color: var(--yellow);
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
 .preset-row {
@@ -641,6 +631,10 @@ button, input {
   transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.12s ease;
 }
 
+.preset-chip .compact-label {
+  display: none;
+}
+
 .preset-chip:hover {
   background: rgba(255, 255, 255, 0.18);
   border-color: rgba(255, 255, 255, 0.42);
@@ -667,28 +661,6 @@ button, input {
 
 .undo-chip:hover {
   background: rgba(255, 212, 59, 0.16);
-}
-
-.remix-feedback {
-  pointer-events: auto;
-  text-align: center;
-  font-size: 13px;
-  line-height: 1.45;
-  color: rgba(255, 255, 255, 0.92);
-  background: rgba(10, 12, 18, 0.84);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  padding: 9px 16px;
-  border-radius: 12px;
-  max-width: 640px;
-}
-
-.remix-feedback a {
-  color: var(--yellow);
-  font-weight: 600;
-  text-decoration: underline;
-  text-underline-offset: 3px;
 }
 
 /* ==========================================================================
@@ -988,29 +960,8 @@ button, input {
   gap: 10px;
 }
 
-.installer-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-weight: 600;
-  color: var(--ink);
-}
-
-.installer-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--ink-3);
-}
-
-.installer-dot.live {
-  background: #16a34a;
-}
-
-.installer-links {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
+.installer-status a {
+  align-self: flex-start;
 }
 
 .dev-bridge-link {
@@ -1447,7 +1398,7 @@ button, input {
     gap: 32px;
   }
   .download-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .ecosystem-card {
     grid-template-columns: 1fr;
@@ -1486,8 +1437,31 @@ button, input {
     flex-direction: column;
     gap: 12px;
   }
+  .hero-actions {
+    margin-top: 12px;
+    gap: 4px 14px;
+  }
+  .hero-actions .btn-yellow {
+    font-size: 13px;
+    padding: 10px 15px;
+  }
+  .hero-download {
+    font-size: 12px;
+    padding: 6px 0;
+  }
+  .hero-download span + span {
+    display: block;
+    font-weight: 500;
+  }
+  .hero-download span + span::before {
+    content: none;
+  }
+  .drive-hint-line {
+    text-align: left;
+  }
   .hero-controls-col {
     width: 100%;
+    gap: 6px;
     align-items: stretch;
   }
   .demo-switcher {
@@ -1543,8 +1517,11 @@ button, input {
     padding: 68px 0 14px;
   }
   .hero-title {
-    font-size: clamp(1.78rem, 8.2vw, 2.35rem);
+    font-size: clamp(1.28rem, 6.6vw, 1.95rem);
     line-height: 1.04;
+  }
+  .hero-title br {
+    display: none;
   }
   .hero-sub {
     font-size: 13.5px;
@@ -1552,40 +1529,49 @@ button, input {
     margin-top: 8px;
   }
   .drive-hint-line {
-    margin-top: 8px;
     font-size: 11.5px;
   }
   .demo-switcher {
     max-width: none;
   }
-  .remix-form {
-    padding: 5px 5px 5px 14px;
-  }
-  .remix-input {
-    font-size: 14px;
-    padding: 7px 0;
-  }
-  .remix-submit {
-    padding: 9px 14px;
-    font-size: 13px;
+  .preset-hint {
+    font-size: 12px;
+    gap: 3px 10px;
+    padding: 8px 10px;
+    border-radius: 18px;
   }
   .preset-row {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 7px;
+    gap: 5px;
   }
   .preset-chip,
   .undo-chip {
     justify-content: center;
-    padding: 7px 11px;
+    min-height: 38px;
+    padding: 6px 4px;
     font-size: 12px;
+    white-space: nowrap;
+    flex: 1;
+  }
+  .preset-chip span:first-child,
+  .undo-chip span {
+    display: none;
+  }
+  .preset-chip .compact-label {
+    display: inline;
   }
   .undo-chip {
-    grid-column: 1 / -1;
+    flex: 0 0 42px;
+    font-size: 12px;
+  }
+  .dl-actions .btn-yellow {
+    padding: 12px 14px;
+    font-size: 14px;
   }
   .launch-plate pre {
-    font-size: 12px;
-    padding: 16px 14px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    font-size: 11.5px;
+    padding: 16px 10px;
   }
   .footer-in {
     flex-direction: column;
@@ -1597,12 +1583,35 @@ button, input {
   }
 }
 
+@media (max-width: 480px) and (max-height: 650px) {
+  .hero-top-row {
+    gap: 6px;
+  }
+  .hero-actions {
+    margin-top: 6px;
+  }
+  .hero-ui {
+    padding-top: 60px;
+  }
+}
+
 @media (max-width: 350px) {
   .wrap {
     width: calc(100% - 22px);
   }
-  .hero-title {
-    font-size: 1.72rem;
+  .hero-actions {
+    gap: 8px;
+  }
+  .hero-actions .btn-yellow {
+    padding-inline: 9px;
+    font-size: 12px;
+  }
+  .hero-download {
+    font-size: 11.5px;
+  }
+  .preset-chip {
+    padding-inline: 2px;
+    font-size: 11.5px;
   }
   .nav-gh span {
     display: none;
@@ -1610,9 +1619,39 @@ button, input {
   .nav-gh {
     padding: 7px 10px;
   }
-  .preset-chip,
-  .undo-chip {
-    padding: 5px 9px;
-    font-size: 11.5px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #101218;
+    --paper-alt: #21242c;
+    --ink: #f7f5ee;
+    --ink-2: #cbc9c2;
+    --ink-3: #aba9a2;
+    --rule: rgba(247, 245, 238, 0.16);
+    --rule-strong: rgba(247, 245, 238, 0.36);
+  }
+  .nav.scrolled,
+  .nav.nav-paper {
+    background: rgba(16, 18, 24, 0.94);
+  }
+  .nav.scrolled .nav-gh:hover,
+  .nav.nav-paper .nav-gh:hover {
+    background: var(--ink-2);
+  }
+  .demo-seg.is-active {
+    background: #f7f5ee;
+  }
+  .demo-seg.is-active,
+  .step-num,
+  .preset-chip.active,
+  .world-play-link,
+  .btn-yellow,
+  .copy-cmd-btn {
+    color: #141412;
+  }
+  .launch-plate {
+    background: #171a21;
+    border-color: var(--rule);
   }
 }
