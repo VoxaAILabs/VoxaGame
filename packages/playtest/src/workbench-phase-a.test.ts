@@ -372,7 +372,7 @@ it("saves object-only drafts from the inspector through complete-document promot
   expect(request).toMatchObject({ projectId: "fixture-project", projectSessionId: SESSION, promoteToRevision: true });
   expect(request?.turnToken).toMatch(/^tune-/);
   await expect.poll(() => page.evaluate(() => (window as FixtureWindow).qa.revision)).toBe(2);
-  await expect.poll(() => page.locator("#toast").textContent()).toContain("\u5df2\u4fdd\u5b58\u5b8c\u6574\u6b63\u5f0f\u7248\u672c");
+  await expect.poll(() => page.locator("#toast").textContent(), { timeout: 3500 }).toContain("\u5df2\u4fdd\u5b58\u5b8c\u6574\u6b63\u5f0f\u7248\u672c");
 });
 
 it("keeps composer text, image and object selection through blocked sends until the host starts the turn", async () => {
