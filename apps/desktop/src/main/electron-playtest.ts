@@ -41,6 +41,7 @@ import {
   postRestartRecordingEndTick,
   restartCheckpoints,
   type RestartBoundary,
+  type RestartTrajectory,
   IN_PAGE_ARM_RESTART_FN,
   IN_PAGE_TAKE_RESTART_FN,
   IN_PAGE_CLEAR_RECORDER_FN,
@@ -1799,7 +1800,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
       let gestureEvidence: MobileGestureProbeEvidence | undefined;
       let snapInputEnd: GameSnapshot | null = null;
       let snapAfterRestart: GameSnapshot | null = null;
-      let postRestartDrained: DrainedTrajectory = { points: [], violations: [] };
+      let postRestartDrained: RestartTrajectory = { points: [], violations: [] };
       let finalRestartError: string | undefined;
 
       if (startOk && hookDetected) {
@@ -2219,8 +2220,9 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
           await evalVoid(inputHandle, IN_PAGE_ARM_RESTART_FN, params.signal);
           await triggerRealRestart(inputHandle, vp.hasTouch, trace, restartTick, params.signal);
           await waitForBootReady(inputHandle, params.profile.bootTimeoutMs, true, params.signal);
+          if (gameplayMode === "action") await sleep(80, params.signal);
           const boundary = await evalJson<RestartBoundary | null>(inputHandle, IN_PAGE_TAKE_RESTART_FN, params.signal);
-          await sleep(80, params.signal);
+          if (gameplayMode !== "action") await sleep(80, params.signal);
 
           const snapAfterRes = await readSnapshotSafe(inputHandle, params.signal);
           if (!snapAfterRes.ok) {
@@ -2234,10 +2236,11 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
             tracePt(params.startMs, inputTag, `post-restart trajectory endTick=${drained.points.at(-1)?.tick} samples=${drained.points.length}`);
             postRestartDrained = {
               ...drained,
+              liveTick: startTick,
               violations: [...postRestartDrained.violations, ...drained.violations],
             };
           };
-          if (snapAfterRestart && snapAfterRestart.phase === "menu") {
+          if (snapAfterRes.ok && snapAfterRes.snapshot.phase === "menu") {
             await evalVoid(inputHandle, IN_PAGE_CLEAR_RECORDER_FN, params.signal);
             await triggerRealStart(inputHandle, vp, trace, params.signal);
             const afterMenuStartRes = await readSnapshotSafe(inputHandle, params.signal);
@@ -2260,7 +2263,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
               }
               await recordRestart(afterMenuStartRes.snapshot.tick);
             }
-          } else if (snapAfterRestart?.phase === "playing" && snapAfterRes.ok) {
+          } else if (snapAfterRes.ok && snapAfterRes.snapshot.phase === "playing") {
             await recordRestart(snapAfterRes.snapshot.tick);
           }
         } catch (err) {

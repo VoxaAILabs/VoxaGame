@@ -70,6 +70,7 @@ import {
   postRestartRecordingEndTick,
   restartCheckpoints,
   type RestartBoundary,
+  type RestartTrajectory,
   IN_PAGE_ARM_RESTART_FN,
   IN_PAGE_TAKE_RESTART_FN,
   IN_PAGE_ARM_INPUT_DELIVERY_FN,
@@ -1579,7 +1580,7 @@ export class PlaywrightPlaytestRunner {
       let gestureEvidence: MobileGestureProbeEvidence | undefined;
       let snapInputEnd: GameSnapshot | null = null;
       let snapAfterRestart: GameSnapshot | null = null;
-      let postRestartDrained: DrainedTrajectory = { points: [], violations: [] };
+      let postRestartDrained: RestartTrajectory = { points: [], violations: [] };
       let finalRestartError: string | undefined;
 
       if (startOk && hookDetected) {
@@ -2007,8 +2008,9 @@ export class PlaywrightPlaytestRunner {
             }
           }
           await waitForPlaytestBootReady(page, true, effectiveBootTimeoutMs);
+          if (gameplayMode === "action") await page.waitForTimeout(80);
           const boundary = await page.evaluate<RestartBoundary | null>(IN_PAGE_TAKE_RESTART_FN);
-          await page.waitForTimeout(80);
+          if (gameplayMode !== "action") await page.waitForTimeout(80);
           const snapAfterRes = await readCheckpoint(page);
           if (!snapAfterRes.ok) {
             postRestartDrained.violations.push(`post-restart snapshot malformed: ${snapAfterRes.error}`);
@@ -2049,11 +2051,12 @@ export class PlaywrightPlaytestRunner {
             const drained = await drainRecordedTrajectory(page, gameplayMode);
             postRestartDrained = {
               points: drained.points,
+              liveTick: restart.tick,
               ...(controlTicks.length ? { restartTargetTick: controlTicks[0]! } : {}),
               violations: [...postRestartDrained.violations, ...drained.violations],
             };
           };
-          if (snapAfterRestart && snapAfterRestart.phase === "menu") {
+          if (snapAfterRes.ok && snapAfterRes.snapshot.phase === "menu") {
             await page.evaluate(IN_PAGE_CLEAR_RECORDER_FN);
             await triggerRealStart(inputContext, page, vp, trace);
             const afterMenuStartRes = await readCheckpoint(page);
@@ -2076,7 +2079,7 @@ export class PlaywrightPlaytestRunner {
               }
               await recordRestart(afterMenuStartRes.snapshot);
             }
-          } else if (snapAfterRestart?.phase === "playing" && snapAfterRes.ok) {
+          } else if (snapAfterRes.ok && snapAfterRes.snapshot.phase === "playing") {
             await recordRestart(snapAfterRes.snapshot);
           }
         } catch (err) {
