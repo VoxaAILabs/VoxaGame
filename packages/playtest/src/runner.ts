@@ -753,7 +753,9 @@ export class PlaywrightPlaytestRunner {
       // Brief single smoke input tick: verify visible Start button leaves menu, or dispatch native touch/key input
       if (!bootOnly && !navigationError) {
         try {
-          clickedVisibleStart = await triggerRealStart(smokeContext, page, vp, trace, hookDetected && bootPhase === "menu");
+          clickedVisibleStart = await triggerRealStart(smokeContext, page, vp, trace, {
+            requirePlaying: hookDetected && bootPhase === "menu",
+          });
           if (clickedVisibleStart) {
             if (!useTouch) {
               trace.push({ tick: smokeTick ?? 1, action: "key_down", key: "Space" });
@@ -1170,9 +1172,8 @@ export class PlaywrightPlaytestRunner {
     let latestRuntimeProbe: RuntimeProbeResult | null = null;
     let latestCanvasProbe: GameplayCanvasProbe | null = null;
     const gameplayMode = params.profile.gameplayMode ?? "action";
-    const hasExtendedProbes = Boolean(
-      params.profile.experienceProbe || params.profile.regressionProbes?.length,
-    );
+    const replayProbe = params.profile.experienceProbe ?? params.profile.regressionProbes?.[0];
+    const hasExtendedProbes = Boolean(replayProbe);
     const maxProbeControlMs = [
       ...(params.profile.experienceProbe ? [params.profile.experienceProbe] : []),
       ...(params.profile.regressionProbes ?? []),
@@ -1226,7 +1227,7 @@ export class PlaywrightPlaytestRunner {
         if (navigationError) return null;
         if (hasHook) await page.evaluate(inPageInstallRecorder(gameplayMode, hasExtendedProbes));
         try {
-          await triggerRealStart(ctrlContext, page, vp, trace, hasHook);
+          await triggerRealStart(ctrlContext, page, vp, trace, { requirePlaying: hasHook, replayProbe });
         } catch (err) {
           if (params.signal?.aborted) throw err;
           startInteractionError = err instanceof Error ? err.message : String(err);
@@ -1234,8 +1235,8 @@ export class PlaywrightPlaytestRunner {
         return hasHook ? readCheckpoint(page) : null;
       };
       // A software WebGL query and the boot screenshot can consume several
-      // gameplay seconds. For auto-starting games deliver the same real start
-      // gesture as the input arm before those costs shift the audio baseline.
+      // gameplay seconds. Record auto-starting games before those costs shift
+      // the baseline away from the input run.
       const earlySnapshot = startup.snapshot ? { ok: true as const, snapshot: startup.snapshot } :
         !navigationError && observeStartup ? await readCheckpoint(page) : null;
       const autoStart = earlySnapshot?.ok && earlySnapshot.snapshot.phase === "playing";
@@ -1507,7 +1508,7 @@ export class PlaywrightPlaytestRunner {
       assertions.push({
         id: "start_transitions_to_playing",
         viewportId: vp.id,
-        name: "Real start interaction transitions game to playing phase",
+        name: "Game reaches playing phase automatically or through real start input",
         mandatory: isMandatory("start_transitions_to_playing"),
         passed: startOk,
         ...(capturedPlaying ? { screenshotPath: framePlaying } : {}),
@@ -1588,8 +1589,8 @@ export class PlaywrightPlaytestRunner {
           if (!startup.snapshot) await page.waitForTimeout(160);
           await page.evaluate(inPageInstallRecorder(gameplayMode, hasExtendedProbes));
 
-          // Use the same real start interaction as the control run.
-          await triggerRealStart(inputContext, page, vp, trace);
+          // Apply the same start policy as the independent control run.
+          await triggerRealStart(inputContext, page, vp, trace, { replayProbe });
 
           let snapInStartRes = await readSnapshotSafe(page);
           const earliestCtrlTick = Math.min(
@@ -2245,7 +2246,7 @@ export class PlaywrightPlaytestRunner {
               await idlePage.goto(url, { waitUntil: "domcontentloaded", timeout });
               await waitForPlaytestBootReady(idlePage, true, timeout);
               await idlePage.evaluate(inPageInstallRecorder(gameplayMode, hasExtendedProbes || Boolean(params.softwareWebgl)));
-              await triggerRealStart(context, idlePage, vp, []);
+              await triggerRealStart(context, idlePage, vp, [], { replayProbe });
               const started = await readSnapshotSafe(idlePage);
               if (!started.ok) return null;
               await waitForRecordedTick(idlePage, targetTick, params.softwareWebgl ? 65_000 : 2800);
@@ -2841,7 +2842,7 @@ export class PlaywrightPlaytestRunner {
       await page.waitForTimeout(160);
       await page.evaluate(inPageInstallRecorder(params.gameplayMode, true));
 
-      await triggerRealStart(probeContext, page, vp, params.trace);
+      await triggerRealStart(probeContext, page, vp, params.trace, { replayProbe: params.probe });
 
       const startSnapRes = await readSnapshotSafe(page);
       if (!startSnapRes.ok) {
@@ -3008,7 +3009,7 @@ export class PlaywrightPlaytestRunner {
       await waitForPlaytestBootReady(page, true, params.profile.bootTimeoutMs);
       await page.waitForTimeout(160);
       await page.evaluate(inPageInstallRecorder(params.gameplayMode, true));
-      await triggerRealStart(context, page, params.viewport, []);
+      await triggerRealStart(context, page, params.viewport, [], { replayProbe: params.probe });
       await waitForRecordedTick(
         page,
         params.targetTick,
@@ -3269,10 +3270,11 @@ async function triggerRealStart(
   page: Page,
   vp: ViewportPreset,
   trace: InputTraceStep[],
-  requirePlaying = true,
+  { requirePlaying = true, replayProbe }: { requirePlaying?: boolean; replayProbe?: ExperienceProbe | undefined } = {},
 ): Promise<boolean> {
   const touch = vp.hasTouch || vp.isMobile;
   return runStartProbe({
+    hasReplayInput: !!replayProbe && resolveExperienceProbeSequence(replayProbe, vp).some(step => step.type !== "wait"),
     locate: () => page.evaluate<StartTarget>(IN_PAGE_FIND_START_TARGET),
     tap: (x, y) => touch ? nativeTouchTapAt(context, page, x, y) : page.mouse.click(x, y),
     space: () => page.keyboard.press("Space"),

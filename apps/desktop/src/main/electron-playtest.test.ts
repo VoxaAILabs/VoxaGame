@@ -24,7 +24,7 @@ import {
 import { normalizeAndHashManifest, sha256Hex } from "@pressmake/protocol/node";
 import {
   evaluateRestartCleanliness, inPageInstallRecorder, parseDrainedTrajectory,
-  IN_PAGE_PAUSE_ACTION_TIMING_FN, IN_PAGE_FINISH_ACTION_TIMING_FN, verifyVisualReviewEvidenceManifestFiles,
+  IN_PAGE_ARM_INPUT_DELIVERY_FN, IN_PAGE_PAUSE_ACTION_TIMING_FN, IN_PAGE_FINISH_ACTION_TIMING_FN, verifyVisualReviewEvidenceManifestFiles,
 } from "@pressmake/playtest/kernel";
 
 const mockPngBytes = vi.hoisted(() => ({ bytes: Buffer.alloc(0), clamped: undefined as Buffer | undefined }));
@@ -1759,12 +1759,14 @@ describe("ElectronPlaytestRunner fastSmoke mode", () => {
       muteBeforeRestart?: boolean;
       leakCueOnRestart?: boolean;
       sparseInitialControl?: boolean;
+      replayRegression?: boolean;
       failRetryHostAudio?: boolean;
       postResetInflatedPeak?: number;
       requireAudioResponse?: boolean;
     }) => {
       let winSeq = 0;
       let paintToggle = 0;
+      const prematureInputs: string[] = [];
       const neverUnlockedHost = {
         contextsCreated: 0, contextStates: [], destinationConnections: 0,
         runningSamples: 0, renderedSeconds: 0, peak: 0, meanRms: 0, maxRms: 0, activeTriggers: 0,
@@ -1854,6 +1856,11 @@ describe("ElectronPlaytestRunner fastSmoke mode", () => {
         },
         cdp: (method, params, win) => {
           const st = getState(win);
+          // The game already reports playing. Neither an idle window nor a
+          // replay waiting for its first tracked action may unlock it early.
+          if (!win.state.armed && method.startsWith("Input.dispatch")) {
+            prematureInputs.push(`window ${st.seq}: ${method} ${params?.type}`);
+          }
           const triggerUnlock = () => {
             // The quality pass replays this gesture after restart. Advance
             // from the live clock instead of jumping back to the first input.
@@ -1900,6 +1907,7 @@ describe("ElectronPlaytestRunner fastSmoke mode", () => {
         },
         evaluate: (expr, win) => {
           const st = getState(win);
+          if (expr === IN_PAGE_ARM_INPUT_DELIVERY_FN) win.state.armed = true;
           if (expr.includes("webgl2Available") || expr.includes("__pmReadDeliveryHealth") || expr.includes("await h.isReady()")) {
             return { handled: false };
           }
@@ -2026,19 +2034,29 @@ describe("ElectronPlaytestRunner fastSmoke mode", () => {
         },
       };
 
-      return new ElectronPlaytestRunner().run({
+      const evidence = await new ElectronPlaytestRunner().run({
         artifact: makeArtifact(opts.engineId),
-        profile,
+        profile: opts.replayRegression ? {
+          ...profile,
+          regressionProbes: [{
+            ...profile.experienceProbe!,
+            desktop: [{ type: "key", code: "KeyM", holdMs: 130 }],
+            mobile: [{ type: "tap", at: { target: "sound" }, holdMs: 130 }],
+          }],
+        } : profile,
         seed: 42,
         startSceneId: "storm",
         evidenceOutputDir: path.join(root, `ev-${opts.tag}`),
         evidenceBaseDir: root,
       });
+      expect(prematureInputs, opts.tag).toEqual([]);
+      return evidence;
     };
 
     try {
       // 1. Non-3D (phaser-2d) dual-viewport retained unlock -> PASSES (proves three-3d-only restriction removed!)
-      const retained2d = await runScenario({ tag: "2d-retained", engineId: "phaser-2d", relockOnRestart: false });
+      const retained2d = await runScenario({ tag: "2d-retained", engineId: "phaser-2d", relockOnRestart: false, replayRegression: true });
+      expect(retained2d.assertions.filter(a => a.id === "regression_probes_replayed" && a.passed)).toHaveLength(2);
       expect(retained2d.assertions.filter((a) => !a.passed && a.mandatory)).toEqual([]);
       expect(retained2d.promotable, JSON.stringify(retained2d.qualityAssessment?.rejectionReasons)).toBe(true);
       expect(retained2d.qualityAssessment?.checks.find((c) => c.id === "audio_responsiveness")?.passed).toBe(true);

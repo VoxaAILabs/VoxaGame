@@ -13,17 +13,55 @@ import { PlaywrightPlaytestRunner } from "./runner.js";
 import { readReviewMedia } from "./experience-review.js";
 import { verifyVisualReviewEvidenceManifestFiles } from "./visual-review-evidence.js";
 
-it("bounds start polling even when a snapshot never resolves", async () => {
+it("skips fallback gestures only for already playing replays and still starts canvas and keyboard menus", async () => {
+  for (const canvas of [true, false]) {
+    let playing = true;
+    const options: Parameters<typeof runStartProbe>[0] = {
+      locate: async () => ({ visible: false, enabled: false, x: 50, y: 50, canvas, safeKey: true }),
+      tap: async () => { playing = true; }, space: async () => { playing = true; },
+      isPlaying: async () => playing, delay: async () => {}, touch: canvas, trace: [],
+      requirePlaying: true, hasReplayInput: true, width: 100, height: 100,
+    };
+    await runStartProbe(options);
+    expect(options.trace).toEqual([]);
+    playing = false;
+    await runStartProbe(options);
+    const actions = canvas ? ["pointer_tap"] : ["key_down", "key_up"];
+    expect(options.trace.map(step => step.action)).toEqual(actions);
+    options.trace.length = 0;
+    await runStartProbe({ ...options, hasReplayInput: false });
+    expect(options.trace.map(step => step.action)).toEqual(actions);
+  }
+});
+
+it.each(["disabled", "obscured"])("rejects %s Start even if a replay reports playing", async reason => {
   vi.useFakeTimers();
   try {
     const probe = runStartProbe({
-      locate: async () => ({ visible: true, enabled: true, x: 20, y: 20 }),
-      tap: async () => {}, space: async () => {}, isPlaying: () => new Promise(() => {}),
-      delay: async () => {}, touch: false, trace: [], requirePlaying: true, width: 100, height: 100,
+      locate: async () => ({ visible: true, enabled: false, reason, x: 10, y: 10 }),
+      tap: async () => {}, space: async () => {}, isPlaying: async () => true,
+      delay: ms => new Promise(resolve => setTimeout(resolve, ms)), touch: false, trace: [],
+      requirePlaying: true, hasReplayInput: true, width: 100, height: 100,
+    });
+    const failure = expect(probe).rejects.toThrow(reason);
+    await vi.advanceTimersByTimeAsync(1000);
+    await failure;
+  } finally { vi.useRealTimers(); }
+});
+
+it.each([true, false])("bounds start polling even when a snapshot never resolves (visible Start: %s)", async visible => {
+  vi.useFakeTimers();
+  try {
+    const tap = vi.fn(async () => {});
+    const probe = runStartProbe({
+      locate: async () => ({ visible, enabled: visible, canvas: true, x: 20, y: 20 }),
+      tap, space: async () => {}, isPlaying: () => new Promise(() => {}),
+      delay: async () => {}, touch: false, trace: [], requirePlaying: true, hasReplayInput: true, width: 100, height: 100,
     });
     const failure = expect(probe).rejects.toThrow(/playing/);
     await vi.advanceTimersByTimeAsync(2500);
     await failure;
+    expect(tap).toHaveBeenCalledTimes(visible ? 1 : 0);
     expect(vi.getTimerCount()).toBe(0);
   } finally { vi.useRealTimers(); }
 });
@@ -40,7 +78,7 @@ it("targets a real actionable start after settings and waits through a delayed t
           style="position:fixed; bottom:20px" onclick="if(event.isTrusted) setTimeout(() => document.title='playing', 300)">Go</button>
         <script>setTimeout(() => document.getElementById('go').disabled=false, 100)</script>`);
       const locate = () => page.evaluate<StartTarget>(IN_PAGE_FIND_START_TARGET);
-      expect(await runStartProbe({ touch, width: 400, height: 700, trace: [], locate, requirePlaying: true,
+      expect(await runStartProbe({ touch, width: 400, height: 700, trace: [], locate, requirePlaying: true, hasReplayInput: true,
         delay: ms => page.waitForTimeout(ms), space: () => page.keyboard.press("Space"),
         isPlaying: async () => await page.title() === "playing",
         tap: (x, y) => touch ? page.touchscreen.tap(x, y) : page.mouse.click(x, y),
@@ -262,6 +300,7 @@ describe("item354 gesture audio and delayed HUD in Chromium", () => {
       mode: "retained-unlock" | "clean-relock" | "silent-graph" | "idle-only-music" | "leak-cue-on-restart" | "delayed-visual";
       delayedEventTick?: number;
       keepIdleMusic?: boolean;
+      canvasAction?: boolean;
     },
   ) {
     const outDir = path.join(root, dirName);
@@ -394,6 +433,7 @@ describe("item354 gesture audio and delayed HUD in Chromium", () => {
   }
 
   soundBtn.addEventListener("click", (e) => { if (e.isTrusted) unlockWithAction(); });
+  if (${Boolean(opts.canvasAction)}) canvas.addEventListener("pointerdown", (e) => { if (e.isTrusted) unlockWithAction(); });
   soundBtn.addEventListener("touchstart", (e) => { if (e.isTrusted) { e.preventDefault(); unlockWithAction(); } }, { passive: false });
   restartBtn.addEventListener("click", (e) => { if (e.isTrusted) resetRun(seed); });
   restartBtn.addEventListener("touchstart", (e) => { if (e.isTrusted) { e.preventDefault(); resetRun(seed); } }, { passive: false });
@@ -522,6 +562,29 @@ describe("item354 gesture audio and delayed HUD in Chromium", () => {
       mobile: [{ type: "tap", at: { target: "sound" }, holdMs: 120 }],
     },
   };
+
+  it("leaves a live full-screen canvas untouched until the declared desktop, touch and regression inputs", async () => {
+    const artifact = await build2dFixture("canvas", { mode: "retained-unlock", canvasAction: true });
+    const tap = { type: "tap", at: { x: 0.32, y: 0.65 } } as const;
+    const action = base2dProfile.experienceProbe!;
+    const evidenceOutputDir = path.join(root, "ev-canvas");
+    const evidence = await runner.run({
+      artifact, seed: 42, startSceneId: "storm", evidenceOutputDir, evidenceBaseDir: root,
+      profile: {
+        ...base2dProfile,
+        experienceProbe: { ...action, mobile: [tap] },
+        regressionProbes: [{ ...action, desktop: [tap], mobile: [{ ...tap, at: { x: 0.75, y: 0.6 } }] }],
+      },
+    });
+    expect(evidence.assertions.filter(a => a.mandatory && !a.passed)).toEqual([]);
+    expect(evidence.assertions.filter(a => a.id === "regression_probes_replayed" && a.passed)).toHaveLength(2);
+    expect(evidence.qualityAssessment?.checks.find(c => c.id === "audio_responsiveness")?.passed).toBe(true);
+    const { traceSteps } = JSON.parse(await readFile(path.join(evidenceOutputDir, "trace.json"), "utf8"));
+    for (const { steps, viewportId } of traceSteps) {
+      expect(steps[0]).toMatchObject(viewportId === "desktop" ? { action: "key_down", key: "KeyM" } : { action: "pointer_tap" });
+      expect(steps.filter((s: { tick: number }) => s.tick === 0)).toEqual([]);
+    }
+  }, 60_000);
 
   it("stops at the first mobile navigation failure without blaming gameplay on either device", async () => {
     const artifact = await build2dFixture("2d-navigation", { mode: "retained-unlock" });

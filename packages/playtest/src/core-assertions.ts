@@ -1,4 +1,5 @@
 import path from "node:path";
+import { readWithin } from "./replay-condition.js";
 import { sha256Hex } from "@pressmake/protocol/node";
 import { summarizeActionIntervals, type BehaviorSummary } from "./frame-cadence.js";
 export { compareBehavior, type BehaviorSummary } from "./frame-cadence.js";
@@ -2504,6 +2505,7 @@ export async function runStartProbe(options: {
   touch: boolean;
   trace: InputTraceStep[];
   requirePlaying: boolean;
+  hasReplayInput?: boolean;
   width: number;
   height: number;
 }): Promise<boolean> {
@@ -2514,6 +2516,13 @@ export async function runStartProbe(options: {
     target = await options.locate();
   }
   if (target.visible && !target.enabled) throw new Error("Start control is " + target.reason);
+  // A canvas tap or Space can itself be a move. Leave an auto-started game
+  // untouched until the declared input, including in its independent idle run.
+  if (!target.visible && options.requirePlaying && options.hasReplayInput) {
+    const playing = await readWithin({ readSnapshot: options.isPlaying }, 2500);
+    if (playing === undefined) throw new Error("Timed out checking playing phase before start input");
+    if (playing) return false;
+  }
   if (target.visible || target.canvas) {
     options.trace.push(target.selector ? { tick: 0, action: "click_selector", selector: target.selector }
       : { tick: 0, action: "pointer_tap", xRatio: target.x / options.width, yRatio: target.y / options.height });

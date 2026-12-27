@@ -747,7 +747,9 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
 
       if (!bootOnly && !navigationError) {
         try {
-          clickedVisibleStart = await triggerRealStart(handle, vp, trace, signal, hookDetected && bootPhase === "menu");
+          clickedVisibleStart = await triggerRealStart(handle, vp, trace, signal, {
+            requirePlaying: hookDetected && bootPhase === "menu",
+          });
           if (clickedVisibleStart) {
             if (!useTouch) {
               trace.push({ tick: smokeTick ?? 1, action: "key_down", key: "Space" });
@@ -1474,9 +1476,8 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
     let latestRuntimeProbe: RuntimeProbeResult | null = null;
     let latestCanvasProbe: GameplayCanvasProbe | null = null;
     const gameplayMode = params.profile.gameplayMode ?? "action";
-    const hasExtendedProbes = Boolean(
-      params.profile.experienceProbe || params.profile.regressionProbes?.length,
-    );
+    const replayProbe = params.profile.experienceProbe ?? params.profile.regressionProbes?.[0];
+    const hasExtendedProbes = Boolean(replayProbe);
     const maxProbeControlMs = [
       ...(params.profile.experienceProbe ? [params.profile.experienceProbe] : []),
       ...(params.profile.regressionProbes ?? []),
@@ -1621,7 +1622,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
       if (!navigationError) {
         try {
           ctrlHandle.resetPaintCache();
-          await triggerRealStart(ctrlHandle, vp, trace, params.signal, probe.hasHook);
+          await triggerRealStart(ctrlHandle, vp, trace, params.signal, { requirePlaying: probe.hasHook, replayProbe });
         } catch (err) {
           if ((err as Error).name === "AbortError") throw err;
           startInteractionError = err instanceof Error ? err.message : String(err);
@@ -1735,7 +1736,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
       assertions.push({
         id: "start_transitions_to_playing",
         viewportId: vp.id,
-        name: "Real start interaction transitions game to playing phase",
+        name: "Game reaches playing phase automatically or through real start input",
         mandatory: isMandatory("start_transitions_to_playing"),
         passed: startOk,
         ...(capturedPlaying ? { screenshotPath: framePlaying } : {}),
@@ -1804,7 +1805,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
           await sleep(160, params.signal);
           await evalVoid(inputHandle, inPageInstallRecorder(gameplayMode, hasExtendedProbes), params.signal);
 
-          await triggerRealStart(inputHandle, vp, trace, params.signal);
+          await triggerRealStart(inputHandle, vp, trace, params.signal, { replayProbe });
 
           let snapInStartRes = await readSnapshotSafe(inputHandle, params.signal);
           const earliestCtrlTick = Math.min(
@@ -2366,7 +2367,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
               await navigateWithTimeout(handle, url, timeout, retrySignal);
               await waitForBootReady(handle, timeout, params.profile.requiresPressMakeHook, retrySignal);
               await evalVoid(handle, inPageInstallRecorder(gameplayMode), retrySignal);
-              await triggerRealStart(handle, vp, [], retrySignal);
+              await triggerRealStart(handle, vp, [], retrySignal, { replayProbe });
               const started = await readSnapshotSafe(handle, retrySignal);
               if (!started.ok) return null;
               await waitForRecordedTick(handle, targetTick, 2800, retrySignal);
@@ -3022,7 +3023,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
       await evalVoid(probeHandle, inPageInstallRecorder(params.gameplayMode, true), params.signal);
 
       probeHandle.resetPaintCache();
-      await triggerRealStart(probeHandle, vp, params.trace, params.signal);
+      await triggerRealStart(probeHandle, vp, params.trace, params.signal, { replayProbe: params.probe });
 
       const startSnapRes = await readSnapshotSafe(probeHandle, params.signal);
       if (!startSnapRes.ok) {
@@ -3193,7 +3194,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
       await sleep(160, params.signal);
       await evalVoid(handle, inPageInstallRecorder(params.gameplayMode, true), params.signal);
       handle.resetPaintCache();
-      await triggerRealStart(handle, params.viewport, [], params.signal);
+      await triggerRealStart(handle, params.viewport, [], params.signal, { replayProbe: params.probe });
       await waitForRecordedTick(
         handle,
         params.targetTick,
@@ -3728,10 +3729,12 @@ async function triggerRealStart(
   vp: ViewportPreset,
   trace: InputTraceStep[],
   signal?: AbortSignal,
-  requirePlaying = true,
+  { requirePlaying = true, replayProbe }: { requirePlaying?: boolean; replayProbe?: ExperienceProbe | undefined } = {},
 ): Promise<boolean> {
   const touch = vp.hasTouch || vp.isMobile;
+  const sequence = vp.id === "mobile-landscape" ? replayProbe?.[vp.id] ?? replayProbe?.mobile : replayProbe?.[vp.id];
   return runStartProbe({
+    hasReplayInput: sequence?.some(step => step.type !== "wait") ?? false,
     locate: () => evalJson<StartTarget>(handle, IN_PAGE_FIND_START_TARGET, signal),
     tap: (x, y) => touch ? cdpTouchHold(handle, x, y, 45, signal) : cdpMouseClick(handle, x, y, signal),
     space: async () => {
