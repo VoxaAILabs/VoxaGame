@@ -3,7 +3,7 @@ import { Type } from "typebox";
 import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { createRestrictedWorkspaceOps } from "@pressmake/core";
 import { GameConfigSchema, type CreatorMediaPolicy } from "@pressmake/protocol";
-import { threeStageReference } from "./authoring-help.js";
+import { stageTuningHint, threeStageReference } from "./authoring-help.js";
 
 function textResult(text: string, details?: Record<string, unknown>) {
   return {
@@ -155,7 +155,8 @@ export function createStage1WorkspaceTools(
       const engineId = constraints && typeof constraints === "object" && "engineId" in constraints &&
         typeof constraints.engineId === "string" ? constraints.engineId : undefined;
       return textResult(
-        JSON.stringify({ config, assets, constraints, ...threeStageReference(stage?.engineId ?? engineId, stage?.mediaPolicy) }, null, 2),
+        JSON.stringify({ tuningHint: stageTuningHint(stage?.engineId ?? engineId, config),
+          config, assets, constraints, ...threeStageReference(stage?.engineId ?? engineId, stage?.mediaPolicy) }, null, 2),
         { hasConfig: Boolean(config), hasAssets: Boolean(assets), hasConstraints: Boolean(constraints) },
       );
     },

@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -13,6 +13,18 @@ import { StudioHost } from "../../host.js";
 import type { OpenProjectSession, StudioHostOpsContext } from "../types.js";
 import { candidateFrameTimings, playtestCandidateWorkspaceOp, replayComparison } from "./playtest-evidence.js";
 import { candidateBehavior } from "./candidate-build.js";
+import { editDirection, TUNING_GUIDANCE } from "../../director/play-direction.js";
+
+it("preserves a cue's direction from the brief through later edits without re-pitching the game", () => {
+  const edit = editDirection(null);
+  for (const text of [TUNING_GUIDANCE, edit]) {
+    expect(text).toContain('"liveFeel":{"axis":"impact","higher":"more"}');
+    expect(text).toContain('"liveFeel":{"axis":"pace","higher":"less"}');
+    for (const term of ["optional", "tuningKeys", "screenBounds", "getTuning", "onLiveTuningPatch"])
+      expect(text).toContain(term);
+  }
+  expect(edit).not.toContain("open wishes");
+});
 
 it("identifies only a measured full-gate state contrast, without inferring a stall from missing telemetry", () => {
   const assertions = (["mobile", "desktop"] as const).flatMap(viewportId =>
@@ -152,6 +164,50 @@ describe("playtestCandidateWorkspace full-gate failure diagnostics", () => {
       createdAt: "2026-12-18T00:00:00.000Z",
     };
   }
+
+  it("reports optional tuning gaps only from the prepared candidate without changing the gate", async () => {
+    const targetDir = await mkdtemp(path.join(os.tmpdir(), "pm-feel-"));
+    tempDirs.push(targetDir);
+    const host = new StudioHost({ playtest: {
+      suiteVersion: PLAYTEST_SUITE_VERSION,
+      async run(p) {
+        return makeBaseEvidence({ artifactDigestHex: p.artifact.artifactDigestHex, seed: p.seed,
+          startSceneId: p.startSceneId, viewports: p.profile.viewports, mandatoryAssertions: p.profile.mandatoryAssertions });
+      },
+    } });
+    try {
+      await host.createProject({ targetDir, name: "Cue", engineId: "phaser-2d", skeletonId: "blank", autoBootstrapV1: false });
+      const base = await readFile(path.join(targetDir, "src/config.json"), "utf8");
+      const check = (extra: object, code = "") => playtestCandidateWorkspaceOp(
+        (host as unknown as { opsCtx: StudioHostOpsContext }).opsCtx, {
+          candidateWorkspaceDir: targetDir, prepareSnapshot: async dir => {
+            const spec = { type: "number", key: "impactPower", category: "feel", label: "冲击力",
+              min: 0, max: 10, step: 1, defaultValue: 3, ...extra };
+            await writeFile(path.join(dir, "src/config.json"), JSON.stringify({
+              schemaVersion: 1, specs: [spec], values: { impactPower: 3 },
+            }));
+            await appendFile(path.join(dir, "src/main.ts"), "\n" + code);
+          },
+        });
+      const plain = await check({});
+      expect(plain.summary).toContain("no liveFeel");
+      expect((await check({ category: "accessibility" })).summary).toContain("No adjustable numeric");
+      const intent = { liveFeel: { axis: "impact", higher: "more" } };
+      const binding = 'const a = {objectId:"pad",tuningKeys:["impactPower"]};';
+      const unknown = await check(intent, "// " + binding);
+      expect(unknown.summary).toContain("Limited source evidence");
+      const shared = await check(intent, binding + 'const b = {objectId:"other",tuningKeys:["impactPower"]};');
+      expect(shared.summary).toContain("Multiple possible owners");
+      const bound = await check(intent, binding);
+      expect(bound.summary).not.toMatch(/liveFeel|tuningKeys|adjustable numeric|impactPower/);
+      for (const result of [unknown, shared, bound]) {
+        expect(result.ok).toBe(true);
+        expect(result.gateReasons).toEqual(plain.gateReasons);
+        expect(result.promotable).toBe(plain.promotable);
+      }
+      expect(await readFile(path.join(targetDir, "src/config.json"), "utf8")).toBe(base);
+    } finally { await host.closeProject(); }
+  }, 30_000);
 
   it("reports real audio_responsiveness and framing checks on failed full_gate runs without false fast_tweak text, while preserving fast_tweak, smoke, incomplete, partial, and digest-mismatch boundaries", async () => {
     const projectDir = await mkdtemp(path.join(os.tmpdir(), "pm-diag-proj-"));

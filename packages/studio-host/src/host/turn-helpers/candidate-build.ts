@@ -1,4 +1,5 @@
-import { formatProjectDiagnostic, resolveHealthyTempDir } from "@pressmake/core";
+import { createRestrictedWorkspaceOps, formatProjectDiagnostic, resolveHealthyTempDir } from "@pressmake/core";
+import { buildProjectMap, readProjectMapFiles } from "@pressmake/core/authoring";
 import { renameSync } from "node:fs";
 import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -298,6 +299,31 @@ export function formatCandidateValidationFailure(errors: readonly string[]): str
   return `Candidate validation failed: ${enriched.join("; ")}`;
 }
 
+// Only inspect the prepared copy. A bounded source map can silence a redundant
+// suggestion, never grant edit scope or establish a runtime effect.
+async function candidateTuningHint(workCopy: string, signal?: AbortSignal) {
+  const ops = createRestrictedWorkspaceOps(workCopy);
+  const config = await ops.readText("src/config.json")
+    .then(text => GameConfigSchema.parse(JSON.parse(text))).catch(() => undefined);
+  if (!config) return "Optional live tuning: config unavailable or invalid. No controls inferred.";
+  const controls = config.specs.filter(s => s.type === "number" && s.max > s.min && s.category !== "accessibility");
+  if (!controls.length) return "No adjustable numeric gameplay or presentation specs found. If useful, wire the requested cue to a number in src/config.json specs and values.";
+  const declared = controls.filter(s => s.type === "number" && s.liveFeel);
+  if (!declared.length) return "Adjustable numbers found but no liveFeel. If the key cue has a clear direction, add liveFeel to its number spec and bind it via tuningKeys on one visible object. Compare the cue at two values.";
+  try {
+    const files = await readProjectMapFiles(await ops.listFiles(), (file, maxFileBytes) =>
+      ops.readBytes(file, { maxFileBytes, ...(signal ? { signal } : {}) }), signal ? { signal } : {});
+    const { bindings } = buildProjectMap({ files });
+    const owners = declared.map(s => new Set(bindings.filter(b => b.tuningKeys.includes(s.key)).map(b => b.objectId)));
+    if (owners.some(ids => ids.size > 1))
+      return "liveFeel declared. Multiple possible owners for a key in source. Check that exactly one visible object exposes it in tuningKeys at runtime.";
+    if (owners.every(ids => ids.size === 1)) return;
+  } catch {
+    signal?.throwIfAborted();
+  }
+  return "liveFeel declared. Limited source evidence for object bindings. Check one visible owner per key via tuningKeys, projected screenBounds for picking and actual getTuning after a live change. Dynamic bindings may already work.";
+}
+
 export async function buildCandidateInspectionOp(
   ctx: Pick<OpenProjectSession, "engine" | "store">,
   candidateWorkspaceDir: string,
@@ -305,8 +331,8 @@ export async function buildCandidateInspectionOp(
   signal?: AbortSignal,
   prepareSnapshot?: (workspaceDir: string) => Promise<void>,
   compilationCache?: CompilationReceiptCache,
-  snapshot?: { expectedCandidateSourceRev?: string; sealPreparedSource?: boolean },
-): Promise<{ artifact: BuiltArtifact; design: DesignConstraints; numericControls?: number; candidateSourceDigest: string;
+  snapshot?: { expectedCandidateSourceRev?: string; sealPreparedSource?: boolean; inspectTuning?: boolean },
+): Promise<{ artifact: BuiltArtifact; design: DesignConstraints; tuningHint?: string; candidateSourceDigest: string;
   preparedSourceDigest: string } | { errors: string[]; candidateSourceDigest?: string; preparedSourceDigest?: string }> {
   const workCopy = path.join(tmpBase, "work");
   try {
@@ -331,12 +357,6 @@ export async function buildCandidateInspectionOp(
     const limits = signal ? { signal } : {};
     const designDoc: unknown = JSON.parse(await readFile(path.join(workCopy, "design-constraints.json"), "utf8"));
     const parsedDesign = DesignConstraintsSchema.safeParse(designDoc);
-    // Read only declarations on the same isolated snapshot passed to the
-    // compiler. No static scan can prove a live control changes the scene.
-    const numericControls = await readFile(path.join(workCopy, "src/config.json"), "utf8")
-      .then(text => GameConfigSchema.parse(JSON.parse(text)).specs.filter(s =>
-        s.type === "number" && s.max > s.min && s.category !== "accessibility").length)
-      .catch(() => undefined);
     // Keep the engine's full issue list. Supply the protocol example even for
     // adapters that omit per-field validation diagnostics.
     const probeIssues: ValidationIssue[] = parsedDesign.success ? [] : parsedDesign.error.issues
@@ -354,12 +374,13 @@ export async function buildCandidateInspectionOp(
     };
     const checkedBuild = async (artifact: BuiltArtifact) => {
       signal?.throwIfAborted();
+      const tuningHint = snapshot?.inspectTuning ? await candidateTuningHint(workCopy, signal) : undefined;
       if ((artifact.builtFromSourceRev !== undefined && artifact.builtFromSourceRev !== preparedSourceDigest) ||
           await ctx.store.computeSourceDigest(workCopy, signal) !== preparedSourceDigest) {
         throw new Error("Candidate build does not match the prepared source snapshot");
       }
       return { design: parsedDesign.success ? parsedDesign.data : DesignConstraintsSchema.parse(designDoc),
-        ...(numericControls !== undefined ? { numericControls } : {}), candidateSourceDigest: copied, preparedSourceDigest, artifact };
+        ...(tuningHint ? { tuningHint } : {}), candidateSourceDigest: copied, preparedSourceDigest, artifact };
     };
     if (compilationCache) {
       const compiled = await compilationCache.validateAndBuildWithReceipt(
