@@ -1,5 +1,6 @@
 import {
   ACTION_RUN_LIMIT, MAX_VISUAL_REVIEW_BYTES, ExperienceReviewRequestSchema, ExperienceReviewSchema, ExperienceReviewViewSchema, canonicalJson,
+  ReplaySampleSchema, actionInputsMatch, replayPath, type ReplaySample,
   type AssertionResult, type ExperienceProbe, type ExperienceReview, type ExperienceReviewRequest,
   type ExperienceReviewView, type GameSnapshot, type PlaytestProfile, type TerminalOutcomeRunEvidence, type ViewportPreset,
 } from "@pressmake/protocol";
@@ -20,6 +21,7 @@ export { hostAudioProbeScript } from "./representative-audio.js";
 type AudioMode = ExperienceReviewRequest["audio"];
 type Frame = ExperienceReviewView["frames"][number];
 type Input = ExperienceReviewView["inputs"][number];
+type Edge = Input & { point?: [number, number] };
 const MAX_COMPARISON_PADDING_MS = 1500;
 export interface ReviewSource {
   viewport: ViewportPreset;
@@ -109,8 +111,40 @@ async function persistFrames(samples: Capture[], zero: number, run: Frame["run"]
   return frames;
 }
 
+// Record state even on a completed input sequence whose postcondition failed.
+// A failed dispatch, missing release or a timeout before the outcome read is a gap.
+function sampleAction(view: ViewportPreset, probe: ExperienceProbe, prior: ExperienceProbe | undefined,
+  outcome: { before: GameSnapshot; after: GameSnapshot }, inputs: Edge[], releases: Input[]) {
+  const { before, after } = outcome;
+  if (before.phase !== "playing" || before.seed !== after.seed || before.sceneId !== after.sceneId ||
+      after.tick <= before.tick) return;
+  const sequence = probe[view.id] ?? probe.mobile;
+  const edges = [...inputs.map(e => ({ ...e, down: true })),
+    ...releases.filter(e => e.step < sequence.length).map(e => ({ ...e, down: false }))].sort((a,b) => a.atMs - b.atMs);
+  if (!actionInputsMatch(sequence, view.hasTouch, edges)) return;
+  const names = new Set([probe.metric?.name, probe.finalState?.name, prior?.metric?.name, prior?.finalState?.name,
+    ...stateDelta(before, after).map(change => change.name)]);
+  const metrics = [...names].flatMap(name => {
+    if (!name || name.length > 80 || !Object.hasOwn(before.metrics, name) || !Object.hasOwn(after.metrics, name) ||
+        isClockMetricKey(name) || isFrameTimingKey(name) || isNonDeterministicAudioAmplitudeKey(name)) return [];
+    const from = before.metrics[name], to = after.metrics[name];
+    return typeof from === typeof to && String(from).length <= 120 && String(to).length <= 120 ? [{ name, from, to }] : [];
+  }).slice(0, 6);
+  const positions = (s: GameSnapshot) => new Map(s.objects.filter(o => o.sceneId === before.sceneId)
+    .map(o => [o.objectId, JSON.stringify(o.screenBounds ?? null)]));
+  const a = positions(before), b = positions(after);
+  const objects = [...new Set([...a.keys(), ...b.keys()])].filter(id => id.length <= 128 && a.get(id) !== b.get(id));
+  return ReplaySampleSchema.safeParse({
+    viewportId: view.id, width: view.width, height: view.height, fromTick: before.tick, toTick: after.tick,
+    pathDigest: sha256Hex(replayPath(probe, view.id)),
+    controlsDigest: sha256Hex(canonicalJson(inputs.map(i => [i.step, i.control, i.point ?? null]))),
+    metrics, objects: objects.slice(0, 4),
+    events: after.recentEvents.filter(e => e && e.length <= 128 && !before.recentEvents.includes(e)).slice(0, 4),
+  }).data;
+}
+
 async function play(source: ReviewSource, ctx: ReviewContext, probe: ExperienceProbe,
-  run: Frame["run"], audio: AudioMode, store: StoreMedia, horizonMs?: number) {
+  run: Frame["run"], audio: AudioMode, store?: StoreMedia, horizonMs?: number) {
   const session = await source.open(audio);
   const { viewport } = source;
   const now = () => session.evaluate<number>("window.__pmReviewClock.now()");
@@ -119,8 +153,10 @@ async function play(source: ReviewSource, ctx: ReviewContext, probe: ExperienceP
     return state?.seed === ctx.seed && state.sceneId === ctx.startSceneId ? state : null;
   };
   const samples: Capture[] = [];
+  let outcome: { before: GameSnapshot; after: GameSnapshot } | undefined;
   let lost = false;
   const capture = async (role: Frame["role"]) => {
+    if (!store) return;
     ctx.signal?.throwIfAborted();
     try {
       const start = await now();
@@ -142,9 +178,9 @@ async function play(source: ReviewSource, ctx: ReviewContext, probe: ExperienceP
     const initial = await validState();
     if (initial?.phase === "menu") await session.triggerRealStart([]);
     if ((await validState())?.phase !== "playing") throw Error("Could not start bound review scene");
-    const mapped = viewport.id === "desktop" && run === "primary" && !probe.concurrent
+    const mapped = store && viewport.id === "desktop" && run === "primary" && !probe.concurrent
       ? await mappedControls(session, probe).catch(() => undefined) : undefined;
-    const legends = ctx.experienceReviewRequest?.discoverActions &&
+    const legends = store && ctx.experienceReviewRequest?.discoverActions &&
       viewport.id === "desktop" && run === "primary" ? await readLegends(session).catch(() => []) : [];
     const sequence = resolveExperienceProbeSequence(probe, viewport);
     const target = run === "alternative" && horizonMs !== undefined && ctx.profile.experienceProbe?.metric;
@@ -171,10 +207,11 @@ async function play(source: ReviewSource, ctx: ReviewContext, probe: ExperienceP
           signal: ctx.signal,
           send: async (method, args) => {
             const receipt = await session.sendCdp(method, args);
-            flight ??= collect().catch(() => { lost = true; });
+            if (store) flight ??= collect().catch(() => { lost = true; });
             return receipt;
           },
           readSnapshot: validState, pause: session.pause, evaluate: session.evaluate,
+          onOutcome: (before, after) => { if (!repeat && run === "primary") outcome = { before, after }; },
           beforeStep: async (index) => {
             // A preparatory wait can span a countdown or a prior transition.
             if (!repeat && index === firstControl) {
@@ -206,11 +243,11 @@ async function play(source: ReviewSource, ctx: ReviewContext, probe: ExperienceP
     }
     await capture(run === "primary" ? "after" : "alternative");
     const end = samples.at(-1);
-    if (completed && run === "primary" && (await validState())?.phase === "playing") {
+    if (store && completed && run === "primary" && (await validState())?.phase === "playing") {
       await replay(true);
       await capture("repeat");
     }
-    const report = await session.evaluate<{ inputs: (Input & { point?: [number, number] })[]; releases?: Input[]; windows: unknown;
+    const report = await session.evaluate<{ inputs: Edge[]; releases?: Input[]; windows: unknown;
       outcome?: "reached" | "sampled" | "unknown" }>(
       "(() => { window.__PRESSMAKE_HOST_AUDIO_PROBE__?.read(); return window.__pmReviewClock.finish() })()");
     const zero = report.inputs[0]?.atMs;
@@ -231,8 +268,10 @@ async function play(source: ReviewSource, ctx: ReviewContext, probe: ExperienceP
       horizonMs: end && start ? end.end - start.end : undefined,
       controls: canonicalJson(initialInputs.map(i => [i.control, i.point ?? null])),
       mapped, legends,
-      inputs, frames: await persistFrames(samples, zero, run, store, ctx),
-      audio: await storeGameAudio(audio, report.windows, zero, store),
+      sample: outcome && !session.pageErrors.length && !session.consoleErrors.length
+        ? sampleAction(viewport, probe, ctx.experienceReviewRequest?.prior?.probe, outcome, initialInputs, report.releases ?? []) : undefined,
+      inputs, frames: store ? await persistFrames(samples, zero, run, store, ctx) : [],
+      audio: store ? await storeGameAudio(audio, report.windows, zero, store) : undefined,
       completed: completed && !lost && !session.pageErrors.length && !session.consoleErrors.length,
     };
   } finally {
@@ -247,12 +286,21 @@ export async function collectExperienceReview(ctx: ReviewContext, sources: Revie
   const request = ExperienceReviewRequestSchema.safeParse(ctx.experienceReviewRequest).data;
   if (!request || ctx.fastSmoke || !sources.length) return;
   const views: ExperienceReviewView[] = [];
+  const samples: ReplaySample[] = [], prior: ReplaySample[] = [];
   let legends: Legend[] = [];
   const unknown = () => { ctx.signal?.throwIfAborted(); return undefined; };
   for (const source of sources) {
-    if (!probe) break;
     ctx.signal?.throwIfAborted();
     const { id: viewportId, width, height } = source.viewport;
+    const saved = request.prior?.probe;
+    const same = saved && probe && replayPath(saved, viewportId) === replayPath(probe, viewportId);
+    // A one-shot replay in a clean scene, no extra media, repeats or action discovery.
+    // Reuse existing primary and locked runs, including wording-only changes.
+    if (saved && !same && !ctx.profile.regressionProbes?.some(p => canonicalJson(p) === canonicalJson(saved))) {
+      const rerun = await play(source, ctx, saved, "primary", "unavailable").catch(unknown);
+      if (rerun?.sample) prior.push(rerun.sample);
+    }
+    if (!probe || request.prior?.only) continue;
     const store = await createReviewStore(ctx.evidenceOutputDir, ctx.evidenceBaseDir).catch(unknown);
     const alternative = chooseAlternative(ctx, source.viewport, request, probe);
     const primary = store && await play(source, ctx, probe, "primary", request.audio, store).catch(unknown);
@@ -286,11 +334,20 @@ export async function collectExperienceReview(ctx: ReviewContext, sources: Revie
       a.id === "representative_action_replayed" && a.passed)) ? null : primary?.mapped;
     await reviewConcurrent(source, ctx, probe, mapped, view);
     const valid = ExperienceReviewViewSchema.safeParse(view);
-    if (valid.success) views.push(valid.data);
+    if (valid.success) {
+      views.push(valid.data);
+      if (primary?.sample) samples.push(primary.sample);
+    }
   }
   const review: ExperienceReview = {
     version: 1, artifactDigestHex: ctx.artifact.artifactDigestHex, seed: ctx.seed, sceneId: ctx.startSceneId,
-    ...(request.alternative && ctx.artifact.builtFromSourceRev ? { sourceRev: ctx.artifact.builtFromSourceRev } : {}),
+    ...(ctx.artifact.builtFromSourceRev ? {
+      sourceRev: ctx.artifact.builtFromSourceRev,
+      ...(samples.length ? { samples } : {}),
+      ...(request.prior && prior.length ? { prior: {
+        sourceRev: request.prior.sourceRev, evidenceId: request.prior.evidenceId, samples: prior,
+      } } : {}),
+    } : {}),
     ...(request.intent ? { intentDigestHex: sha256Hex(request.intent) } : {}), views,
   };
   if (request.intent && (request.actionProbes?.length || request.discoverActions)) {

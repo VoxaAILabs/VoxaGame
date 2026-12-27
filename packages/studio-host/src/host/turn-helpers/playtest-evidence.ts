@@ -76,6 +76,7 @@ import {
   candidateBehavior,
   extractCandidatePlaytestUiLayoutHints,
 } from "./candidate-build.js";
+import { currentEditBase, editBaseline, editReplayFeedback } from "./edit-replay.js";
 
 // Failure text alone omits the successful viewport. Only report a stall for
 // a completed differential against idle at matched ticks. Failed setup, early
@@ -931,11 +932,13 @@ export async function playtestCandidateWorkspaceOp(
     const usedSeed = params.seed ?? profile.defaultSeed;
     const usedSceneId = params.sceneId ?? profile.defaultSceneId;
     const runner = params.playtestOverride ?? host.playtest;
+    const base = params.onVerifiedEvidence && !params.privateCandidate && !params.sealPreparedSource &&
+      params.trustedCreatorRequest ? editBaseline(ctx) : undefined;
     const evidence = await independentRead(() => playback = runner.run({
       artifact: { ...built, builtFromSourceRev: candidate.preparedSourceDigest },
       profile,
       ...(coveredAllBaseViewports && (params.sealPreparedSource || (params.privateCandidate && params.onVerifiedEvidence) ||
-          (candidate.design.playDirection && (params.privateCandidate || params.onVerifiedEvidence)))
+          base || (candidate.design.playDirection && (params.privateCandidate || params.onVerifiedEvidence)))
         ? experienceReviewOptions(ctx, candidate.design, undefined, params.trustedCreatorRequest) : {}),
       seed: usedSeed,
       startSceneId: usedSceneId,
@@ -1148,6 +1151,7 @@ export async function playtestCandidateWorkspaceOp(
       ? "Repair the gameplay logic and replay both paths. Keep the rule unchanged."
       : "Verify the original rule against these observations before freezing the next version. Preserve intentional shortcuts. Leave unresolved outcomes unverified.");
     const uiSummaryNotes = [
+      base && currentEditBase(ctx, base) && editReplayFeedback(base, evidence, candidate.preparedSourceDigest, built.artifactDigestHex),
       ...ruleNotes,
       coveredAllBaseViewports && sanitizeLocalPathsForStorage(directionFeedback(candidate.design, evidence)),
       candidate.tuningHint,

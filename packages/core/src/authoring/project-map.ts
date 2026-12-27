@@ -15,6 +15,37 @@ function names(value: unknown) {
   return Array.isArray(value) ? value.filter(safeName) : [];
 }
 
+// Link code to a specific replay declaration without indexing free text, coordinates or thresholds.
+function replayLinks(design: JsonObject) {
+  const primary = record(design.experienceProbe);
+  const rule = record(design.gameplayRule);
+  const paths: readonly (readonly [string, JsonObject])[] = [
+    ["experienceProbe", primary],
+    ["gameplayRule", { ...record(rule.alternative), metric: rule.metric, finalState: rule.finalState }],
+    ...rows(design.regressionProbes).slice(0, 16).map((p, i) => ["regressionProbes[" + i + "]", p] as const),
+    ...rows(design.actionProbes).slice(0, 18).map((p, i) => ["actionProbes[" + i + "]", p] as const),
+  ] as const;
+  return paths.flatMap(([path, p]) => {
+    const controls = new Set<string>(), metrics = new Set(names([
+      record(p.metric).name, record(p.finalState).name, record(p.outcome).metric,
+      record(p.contact).metric, record(p.precondition).metric, record(p.concurrent).heldMetric,
+    ]));
+    const gestures = new Set<string>();
+    for (const view of ["desktop", "mobile", "mobile-landscape"]) for (const step of rows(p[view]).slice(0, 6)) {
+      if (safeName(step.type)) gestures.add(step.type);
+      const target = (value: unknown) => record(value).target;
+      for (const key of names([step.code, ...names(step.codes), target(step.at), target(step.from), target(step.to),
+        ...rows(step.points).map(target)])) controls.add(key);
+      const waitFor = record(record(step.until).condition).metric;
+      if (safeName(waitFor)) metrics.add(waitFor);
+    }
+    return controls.size || metrics.size || gestures.size ? [{ path, gestures: [...gestures].slice(0, 6),
+      ...(path === "experienceProbe" && typeof record(design.playDirection).keep === "string"
+        ? { cue: "playDirection.keep" } : {}), controls: [...controls].slice(0, 6),
+      metrics: [...metrics].slice(0, 5) }] : [];
+  });
+}
+
 function declarations(sources: Map<string, string>, unknown: Set<string>) {
   function read(path: string) {
     if (!sources.has(path)) return {};
@@ -53,7 +84,7 @@ function declarations(sources: Map<string, string>, unknown: Set<string>) {
   ]))];
   const specs = names(rows(config.specs).map(s => s.key));
   const values = names(Object.keys(record(config.values)));
-  return { project, objects, slots, metrics, specs, values,
+  return { project, objects, slots, metrics, specs, values, replays: replayLinks(design),
     locks: names(rows(design.lockedRules).map(rule => rule.id)),
     gameplayRule: !!design.gameplayRule, camera: safeName(doc.cameraEntityId) ? doc.cameraEntityId : undefined };
 }
@@ -129,8 +160,18 @@ export function buildProjectMap(input: ProjectMapInput) {
   if (focus.objectId && !selected.length) unknown.add("object binding missing or scene mismatch");
   if (focus.objectId && selected.some(s => !s.sceneId)) unknown.add("unverified scene");
   if (selected.length > 1) unknown.add("multiple object declarations");
-  const bound = selected.flatMap(b => b.tuningKeys);
-  const slotIds = new Set(names([focus.assetSlotId, ...selected.map(b => b.assetSlotId)]));
+  const sample = input.replay && safeName(input.replay.sceneId) && !invalid && !mismatch &&
+    (!focus.sceneId || focus.sceneId === input.replay.sceneId) ? input.replay : undefined;
+  const moved = [...new Set(names(sample?.objects))].slice(0, 4);
+  const events = [...new Set(names(sample?.events))].slice(0, 4);
+  const observedObjects = all.filter(b => moved.includes(b.objectId) && b.sceneId === sample?.sceneId);
+  const leads = focused ? selected : [...observedObjects,
+    ...all.filter(b => b.tuningKeys.some(k => input.changedConfigKeys?.includes(k)))];
+  const bound = leads.flatMap(b => b.tuningKeys);
+  const slotIds = new Set(names([focus.assetSlotId, ...leads.map(b => b.assetSlotId)]));
+  if (!focused && !slotIds.size) {
+    for (const slot of meta.slots.slice(0, 4)) slotIds.add(slot.slotId);
+  }
   for (const slot of meta.slots) if (slot.adoptedPath === focus.path) slotIds.add(slot.slotId);
   const slots = meta.slots.filter(s => slotIds.has(s.slotId));
   const resources = new Set(slots.map(s => s.adoptedPath));
@@ -148,12 +189,16 @@ export function buildProjectMap(input: ProjectMapInput) {
   const matches = new Set(selected);
   const related = all.filter(b => !matches.has(b) && (
     (b.assetSlotId && sharedIds.has(b.assetSlotId)) || b.tuningKeys.some(k => keys.includes(k))));
-  const bindings = focused ? [...selected, ...related] :
-    all.sort((a, b) => Number(b.tuningKeys.some(k => recentKeys.includes(k))) - Number(a.tuningKeys.some(k => recentKeys.includes(k))));
+  const bindings = focused ? [...selected, ...related] : [...new Set([...leads, ...all])];
   const observed = focused ? [] : [...new Set(names(input.observedMetrics)
     .filter(name => meta.metrics.includes(name)))].slice(0, 4);
   const metrics = take([...new Set([...observed, ...meta.metrics])], 4);
+  const replayMetrics = [...new Set(names(sample?.metrics))].slice(0, 4);
+  const replays = meta.replays.filter(r => !focused || selected.length ||
+    [...r.controls, ...r.metrics].some(name => name === focus.event || name === focus.symbol ||
+      name === focus.configKey || replayMetrics.includes(name)));
   const terms = new Set(names([focus.event, focus.symbol, ...(mismatch ? [] : [focus.objectId]), ...sharedIds, ...keys,
+    ...events, ...moved, ...replayMetrics, ...replays.slice(0, 4).flatMap(r => [...r.controls, ...r.metrics]),
     ...(!focused ? metrics : []), ...selected.flatMap(b => b.props ?? []).slice(0, 4)]));
   for (const slot of slots) {
     terms.add(slot.adoptedPath);
@@ -190,6 +235,17 @@ export function buildProjectMap(input: ProjectMapInput) {
     order.indexOf(item.evidence) - (priority.has(item.name) ? 12 : 0) -
     (item.peerKeys && !metrics.includes(item.name) && !focus.symbol && !focus.event ? 4 : 0);
   locations.sort((a, b) => locationRank(a) - locationRank(b));
+  const site = (name: string, read: boolean) => {
+    const hit = locations.find(l => l.name === name && (read ? l.evidence === "member read" :
+      l.evidence === "member write" || l.evidence === "assignment"));
+    return hit ? [[name, hit.path, hit.line, hit.evidence]] : [];
+  };
+  const feedback = [...new Set([...replayMetrics, ...replays.flatMap(r => r.metrics)])].slice(0, 4)
+    .flatMap(name => [...site(name, false), ...site(name, true)]);
+  const signals = [...new Set([...events, ...replays.flatMap(r => r.controls)])].slice(0, 6).flatMap(name => {
+    const hit = locations.find(l => l.name === name && l.evidence === "literal");
+    return hit ? [[name, hit.path, hit.line, hit.evidence]] : [];
+  });
   const writes = new Set(locations.filter(l => l.evidence === "member write" || l.evidence === "assignment").map(l => l.name));
   // Reserve one lead per changed metric before the compact host projection.
   // A repeated spelling or a display field does not identify an edit target.
@@ -251,6 +307,8 @@ export function buildProjectMap(input: ProjectMapInput) {
       ...(matches.has(b) ? { matchesId: true } : {}),
     })),
     config, slots: take(slots, 4),
+    ...(replays.length || sample ? { replay: { checks: take(replays, 5), feedback, signals,
+      ...(sample ? { during: { sceneId: sample.sceneId, moved, events, metrics: replayMetrics } } : {}) } } : {}),
     preserve: { locks: take(meta.locks, 6), metrics, gameplayRule: meta.gameplayRule,
       ...(meta.camera ? { camera: meta.camera } : {}) },
     locations: take(locations, focused ? 12 : 7),
