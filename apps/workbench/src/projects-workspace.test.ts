@@ -2137,6 +2137,56 @@ describe("Lane R5-A: Welcome Original Immediate Feedback, True Cancel & Epoch Fe
     expect(hSave.recoveryEl.dataset.recoveryStage).toBe("v0");
   });
 
+  it("restores a disconnected Home submission without starting a project and consumes it only on explicit submit", async () => {
+    vi.useFakeTimers();
+    const storage = createMemoryStorage();
+    const prompt = "做一个 2D 像素风屋顶跳跃躲避激光的游戏";
+    const first = makeR5AHarness({ storage, aiReady: false });
+    first.dom.inpWelcomeHeroIdea.value = prompt;
+    first.submitSync();
+    await vi.advanceTimersByTimeAsync(20);
+    first.submitSync();
+    await vi.advanceTimersByTimeAsync(20);
+    expect(first.openAiSettingsSpy).toHaveBeenCalledWith("agent");
+    expect(first.createCalls).toHaveLength(0);
+    expect(first.composerSubmitSpy).not.toHaveBeenCalled();
+    expect(readInstantOriginalDrafts(storage)).toMatchObject([{ state: "awaiting_connection", rawPrompt: prompt }]);
+    first.workspace.disposeWelcomeOriginal();
+
+    const next = makeR5AHarness({ storage, aiReady: true });
+    next.workspace.refreshWelcomeOriginalRecovery();
+    expect(next.recoveryEl.dataset.recoveryStage).toBe("awaiting_connection");
+    expect(findNodeByAttr(next.recoveryEl, "welcomeRecoveryAction", "verify_create")).toBeNull();
+    next.clickRecoveryAction("restore_input");
+    await vi.advanceTimersByTimeAsync(20);
+    expect(next.dom.inpWelcomeHeroIdea.value).toBe(prompt);
+    expect(next.createCalls).toHaveLength(0);
+    expect(next.composerSubmitSpy).not.toHaveBeenCalled();
+    next.submitSync();
+    await vi.advanceTimersByTimeAsync(20);
+    expect(next.createCalls).toHaveLength(1);
+    expect(next.composerSubmitSpy).toHaveBeenCalledTimes(1);
+    expect(readInstantOriginalDrafts(storage).some(d => d.state === "awaiting_connection")).toBe(false);
+    next.workspace.disposeWelcomeOriginal();
+  });
+
+  it("does not revive a discarded disconnected idea on restart", async () => {
+    vi.useFakeTimers();
+    const storage = createMemoryStorage();
+    const first = makeR5AHarness({ storage, aiReady: false });
+    first.dom.inpWelcomeHeroIdea.value = "做一个 2D 像素风屋顶跳跃游戏";
+    first.submitSync();
+    await vi.advanceTimersByTimeAsync(20);
+    first.clickRecoveryAction("dismiss");
+    first.workspace.disposeWelcomeOriginal();
+    const next = makeR5AHarness({ storage, aiReady: false });
+    next.workspace.refreshWelcomeOriginalRecovery();
+    expect(readInstantOriginalDrafts(storage)).toEqual([]);
+    expect(next.createCalls).toHaveLength(0);
+    expect(next.composerSubmitSpy).not.toHaveBeenCalled();
+    next.workspace.disposeWelcomeOriginal();
+  });
+
   it("retains in-memory recovery after a failed write and keeps healthy drafts at the storage limit", () => {
     const storage = createMemoryStorage();
     const now = Date.now();

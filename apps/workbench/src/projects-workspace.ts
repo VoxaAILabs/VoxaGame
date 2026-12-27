@@ -272,6 +272,8 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
   let welcomeAiFingerprintInUse: string | undefined;
   let cachedHostSignature: string | null = null;
   let restoringWelcomeDraft = false;
+  // Only an explicit restore or submission binds the Home editor to a saved idea.
+  let homeDraftId: string | undefined;
   let titlebarRenaming = false;
   let titlebarRenameSaving = false;
   let titlebarRenameContext: {
@@ -1017,6 +1019,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
     recoveryOpts?: { forceReplace?: boolean; dropMissingAttachments?: boolean },
   ): void {
     if (action === "dismiss") {
+      if (homeDraftId === draft.creationId) homeDraftId = undefined;
       welcomeOriginal.dismissInstantDraft(draft.creationId);
       syncWelcomeHeroIdeaPlaceholder();
       return;
@@ -1033,6 +1036,8 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
     const epoch = welcomeOriginal.getEpoch();
     const canApply = () =>
       getSurface() === "home" &&
+      (draft.state !== "awaiting_connection" || welcomeOriginal.getInstantDrafts().some(item =>
+        item.creationId === draft.creationId && item.updatedAtMs === draft.updatedAtMs && item.state === draft.state)) &&
       shell.getSurfaceNavGen?.() === navGen &&
       welcomeOriginal.getEpoch() === epoch &&
       !pendingWelcomeRequest &&
@@ -1077,6 +1082,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
         restoringWelcomeDraft = true;
         try {
           if (context.turns.setDraftAttachments?.("home", restoredAttachments) === false) return;
+          homeDraftId = draft.state === "awaiting_connection" ? draft.creationId : undefined;
           if (dom.inpWelcomeHeroIdea) {
             dom.inpWelcomeHeroIdea.value = draft.rawPrompt;
             autoResizeWelcomeHeroInput();
@@ -1143,6 +1149,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
       restoringWelcomeDraft = true;
       try {
         if (context.turns.setDraftAttachments?.("home", restoredAttachments) === false) return;
+        homeDraftId = undefined;
         if (dom.inpWelcomeHeroIdea) {
           dom.inpWelcomeHeroIdea.value = draft.rawPrompt;
           autoResizeWelcomeHeroInput();
@@ -4248,7 +4255,18 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
           : null,
       desktop,
     });
-    context.turns.setOnHomeAttachmentsChanged?.(() => cancelWelcomePreparation("attachments"));
+    context.turns.setOnHomeAttachmentsChanged?.(() => {
+      if (homeDraftId && !restoringWelcomeDraft) {
+        const bound = welcomeOriginal.getInstantDrafts().find(item => item.creationId === homeDraftId);
+        if (bound?.state === "awaiting_connection" && (bound.attachmentCount ?? 0) >
+            (context.turns.getDraftAttachments?.("home")?.length ?? 0)) {
+          // A removed reference must not reappear when the saved idea is restored.
+          welcomeOriginal.dismissInstantDraft(homeDraftId);
+          homeDraftId = undefined;
+        }
+      }
+      cancelWelcomePreparation("attachments");
+    });
     const handleWelcomeHeroSubmit = async (opts?: {
       draft?: WelcomeOriginalDraftRecord;
       reprepare?: boolean;
@@ -4330,7 +4348,10 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
         const t0 = performance.now();
         let plannerMs: number | undefined;
         let localPlayable: FastFirstPlayablePlanResponse["localPlayable"];
-        const creationId = opts?.instantDraft?.creationId ?? createWelcomeOriginalRequestId(welcomeOriginal.getEpoch());
+        const boundDraft = !opts && homeDraftId
+          ? welcomeOriginal.getInstantDrafts().find(item => item.creationId === homeDraftId && item.state === "awaiting_connection")
+          : undefined;
+        const creationId = opts?.instantDraft?.creationId ?? boundDraft?.creationId ?? createWelcomeOriginalRequestId(welcomeOriginal.getEpoch());
         const initialAiFingerprint = context.settings.isAiReady() ? getCurrentAiFingerprint() : undefined;
         const pendingAiSettingsBeforeSubmit = getPendingAiSettingsWrite(settingsState) ? settingsState.aiSettings : undefined;
         const checkConnection = !opts?.instantDraft && !initialAiFingerprint;
@@ -4423,6 +4444,24 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
           // click into a paid request if settings change while the planner is pending.
           // Keep the Home draft (including images) intact until another explicit submit.
           if (!opts?.instantDraft && (!initialAiFingerprint || !context.settings.isAiReady())) {
+            const key = homeAttachments.length ? createWelcomeAttachmentDraftKey() : undefined;
+            const stored = key ? await saveWelcomeDraftAttachments(key, homeAttachments) : null;
+            if (!isRequestCurrent() || (boundDraft && homeDraftId !== boundDraft.creationId)) {
+              if (key && stored?.ok) void deleteWelcomeDraftAttachments(key);
+              return;
+            }
+            const savedLocally = welcomeOriginal.rememberHomeDraft({
+              creationId, rawPrompt: rawIdea, decoratedPrompt: idea, style,
+              initialName: deriveInstantOriginalTitle(rawIdea, { locale: currentLocale() }),
+              engineId: route.engineId,
+              ...(key ? { attachmentDraftKey: key, attachmentCount: homeAttachments.length } : {}),
+              attachmentState: !key ? "none" : stored?.ok ? "ready" : "failed",
+            });
+            if (savedLocally || welcomeOriginal.getInstantDrafts().some(item => item.creationId === creationId)) homeDraftId = creationId;
+            else if (key && stored?.ok && !isAttachmentKeyReferencedByAnyDraft(key)) void deleteWelcomeDraftAttachments(key);
+            if (!savedLocally || (key && !stored?.ok)) {
+              shell.showToast(tr("草稿未能完整保存，关闭前请备份输入和参考图。", "Could not save the full draft. Keep a copy of your text and images before closing."), 5000);
+            }
             if (!context.settings.isAiReady()) {
               await context.settings.openAiSettingsModal("agent");
             } else {
@@ -4488,6 +4527,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
             keepEpoch: activeEpoch,
           });
           activeEpoch = started.epoch;
+          if (boundDraft) homeDraftId = undefined;
 
           const timingSample: InstantCreateTimingSample = {
             creationId,
@@ -4956,6 +4996,10 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
     welcomeSubmitHandler = handleWelcomeHeroSubmit;
     dom.inpWelcomeHeroIdea?.addEventListener("input", () => {
       autoResizeWelcomeHeroInput();
+      if (!restoringWelcomeDraft && homeDraftId && !dom.inpWelcomeHeroIdea.value.trim()) {
+        welcomeOriginal.dismissInstantDraft(homeDraftId);
+        homeDraftId = undefined;
+      }
       if (!restoringWelcomeDraft) cancelWelcomePreparation("input");
       syncWelcomeHeroIdeaPlaceholder();
     });
