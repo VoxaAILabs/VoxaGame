@@ -1597,6 +1597,8 @@ describe("@pressmake/workbench M5R — Capability-driven Providers Registry, Def
     });
     expect(resolveStarterPromptRecipes([], "pixel-dash").length).toBeGreaterThanOrEqual(3);
     expect(resolveStarterPromptRecipes([], "blank").length).toBeGreaterThanOrEqual(3);
+    expect(resolveStarterPromptRecipes([], "harbor-post-pilot")).toEqual([]);
+    expect(resolveStarterPromptRecipes([], "custom", "en-US")).toEqual([]);
   });
 
   it("fills or switches starter recipes while preserving an unsent custom draft", () => {

@@ -548,6 +548,11 @@ export function createAgentsPanelController(
     subCaption.textContent = tr("本机订阅", "Local Subscriptions");
     const subCard = document.createElement("div");
     subCard.className = "settings-group-card";
+    const needsSetup = !callbacks.isAiReady();
+    if (needsSetup) {
+      const rank = (row: AgentOverviewRowSpec) => row.ready ? 0 : row.needsLogin ? 1 : 2;
+      localSubscriptionRows.sort((a, b) => rank(a) - rank(b));
+    }
     for (const item of localSubscriptionRows) {
       subCard.appendChild(buildEngineRow(item));
     }
@@ -618,7 +623,29 @@ export function createAgentsPanelController(
     keyCard.appendChild(instrRow);
     keySection.append(keyCaption, keyCard);
 
-    listEl.append(subSection, keySection);
+    const preferKey = needsSetup && byokReady && !localSubscriptionRows.some(item => item.ready);
+    if (needsSetup) {
+      const installed = localSubscriptionRows.find(item => item.ready)
+        ?? localSubscriptionRows.find(item => item.needsLogin);
+      const hint = document.createElement("p");
+      hint.className = "settings-row-sub settings-connection-hint";
+      const fromHome = shell?.getSurface?.() === "home";
+      const draft = fromHome && dom.inpWelcomeHeroIdea?.value.trim();
+      const next = preferKey
+        ? tr("可选用已配置的 API Key。", "You can use a configured API key. ")
+        : installed?.ready
+          ? tr(`${installed.title} 已登录，可设为默认。`, `${installed.title} is signed in. You can set it as default. `)
+          : installed
+            ? tr(`本机已有 ${installed.title}，登录后可用。`, `${installed.title} is installed. Sign in to use it. `)
+            : tr("可使用自己的 API Key 或本机订阅。", "Use your own API key or local subscription. ");
+      hint.textContent = (draft ? tr("这个点子需要连接 AI。", "This idea needs AI. ") : "")
+        + next + tr("发送时使用你的账户，可能产生费用。", "Sending uses your account and may incur charges.")
+        + (draft ? tr("点「完成」回到草稿，确认后再发送。", " Choose Done to review your draft before sending.")
+          : fromHome ? tr("也可点「完成」回首页直接试玩。", " Choose Done to play a game from Home.") : "");
+      listEl.appendChild(hint);
+    }
+    if (preferKey) listEl.append(keySection, subSection);
+    else listEl.append(subSection, keySection);
   }
 
   function syncAgentViewVisibility(): void {

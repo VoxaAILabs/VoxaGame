@@ -1,5 +1,8 @@
 import playDeclarations from "./voxa-play.json";
 import { samplePlaytestSimulationTick } from "@pressmake/game-sdk";
+import { createStageRetry } from "@pressmake/game-sdk/recent-play";
+import { createConfiguredGltfLoader } from "@pressmake/three-runtime/actor-loader";
+import assets from "./assets.manifest.json";
 import {
   createVoxaPlayRuntime,
   loseCanvasWebGLContext,
@@ -21,7 +24,9 @@ function find<T extends HTMLElement>(id: string): T {
 
 const shell = find("game-shell");
 const stage = find("three-root");
-const view = createView(stage);
+const modelPath = assets.slots.find(slot => slot.slotId === "capybara-model")?.adoptedPath
+  ?? "assets/models/capybara.glb";
+const view = createView(stage, () => createConfiguredGltfLoader().loadAsync(`./${modelPath}`));
 const welcome = find("welcome"), dash = find("playing-ui"), end = find("end");
 const titleEl = find("title"), subtitleEl = find("subtitle"), welcomeNote = find("welcome-note");
 const startBtnLabel = find("btn-start-label");
@@ -229,10 +234,21 @@ function ui(force = false): void {
 }
 
 type Start = { seed?: number; sceneId?: string; startSceneId?: string };
+const recent = createStageRetry<typeof run, Drive>(1 / STEP, state => {
+  run = state;
+  resetPresentation();
+});
 function restart(start?: Start | number, play = true) {
+  recent.clear();
   const options = typeof start === "number" ? { seed: start } : (start ?? {});
   run = createRun(typeof options.seed === "number" && Number.isSafeInteger(options.seed) ? options.seed : run.seed,
     options.startSceneId || options.sceneId || run.sceneId, play ? "playing" : "menu");
+  resetPresentation();
+  if (play) voxaPlay.notifyStarted();
+  return snapshot();
+}
+
+function resetPresentation() {
   Object.assign(previous, run);
   accumulator = 0;
   updateAfter = 0;
@@ -243,8 +259,6 @@ function restart(start?: Start | number, play = true) {
   view.reset();
   clearControls();
   ui(true);
-  if (play) voxaPlay.notifyStarted();
-  return snapshot();
 }
 
 function togglePause(): void {
@@ -425,6 +439,7 @@ const hook = {
 (window as Window & { __PRESSMAKE__?: typeof hook }).__PRESSMAKE__ = hook;
 
 const cleanupBridge = initDormantPreviewBridge({
+  recent,
   getRun: () => run,
   getTuning: () => ({ ...base }),
   applyTuningPatch: (patch) => { applyConfigPatch({ ...patch }); },
@@ -518,7 +533,10 @@ function frame(now: number): void {
   if (automatic && run.phase === "playing") {
     accumulator += dt;
     const input = drive();
-    while (accumulator >= STEP && run.phase === "playing") { step(input); accumulator -= STEP; }
+    while (accumulator >= STEP && run.phase === "playing") {
+      step(scripted ? input : recent.next(run, input, !!(input.gas || input.steer)));
+      accumulator -= STEP;
+    }
   }
   const alpha = run.phase === "playing" && automatic ? accumulator / STEP : 1;
   renderPose.x = lerp(previous.x, run.x, alpha);

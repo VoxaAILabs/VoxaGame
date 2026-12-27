@@ -6,7 +6,7 @@ import {
 } from "@pressmake/three-runtime/live-art-recipe";
 import type { BoundArtRecipe } from "@pressmake/three-runtime/look-spec-adapter";
 import { buildSkiff } from "./boat.ts";
-import { createCapys } from "./capy.ts";
+import { createCapys, type LoadRider } from "./capy.ts";
 import { buildRiver } from "./scenery.ts";
 import type { Pose, Run, Tuning } from "./state.ts";
 import { PIER, SHORE, WATER_LEVEL, inWater } from "./river.ts";
@@ -212,7 +212,7 @@ function environment(renderer: T.WebGLRenderer): T.WebGLRenderTarget {
   return radiance;
 }
 
-export function createView(stage: HTMLElement): View {
+export function createView(stage: HTMLElement, loadRider: LoadRider): View {
   const canvas=document.createElement("canvas");
   const context=canvas.getContext("webgl2",{ alpha:false, antialias:false, powerPreference:"high-performance" });
   if(!context) return canvasFallback(stage,document.createElement("canvas"));
@@ -235,7 +235,7 @@ export function createView(stage: HTMLElement): View {
   }
   const water=softwareRasterizer ? new SoftwareRiverSurface(renderer,scene) : new RiverSurface(renderer,bed,scene);
   const skiff=buildSkiff(scene,scenery.timber,scenery.rail);
-  const capys=createCapys(scene,skiff.deck,skiff.pilot,softwareRasterizer);
+  const capys=createCapys(scene,skiff.deck,skiff.pilot,softwareRasterizer,loadRider);
   const splashes=spray(scene,water);
   const liveArt=bindSceneLiveArtRecipe({
     scene,

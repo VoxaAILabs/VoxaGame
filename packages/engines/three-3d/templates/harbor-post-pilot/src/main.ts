@@ -457,8 +457,7 @@ function bootHarborPostPilot(): void {
   woodMat.roughness = 0.78;
   woodMat.metalness = 0.05;
 
-  const targetDockMat = woodMat.clone();
-  targetDockMat.color.set("#c89b6e");
+  const targetDockMat = stageMaterials.clonePaintable(woodMat, "#c89b6e");
 
   const pilingMat = new THREE.MeshStandardMaterial({ color: "#5e432c", roughness: 0.88, metalness: 0.04 });
   const whitePaintMat = new THREE.MeshStandardMaterial({ color: "#f6f4ef", roughness: 0.48, metalness: 0.05 });
@@ -645,8 +644,7 @@ function bootHarborPostPilot(): void {
       const buoy = new THREE.Group();
       buoy.position.set(post[0] - gate.centerX, 0, post[1] - gate.centerZ);
 
-      const bodyMat = stageMaterials.heroAccent.material.clone();
-      bodyMat.color.set("#f59e0b");
+      const bodyMat = stageMaterials.clonePaintable(stageMaterials.heroAccent.material, "#f59e0b");
       bodyMat.roughness = 0.36;
       bodyMat.metalness = 0.12;
       bodyMaterials.push(bodyMat);
@@ -697,8 +695,7 @@ function bootHarborPostPilot(): void {
   boatRoot.name = "boat-hull";
   worldRoot.add(boatRoot);
 
-  const hullMaterial = stageMaterials.heroPrimary.material.clone();
-  hullMaterial.color.set("#e0533c");
+  const hullMaterial = stageMaterials.clonePaintable(stageMaterials.heroPrimary.material, "#e0533c");
   hullMaterial.roughness = 0.4;
   hullMaterial.metalness = 0.12;
 

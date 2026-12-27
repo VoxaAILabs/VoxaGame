@@ -1233,7 +1233,7 @@ export class PixelDashScene extends Phaser.Scene {
     }
   }
 
-  update(_time: number, delta: number): void {
+  override update(_time: number, delta: number): void {
     if (this.externalPaused) return;
     if (this.skipNextDelta) {
       this.skipNextDelta = false;

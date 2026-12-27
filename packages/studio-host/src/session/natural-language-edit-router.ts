@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
+  COLOR_LEXICON,
   EditCommandSchema,
   NaturalLanguageEditResolutionSchema,
   type EditCommand,
@@ -33,23 +34,6 @@ const BEHAVIOR_CODE_PATTERNS: readonly RegExp[] = [
   /\b(?:add|create|implement|build|introduce|write|refactor|rewrite|design)\s+(?:a|an|new|the)?\s*(?:mechanic|rule|gameplay|enemy|boss|level|stage|skill|ability|power[- ]?up|double[- ]?jump|combo|leaderboard|save\s*system|inventory|shop|quest|multiplayer|collision|physics|scoring|system|feature|mode|weapon|ai|obstacle|trap|npc|sound\s*effect|audio|hud|ui)\b/i,
   /\b(?:when|whenever|if\s+the\s+player)\b.{3,}\b(?:trigger|spawn|explode|award|deduct|damage|die|win|lose|unlock)\b/i,
   /(?:当|如果)(?:玩家|角色|车|球).{2,}(?:就|则|触发|生成|扣血|加分|得分|爆炸|失败|胜利|通关)/,
-];
-
-const COLOR_LEXICON: ReadonlyArray<readonly [RegExp, string, string]> = [
-  [/(?:天蓝|青蓝|青色|天青)|\b(?:cyan|sky\s*blue|aqua)\b/i, "#38bdf8", "天蓝色"],
-  [/(?:深蓝|藏蓝|钴蓝|海蓝|蓝色)|\b(?:navy|cobalt|blue)\b/i, "#3b82f6", "蓝色"],
-  [/(?:朱红|绯红|深红|大红|红色)|\b(?:crimson|scarlet|red)\b/i, "#ef4444", "红色"],
-  [/(?:翠绿|森绿|草绿|翡翠|绿色)|\b(?:emerald|forest|green)\b/i, "#22c55e", "绿色"],
-  [/(?:磨砂青瓷|青瓷|玉青)|\bceladon\b/i, "#7fb3a6", "青瓷色"],
-  [/(?:陶土|赤陶|红陶|暖陶)|\b(?:terracotta|clay)\b/i, "#c26d48", "陶土色"],
-  [/(?:黄铜|古铜|铜色)|\b(?:brass|bronze)\b/i, "#d4a24c", "黄铜色"],
-  [/(?:金色|金黄|暖黄|明黄|黄色)|\b(?:gold|golden|amber|yellow)\b/i, "#facc15", "金黄色"],
-  [/(?:橙红|橘色|橙色)|\b(?:orange|tangerine)\b/i, "#f97316", "橙色"],
-  [/(?:紫罗兰|霓虹紫|紫色)|\b(?:purple|violet|indigo)\b/i, "#a855f7", "紫色"],
-  [/(?:粉红|樱花粉|玫瑰粉|粉色)|\b(?:pink|rose|magenta)\b/i, "#ec4899", "粉色"],
-  [/(?:象牙白|奶白|纯白|白色)|\b(?:ivory|white)\b/i, "#f8fafc", "白色"],
-  [/(?:银灰|银色|金属银)|\b(?:silver|slate)\b/i, "#cbd5e1", "银色"],
-  [/(?:炭黑|暗黑|深黑|黑色)|\b(?:charcoal|obsidian|black)\b/i, "#1e293b", "黑色"],
 ];
 
 const HEX_COLOR_EXTRACT_RE = /#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{3})\b/;

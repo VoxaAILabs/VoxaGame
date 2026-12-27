@@ -116,6 +116,7 @@ it("keeps the author's differential outside the creator rule, including touch an
     .toEqual([primary.desktop[0], primary.desktop[0]]);
   const tap = { ...sample, experienceProbe: { ...primary, desktop: primary.desktop.slice(0, 1) } };
   expect(directionProbe(tap)).toBeUndefined();
+  expect(directionFeedback(tap, evidence())).toContain("No alternate path comparison.");
   expect(directionFeedback(tap, evidence())).toContain("include it in the main path");
   expect(directionProbe({ ...tap, playDirection: { ...playDirection, compare: undefined } })).toBeUndefined();
   const quick = { ...sample, playDirection: { ...playDirection, compare: "quick" as const } };

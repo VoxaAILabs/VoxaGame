@@ -152,9 +152,7 @@ function startWorkbench(): void {
   function syncExportTopButtonLabel(): void {
     if (!controllersReady) return;
     const isCreator = uiMode.isCreatorMode();
-    const isEn = settings.getLocale() === "en-US";
-    // Unified concise topbar Publish label across Creator and Developer modes (Dev menu retains full export options).
-    dom.btnExportZip.textContent = isEn ? "Publish" : "发布";
+    dom.btnExportZip.textContent = settings.t("titlebar.sharePublish");
     dom.btnExportZip.title = settings.t(isCreator ? "titlebar.sharePublishTitle" : "titlebar.exportTitle");
   }
 
@@ -384,7 +382,7 @@ function startWorkbench(): void {
       Boolean(controllersReady && preview.isStageRecording()),
     showToast,
     copyTextWithToast,
-    getFallbackVersion: () => shellState.desktopInfo?.appVersion ?? "0.3.8",
+    getFallbackVersion: () => shellState.desktopInfo?.appVersion ?? "0.3.9",
   });
   const studioUx = createStudioUxCoordinator({
     desktop,
@@ -1247,7 +1245,7 @@ function startWorkbench(): void {
     dom.btnCaptureCover.disabled = !currentPreview || stageState.coverCaptureBusy || projectState.projectSwitching;
     preview.renderRecordingControl(currentPreview);
     preview.renderWave3StageChrome(currentPreview);
-    dom.btnPickMode.disabled = shellState.activeTab === "assets" || !currentPreview || bridgeMode !== "connected";
+    dom.btnPickMode.disabled = shellState.activeTab === "assets" || !currentPreview || bridgeMode !== "connected" || projectState.projectSwitching;
     dom.btnExportZip.disabled =
       !hasProject || isAnyWriteRunning() || projectState.projectSwitching || syncPending || Boolean(snap?.needsRepair);
     if (dom.cloudPublishModal.classList.contains("open")) {
@@ -2000,7 +1998,7 @@ function startWorkbench(): void {
           if (dom.pickOverlay.classList.contains("active") || dom.btnPickMode.classList.contains("active")) {
             ev.preventDefault();
             preview.setPickMode(false);
-            dom.btnPickMode.focus();
+            dom.btnStageMore.focus();
             return;
           }
           if (stageState.stageFullscreen) {

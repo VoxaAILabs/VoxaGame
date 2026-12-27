@@ -687,11 +687,16 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
     expect(h.modeBar!.querySelector('[data-cloud-mode="self-host"]')).not.toBeNull();
     expect(h.modeBar!.querySelector('[data-cloud-mode="lan-qr"]')).toBeNull();
 
-    // Sign-in footer includes quiet clickable LAN QR shortcut
+    // Both local actions are available before sign-in.
     const openLanBtn = h.container.querySelector('[data-cloud-action="open-lan-share"]');
     expect(openLanBtn).not.toBeNull();
     openLanBtn!.click();
     expect(h.onOpenLanShare).toHaveBeenCalledTimes(1);
+    h.container.querySelector('[data-cloud-action="open-offline-export"]')!.click();
+    expect(h.panel.getMode()).toBe("self-host");
+    expect(h.bridge.cloudPublishRevision).not.toHaveBeenCalled();
+    h.modeBar!.querySelector('[data-cloud-mode="pressmake-cloud"]')!.click();
+    await h.panel.refreshAll();
 
     // Switch to Export mode -> renders Playable HTML + Web Bundle rows and reveals self-host legacy host
     const exportTab = h.modeBar!.querySelector('[data-cloud-mode="self-host"]');
@@ -1199,9 +1204,9 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
   it("renders cleanly in en-US locale as well as zh-CN and keeps pmCloud.* i18n parity without jargon", async () => {
     const h = setupHarness({ locale: "en-US" });
     await h.panel.refreshAll();
-    expect(h.container.textContent).toContain("Publish Game");
-    expect(h.container.textContent).toContain("Link Only");
-    expect(h.container.textContent).toContain("Public Community");
+    expect(h.container.textContent).toContain("Create play link");
+    expect(h.container.textContent).toContain("Link for friends");
+    expect(h.container.textContent).toContain("Publish to community");
     expect(h.container.textContent).not.toMatch(/[\u4e00-\u9fff]/);
 
     const zhKeys = Object.keys(I18N_DICTIONARIES["zh-CN"]).sort() as I18nKey[];
@@ -1803,7 +1808,7 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
       },
     });
     await hFail.panel.refreshAll();
-    expect(hFail.container.querySelector('[data-cloud-action="publish"]')?.textContent).toBe("一键发布");
+    expect(hFail.container.querySelector('[data-cloud-action="publish"]')?.textContent).toBe("生成试玩链接");
 
     await hFail.panel.publish();
     const failResultCard = hFail.container.querySelector('[data-cloud-section="result"]')!;
@@ -1852,7 +1857,7 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
       });
       await h.panel.refreshAuthStatus();
       expect(h.container.querySelector('[data-cloud-action="run-full-ship-check"]')).toBeNull();
-      expect(h.container.querySelector('[data-cloud-action="publish"]')?.textContent).toBe("一键发布");
+      expect(h.container.querySelector('[data-cloud-action="publish"]')?.textContent).toBe("生成试玩链接");
       await h.panel.handlePrimaryPublishClick();
       const alert = h.container.querySelector('[data-cloud-alert="form-error"]')?.textContent;
       expect(alert).toContain("诊断码 P7K4Q2");
@@ -2438,7 +2443,7 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
     const btnPublish = h.container.querySelector('[data-cloud-action="publish"]')!;
     expect(btnPublish).not.toBeNull();
     expect(btnPublish.disabled).toBe(false);
-    expect(btnPublish.textContent).toBe("一键发布");
+    expect(btnPublish.textContent).toBe("生成试玩链接");
 
     // 1) Failure -> exactly 0 full checks, 0 uploads
     await h.panel.verifyAndPublish();
@@ -2536,7 +2541,7 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
 
     // Dirty draft stays frictionless behind the single 1-click Publish CTA (zero blocking warning box!)
     expect(h.container.querySelector('[data-cloud-stage-guard="dirty_draft"]')).toBeNull();
-    expect(h.container.querySelector('[data-cloud-action="publish"]')?.textContent).toBe("一键发布");
+    expect(h.container.querySelector('[data-cloud-action="publish"]')?.textContent).toBe("生成试玩链接");
     // Direct low-level publish() without sealing still blocks stale upload
     await h.panel.publish();
     expect(h.bridge.cloudPublishRevision).not.toHaveBeenCalled();
@@ -2691,7 +2696,7 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
 
     // Single click on Publish Game shows "Preparing build…" and runs verify-v1 under the hood
     const publishBtn = h.container.querySelector('[data-cloud-action="publish"]')!;
-    expect(publishBtn.textContent).toBe("Publish Game");
+    expect(publishBtn.textContent).toBe("Publish to community");
     expect(publishBtn.disabled).toBe(false);
     publishBtn.click();
 
@@ -2718,7 +2723,7 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
     // Transitions cleanly to State C (Published view) with permanent link & Unpublish ghost button
     const publishedView = h.container.querySelector('[data-cloud-section="result"]')!;
     expect(publishedView).not.toBeNull();
-    expect(publishedView.textContent).toContain("Published · v1 · Public Community");
+    expect(publishedView.textContent).toContain("Published · v1 · Community Showcase");
     expect(publishedView.querySelector('[data-cloud-result-primary-url]')?.textContent).toBe(publishedUrl);
 
     // Unpublish flow in State C -> confirms inline -> returns cleanly to State B

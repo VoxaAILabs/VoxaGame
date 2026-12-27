@@ -1,3 +1,4 @@
+import { isAuthorStudyPath } from "@pressmake/core/authoring";
 import path from "node:path";
 import os from "node:os";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
@@ -3123,6 +3124,9 @@ async function adoptSessionAsset(
 
   if (req.mediaJobId) {
     const job = mediaContext.mediaJobJournal.getJob(req.mediaJobId);
+    if (isAuthorStudyPath(job?.collectionOptions?.outputPath)) {
+      throw new Error("A private composition study cannot be adopted into the game");
+    }
     if (job?.collectionOptions?.stageModel) {
       throw new Error("Media receipt requires verified stage adoption");
     }
