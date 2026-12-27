@@ -1159,7 +1159,7 @@ describe("Welcome-Page Offline Fast-First-Playable Channel (Clockwork Rule-Puzzl
     expect(connectedPositive.createdRequests[0]!.skeletonId).toBe("clockwork-puzzle-pilot");
   });
 
-  it("rejects >=12 negative prompts without creating clockwork-puzzle-pilot, preserving disconnected prompt/style and connected enhancePrompt flow", async () => {
+  it("rejects >=12 negative prompts without creating clockwork-puzzle-pilot, preserving disconnected input and the connected original flow", async () => {
     const negativePrompts = [
       "做个不要齿轮的机关盒游戏",
       "不要齿轮，做个旋转齿轮打开机关盒的游戏",
@@ -1176,17 +1176,15 @@ describe("Welcome-Page Offline Fast-First-Playable Channel (Clockwork Rule-Puzzl
       "做个转动齿轮修好黄铜座钟的游戏；画风：温暖粘土。",
     ];
 
-    // Disconnected: keeps pure user prompt in composer and never creates clockwork-puzzle-pilot
+    // Disconnected: keep the Home prompt and do not create a placeholder project.
     for (const prompt of negativePrompts) {
       const h = createWelcomeHarness({ aiReady: false });
       h.dom.inpWelcomeHeroIdea.value = prompt;
       await h.submitWelcome();
 
-      expect(h.createdRequests).toHaveLength(1);
-      expect(h.createdRequests[0]!.skeletonId).not.toBe("clockwork-puzzle-pilot");
+      expect(h.createdRequests).toHaveLength(0);
       expect(h.ensureV1Calls).toHaveLength(0);
-      expect(h.dom.composerInput.value).toBe(prompt);
-      h.dom.btnBlankStartAi.dispatchEvent({ type: "click" });
+      expect(h.dom.inpWelcomeHeroIdea.value).toBe(prompt);
       expect(h.openAiSettingsSpy).toHaveBeenCalledWith("agent");
     }
 
@@ -1214,16 +1212,17 @@ describe("Welcome-Page Offline Fast-First-Playable Channel (Clockwork Rule-Puzzl
     const noBridge = createWelcomeHarness({ aiReady: false, omitPlanBridge: true });
     noBridge.dom.inpWelcomeHeroIdea.value = "做个旋转齿轮打开机关盒的游戏";
     await noBridge.submitWelcome();
-    expect(noBridge.createdRequests).toHaveLength(1);
-    expect(noBridge.createdRequests[0]!.skeletonId).toBe("blank");
+    expect(noBridge.createdRequests).toHaveLength(0);
+    expect(noBridge.openAiSettingsSpy).toHaveBeenCalledWith("agent");
 
     // 3. Overlong prompt (>4000 chars) skips RPC planning and falls through cleanly
     const overlong = createWelcomeHarness({ aiReady: false });
     overlong.dom.inpWelcomeHeroIdea.value = `做个旋转齿轮打开机关盒的游戏，${"补充设定".repeat(1200)}`;
     await overlong.submitWelcome();
     expect(overlong.planCalls).toHaveLength(0);
-    expect(overlong.createdRequests).toHaveLength(1);
-    expect(overlong.createdRequests[0]!.skeletonId).toBe("blank");
+    expect(overlong.createdRequests).toHaveLength(0);
+    expect(overlong.dom.inpWelcomeHeroIdea.value.length).toBeGreaterThan(4000);
+    expect(overlong.openAiSettingsSpy).toHaveBeenCalledWith("agent");
   });
 
   it("guards against late planning responses (input rewrite, style switch, leaving welcome) and deduplicates double-click / IME submits", async () => {
@@ -1724,6 +1723,7 @@ function makeR5AHarness(opts?: {
 
   let currentPreview: PreviewSessionInfo | null = null;
   const setComposerPromptStyleSpy = vi.fn();
+  const openAiSettingsSpy = vi.fn(async () => {});
   const workspace = createProjectsWorkspace({
     dom: dom as never,
     state,
@@ -1764,7 +1764,7 @@ function makeR5AHarness(opts?: {
       renderGodotUi: vi.fn(),
       refreshGodotStatus: vi.fn(async () => null),
       refreshOnboardingCapabilities: vi.fn(async () => {}),
-      openAiSettingsModal: vi.fn(async () => {}),
+      openAiSettingsModal: openAiSettingsSpy,
     } as never,
     assets: {
       syncArtBibleSnapshot: vi.fn(),
@@ -1871,6 +1871,7 @@ function makeR5AHarness(opts?: {
     mountCalls,
     composerSubmitSpy,
     setComposerPromptStyleSpy,
+    openAiSettingsSpy,
     toasts,
     setAiReady: (next: boolean) => {
       aiReady = next;
@@ -2525,7 +2526,7 @@ describe("Lane R5-A: Welcome Original Immediate Feedback, True Cancel & Epoch Fe
     expect(readInstantOriginalDrafts(h.storage)[0]?.state).toBe("saved_pending");
   });
 
-  it("supports Item 95 v2 instant UUID recovery (lost reply, incomplete dir, absent retry, multi-project isolation, dual interrupted-turn matching) and keyless 0-outbound workspace draft", async () => {
+  it("supports Item 95 v2 instant UUID recovery (lost reply, incomplete dir, absent retry, multi-project isolation, dual interrupted-turn matching) and explicit Home resubmission after connecting AI", async () => {
     const sharedStorage = createMemoryStorage();
     let createAttempt = 0;
 
@@ -2643,15 +2644,22 @@ describe("Lane R5-A: Welcome Original Immediate Feedback, True Cancel & Epoch Fe
       ),
     ).toMatchObject({ status: "missing_or_ambiguous", reason: "ambiguous_attempt", expectedCount: 2 });
 
-    // 4. Keyless ordinary original enters workspace immediately with 0 outbound calls and keeps pure prompt
+    // 4. Keyless ordinary original waits for an explicit resubmit, even if AI is connected mid-plan.
     const hKeyless = makeR5AHarness({ aiReady: false });
     hKeyless.dom.inpWelcomeHeroIdea.value = "帮我做个写实f1赛车游戏";
+    const backOnHome = vi.spyOn(hKeyless.dom.inpWelcomeHeroIdea, "focus");
     hKeyless.submitSync();
-    await vi.waitFor(() => expect(hKeyless.createCalls).toHaveLength(1));
+    hKeyless.setAiReady(true);
+    await vi.waitFor(() => expect(backOnHome).toHaveBeenCalled());
+    expect(hKeyless.createCalls).toHaveLength(0);
     expect(hKeyless.enhanceCalls).toHaveLength(0);
     expect(hKeyless.composerSubmitSpy).toHaveBeenCalledTimes(0);
+    expect(hKeyless.dom.inpWelcomeHeroIdea.value).toBe("帮我做个写实f1赛车游戏");
+    expect(hKeyless.dom.welcomeOverlay.classList.contains("hidden")).toBe(false);
+    hKeyless.submitSync();
+    await vi.waitFor(() => expect(hKeyless.composerSubmitSpy).toHaveBeenCalledTimes(1));
+    expect(hKeyless.createCalls).toHaveLength(1);
     expect(hKeyless.createCalls[0]!.name).toBe("写实 F1 赛车游戏");
-    expect(hKeyless.dom.composerInput.value).toBe("帮我做个写实f1赛车游戏");
     expect(hKeyless.dom.welcomeOverlay.classList.contains("hidden")).toBe(true);
 
     // 5. Returning to Home before async stage.unmount settles must NOT steal focus back to workspace composer
@@ -2660,7 +2668,7 @@ describe("Lane R5-A: Welcome Original Immediate Feedback, True Cancel & Epoch Fe
       resolveUnmount = resolve;
     });
     const hFocusRace = makeR5AHarness({
-      aiReady: false,
+      aiReady: true,
       unmountImpl: () => unmountPromise,
     });
     const composerFocusSpy = vi.spyOn(hFocusRace.dom.composerInput, "focus");
@@ -2668,7 +2676,7 @@ describe("Lane R5-A: Welcome Original Immediate Feedback, True Cancel & Epoch Fe
     hFocusRace.submitSync();
     await vi.waitFor(() => expect(hFocusRace.createCalls).toHaveLength(1));
     await vi.waitFor(() => expect(hFocusRace.dom.welcomeOverlay.classList.contains("hidden")).toBe(true));
-    expect(composerFocusSpy).toHaveBeenCalledTimes(1);
+    expect(hFocusRace.composerSubmitSpy).not.toHaveBeenCalled();
     composerFocusSpy.mockClear();
 
     // User returns to Home while previous stage.unmount is still settling
@@ -2853,7 +2861,7 @@ describe("Lane R5-A: Welcome Original Immediate Feedback, True Cancel & Epoch Fe
     expect(h.state.project.managedProjects.find((p) => p.projectId === "proj-inactive")?.name).toBe("未打开新名");
   });
 
-  it("preserves Welcome prompt draft in Composer when opening a named template or offline blank idea even if snapshot has previewRev", async () => {
+  it("keeps named template edits in Composer and leaves an offline original on Home", async () => {
     const templateSnap = makePilotSnapshot({
       projectId: "proj-reedlight",
       projectSessionId: "sess-reedlight",
@@ -2886,8 +2894,11 @@ describe("Lane R5-A: Welcome Original Immediate Feedback, True Cancel & Epoch Fe
     });
     hOffline.dom.inpWelcomeHeroIdea.value = "做一款海边卡丁车漂移";
     hOffline.submitSync();
-    await vi.waitFor(() => expect(hOffline.mountCalls).toHaveLength(1));
-    expect(hOffline.dom.composerInput.value).toBe("做一款海边卡丁车漂移");
+    await vi.waitFor(() => expect(hOffline.planCalls).toHaveLength(1));
+    await vi.waitFor(() => expect(hOffline.openAiSettingsSpy).toHaveBeenCalledWith("agent"));
+    expect(hOffline.mountCalls).toHaveLength(0);
+    expect(hOffline.createCalls).toHaveLength(0);
+    expect(hOffline.dom.inpWelcomeHeroIdea.value).toBe("做一款海边卡丁车漂移");
     expect(hOffline.composerSubmitSpy).toHaveBeenCalledTimes(0);
   });
 });
@@ -2981,9 +2992,14 @@ describe("Lane R6-A: Shared Offline Playable Pilots & Harbor Post Welcome Channe
         const h = createWelcomeHarness({ aiReady: false });
         h.dom.inpWelcomeHeroIdea.value = prompt;
         await h.submitWelcome();
-        expect(h.createdRequests, prompt).toHaveLength(1);
+        if (prompt.includes("reedlight-post")) {
+          expect(h.createdRequests.map(r => r.skeletonId)).toEqual(["reedlight-post"]);
+          expect(h.dom.composerInput.value).toBe(prompt);
+        } else {
+          expect(h.createdRequests, prompt).toHaveLength(0);
+          expect(h.dom.inpWelcomeHeroIdea.value).toBe(prompt);
+        }
         expect(h.ensureV1Calls, prompt).toHaveLength(0);
-        expect(h.dom.composerInput.value).toBe(prompt);
         const targetDir = path.join(root, `invalid-${i}`);
         await expect(initStudioProject({
           targetDir, name: `Rejected ${i}`, engineId: harbor.engineId, skeletonId: harbor.skeletonId,
@@ -3059,11 +3075,10 @@ describe("Lane R6-A: Shared Offline Playable Pilots & Harbor Post Welcome Channe
       const h = createWelcomeHarness({ aiReady: false });
       h.dom.inpWelcomeHeroIdea.value = prompt;
       await h.submitWelcome();
-      expect(h.createdRequests).toHaveLength(1);
-      expect(h.createdRequests[0]!.skeletonId).not.toBe("harbor-post-pilot");
-      expect(h.createdRequests[0]!.skeletonId).not.toBe("clockwork-puzzle-pilot");
+      expect(h.createdRequests).toHaveLength(0);
       expect(h.ensureV1Calls).toHaveLength(0);
-      expect(h.dom.composerInput.value).toBe(prompt);
+      expect(h.openAiSettingsSpy).toHaveBeenCalledWith("agent");
+      expect(h.dom.inpWelcomeHeroIdea.value).toBe(prompt);
     }
 
     // Connected user with Harbor prompt + explicit incompatible style suffix in text falls through to Item 95 instant blank original (0 enhancePrompt)

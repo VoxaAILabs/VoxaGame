@@ -5,6 +5,9 @@ import { performance } from "node:perf_hooks";
 import { z } from "zod";
 import {
   ART_RECIPE_FAMILY_IDS,
+  FEEL_BOOKMARK_OPTIONS,
+  resolveFeelParameter,
+  type FeelCapabilityPack,
   ART_RECIPE_PRESETS,
   DesignConstraintsSchema,
   PlaytestShareFeedbackSchema,
@@ -179,35 +182,7 @@ export async function applyArtRecipeOp(
 
 // --- Zero-wall-clock Feel A/B Replay powered by RuntimeSession.replayFromBookmark ---
 
-type FeelCapabilityPack = "action-driving" | "tactile-object-studio" | "rule-puzzle-mechanics";
-
-const BOOKMARK_LABELS: Readonly<Record<string, string>> = {
-  "bm-core-action": "核心动作主片段",
-  "bm-corner-drift": "弯道漂移与追尾镜头片段",
-  "bm-brake-recovery": "高速制动与回正片段",
-  "bm-orbit-settle": "展台拖拽与阻尼收敛片段",
-  "bm-mechanism-recover": "齿轮耦合与卡死撤销恢复片段",
-};
-
-const BOOKMARK_PACKS: Readonly<Record<string, FeelCapabilityPack>> = {
-  "bm-core-action": "action-driving",
-  "bm-corner-drift": "action-driving",
-  "bm-brake-recovery": "action-driving",
-  "bm-orbit-settle": "tactile-object-studio",
-  "bm-mechanism-recover": "rule-puzzle-mechanics",
-};
-
-const PARAM_ALIASES: Readonly<Record<FeelCapabilityPack, Readonly<Record<string, string>>>> = {
-  "action-driving": {
-    turnRate: "gripSteerRate",
-    steerResponsiveness: "gripSteerRate",
-    steerRate: "gripSteerRate",
-    maxSpeed: "topSpeed",
-    acceleration: "accelRate",
-  },
-  "tactile-object-studio": {},
-  "rule-puzzle-mechanics": {},
-};
+const BOOKMARK_LABELS = Object.fromEntries(FEEL_BOOKMARK_OPTIONS.map(({ id, label }) => [id, label]));
 
 function clampFinite(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, Number(value.toFixed(4))));
@@ -235,26 +210,18 @@ function mapVariantToPackParams(
     return clampFinite(raw, lo, hi);
   };
 
-  const setMapped = (sourceKey: string, targetKey: string, raw: number | boolean, exact = false) => {
-    const spec = declaredSpecs.get(targetKey);
-    if (!spec || spec.applyPolicy === "next_restart") return;
-    if (spec.type === "number" && typeof raw === "number" && Number.isFinite(raw)) {
-      const lo = spec.min ?? -1e6;
-      const hi = spec.max ?? 1e6;
-      const mapped = exact ? clampFinite(raw, lo, hi) : normalizeIntoTarget(sourceKey, raw, spec);
-      out[targetKey] = spec.step && spec.step >= 1 ? Math.round(mapped) : mapped;
-    } else if (spec.type === "boolean" && typeof raw === "boolean") {
-      out[targetKey] = raw;
+  for (const [key, raw] of Object.entries(variant)) {
+    const spec = resolveFeelParameter(pack, declaredSpecs, key, typeof raw === "number" ? "number" : "boolean");
+    if (!spec) throw new Error("该参数没有与书签能力基准对应的声明：" + key);
+    if (Object.hasOwn(out, spec.key)) throw new Error("不能重复指定同一项基准参数。");
+    if (typeof raw === "boolean") {
+      out[spec.key] = raw;
+      continue;
     }
-  };
-
-  for (const [key, value] of Object.entries(variant)) {
-    const exact = declaredSpecs.has(key);
-    const alias = Object.hasOwn(PARAM_ALIASES[pack], key) ? PARAM_ALIASES[pack][key] : undefined;
-    const target = exact ? key : alias;
-    if (!target) throw new Error("该参数没有与书签能力基准对应的声明：" + key);
-    setMapped(key, target, value, exact);
-    if (!Object.hasOwn(out, target)) throw new Error("该参数无法在选定书签中实时重放：" + key);
+    const mapped = key === spec.key
+      ? clampFinite(raw, spec.min ?? -1e6, spec.max ?? 1e6)
+      : normalizeIntoTarget(key, raw, spec);
+    out[spec.key] = spec.step && spec.step >= 1 ? Math.round(mapped) : mapped;
   }
   return out;
 }
@@ -541,7 +508,7 @@ export async function runFeelABReplayOp(
   deps.opsCtx.assertNotClosing(ctx);
   deps.opsCtx.assertMatchingProjectId(ctx, req.projectId, req.projectSessionId);
 
-  const pack = Object.hasOwn(BOOKMARK_PACKS, req.bookmarkId) ? BOOKMARK_PACKS[req.bookmarkId] : undefined;
+  const pack = FEEL_BOOKMARK_OPTIONS.find(({ id }) => id === req.bookmarkId)?.pack;
   if (!pack || (req.capabilityPack && req.capabilityPack !== pack)) throw new Error("书签与能力基准不匹配。");
   if (Object.keys(req.variantA).length !== Object.keys(req.variantB).length ||
       Object.keys(req.variantA).some((key) => !Object.hasOwn(req.variantB, key))) {

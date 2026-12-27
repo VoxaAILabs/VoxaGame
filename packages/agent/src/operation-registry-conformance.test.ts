@@ -234,7 +234,7 @@ describe("Canonical OperationRegistry Authoritative Schemas & Multi-Transport Co
 
   it("declares authoritative frozen inputSchema and resultSchema for ALL canonical operations", () => {
     const allOps = DEFAULT_OPERATION_REGISTRY.listAll();
-    expect(allOps).toHaveLength(39);
+    expect(allOps).toHaveLength(40);
 
     for (const op of allOps) {
       expect(op.inputSchema.type).toBe("object");
@@ -561,7 +561,7 @@ describe("Canonical OperationRegistry Authoritative Schemas & Multi-Transport Co
       const mode = op.allowedInModes[0]!;
       const engineId = op.engineConstraint === "three-3d" ? "three-3d" : "godot-4";
       const args: Record<string, unknown> =
-        op.unifiedTool === "pressmake_tuning"
+        op.operationId === "tuning.update"
           ? { patch: { speed: 10 } }
           : op.operationId === "verify.play_session"
             ? { action: "play_session", sessionAction: "open" }

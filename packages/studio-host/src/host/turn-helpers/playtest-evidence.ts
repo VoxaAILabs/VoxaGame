@@ -1,6 +1,7 @@
+import { candidateShots, type CandidateTargets } from "./author-shots.js";
 import { experienceReviewOptions, reviewMatchesRequest } from "./experience-review.js";
 import { surfaceFeedback, surfaceNotes } from "./surface-feedback.js";
-import { directionFeedback, formatExperienceProbeSchemaHint, lightingGaps, requiresRealisticLighting, summarizeGameplayRule } from "@pressmake/protocol";
+import { mediaBlocked, directionFeedback, formatExperienceProbeSchemaHint, lightingGaps, requiresRealisticLighting, summarizeGameplayRule } from "@pressmake/protocol";
 import { resolveHealthyTempDir, sanitizeLocalPathsForStorage } from "@pressmake/core";
 import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -75,6 +76,7 @@ import {
   candidateBehavior,
   extractCandidatePlaytestUiLayoutHints,
 } from "./candidate-build.js";
+import { currentEditBase, editBaseline, editReplayFeedback } from "./edit-replay.js";
 
 // Failure text alone omits the successful viewport. Only report a stall for
 // a completed differential against idle at matched ticks. Failed setup, early
@@ -832,6 +834,7 @@ export async function playtestCandidateWorkspaceOp(
     candidateWorkspaceDir: string;
     expectedCandidateSourceRev?: string;
     sealPreparedSource?: boolean;
+    authorTargets?: CandidateTargets;
     seed?: number;
     sceneId?: string;
     viewports?: readonly ViewportId[];
@@ -929,11 +932,13 @@ export async function playtestCandidateWorkspaceOp(
     const usedSeed = params.seed ?? profile.defaultSeed;
     const usedSceneId = params.sceneId ?? profile.defaultSceneId;
     const runner = params.playtestOverride ?? host.playtest;
+    const base = params.onVerifiedEvidence && !params.privateCandidate && !params.sealPreparedSource &&
+      params.trustedCreatorRequest ? editBaseline(ctx) : undefined;
     const evidence = await independentRead(() => playback = runner.run({
       artifact: { ...built, builtFromSourceRev: candidate.preparedSourceDigest },
       profile,
       ...(coveredAllBaseViewports && (params.sealPreparedSource || (params.privateCandidate && params.onVerifiedEvidence) ||
-          (candidate.design.playDirection && (params.privateCandidate || params.onVerifiedEvidence)))
+          base || (candidate.design.playDirection && (params.privateCandidate || params.onVerifiedEvidence)))
         ? experienceReviewOptions(ctx, candidate.design, undefined, params.trustedCreatorRequest) : {}),
       seed: usedSeed,
       startSceneId: usedSceneId,
@@ -1056,7 +1061,17 @@ export async function playtestCandidateWorkspaceOp(
       ...consoleErrors.map((e) => `consoleError: ${e}`),
     ];
 
-    const frames = await readPlaytestFailedFrames(evidence, evDir, tmpBase);
+    const keyFrame = (candidate.design.playDirection as { keyFrame?: string } | undefined)?.keyFrame;
+    const paired = params.authorTargets && !failedAssertions.length && !pageErrors.length && !consoleErrors.length
+      ? await candidateShots({ targets: params.authorTargets, evidence, root: tmpBase, evidenceDir: evDir,
+          sourceRev: candidate.preparedSourceDigest, seed: usedSeed, scene: usedSceneId, keyFrame, signal: params.signal,
+          request: coveredAllBaseViewports && evidence.experienceReview && ctx.project.mediaPolicy &&
+            !mediaBlocked(ctx.project.mediaPolicy, "local") && evidence.testSuiteVersion === policy.expectedSuiteVersion &&
+            canonicalJson(evidence.experienceProbe ?? null) === canonicalJson(profile.experienceProbe ?? null)
+            ? experienceReviewOptions(ctx, candidate.design, undefined, params.trustedCreatorRequest).experienceReviewRequest
+            : undefined })
+      : undefined;
+    const frames = paired?.frames.length ? paired.frames : await readPlaytestFailedFrames(evidence, evDir, tmpBase);
     params.signal?.throwIfAborted();
     const worldTheme = profile.sceneAuditPolicy?.worldTheme ?? profile.worldTheme ?? ctx.project.worldTheme;
     const briefFidelityPolicy = profile.sceneAuditPolicy?.briefFidelity;
@@ -1141,6 +1156,7 @@ export async function playtestCandidateWorkspaceOp(
       ? "Repair the gameplay logic and replay both paths. Keep the rule unchanged."
       : "Verify the original rule against these observations before freezing the next version. Preserve intentional shortcuts. Leave unresolved outcomes unverified.");
     const uiSummaryNotes = [
+      base && currentEditBase(ctx, base) && editReplayFeedback(base, evidence, candidate.preparedSourceDigest, built.artifactDigestHex).detail,
       ...ruleNotes,
       coveredAllBaseViewports && sanitizeLocalPathsForStorage(directionFeedback(candidate.design, evidence)),
       candidate.tuningHint,
@@ -1184,7 +1200,9 @@ export async function playtestCandidateWorkspaceOp(
         ...candidateBehavior(ctx, params.candidateWorkspaceDir, built.artifactDigestHex, evidence),
       },
       screenshotDataUrls: frames.map((frame) => frame.dataUrl),
+      ...(paired?.authorReferenceDataUrl ? { authorReferenceDataUrl: paired.authorReferenceDataUrl } : {}),
       reviewContext: {
+        ...(paired ? { shotComparison: paired.comparison } : {}),
         ...(modelViews.length ? { modelViews } : {}),
         ...(trustedCreatorRequest ? { creatorRequest: trustedCreatorRequest } : {}),
         ...(candidate.design.signatureMoment ? { signatureMoment: candidate.design.signatureMoment } : {}),

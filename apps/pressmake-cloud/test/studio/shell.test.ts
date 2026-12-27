@@ -3,10 +3,13 @@ import { createTestCloudHarness } from "../../src/test-harness/in-memory-binding
 import { renderShell, shellLocale, shellScript } from "../../src/web/shell.js";
 import { seed } from "../play/seed.js";
 const base = "https://play.bigsmart.cc";
-it("chooses one language with English-first default and renders exactly one active destination without a cached balance", () => {
+it("keeps a browser's language across public navigation and honors explicit choices", () => {
   const headers = { "accept-language": "en;q=0.4,zh-Hans;q=0.9" };
-  expect(shellLocale(new Request(base, { headers }))).toBe("en-US");
-  expect(shellLocale(new Request(base + "/play", { headers }))).toBe("en-US");
+  for (const path of ["/", "/play", "/create"]) {
+    expect(shellLocale(new Request(base + path, { headers }))).toBe("zh-CN");
+    expect(shellLocale(new Request(base + path))).toBe("en-US");
+    expect(shellLocale(new Request(base + path, { headers: { "accept-language": "zh;q=0,en;q=.5" } }))).toBe("en-US");
+  }
   expect(shellLocale(new Request(base, { headers: { ...headers, cookie: "vg_lang=zh-CN" } }))).toBe("zh-CN");
   expect(shellLocale(new Request(base, { headers: { ...headers, cookie: "vg_lang=en-US" } }))).toBe("en-US");
   expect(shellLocale(new Request(base + "?lang=zh", { headers: { cookie: "vg_lang=en-US" } }))).toBe("zh-CN");
@@ -29,8 +32,9 @@ it("keeps preview, private project and immutable public cover paths separate", a
       const html = async (suffix: string, cookie = "") => (await h.fetch(base + path + suffix, {
         headers: { "accept-language": "en-US,en;q=0.9", cookie },
       })).text();
-      expect(await html("")).toContain('<html lang="zh-CN">');
-      expect(await html("")).toContain('lang="zh-CN" data-active="create"');
+      expect(await html("")).toContain('<html lang="en-US">');
+      expect(await html("")).toContain('lang="en-US" data-active="create"');
+      expect(await html("", "vg_lang=zh-CN")).toContain('lang="zh-CN" data-active="create"');
       expect(await html("", "vg_lang=en-US")).toContain('<html lang="en-US">');
       expect(await html("?lang=zh", "vg_lang=en-US")).toContain('<html lang="zh-CN">');
     }
@@ -77,7 +81,10 @@ it("loads shared navigation styles before the body and keeps gallery translation
       expect(html.includes("/assets/gallery-en-v1.js")).toBe(path === "/");
     }
     expect(await (await h.fetch(base + "/?lang=zh")).text()).not.toContain("/assets/gallery-en-v1.js");
-    const defaultHomeHtml = await (await h.fetch(base + "/", { headers: { "accept-language": "zh-CN,zh;q=0.9" } })).text();
+    const defaultHomeHtml = await (await h.fetch(base + "/")).text();
+    const localizedHtml = await (await h.fetch(base + "/", { headers: { "accept-language": "zh-CN,zh;q=0.9" } })).text();
+    expect(localizedHtml).toContain('<html lang="zh-CN">');
+    expect(localizedHtml).not.toContain("/assets/gallery-en-v1.js");
     expect(defaultHomeHtml).toContain('<html lang="en-US">');
     expect(defaultHomeHtml).toContain("<title>VoxaGame — Community</title>");
     expect(defaultHomeHtml).not.toContain("社区画廊");

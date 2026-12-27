@@ -10240,32 +10240,6 @@ input[type="radio"] {
   box-shadow: 0 1px 2px rgba(15, 20, 28, 0.08), 0 0 0 1px rgba(15, 20, 28, 0.05);
 }
 
-.tb-pick-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 30px;
-  padding: 0 10px;
-  border-radius: 8px;
-  border: 1px solid var(--pm-line-strong);
-  background: transparent;
-  color: var(--pm-text-2);
-  font-size: 12.5px;
-  font-weight: 500;
-}
-
-.tb-pick-btn:hover:not(:disabled) {
-  background: var(--pm-hover);
-  border-color: var(--pm-accent-border);
-  color: var(--pm-text);
-}
-
-.tb-pick-btn.active {
-  background: var(--pm-surface-2);
-  border-color: var(--pm-accent-border);
-  color: var(--pm-text);
-}
-
 .tb-icon-btn {
   width: 28px;
   height: 28px;
@@ -12236,6 +12210,12 @@ html[data-ui-mode="creator"] #studio3d-adv-details:not([open]) {
   margin: 0 0 8px 2px;
 }
 
+.agent-overview-sections .settings-connection-hint {
+  margin: 0;
+  white-space: normal;
+  line-height: 1.6;
+}
+
 .agent-overview-sections {
   display: flex;
   flex-direction: column;
@@ -13117,11 +13097,6 @@ button.pm-switch[aria-checked="true"]::after {
 
   .tb-stage-tabs .tab {
     padding: 0 10px;
-    font-size: 12px;
-  }
-
-  .tb-pick-btn {
-    padding: 0 8px;
     font-size: 12px;
   }
 

@@ -1,4 +1,9 @@
-import { mediaBlocked, mediaDecision } from "@pressmake/protocol";
+import { computeCanonicalFingerprint, sha256Hex } from "@pressmake/protocol/node";
+import { randomUUID } from "node:crypto";
+import { mediaPermissionDigest, probeImageBytes } from "@pressmake/core";
+import { authorStudy } from "@pressmake/core/authoring";
+import { creatorTargets, type AuthorTarget } from "./author-references.js";
+import { MAX_REFERENCE_IMAGE_RAW_BYTES, mediaBlocked, mediaDecision, type UserPromptImageAttachment } from "@pressmake/protocol";
 import { readCreatorMediaLimits, type DesignConstraints } from "@pressmake/protocol";
 import path from "node:path";
 import { DirectorAsyncMediaBridge } from "../director/director-async-media-bridge.js";
@@ -22,7 +27,9 @@ export function startDirectorArtwork(params: {
   if ([constraints.creatorRequest, params.originalRequest].some(request =>
     request && readCreatorMediaLimits(request).blocked.includes("image"),
   )) return undefined;
-  const assetPlan = constraints.directorSpec?.assetPlan ?? [];
+  // A visual study must never become a background texture or a managed slot.
+  const assetPlan = (constraints.directorSpec?.assetPlan ?? []).filter(item =>
+    item.id !== "director-mood-backdrop" && !/参考图?|概念图|关键画面|\b(reference|concept|key[ -]?frame|mood[ -]?board)\b/iu.test(item.role));
   if (assetPlan.length === 0) return undefined;
 
   const bridge = ctx.directorMediaBridge ??= new DirectorAsyncMediaBridge({
@@ -66,6 +73,63 @@ export function startDirectorArtwork(params: {
     },
     close() {
       closed = true;
+    },
+  };
+}
+
+/** No operation is submitted here. A desktop author may have already requested
+ * a composition via generate_image. Only collect that exact, completed receipt.
+ * Keep the reader in the originating turn's closure, never in shared job state. */
+export function authorTargets(params: {
+  host: Pick<StudioHostOpsContext, "mediaProviderFactory" | "getActiveProject" | "getMediaContext">;
+  ctx: OpenProjectSession;
+  images?: readonly UserPromptImageAttachment[] | undefined;
+  originalRequest: string;
+  initial: boolean;
+  turnToken: string | undefined;
+  signal: AbortSignal;
+}) {
+  const { ctx, host, originalRequest, signal, turnToken } = params;
+  const { projectId, mediaPolicy } = ctx.project;
+  const supplied = creatorTargets(params.images, mediaPolicy);
+  if (!supplied.length && (params.images?.length || !params.initial || !host.mediaProviderFactory ||
+      !authorStudy(mediaPolicy, "initial", originalRequest))) return;
+  const session = ctx.projectSessionId;
+  const permission = mediaPermissionDigest(mediaPolicy);
+  const current = () => !signal.aborted && host.getActiveProject() === ctx && ctx.project.projectId === projectId &&
+    ctx.projectSessionId === session && permission === mediaPermissionDigest(ctx.project.mediaPolicy);
+  return {
+    images: supplied.map(t => t.image),
+    async read(attemptId: string): Promise<AuthorTarget[]> {
+      if (!current()) return [];
+      if (supplied.length) return supplied;
+      try {
+        const study = authorStudy(ctx.project.mediaPolicy, attemptId, originalRequest);
+        const media = host.getMediaContext?.();
+        if (!study || media?.projectId !== projectId) return [];
+        const { outputPath, viewport } = study;
+        const idempotencyKey = computeCanonicalFingerprint({ scope: turnToken ?? attemptId, kind: "image", outputPath });
+        const lookup = () => media.mediaJobJournal.getJobByOperationId(projectId, "image", idempotencyKey);
+        const job = lookup();
+        if (job?.status !== "completed" || !job.contentHash || job.collectionOptions?.outputPath !== outputPath ||
+            mediaBlocked(ctx.project.mediaPolicy, "reference", { provider: job.providerId, slot: outputPath })) return [];
+        const handle = await host.mediaProviderFactory?.({ projectId, turnToken, caller: "director" });
+        if (!current() || !handle?.provider.fetchJobArtifact) return [];
+        const result = await handle.provider.fetchJobArtifact({ providerAccountId: handle.providerAccountId, idempotencyKey }, signal);
+        const bytes = Buffer.from(result.bytes);
+        const info = probeImageBytes(bytes, { maxBytes: MAX_REFERENCE_IMAGE_RAW_BYTES, stillOnly: true });
+        const latest = lookup();
+        if (!current() || !latest || latest.jobId !== job.jobId || latest.version !== job.version ||
+            latest.status !== "completed" || latest.contentHash !== job.contentHash || info.mediaType !== result.mediaType ||
+            job.mediaType !== info.mediaType || sha256Hex(bytes) !== job.contentHash) return [];
+        return [{
+          image: { id: randomUUID(), name: "Generated composition study", mediaType: result.mediaType,
+            dataUrl: "data:" + result.mediaType + ";base64," + bytes.toString("base64") },
+          reference: { number: 1, source: "generated-study", width: info.width, height: info.height, sha256Hex: job.contentHash, viewport, phase: "action" },
+        }];
+      } catch {
+        return [];
+      }
     },
   };
 }

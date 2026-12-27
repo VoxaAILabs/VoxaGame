@@ -4,6 +4,7 @@
     <div id="live-growth-details"></div>
     <div class="pm-lg-hud hidden" id="live-growth-hud"></div>
     <div class="pm-lg-tools" id="live-growth-tools"></div>
+    <button class="quiet-btn" id="btn-pick-mode" type="button" title="单击对象，查看属性或切换画圈标注" data-i18n="titlebar.pickMode" data-i18n-title="titlebar.pickModeTitle" disabled>选择对象</button>
     <button class="quiet-btn" id="btn-more-annotate" type="button" title="冻结当前画面画圈标注并直接发给 AI 精修" data-i18n="stage.annotate" data-i18n-title="stage.annotateTitle" disabled>
       画圈标注
     </button>
@@ -82,7 +83,7 @@
         <div class="selection-chip pick-mode-banner" id="pick-mode-banner">
           <span data-i18n="stage.pickBannerText">单击画面选元素</span>
           <button id="btn-pick-to-annotate" type="button" title="冻结当前画面并切换为画圈标注" data-i18n="stage.pickToAnnotate" data-i18n-title="stage.pickToAnnotateTitle">切换画圈标注</button>
-          <button id="btn-pick-cancel" type="button" aria-label="退出指点画面" data-i18n-aria-label="stage.pickCancelAria">×</button>
+          <button id="btn-pick-cancel" type="button" aria-label="退出对象选择" data-i18n-aria-label="stage.pickCancelAria">×</button>
         </div>
         <div class="selection-chip" id="selection-chip">
           <span id="selection-chip-text" data-i18n="stage.selPlaceholder">已选中：主角帆船</span>
@@ -114,12 +115,12 @@
             <button class="quiet-btn" id="btn-ann-close" type="button" data-i18n="settings.cancel">取消</button>
           </div>
         </div>
-        <div class="point-edit-overlay hidden" id="point-edit-overlay" role="application" aria-label="指哪改哪选取层，单击或拖拽框选需要修改的区域，按 Esc 取消" data-i18n-aria-label="stage.pointEditOverlayAria" tabindex="-1">
+        <div class="point-edit-overlay hidden" id="point-edit-overlay" role="application" aria-label="改这里选取层，单击或拖拽框选需要修改的区域，按 Esc 取消" data-i18n-aria-label="stage.pointEditOverlayAria" tabindex="-1">
           <canvas class="point-edit-frame-canvas" id="point-edit-frame-canvas" aria-hidden="true"></canvas>
           <div class="point-edit-selection hidden" id="point-edit-selection" aria-hidden="true"></div>
           <div class="point-edit-hint-bar" id="point-edit-hint-bar">
             <span id="point-edit-hint-text" data-i18n="stage.pointEditHint">点一下或拖一个框，选中想改的位置 · Esc 取消</span>
-            <button class="point-edit-cancel-btn" id="btn-point-edit-cancel" type="button" aria-label="退出指哪改哪" data-i18n="settings.cancel" data-i18n-aria-label="stage.pointEditCancelAria">取消</button>
+            <button class="point-edit-cancel-btn" id="btn-point-edit-cancel" type="button" aria-label="退出改这里" data-i18n="settings.cancel" data-i18n-aria-label="stage.pointEditCancelAria">取消</button>
           </div>
         </div>
       </div>
@@ -238,12 +239,12 @@
       <section class="pm-lg-timeline hidden" id="live-growth-timeline" aria-label="制作进度与试玩" data-i18n-aria-label="stage.liveGrowthTimelineAria"></section>
       <div class="stage-hud-hint" id="stage-hud-hint" data-i18n="stage.hudHintDefault">点击画面试玩</div>
       <div class="stage-hud-actions">
-        <button class="stage-hud-btn" id="btn-stage-point-edit" type="button" aria-pressed="false" title="在画面上点一下或拖一个框，把精准位置和截图带进对话让 AI 修改" data-i18n-title="stage.pointEditBtnTitle" disabled>
+        <button class="stage-hud-btn" id="btn-stage-point-edit" type="button" aria-pressed="false" title="点击物体或拖框标位置，截图附到对话，确认后再发送" data-i18n-title="stage.pointEditBtnTitle" disabled>
           <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="8" cy="8" r="4.6" />
             <path d="M8 1.8v1.8M8 12.4v1.8M1.8 8h1.8M12.4 8h1.8" />
           </svg>
-          <span class="stage-hud-btn-label" data-i18n="stage.pointEditBtn">指哪改哪</span>
+          <span class="stage-hud-btn-label" data-i18n="stage.pointEditBtn">改这里</span>
         </button>
         <button class="stage-hud-btn" id="btn-stage-restart" type="button" title="重开当前试玩关卡" data-i18n-title="stage.restartBtnTitle" disabled>
           <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">

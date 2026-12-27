@@ -36,7 +36,7 @@ export interface CreatorChatSessionOptions {
   preservePlanData?: boolean;
 }
 
-function inferReplyLanguage(userPrompt: string | undefined, rawText: string | undefined): "zh" | "en" {
+export function inferReplyLanguage(userPrompt: string | undefined, rawText: string | undefined): "zh" | "en" {
   const combined = `${userPrompt ?? ""} ${rawText ?? ""}`;
   return /[\u4e00-\u9fff]/.test(combined) ? "zh" : "en";
 }

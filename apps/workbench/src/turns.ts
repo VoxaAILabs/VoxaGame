@@ -1,3 +1,4 @@
+import { createPointPaintPicker, pointPaintLabel, pointPaintValue } from "./studio-ux/point-paint.js";
 import { createRecentPlay } from "./recent-play.js";
 import { buildLocalRetest, gameplayCandidate, supportsLocalRetest } from "./live-growth/gameplay-feedback.js";
 import {
@@ -1527,8 +1528,10 @@ export function createTurnController(context: TurnControllerContext) {
   }
 
   function setComposerMode(mode: "execute" | "plan"): void {
+    const changed = localState.composerMode !== mode;
     localState.composerMode = mode;
-    recentPlay?.render();
+    if (changed && hasPointEditAttachments(localState.composerAttachments)) renderComposerAttachments();
+    else recentPlay?.render();
     dom.btnModeExecute.classList.toggle("active", mode === "execute");
     dom.btnModePlan.classList.toggle("active", mode === "plan");
     dom.composerPlanBanner.classList.toggle("hidden", mode !== "plan");
@@ -2235,6 +2238,11 @@ export function createTurnController(context: TurnControllerContext) {
       return currentAfterMiss.ok ? { handled: false, kind: "not_declared" } : reject(currentAfterMiss.reason);
     }
 
+    // Picker values and qualified shades have an exact local target. A
+    // resolver miss must not submit a colour choice as an agent request.
+    const paint = entry.attachmentHint.paint;
+    const paintValue = paint && pointIntent.eligible && pointIntent.intent === "entity" &&
+      pointIntent.normalizedText.includes("#") ? pointPaintValue(pointIntent.normalizedText) : undefined;
     let lastScopeFailureReason: string | null = null;
     const scopeIsValid = (
       resolution: NaturalLanguageEditResolution,
@@ -2257,6 +2265,11 @@ export function createTurnController(context: TurnControllerContext) {
         stageProjection: frame,
       });
       if (!res.ok) lastScopeFailureReason = res.reason;
+      if (paint && paintValue) {
+        if (!res.ok || res.fieldKey !== paint.key || resolution.kind !== "edit_command") return false;
+        const actual = resolution.command.patch[paint.key];
+        return typeof actual === "string" && pointPaintValue(actual)?.toLowerCase() === paintValue.toLowerCase();
+      }
       return res.ok;
     };
     let verifiedResolution: NaturalLanguageEditResolution | undefined;
@@ -2299,6 +2312,11 @@ export function createTurnController(context: TurnControllerContext) {
         localEditDiagnostics.ackMismatch += 1;
       }
       return outcome;
+    }
+
+    if (paintValue) {
+      return { handled: true, kind: "not_declared", rejected: true,
+        rejectReason: tr("无法确认这次底色调整，已保留输入，请重新点选。", "Paint change unconfirmed. Your draft was kept. Select the object again.") };
     }
 
     if (
@@ -2447,7 +2465,12 @@ export function createTurnController(context: TurnControllerContext) {
     );
   }
 
+  let paintListener: AbortController | undefined;
+  // A picker click is scoped to one local target. Keep that intent with the
+  // draft if its attachments, composer mode, or active project change.
+  const pickedPaint = new WeakMap<typeof drafts.workspace, { attachmentId: string; text: string; hex: string }>();
   function renderComposerAttachments(): void {
+    paintListener?.abort();
     const draft = activeDraft();
     recentPlay?.render();
     if (draft.pendingNotice) {
@@ -2503,6 +2526,29 @@ export function createTurnController(context: TurnControllerContext) {
 
       chip.append(img, name, rm);
       dom.composerAttachmentsRow.appendChild(chip);
+      const paint = pointEntry?.attachmentHint.paint;
+      if (paint && pointEntry?.verifiedEntityBinding && !pointEntry.invalidatedReason &&
+          items.length === 1 && draft === drafts.workspace && localState.composerMode === "execute") {
+        paintListener = new AbortController();
+        const picked = pickedPaint.get(draft);
+        dom.composerAttachmentsRow.appendChild(createPointPaintPicker({
+          original: paint.original,
+          ...(picked?.attachmentId === att.id ? { inserted: picked.text } : {}),
+          input: dom.composerInput,
+          signal: paintListener.signal,
+          setText: (text, hex) => {
+            const snap = projectState.snapshot;
+            if (!snap || !pointEntry.verifiedEntityBinding || activeDraft() !== draft ||
+                !draft.attachments.includes(att) || pointEditSamples.get(att.id) !== pointEntry ||
+                !checkPointEditStaticSessionState(snap, pointEntry, pointEntry.verifiedEntityBinding).ok) {
+              shell.showToast(tr("画面已变化，请重新点选。", "The stage changed. Select the object again."));
+              return;
+            }
+            setComposerPromptText(text);
+            pickedPaint.set(draft, { attachmentId: att.id, text, hex });
+          },
+        }));
+      }
     }
   }
 
@@ -3927,6 +3973,7 @@ export function createTurnController(context: TurnControllerContext) {
     const consumeSubmitted = () => {
       if (submitted !== drafts.workspace) return;
       if (localState.composerDraftVersion === textVersion && dom.composerInput.value === text) {
+        pickedPaint.delete(submitted);
         setComposerPromptText("", false);
         context.skills.closeSkillMentionPopover();
       }
@@ -4073,6 +4120,14 @@ export function createTurnController(context: TurnControllerContext) {
       ? pointEditSamples.get(pointEditAttachments[0]!.id)?.stableObjectRef : undefined;
     const singlePointEditEntry = attachments.length === 1 ? pointEditSamples.get(attachments[0]!.id) : undefined;
     const singlePointEditBinding = singlePointEditEntry?.verifiedEntityBinding;
+    const picked = pickedPaint.get(submitted);
+    const localPaint = picked?.text === raw;
+    if (localPaint && (localState.composerMode !== "execute" || !singlePointEditBinding ||
+        !singlePointEditEntry?.attachmentHint.paint || attachments[0]?.id !== picked.attachmentId)) {
+      shell.showToast(tr("底色只在本地调整。请回到执行模式，保留原选区，或重新输入要求。",
+        "Paint is a local edit. Use Execute with the original selection, or enter a new request."));
+      return;
+    }
     const hasEarlierQueuedWork = Boolean(
       activeSnap &&
       !activeSnap.activeTurn &&
@@ -4088,6 +4143,12 @@ export function createTurnController(context: TurnControllerContext) {
       !shell.isSyncPendingSnapshot(activeSnap) &&
       !activeSnap.needsRepair
     ) {
+      // Queued prompts go directly to the model and skip local resolution.
+      if (localPaint) {
+        shell.showToast(tr("项目正在修改，已保留底色和选区。请稍后再发送。",
+          "Project busy. Your paint and selection were kept. Send again when ready."));
+        return;
+      }
       if (selectedMoment) {
         shell.showToast(tr("片段只适用于当前版本，请等本次修改结束。", "This moment belongs to the current version. Wait for this edit to finish."));
         return;
@@ -4300,10 +4361,18 @@ export function createTurnController(context: TurnControllerContext) {
         const details = nlOutcome.summary ?? raw;
         const isHistory = nlOutcome.kind === "undo" || nlOutcome.kind === "redo";
         const action = nlOutcome.kind === "undo" ? tr("已撤销", "Undone") : tr("已重做", "Redone");
-        const allowUndo = !isHistory && nlOutcome.resolution?.kind === "edit_command" && nlOutcome.resolution.liveOwners;
+        const paint = singlePointEditEntry?.attachmentHint.paint;
+        const applied = paint && outcome.result?.normalizedPatch?.[paint.key];
+        const newColor = typeof applied === "string" && /^#(?:[a-f0-9]{3}|[a-f0-9]{6})$/i.test(applied) ? applied : null;
+        const allowUndo = !isHistory && nlOutcome.resolution?.kind === "edit_command" &&
+          (nlOutcome.resolution.liveOwners || newColor);
         const mount = allowUndo ? stage.getMountGeneration() : undefined;
-        context.stream.addNote("agent", isHistory ? action : tr(`舞台已更新：${details}。`, `Stage updated · ${details}`), {
-          subtext: allowUndo ? tr("草稿已暂存在本机，可以接着玩。要生成新版时再点下方的保存。", "Your draft is saved on this device. Keep playing and click Save below when you want a new version.") :
+        const receipt = newColor && paint
+          ? tr(`舞台已更新底色为${pointPaintLabel(newColor)}。`, `Base color set to ${pointPaintLabel(newColor)}.`)
+          : null;
+        context.stream.addNote("agent", receipt ?? (isHistory ? action : tr(`舞台已更新：${details}。`, `Stage updated · ${details}`)), {
+          subtext: receipt ? tr("光照和纹理会影响颜色，请看舞台上的效果。", "See the stage for the result under its lighting and texture.") :
+            allowUndo ? tr("草稿已暂存在本机，可以接着玩。要生成新版时再点下方的保存。", "Your draft is saved on this device. Keep playing and click Save below when you want a new version.") :
             isHistory ? tr("可以接着试玩。", "Keep playing to try it.") :
             tr(`零编码回合 · 舞台已实时确认 r${ackedRev}（⌘Z 可即时撤销）。`, `Live draft r${ackedRev} · Undo with Ctrl/⌘Z.`),
           ...(allowUndo ? {
@@ -4311,7 +4380,8 @@ export function createTurnController(context: TurnControllerContext) {
             onAction: async () => {
               const client = context.creatorSession;
               const session = client?.getSnapshot();
-              if (!client || !session || !shell.isCurrentWorkspaceRevision(snap) || shell.isAnyWriteRunning() ||
+              if (!client || !session || session.projectSessionId !== snap.projectSessionId ||
+                  !shell.isCurrentWorkspaceRevision(snap) || shell.isAnyWriteRunning() ||
                   session.projectSessionEpoch !== outcome.snapshot?.projectSessionEpoch ||
                   session.documentRevision !== rev || stage.getMountGeneration() !== mount ||
                   stage.getCurrentPreview()?.revision !== snap.pointers.previewRev ||
@@ -4319,8 +4389,9 @@ export function createTurnController(context: TurnControllerContext) {
                 shell.showToast(tr("已切换版本或有更新的修改。", "The version or draft changed."));
                 return;
               }
-              const undo = await client.undo(outcome.result!.operationId);
-              shell.showToast(undo.ok && undo.stageAckConfirmed ? tr("已撤销这次调整", "Change undone") :
+              const undo = await client.undo(outcome.result!.operationId).catch(() => null);
+              if (projectState.snapshot?.projectSessionId !== snap.projectSessionId || stage.getMountGeneration() !== mount) return;
+              shell.showToast(undo?.ok && undo.stageAckConfirmed ? tr("已撤销这次调整", "Change undone") :
                 tr("未能确认舞台已恢复，请检查草稿。", "Stage restoration unconfirmed. Check your draft."));
             },
           } : {}),
@@ -4357,8 +4428,11 @@ export function createTurnController(context: TurnControllerContext) {
       let dispatchStarted = false;
       let nlOutcome: ClientNaturalLanguageOutcome;
       try {
+        // Keep the visible color name in the conversation and dispatch the
+        // exact chosen value only while the original selection still matches.
+        const localText = localPaint ? tr("改成", "Set color to ") + picked.hex : raw;
         nlOutcome = isPointEdit
-          ? await resolvePointEditPrompt(snap, attachments[0]!.id, singlePointEditEntry!, singlePointEditBinding!, raw)
+          ? await resolvePointEditPrompt(snap, attachments[0]!.id, singlePointEditEntry!, singlePointEditBinding!, localText)
           : await resolvePlainTextLocalEdit(snap, raw, selectedObj, () => {
               dispatchStarted = true;
             }, () => momentCurrent() && draftIsCurrent() && stageState.selectedObject === selectedObj && localState.composerMode === mode);
@@ -4412,6 +4486,10 @@ export function createTurnController(context: TurnControllerContext) {
       }
     }
 
+    if (localPaint) {
+      shell.showToast(tr("无法确认这次底色调整，已保留输入，请重新点选。", "Paint change unconfirmed. Your draft was kept. Select the object again."));
+      return;
+    }
     if (!momentCurrent()) return expiredMoment();
     if (!ownsDraft() || (beforeSubmit && !beforeSubmit())) return;
     const directTuning = !context.creatorSession?.isSupported() && localState.composerMode === "execute" && snap.config && !selectedObj && attachments.length === 0
@@ -4647,6 +4725,7 @@ export function createTurnController(context: TurnControllerContext) {
         });
     });
     dom.composerInput.addEventListener("input", () => {
+      pickedPaint.delete(drafts.workspace);
       localState.composerDraftVersion += 1;
       cancelComposerEnhance(false);
       if (!dom.composerInput.value.trim()) clearComposerEnhanceUndo();

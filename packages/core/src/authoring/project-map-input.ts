@@ -31,6 +31,8 @@ export interface ProjectMapInput {
   changedConfigKeys?: readonly string[];
   /** Ranking hints from a scoped play observation, never access or edit authority. */
   observedMetrics?: readonly string[];
+  /** Host-observed changes during the saved representative input, never proof of causality. */
+  replay?: { sceneId: string; objects: readonly string[]; events: readonly string[]; metrics: readonly string[] };
 }
 
 export function safeName(value: unknown): value is string {

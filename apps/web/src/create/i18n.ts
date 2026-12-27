@@ -456,10 +456,11 @@ export function resolveCreateLocale(opts?: {
 }): StudioLocale {
   const fromParam = opts?.url?.searchParams.get("lang");
   const saved = opts?.cookie?.match(/(?:^|;\s*)vg_lang=(zh-CN|en-US)(?:;|$)/)?.[1];
-  for (const choice of [opts?.explicitLocale, fromParam, saved]) {
+  for (const choice of [opts?.explicitLocale, fromParam, saved, opts?.documentLang,
+    ...(opts?.languages ?? []), opts?.navigatorLanguage]) {
     if (choice && /^(zh|en)(-[a-z0-9]+)*$/i.test(choice)) return normalizeStudioLocale(choice);
   }
-  return "zh-CN";
+  return "en-US";
 }
 
 /**

@@ -1519,7 +1519,7 @@ export class AcpCodingSession implements CodingSession {
           const parsed = parseImageDataUrl(compact);
           if (parsed) {
             visualBlocks.push({
-              label: `Creator reference image${att.name ? ` (${att.name})` : ` #${i + 1}`}`,
+              label: `${refinement ? "Author review" : "Creator reference"} image${att.name ? ` (${att.name})` : ` #${i + 1}`}`,
               parsed,
             });
           }

@@ -329,6 +329,7 @@ async function copyStaticFiles(outDir, files = staticFiles) {
   }
   const mediaOut = path.join(outDir, "media");
   await mkdir(mediaOut, { recursive: true });
+  await copyFile(path.join(pkgDir, "../../brand/pressmake-favicon.svg"), path.join(mediaOut, "brand.svg"));
   await Promise.all((await listCraftCovers()).map((name) =>
     copyFile(path.join(craftCoversSrc, name), path.join(mediaOut, name))));
 }
@@ -343,7 +344,7 @@ export async function assertBuiltWorkbenchAssets(outDir) {
   const coverFiles = (await listCraftCovers()).map((name) => path.join("media", name));
   // Match actual entry names as the ASAR renderer's URLs retain their case on every platform.
   const filesByDir = new Map();
-  for (const file of [...staticFiles, ...bundleOutputs, ...coverFiles, ...artStyleThumbFiles]) {
+  for (const file of [...staticFiles, ...bundleOutputs, ...coverFiles, ...artStyleThumbFiles, "media/brand.svg"]) {
     const missing = () => new Error(`Missing or empty Workbench asset ${file} in ${outDir}; run pnpm build first`);
     let current = outDir;
     for (const segment of path.normalize(file).split(path.sep)) {

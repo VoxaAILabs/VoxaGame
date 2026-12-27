@@ -25,6 +25,7 @@ const primary: ExperienceProbe = {
 const playDirection = { aim: "Lock", chosen: "Hold", over: "Tap", keep: "Click", compare: "quick" } as const;
 
 async function inspect(probe: ExperienceProbe, options: {
+  saved?: ExperienceProbe;
   touch?: boolean; shortcutWorks?: boolean; required?: boolean; missingState?: boolean; delayMs?: number;
   closeAfterMs?: number; missingDuring?: boolean;
 } = {}) {
@@ -83,17 +84,34 @@ async function inspect(probe: ExperienceProbe, options: {
   };
   try {
     const review = await collectExperienceReview({
-      artifact: { artifactDigestHex: "a".repeat(64) }, seed: 17, startSceneId: "switch", evidenceOutputDir: root,
+      artifact: { artifactDigestHex: "a".repeat(64), builtFromSourceRev: "b".repeat(64) },
+      seed: 17, startSceneId: "switch", evidenceOutputDir: root,
       profile: { engineId: "phaser-2d", viewports: [viewport], mandatoryAssertions: [], experienceProbe: probe,
         bootTimeoutMs: 5000, requiresWebGL: false, requiresPressMakeHook: true, defaultSceneId: "switch", defaultSeed: 17 },
-      experienceReviewRequest: { audio: "unavailable", alternative },
+      experienceReviewRequest: { audio: "unavailable", alternative,
+        ...(options.saved ? { prior: { sourceRev: "c".repeat(64), evidenceId: "saved", probe: options.saved } } : {}) },
     }, [source], ["real_input_moves_player", "representative_action_replayed"].map(id =>
       ({ id, name: id, mandatory: true, passed: true, viewportId: viewport.id })), []);
     const view = review!.views[0]!;
     expect(view.findings.find(f => f.aspect === "feedback")?.status).toBe("observed");
-    return { view, comparison: view.findings.find(f => f.aspect === "skip")!, alternativePauses: pauses[1]! };
+    return { view, review, runs: pauses.length, comparison: view.findings.find(f => f.aspect === "skip")!,
+      alternativePauses: pauses.at(-1)! };
   } finally { await rm(root, { recursive: true, force: true }); }
 }
+
+it("replays only the displaced device input, including a completed path that misses its previous outcome", async () => {
+  const saved = { ...primary, action: "Old press", desktop: [{ ...key, holdMs: 20 }] };
+  const { review, runs } = await inspect(primary, { saved });
+  expect(runs).toBe(3); // current, alternate, old desktop
+  expect(review?.prior).toMatchObject({ sourceRev: "c".repeat(64), evidenceId: "saved", samples: [
+    { viewportId: "desktop", metrics: [{ name: "latched", from: false, to: false }] },
+  ] });
+  expect(review?.samples?.[0]?.metrics).toContainEqual({ name: "latched", from: false, to: true });
+  const mobile = await inspect(primary, { saved, touch: true });
+  expect(mobile.runs).toBe(2);
+  expect(mobile.review?.prior).toBeUndefined();
+  expect(mobile.review?.samples?.[0]?.viewportId).toBe("mobile");
+});
 
 it("samples a real short release at the delayed primary outcome without requiring it to succeed", async () => {
   const ready = { type: "wait", until: { condition: { operator: "phase", value: "playing" }, timeoutMs: 400 } } as const;

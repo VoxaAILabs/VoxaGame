@@ -1847,12 +1847,16 @@ export class OperationRegistry {
       if (!ops || ops.length === 0) continue;
 
       if (toolName === "pressmake_tuning") {
-        const op = ops[0]!;
+        const op = ops.find(o => !o.action)!;
+        const schema = structuredClone(op.inputSchema);
         specs.push({
           type: "function",
           name: toolName,
-          description: op.description,
-          inputSchema: structuredClone(op.inputSchema) as Record<string, unknown>,
+          description: ops.map(o => o.description).join(" "),
+          inputSchema: { ...schema, properties: {
+            action: { type: "string", enum: ops.map(o => o.action ?? "update"), description: "Defaults to update." },
+            patch: { type: "object", additionalProperties: true, description: "Tuning values or, for record_direction, {coreLoop,playDirection}." },
+          } },
         });
         continue;
       }
@@ -2164,12 +2168,7 @@ export class OperationRegistry {
     const { action: _rawAction, ...rest } = rawArgs;
     const toolOps = this.byUnifiedTool.get(unifiedToolName) ?? [];
 
-    if (unifiedToolName === "pressmake_tuning") {
-      if (rawArgs.action !== undefined && readActionString(rawArgs) !== "update") {
-        throw new Error(
-          'Unsupported pressmake_tuning action (path: /action). Omit action or pass "update".',
-        );
-      }
+    if (unifiedToolName === "pressmake_tuning" && (rawArgs.action === undefined || readActionString(rawArgs) === "update")) {
       const op = this.byUnifiedKey.get(OperationRegistry.unifiedLookupKey(unifiedToolName));
       if (!op) {
         throw new Error(`No canonical operation registered for ${unifiedToolName}`);
@@ -3949,7 +3948,7 @@ const CANONICAL_CORE_OPERATIONS: readonly CanonicalOperationSpecInput[] = [
     }),
   },
 
-  // --- pressmake_tuning (1 operation) ---
+  // --- pressmake_tuning ---
   {
     operationId: "tuning.update",
     unifiedTool: "pressmake_tuning",
@@ -3976,6 +3975,27 @@ const CANONICAL_CORE_OPERATIONS: readonly CanonicalOperationSpecInput[] = [
       required: ["patch"],
     },
     resultSchema: makeResultSchema("Confirmation text listing updated src/config.json tuning keys."),
+  },
+
+  {
+    operationId: "tuning.record_direction",
+    unifiedTool: "pressmake_tuning",
+    action: "record_direction",
+    permission: "workspace_write",
+    readOnly: false,
+    allowedInModes: ["execute"],
+    engineConstraint: "all",
+    impactScope: "unknown",
+    idempotent: true,
+    longRunning: false,
+    description: "record_direction merges revisable play choices into design-constraints.json.",
+    unifiedActionDoc: "Patch only changed fields in {coreLoop,playDirection:{aim,chosen,over,keep,keyFrame?,implementation?:{simulation,presentation,reset},compare?}}. Short strings (1–240). Set compare to null to withdraw a trial. No creator permissions or locks.",
+    inputSchema: {
+      type: "object",
+      properties: { patch: { type: "object", additionalProperties: true } },
+      required: ["patch"],
+    },
+    resultSchema: makeResultSchema("Current author direction after merging the patch."),
   },
 
   // --- pressmake_verify (3 operations) ---

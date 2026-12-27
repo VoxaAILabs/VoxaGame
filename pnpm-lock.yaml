@@ -130,13 +130,28 @@ importers:
       '@pressmake/cloud-contract':
         specifier: workspace:*
         version: link:../../packages/cloud-contract
+      '@pressmake/game-sdk':
+        specifier: workspace:*
+        version: link:../../packages/game-sdk
       '@pressmake/protocol':
         specifier: workspace:*
         version: link:../../packages/protocol
       '@pressmake/studio-ui':
         specifier: workspace:*
         version: link:../../packages/studio-ui
+      '@pressmake/three-runtime':
+        specifier: workspace:*
+        version: link:../../packages/three-runtime
+      phaser:
+        specifier: ^3.88.2
+        version: 3.90.0
+      three:
+        specifier: 0.180.0
+        version: 0.180.0
     devDependencies:
+      '@types/three':
+        specifier: 0.180.0
+        version: 0.180.0
       vite:
         specifier: 7.3.8
         version: 7.3.8(@types/node@22.20.7)(jiti@2.7.0)(yaml@2.9.0)

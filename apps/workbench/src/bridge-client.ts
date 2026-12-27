@@ -120,6 +120,8 @@ export interface BridgeProjectedStageObject extends ProjectedStageObject {
 
 export interface BridgeStageProjectionSnapshot extends StageProjectionSnapshot {
   readonly objectListIncomplete?: true;
+  /** Ephemeral, positive id inside the currently connected local stage. */
+  readonly recentTake?: number;
   objects: BridgeProjectedStageObject[];
 }
 
@@ -261,6 +263,8 @@ export function parseStageProjectionSnapshot(raw: unknown): BridgeStageProjectio
     boostCharge: m.boostCharge,
     selectedObjectId: parseStageObjectId(m.selectedObjectId) ?? null,
     ...(appliedRevision !== undefined ? { appliedRevision } : {}),
+    ...(typeof m.recentTake === "number" && Number.isSafeInteger(m.recentTake) && m.recentTake > 0
+      ? { recentTake: m.recentTake } : {}),
     viewport: { cssWidth: vp.cssWidth, cssHeight: vp.cssHeight, dpr: vp.dpr, ...(contentRect ? { contentRect } : {}) },
     objects,
     ...(objectListIncomplete ? { objectListIncomplete: true } : {}),
@@ -888,6 +892,15 @@ export class PreviewBridgeClient {
     const res = await this.callPort({ type: "pm:bridge:select", objectId });
     if (!res || res.type !== "pm:bridge:selected" || res.selectedObjectId !== objectId) return null;
     return objectId;
+  }
+
+  async retryRecent(expected: BridgeStageProjectionSnapshot): Promise<boolean> {
+    const port = this.port;
+    const { appliedRevision, sceneId, seed, recentTake: take } = expected;
+    if (!port || this.activeOriginKind !== "desktop_local" || expected !== this.lastProjection ||
+        !take || appliedRevision === undefined || expected.phase !== "playing") return false;
+    const res = await this.callPort({ type: "pm:bridge:retry_recent", sceneId, seed, take, appliedRevision });
+    return this.port === port && res?.type === "pm:bridge:recent_retried" && res.take === take && res.ok === true;
   }
 
   async restart(seed?: number, autoPlay = true): Promise<boolean> {

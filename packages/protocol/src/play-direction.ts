@@ -7,12 +7,29 @@ type Decision = Pick<DesignConstraints, "playDirection" | "experienceProbe">;
 type Sequence = ExperienceProbe["desktop"];
 type Trial = NonNullable<NonNullable<Decision["playDirection"]>["compare"]>;
 
+// Frozen for leases issued before compact direction patches.
 export const PLAY_DIRECTION_GUIDANCE = [
   "Find the feeling or use behind the creator's words. Weigh two genuinely different input → feedback → consequence ideas. Build just one.",
   "Record one playDirection in design-constraints.json with short strings (≤240 each): aim (why play), chosen (loop and why), over (discarded alternative), keep (signature cue, framing and timing to protect). Use it to shape art and response.",
   "Test that moment via experienceProbe.metric on actual state, through the next decision if meaningful. If a shortcut should change this metric, set playDirection.compare to omit-last (stop before last control), repeat-first (replace last with first) or quick (shorten a hold). Omit for free solutions.",
   "This is revisable author intent. Never lock inferences. Only explicit constraints belong in gameplayRule. Check real feedback, repair mismatches and replay. Respect subsequent edits.",
 ].join(" ");
+
+/** One action in the existing author turn. No genre presets or creator decisions. */
+export function playDirectionGuidance(surface: "unified" | "legacy" | "cloud", recovery?: "cloud-compact-v1") {
+  const action = surface === "cloud"
+    ? 'write_file on design-constraints.json with just this patch as JSON text in content (host reads and merges), then code in the same batch'
+    : surface === "unified"
+      ? 'pressmake_tuning with action "record_direction" and patch, then code in this turn'
+      : "merge this patch into design-constraints.json and continue coding";
+  return [
+    "Before writing implementation, choose what makes this brief worth playing. Record once if absent. Use " + action + ".",
+    "Patch {coreLoop,playDirection:{aim,chosen,over,keep,keyFrame,implementation:{simulation,presentation,reset}}}. Short strings ≤240. coreLoop: input → visible consequence → next choice. aim: feeling. chosen: why this interaction. over: a different idea set aside. keep: one signature cue and timing. keyFrame: subject placement and change at that moment.",
+    recovery ? "Name the state, what draws it and what resets." :
+      "Use simulation state for outcomes and restart. Animate from it. Keep decorative offsets out of gameplay metrics.",
+    "Build one. Revise changed fields freely. Never lock guesses. Open play needs no win. Test via experienceProbe.metric. Only if a shortcut should differ, add playDirection.compare: omit-last, repeat-first or quick (shorter hold).",
+  ].join(" ");
+}
 
 // A host label, never free-form game or model text in the workbench's continue command.
 export function directionLabel(design: Pick<DesignConstraints, "playDirection">, english: boolean) {
@@ -116,7 +133,7 @@ export function directionFeedback(design: Decision, ev: PlaytestEvidence): strin
   if (!direction) return "";
   const probe = design.experienceProbe;
   const trial = direction.compare;
-  if (trial && !directionProbe(design)) return "No comparison run. Use a changing outcome metric and distinct real controls on both paths (quick needs a ≥180 ms key/tap hold). For a later decision, include it in the main path. Omit compare for free play.";
+  if (trial && !directionProbe(design)) return "No alternate path comparison. Use a changing outcome metric and distinct real controls on both paths (quick needs a ≥180 ms key/tap hold). For a later decision, include it in the main path. Omit compare for free play.";
   const review = ev.experienceReview;
   if (!probe || !review || review.artifactDigestHex !== ev.artifactDigestHex || review.sceneId !== ev.startSceneId ||
       review.seed !== ev.seed || !review.views.length || canonicalJson(probe) !== canonicalJson(ev.experienceProbe ?? null))

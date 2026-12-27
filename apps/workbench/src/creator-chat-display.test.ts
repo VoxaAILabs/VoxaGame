@@ -846,7 +846,7 @@ describe("Lane F — Workbench browser-safe local-path sanitization & streaming 
       verificationTrack: "full_gate", needsFullShipCheck: false,
     });
     if (editable) Object.assign(snap, {
-      config: { specs: [{ key: "speed", type: "number", min: 1, max: 10, step: 1 }], values: { speed: 4 } },
+      config: { specs: [{ key: "speed", label: "Speed", type: "number", min: 1, max: 10, step: 1 }], values: { speed: 4 } },
     });
     state.project.snapshot = snap;
     const mounted = { projectSessionId: snap.projectSessionId, revision: 1, artifactDigestHex: snap.revisions[0]!.artifactDigestHex };
@@ -1234,13 +1234,34 @@ describe("Lane F — Workbench browser-safe local-path sanitization & streaming 
     expect(chatScroll.querySelector(".stream-result-identity")?.textContent).not.toContain("Verified");
   });
 
+  it("keeps a pending gameplay rule distinct from a share-ready technical check", async () => {
+    setActiveWorkbenchLocale("en-US");
+    const { stream, chatScroll, getRevisionEvidence, getShareSummary, snap } = createResultFixture();
+    const revision = snap.revisions[0]!;
+    snap.revisions = [revision];
+    const { evidenceId, artifactDigestHex, sourceRev } = revision;
+    getRevisionEvidence.mockResolvedValue({ revision, frames: [], evidence: {
+      evidenceId, artifactDigestHex, verificationLevel: "gameplay_verified", promotable: true,
+      assertions: [], environments: [{ viewportId: "desktop" }],
+      gameplayRuleCheck: { evidenceId, artifactDigestHex, sourceRev,
+        summary: { status: "pending", quote: "Only after the second jump", detail: "pending" } },
+    } });
+    getShareSummary.mockResolvedValue({ projectSessionId: snap.projectSessionId, casVersion: snap.pointers.casVersion,
+      revision: 1, artifactDigestHex, readiness: { status: "gameplay_verified", readyForInstantShare: true },
+    });
+    stream.addNote("agent", "First drive", { aiRevision: 1 });
+    await vi.waitFor(() => expect(getShareSummary).toHaveBeenCalledOnce());
+    expect(chatScroll.textContent).toContain("Game rule not yet verified · Only after the second jump");
+    expect(chatScroll.textContent).not.toContain("Ready to Publish");
+  });
+
   it("does not suggest unavailable tuning or annotation tools", () => {
     setActiveWorkbenchLocale("en-US");
     const { stream, chatScroll, getRevisionEvidence } = createResultFixture();
     getRevisionEvidence.mockRejectedValue(new Error("offline"));
     stream.renderStream();
     expect(chatScroll.querySelectorAll(".stream-result").length).toBeGreaterThan(0);
-    expect(chatScroll.textContent).not.toMatch(/Open Tuning|annotation tool|Point & Edit|Tune/);
+    expect(chatScroll.textContent).not.toMatch(/Open Tuning|annotation tool|Edit here|Tune/);
   });
 
   it("binds each frame, verification and editing action to its own revision without stealing the live stage", async () => {
@@ -1285,7 +1306,7 @@ describe("Lane F — Workbench browser-safe local-path sanitization & streaming 
     expect(playingLabels()).toEqual([["Playing v1", "true"], ["Play v2", null]]);
     expect(cards[0]!.querySelector(".stream-result-identity")?.textContent).toContain("Playing");
     expect(cards[1]!.querySelector(".stream-result-identity")?.textContent).toContain("Playable");
-    expect(cards[0]!.textContent).not.toMatch(/Editing|Ready to Publish|Point & Edit/);
+    expect(cards[0]!.textContent).not.toMatch(/Editing|Ready to Publish|Edit here/);
     expect(cards[1]!.textContent).toContain("Playing v1 · Latest adopted v2");
     expect(cards[1]!.textContent).toContain("Verified");
     expect(chatScroll.textContent).not.toMatch(/[\u3400-\u9fff\u3000-\u303f\uff00-\uffef]/);
@@ -1299,14 +1320,26 @@ describe("Lane F — Workbench browser-safe local-path sanitization & streaming 
     expect(playingLabels()).toEqual([["Play v1", null], ["Playing v2", "true"]]);
     expect(chatScroll.querySelectorAll(".stream-result-identity")[1]?.textContent).toContain("Playing");
     expect(chatScroll.textContent).not.toContain("Playing v1");
-    for (const name of ["Point & Edit", "Tune"]) {
-      chatScroll.querySelectorAll("button").find(btn => btn.textContent === name)!.click();
-    }
-    expect(openPointEdit).toHaveBeenCalledOnce();
+    // The active game already has a stage edit button. Do not add a duplicate in chat.
+    expect(chatScroll.textContent).not.toMatch(/Edit here|Mark up/);
+    chatScroll.querySelectorAll("button").find(btn => btn.textContent === "Tune")!.click();
+    expect(openPointEdit).not.toHaveBeenCalled();
     expect(setActiveTab).toHaveBeenCalledWith("tuning");
     chatScroll.querySelector(".stream-result-play")!.click();
     expect(mountPreviewRevision).toHaveBeenCalledWith({ projectSessionId: "road-1", revision: 1, captureFreeze: true });
     expect(getRevisionEvidence).toHaveBeenCalledTimes(2);
+  });
+
+  it("labels the target before switching away from a historical game to mark the latest build", async () => {
+    setActiveWorkbenchLocale("en-US");
+    const { stream, snap, mounted, chatScroll, openPointEdit, playLatestAiRevision } = createResultFixture(true);
+    snap.pointers.previewRev = 2;
+    stream.addNote("agent", "Quicker corners", { aiRevision: 2 });
+    chatScroll.querySelectorAll("button").find(btn => btn.textContent === "Mark up v2")!.click();
+    await vi.waitFor(() => expect(openPointEdit).toHaveBeenCalledOnce());
+    expect(playLatestAiRevision).toHaveBeenCalledOnce();
+    expect(mounted.revision).toBe(2);
+    expect(chatScroll.textContent).not.toContain("Mark up v2");
   });
 
   it("never marks a draft, an unrelated session or a mismatched build as the playing revision", () => {
