@@ -178,13 +178,15 @@ describe("playtestCandidateWorkspace full-gate failure diagnostics", () => {
     try {
       await host.createProject({ targetDir, name: "Cue", engineId: "phaser-2d", skeletonId: "blank", autoBootstrapV1: false });
       const base = await readFile(path.join(targetDir, "src/config.json"), "utf8");
-      const check = (extra: object, code = "") => playtestCandidateWorkspaceOp(
+      const check = (extra: object, code = "", secondary = false) => playtestCandidateWorkspaceOp(
         (host as unknown as { opsCtx: StudioHostOpsContext }).opsCtx, {
           candidateWorkspaceDir: targetDir, prepareSnapshot: async dir => {
             const spec = { type: "number", key: "impactPower", category: "feel", label: "冲击力",
               min: 0, max: 10, step: 1, defaultValue: 3, ...extra };
+            const other = { ...spec, key: "privateKey", liveFeel: { axis: "pace", higher: "less" } };
             await writeFile(path.join(dir, "src/config.json"), JSON.stringify({
-              schemaVersion: 1, specs: [spec], values: { impactPower: 3 },
+              schemaVersion: 1, specs: secondary ? [spec, other] : [spec],
+              values: { impactPower: 3, ...(secondary ? { privateKey: 3 } : {}) },
             }));
             await appendFile(path.join(dir, "src/main.ts"), "\n" + code);
           },
@@ -195,12 +197,15 @@ describe("playtestCandidateWorkspace full-gate failure diagnostics", () => {
       const intent = { liveFeel: { axis: "impact", higher: "more" } };
       const binding = 'const a = {objectId:"pad",tuningKeys:["impactPower"]};';
       const unknown = await check(intent, "// " + binding);
-      expect(unknown.summary).toContain("Limited source evidence");
+      expect(unknown.summary).toContain("Limited source evidence for impact");
+      const mixed = await check(intent, binding, true);
+      expect(mixed.summary).toContain("Limited source evidence for pace");
+      expect(mixed.summary).not.toMatch(/impact|privateKey/);
       const shared = await check(intent, binding + 'const b = {objectId:"other",tuningKeys:["impactPower"]};');
       expect(shared.summary).toContain("Multiple possible owners");
       const bound = await check(intent, binding);
       expect(bound.summary).not.toMatch(/liveFeel|tuningKeys|adjustable numeric|impactPower/);
-      for (const result of [unknown, shared, bound]) {
+      for (const result of [unknown, mixed, shared, bound]) {
         expect(result.ok).toBe(true);
         expect(result.gateReasons).toEqual(plain.gateReasons);
         expect(result.promotable).toBe(plain.promotable);

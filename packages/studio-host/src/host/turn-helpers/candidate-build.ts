@@ -308,20 +308,32 @@ async function candidateTuningHint(workCopy: string, signal?: AbortSignal) {
   if (!config) return "Optional live tuning: config unavailable or invalid. No controls inferred.";
   const controls = config.specs.filter(s => s.type === "number" && s.max > s.min && s.category !== "accessibility");
   if (!controls.length) return "No adjustable numeric gameplay or presentation specs found. If useful, wire the requested cue to a number in src/config.json specs and values.";
-  const declared = controls.filter(s => s.type === "number" && s.liveFeel);
-  if (!declared.length) return "Adjustable numbers found but no liveFeel. If the key cue has a clear direction, add liveFeel to its number spec and bind it via tuningKeys on one visible object. Compare the cue at two values.";
+  const declared = controls.flatMap(s => s.type === "number" && s.liveFeel ? [{ key: s.key, axis: s.liveFeel.axis }] : []);
+  if (!declared.length) return "Adjustable numbers found but no liveFeel. If the key cue has a clear direction, add liveFeel to its number spec, retaining one visible owner via tuningKeys. Compare the cue at two values.";
   try {
     const files = await readProjectMapFiles(await ops.listFiles(), (file, maxFileBytes) =>
       ops.readBytes(file, { maxFileBytes, ...(signal ? { signal } : {}) }), signal ? { signal } : {});
     const { bindings } = buildProjectMap({ files });
-    const owners = declared.map(s => new Set(bindings.filter(b => b.tuningKeys.includes(s.key)).map(b => b.objectId)));
-    if (owners.some(ids => ids.size > 1))
-      return "liveFeel declared. Multiple possible owners for a key in source. Check that exactly one visible object exposes it in tuningKeys at runtime.";
-    if (owners.every(ids => ids.size === 1)) return;
+    // Only repeat protocol enums, never author-controlled keys, labels or paths.
+    const missing = new Set<string>();
+    const shared = new Set<string>();
+    for (const { key, axis } of declared) {
+      const matches = bindings.filter(b => b.tuningKeys.includes(key));
+      if (!matches.length) missing.add(axis);
+      if (new Set(matches.map(b => b.objectId)).size > 1 ||
+          new Set(matches.flatMap(b => b.sceneId ?? [])).size > 1) shared.add(axis);
+    }
+    if (!missing.size && !shared.size) return;
+    return [
+      "liveFeel declared.",
+      missing.size && "Limited source evidence for " + [...missing].join(", ") + ". Dynamic bindings may already work.",
+      shared.size && "Multiple possible owners for " + [...shared].join(", ") + ".",
+      "Check one visible owner per key via tuningKeys, projected screenBounds for picking and actual getTuning after a live change.",
+    ].filter(Boolean).join(" ");
   } catch {
     signal?.throwIfAborted();
+    return "liveFeel declared. Source map unavailable. Check object tuningKeys and readback in play.";
   }
-  return "liveFeel declared. Limited source evidence for object bindings. Check one visible owner per key via tuningKeys, projected screenBounds for picking and actual getTuning after a live change. Dynamic bindings may already work.";
 }
 
 export async function buildCandidateInspectionOp(

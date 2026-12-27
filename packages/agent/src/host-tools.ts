@@ -2594,7 +2594,7 @@ async function executeHostOperation(
         projectMap = { unknown: ["source inventory unavailable"] };
       }
       abortSignal?.throwIfAborted();
-      const tuningHint = stageTuningHint(ctx.engineId ?? constraints?.engineId, config);
+      const tuningHint = stageTuningHint(ctx.engineId ?? constraints?.engineId, config, focus?.configKey);
       return {
         ok: true,
         text: JSON.stringify({ projectMap, tuningHint, config, assets, constraints, mode: ctx.mode, engineId: ctx.engineId ?? null,

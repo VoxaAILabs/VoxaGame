@@ -50,6 +50,13 @@ it.each(["phaser-2d", "three-3d"])("shows optional directions and real %s bindin
     }
     expect(hint).toContain("without liveFeel");
     expect(await checkHints({ ...plain, specs: [{ ...number, min: 4, max: 4 }] })).toContain("If useful");
+    await checkHints({ ...configExample, specs: [...configExample.specs, number], values: { ...configExample.values, abc: 4 } });
+    const focused = async (configKey: string) => JSON.parse((await executeUnifiedHostTool(
+      ctx, "pressmake_context", { action: "stage_context", focus: { configKey } },
+    )).text).tuningHint;
+    expect(await focused("abc")).toContain("without liveFeel");
+    expect(await focused("kick")).toBeUndefined();
+    expect(await focused("unknown")).toBeUndefined();
     expect(await checkHints(configExample)).toBeUndefined();
     expect((await executeUnifiedHostTool(ctx, "pressmake_tuning", example)).ok).toBe(true);
     expect(JSON.parse(await ops.readText(file))).toEqual({
