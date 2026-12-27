@@ -103,7 +103,7 @@ const revisions = `SELECT p.generation,p.best_revision AS expected_best,r.source
   WHERE p.owner_id=? AND p.project_id=? AND p.archived_at IS NULL`;
 
 export async function workspace(ctx: StudioContext, projectId: string, query: URLSearchParams, portalOrigin: string,
-  includeRuleChecks = false) {
+  includeRuleChecks = false, includeMoments = false) {
   only(query, ["beforeMessageId", "beforeRevision"]);
   const select = (query: string, ...args: unknown[]) => sql(ctx, query, ctx.ownerId, projectId, ...args);
   const [head, chat, history, best, writer, preview, released] = await ctx.repository.batch([
@@ -141,6 +141,7 @@ export async function workspace(ctx: StudioContext, projectId: string, query: UR
     const message = MessageSchema.parse({...fields, meta: JSON.parse(String(metaJson))});
     // Existing v2 clients strictly parse message metadata. Never strand a
     // workspace or offer a paid repair for evidence the client cannot show.
+    if (!includeMoments) delete message.meta.observation;
     if (!includeRuleChecks && message.meta.ruleChecks) {
       delete message.meta.ruleChecks;
       if (message.meta.error?.code === "RULE_MISMATCH") {

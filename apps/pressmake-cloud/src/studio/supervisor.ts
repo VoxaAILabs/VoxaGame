@@ -73,7 +73,7 @@ function object(value: unknown): Body {
   return value as Body;
 }
 
-async function pull(req: FeatureRequest, env: CloudWorkerEnv, capable: boolean) {
+async function pull(req: FeatureRequest, env: CloudWorkerEnv, capable: boolean, moments: boolean) {
   const at = req.now().toISOString();
   const signedOnly = req.config.ugcStaticEnabled && !capable;
   const row = await req.repository
@@ -82,6 +82,9 @@ async function pull(req: FeatureRequest, env: CloudWorkerEnv, capable: boolean) 
     JOIN users u ON u.id=j.user_id AND u.suspended_at IS NULL
     JOIN studio_projects p ON p.writer_job_id=j.job_id AND p.project_id=j.project_id
     WHERE p.archived_at IS NULL AND j.cancelled_at IS NULL
+    ${moments ? "" : `AND NOT EXISTS (SELECT 1 FROM studio_messages m
+      WHERE m.project_id=j.project_id AND m.job_id=j.job_id AND m.kind='user'
+      AND json_type(m.meta_json,'$.observation') IS NOT NULL)`}
     ${signedOnly ? `AND (j.kind IN ('check','publish') OR j.stage='review'
       OR j.project_id IN (SELECT value FROM json_each(?))
       OR EXISTS (SELECT 1 FROM releases r WHERE r.author_id=j.user_id AND r.project_key=j.project_id AND r.channel<>'static'))` : ""}
@@ -416,7 +419,7 @@ async function dispatch(req: FeatureRequest, env: CloudWorkerEnv, action: string
         .bind(req.now().toISOString()).first<number>("value");
       if (turn === 0) return {renewalDue: true};
     }
-    const work = await pull(req, env, body.staticCapable === true);
+    const work = await pull(req, env, body.staticCapable === true, body.moments === true);
     if (!work && body.includeRenewal === true && req.config.playFeedEnabled && await renewalDue(req, env))
       return {renewalDue: true};
     return work;

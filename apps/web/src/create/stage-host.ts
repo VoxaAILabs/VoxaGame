@@ -1,6 +1,7 @@
 import { WEB_STUDIO_ROUTES } from "@pressmake/cloud-contract";
 import { acceptsPlayMessage, VoxaPlayEnvelopeSchema } from "@pressmake/protocol/play";
-import type { RuntimeFault } from "@pressmake/protocol/studio";
+import { momentLayer } from "./play-moment.js";
+import type { RuntimeFault, PreviewMoment } from "@pressmake/protocol/studio";
 import type { StudioRuntimeController, StudioRuntimeSnapshot } from "@pressmake/studio-ui/runtime";
 import {
   attachPreviewChannel,
@@ -82,6 +83,7 @@ export function stageHost(
   compare: () => void,
   report: (error: unknown) => void,
   onFault: (fault: RuntimeFault) => void,
+  onMoment: (moment: PreviewMoment) => void,
   onCapture: (revision: number, buildId: string, blob: Blob) => void,
 ) {
   const doc = wrap.ownerDocument,
@@ -127,6 +129,26 @@ export function stageHost(
         .mountOrQueuePreview(p.build.buildId, p.revision, runtime.session?.signal, { forceSwap: true })
         .catch(report);
   });
+  const layer = momentLayer(wrap, tr, () => runtime.getSnapshot(), onMoment);
+  let reading = false;
+  const here = button(doc, "", async () => {
+    if (reading || !ready || !channel) return;
+    const active = channel;
+    reading = true;
+    try {
+      const gesture = await active.readMoment();
+      if (channel !== active || disposed || doc.hidden || here.disabled) return;
+      if (gesture && gesture.viewport.width === iframe?.clientWidth && gesture.viewport.height === iframe.clientHeight)
+        layer.select(gesture);
+      else layer.choose();
+    } finally { reading = false; }
+  }, "vs-btn vs-here", "mark-moment");
+  function updateMoment(s: StudioRuntimeSnapshot) {
+    visible(here, ready);
+    here.disabled = !ready || s.activePreview?.revision !== s.draftRevision || !!s.workspace?.activeJob;
+    here.title = tr().t(here.disabled ? "moment.unavailable" : "moment.hint");
+    if (here.disabled) layer.cancelChoice();
+  }
   const pair = button(doc, "", () => compare());
   const full = button(doc, "", () => {
     const promise = doc.fullscreenElement ? doc.exitFullscreen() : wrap.requestFullscreen?.();
@@ -141,10 +163,12 @@ export function stageHost(
     "pending-switch-btn",
   );
   pending.appendChild(switchBtn);
-  for (const el of [pause, restart, pair, full]) dock.appendChild(el);
+  for (const el of [pause, restart, here, pair, full]) dock.appendChild(el);
   for (const el of [empty, dock, pending, hint, status]) wrap.appendChild(el);
   function localize() {
     const { t } = tr();
+    here.textContent = "⌖  " + t("moment.here");
+    layer.render();
     empty.textContent = t("stage.emptySubhead");
     pause.textContent = (paused ? "▷  " : "Ⅱ  ") + t(paused ? "stage.resumePlay" : "stage.pausePlay");
     restart.textContent = "↻  " + t("stage.restart");
@@ -161,6 +185,8 @@ export function stageHost(
     key = "";
     cover = undefined;
     ready = false;
+    visible(here, false);
+    layer.clear();
     hint.textContent = "";
     if (iframe) {
       iframe.onload = null;
@@ -184,6 +210,7 @@ export function stageHost(
     visible(pending, !!s.pendingPreview);
     if (s.pendingPreview) switchBtn.textContent = tr().t("stage.switchNow", { rev: s.pendingPreview.revision });
     visible(dock, !!p);
+    updateMoment(s);
     visible(empty, !p);
     if (!p) {
       detach(true);
@@ -225,6 +252,7 @@ export function stageHost(
           onReady: () => {
             if (signal.aborted) return;
             ready = true;
+            updateMoment(runtime.getSnapshot());
             clearTimeout(first);
             hint.textContent = "";
             // Hydrating a completed edit can mount its new build without a manual switch.
@@ -317,6 +345,7 @@ export function stageHost(
     update,
     localize,
     captureCover,
+    layer,
     captureOnReady(buildId: string) {
       compareBuild = buildId;
     },

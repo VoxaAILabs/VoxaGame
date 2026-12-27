@@ -1,13 +1,13 @@
 import { scanTextForSecrets } from "@pressmake/cloud-contract";
 import { PlayIdSchema } from "@pressmake/protocol/play";
 import { StudioForkRequestSchema, StudioModelChoiceSchema, StudioStartSchema,
-  type StudioModelChoice, type StudioStart } from "@pressmake/protocol/studio";
+  type PreviewMoment, type StudioModelChoice, type StudioStart } from "@pressmake/protocol/studio";
 
 export type Engine = "phaser-2d" | "three-3d";
 type Command = { kind: "lookup"; commandId: string; projectId?: string; remix: boolean } |
   (StudioStart & { modelChoice: StudioModelChoice }) |
   { kind: "fork"; commandId: string; releaseId: string; expectedManifestDigest: string } |
-  { kind: "edit"; commandId: string; projectId: string; baseRevision: number; prompt: string; modelChoice: StudioModelChoice } |
+  { kind: "edit"; moment?: PreviewMoment; commandId: string; projectId: string; baseRevision: number; prompt: string; modelChoice: StudioModelChoice } |
   { kind: "answer"; commandId: string; projectId: string; jobId: string; decisionSeq?: number; answer: string };
 
 export type Pending = {
@@ -23,6 +23,8 @@ export type CreationDraft = {
   templateId: string | null;
   pending: Pending | null;
   replyTo?: string | null;
+  // Persist a reminder only. An expired mount can never be replayed from disk.
+  markedRevision?: number;
 };
 
 const prefix = "vg-create-v1:";
@@ -36,7 +38,7 @@ function valid(command: Command, projectId?: string): boolean {
   if (command.kind === "edit" || command.kind === "answer") {
     if (!projectId || command.projectId !== projectId) return false;
     return command.kind === "edit"
-      ? Number.isSafeInteger(command.baseRevision) && command.baseRevision > 0 &&
+      ? !("moment" in command) && Number.isSafeInteger(command.baseRevision) && command.baseRevision > 0 &&
         typeof command.prompt === "string" && StudioModelChoiceSchema.safeParse(command.modelChoice).success
       : PlayIdSchema.safeParse(command.jobId).success && typeof command.answer === "string" &&
           (command.decisionSeq === undefined || (Number.isSafeInteger(command.decisionSeq) && command.decisionSeq >= 0));
@@ -54,6 +56,7 @@ function parse(raw: string, projectId?: string): Envelope | null {
     const envelope = JSON.parse(raw) as Envelope;
     const { draft, expires } = envelope;
     if (!Number.isFinite(expires) || expires <= Date.now() || expires > Date.now() + lifetime ||
+        (draft.markedRevision !== undefined && (!Number.isSafeInteger(draft.markedRevision) || draft.markedRevision < 1)) ||
         typeof draft.text !== "string" || typeof draft.generation !== "string" ||
         !["phaser-2d", "three-3d"].includes(draft.engine) ||
         !StudioModelChoiceSchema.safeParse(draft.model).success ||
@@ -72,7 +75,8 @@ function storable(draft: CreationDraft): CreationDraft {
   const request = command && ("answer" in command ? command.answer : "prompt" in command ? command.prompt : "");
   const privateText = scanTextForSecrets(draft.text).length > 0;
   let pending = draft.pending;
-  if (command && pending && request && scanTextForSecrets(request).length) {
+  if (command && pending && ((command.kind === "edit" && command.moment) ||
+      (request && scanTextForSecrets(request).length))) {
     // Keep only enough metadata for the authenticated GET. No empty or
     // redacted payload may be replayed under the original command ID.
     pending = { submitted: pending.submitted, command: {
@@ -166,7 +170,8 @@ export function creationDrafts(root: HTMLElement, win: Window | null) {
           if (!current()) return false;
           const expires = Date.now() + (user ? lifetime : 15 * 60 * 1000);
           const safe = draft && storable(draft);
-          redacted = draft !== safe;
+          redacted = draft !== safe && !!draft &&
+            (!!scanTextForSecrets(draft.text).length || !draft.markedRevision);
           prior = safe ? JSON.stringify({ draft: safe, expires, login: login && !redacted }) : null;
           write(user, route, prior);
           return true;

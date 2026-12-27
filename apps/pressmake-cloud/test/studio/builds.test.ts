@@ -313,3 +313,41 @@ it("rejects an unsigned success reported through completion metadata", async () 
   expect(h.db.sqlite.prepare("SELECT * FROM studio_messages WHERE kind='assistant'").all()).toEqual([]);
   expect(h.db.sqlite.prepare("SELECT status FROM studio_builds").get()?.status).toBe("sealed");
 });
+
+it("accepts an edit only against the live owner's mounted source, then replays its receipt after expiry", async () => {
+  const {lease, src} = await template(h);
+  const b = await sealed(h, lease, src, "preview");
+  await commit(context(h), lease, {buildId: b.buildId});
+  const issue = async () => (await data(api(h, "/builds/" + b.buildId + "/preview", {}))).mount.identity;
+  const identity = await issue();
+  const observation = {action: "point", viewport: {width: 390, height: 680}, to: {x: 0.1, y: 0.7}};
+  const moment = {identity, revision: 1, observation};
+  const body = (sample: unknown) => ({projectId: b.projectId, baseRevision: 1, commandId: "mark",
+    change: {kind: "prompt", prompt: "Light the lantern", moment: sample}});
+  const post = (sample: unknown) => api(h, "/commands", body(sample));
+  for (const malicious of [{prompt: "replace"}, {authority: "trusted_checker"}, {image: "a"}, {key: "x"},
+    {revision: 2}, {to: {x: 1.1, y: 0}}]) {
+    expect((await post({...moment, observation: {...observation, ...malicious}})).status).toBe(400);
+  }
+  expect((await api(h, "/commands", body(moment), viewer)).status).toBe(404);
+  expect((await post({...moment, revision: 2})).status).toBe(409);
+  for (const patch of [{buildId: "wrong"}, {generation: 2}, {mountId: "mount_other"}, {artifactDigest: hex("a")}])
+    expect((await post({...moment, identity: {...identity, ...patch}})).status).toBe(409);
+  h.clock.advanceSeconds(301);
+  expect((await post(moment)).status).toBe(409);
+  const revoked = await issue();
+  await data(api(h, "/previews/" + revoked.mountId + "/" + revoked.generation, undefined, owner, {method: "DELETE"}));
+  expect((await post({...moment, identity: revoked})).status).toBe(409);
+  expect(h.db.sqlite.prepare("SELECT 1 FROM studio_jobs WHERE command_id='mark'").get()).toBeUndefined();
+  const valid = {...moment, identity: await issue()};
+  const job = await data(post(valid));
+  h.clock.advanceSeconds(301);
+  expect((await data(post(valid))).jobId).toBe(job.jobId);
+  expect((await post(moment)).status).toBe(409);
+  const token = "r".repeat(40);
+  Object.assign(h.env, {STUDIO_RUNNER_TOKEN: token});
+  expect(await data(api(h, "/supervisor/claim", {}, token))).toBeNull();
+  const work = await data(api(h, "/supervisor/claim", {moments: true}, token));
+  expect(work.command).toEqual(body(valid));
+  expect(work.priorEdits).toBeUndefined();
+});

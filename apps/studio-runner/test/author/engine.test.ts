@@ -257,3 +257,15 @@ it("binds the injected policy and actual prompt into each reservation exactly on
   expect(short.requestDigest).not.toBe(long.requestDigest);
   expect(long.contextTokens - short.contextTokens).toBe(13);
 });
+
+it("rejects an unknown pinned policy before using even a settled legacy reply", async () => {
+  const h = harness();
+  h.commands.push(write, play);
+  h.state.crashAfter = "reply";
+  await expect(runAuthorLease(h.launcher, h.runtime(), h.snapshot())).rejects.toThrow("SIMULATED_CRASH");
+  h.lease.checkpoint!.policyDigest = digest("unknown policy");
+  h.lease.job.checkpointDigest = digest(h.lease.checkpoint);
+  await expect(runAuthorLease(h.launcher, h.runtime(), h.reclaim())).rejects.toThrow("OPERATION_CONFLICT");
+  expect(h.requests).toHaveLength(1);
+  expect(h.commits.filter(c => c.change)).toHaveLength(0);
+});

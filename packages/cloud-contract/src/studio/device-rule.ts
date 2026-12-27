@@ -25,3 +25,18 @@ export function declaredRule(raw: unknown): RulePlan | "pending" | undefined {
   const contrast = protocol.boundGameplayContrast(parsed.data);
   return RulePlanSchema.safeParse({primary, contrast}).data ?? "pending";
 }
+
+// Only a few declared, scalar game outcomes. Names are resolved from the
+// sealed parent design by the Worker and Runner, never supplied by the iframe.
+export function previewMetricSlots(raw: unknown): string[] {
+  const parsed = protocol.DesignConstraintsSchema.safeParse(raw);
+  if (!parsed.success) return [];
+  const {experienceProbe, regressionProbes, gameplayRule} = parsed.data;
+  const contrast = gameplayRule?.kind === "contrast" ? gameplayRule : undefined;
+  const metrics = [experienceProbe?.metric, experienceProbe?.finalState,
+    ...(regressionProbes ?? []).map(p => p.metric), contrast?.metric, contrast?.finalState];
+  return [...new Set(metrics.flatMap(m => m && ["boolean", "number"].includes(typeof m.equals) &&
+      /^[A-Za-z][A-Za-z0-9_]{0,31}$/.test(m.name) &&
+      !/token|secret|passw|key|cookie|credential|email|input|typed|clipboard|userId|session/i.test(m.name)
+    ? [m.name] : []))].slice(0, 3);
+}

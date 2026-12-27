@@ -2,7 +2,7 @@ import { PlayMountConfigSchema, WEB_STUDIO_ROUTES, type StudioPreviewOriginPolic
 import { PlayIdSchema } from "@pressmake/protocol/play";
 import {
   MAX_RUNTIME_FAULTS, PreviewHelloSchema, PrivatePreviewIdentitySchema, PrivatePreviewMessageSchema,
-  RuntimeFaultSchema, STUDIO_PREVIEW_CHANNEL, runtimeFaultKey, samePreviewIdentity, type RuntimeFault,
+  RuntimeFaultSchema, STUDIO_PREVIEW_CHANNEL, runtimeFaultKey, samePreviewIdentity, type RuntimeFault, type PreviewGesture,
 } from "@pressmake/protocol/studio";
 import { DeviceDiagnosticController, extractOriginFromPreviewUrl, type ActivePreviewState } from "@pressmake/studio-ui/runtime";
 
@@ -59,6 +59,7 @@ export interface PreviewChannelOptions {
 }
 
 export interface PreviewChannel {
+  readMoment(): Promise<PreviewGesture | null>;
   captureCover(): Promise<Blob | null>;
   dispose(): void;
 }
@@ -67,7 +68,7 @@ export interface PreviewChannel {
 export function attachPreviewChannel({iframe, grant, onFault, onReady, signal}: PreviewChannelOptions): PreviewChannel {
   const binding = validate(grant);
   if (!binding || signal.aborted || typeof MessageChannel === "undefined") {
-    return {async captureCover() { return null; }, dispose() {}};
+    return {async readMoment() { return null; }, async captureCover() { return null; }, dispose() {}};
   }
   const {session, projectId, jobId, revision, target} = binding;
   const expires = Date.parse(session.expiresAt);
@@ -77,6 +78,7 @@ export function attachPreviewChannel({iframe, grant, onFault, onReady, signal}: 
   let closed = false, ready = false, used = false;
   let lastSeq = 1, sendSeq = 1;
   let capture: {requestId: string; resolve(value: Blob | null): void; timer: ReturnType<typeof setTimeout>} | null = null;
+  let moment: {requestId: string; finish(value: PreviewGesture | null): void} | undefined;
   const expiry = setTimeout(dispose, Math.min(expires - Date.now(), 300_000));
   const active = () => !closed && !signal.aborted && Date.now() < expires &&
     (!source || source === iframe.contentWindow);
@@ -128,6 +130,7 @@ export function attachPreviewChannel({iframe, grant, onFault, onReady, signal}: 
     signal.removeEventListener("abort", dispose);
     window.removeEventListener("message", hello);
     window.removeEventListener("pagehide", dispose);
+    moment?.finish(null);
     finish(null);
     if (port) {
       port.onmessage = port.onmessageerror = null;
@@ -172,6 +175,9 @@ export function attachPreviewChannel({iframe, grant, onFault, onReady, signal}: 
       if (seen.has(key)) return;
       seen.add(key);
       onFault(fault.data);
+    } else if (msg.type === "moment" && moment && msg.requestId === moment.requestId) {
+      lastSeq = msg.seq;
+      moment.finish(foreground() ? msg.gesture : null);
     } else if ((msg.type === "cover" || msg.type === "capture_failed") && msg.requestId === capture?.requestId) {
       lastSeq = msg.seq;
       finish(msg.type === "cover" && foreground() ? new Blob([msg.bytes], {type: msg.mimeType}) : null);
@@ -205,6 +211,20 @@ export function attachPreviewChannel({iframe, grant, onFault, onReady, signal}: 
   signal.addEventListener("abort", dispose, {once: true});
   return {
     dispose,
+    readMoment() {
+      if (!active() || !foreground() || !ready || !port || moment) return Promise.resolve(null);
+      const requestId = crypto.randomUUID();
+      return new Promise(resolve => {
+        const timer = setTimeout(() => moment?.finish(null), 650);
+        moment = {requestId, finish(value) {
+          clearTimeout(timer);
+          moment = undefined;
+          resolve(value);
+        }};
+        try { port!.postMessage({...session, seq: ++sendSeq, type: "read_moment", requestId}); }
+        catch { dispose(); }
+      });
+    },
     captureCover() {
       if (!active() || !foreground() || !ready || used || !port) return Promise.resolve(null);
       used = true;

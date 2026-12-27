@@ -18,6 +18,7 @@ export function injectPreviewPrelude(body: ReadableStream<Uint8Array>) {
 
 interface Bootstrap {
   identity: PrivatePreviewIdentity;
+  slots?: string[];
   challenge: string;
   expiresAt: string;
   parentOrigin: string;
@@ -126,6 +127,89 @@ const install = String.raw`function install(binding) {
     } catch { return false; }
   };
 
+  // Keep only the most recent real pointer gesture, inside this mount. No
+  // typing, DOM text, game labels or images. Read only on a parent request.
+  let down, recent, forgetTimer, sampleTimer;
+  function forget() {
+    clearTimeout(forgetTimer);
+    clearTimeout(sampleTimer);
+    down = recent = undefined;
+  }
+  const selectors = new Map();
+  async function declared(out, metrics) {
+    if (!binding.slots?.length || !metrics || !crypto.subtle) return;
+    const values = binding.slots.map(() => null);
+    const names = Object.keys(metrics).slice(0, 64).filter(k => /^[A-Za-z][A-Za-z0-9_]{0,31}$/.test(k));
+    await Promise.all(names.map(async name => {
+      // Resolve only fixed selectors. Never send game-provided keys.
+      if (!selectors.has(name)) {
+        if (selectors.size >= 128) return;
+        const bytes = new TextEncoder().encode(challenge + ":" + name);
+        selectors.set(name, crypto.subtle.digest("SHA-256", bytes).then(buffer =>
+          binding.slots.indexOf(Array.from(new Uint8Array(buffer), b => b.toString(16).padStart(2,"0")).join(""))));
+      }
+      // Take the scalar now, before an asynchronous lookup can cross the
+      // game handler. A game may return the same mutable metrics each time.
+      const descriptor = Object.getOwnPropertyDescriptor(metrics, name);
+      const value = descriptor?.value;
+      if (typeof value !== "boolean" && typeof value !== "number") return;
+      const index = await selectors.get(name);
+      if (index < 0) return;
+      if (typeof value === "boolean") values[index] = value;
+      else if (Number.isFinite(value) && Math.abs(value) <= 1e8) values[index] = Math.round(value * 100) / 100;
+    }));
+    if (values.some(v => v !== null)) out.declared = values;
+  }
+  function snapshot() {
+    try {
+      const s = window.__PRESSMAKE__?.getSnapshot?.();
+      if (!s || typeof s !== "object") return;
+      const out = {};
+      if (["menu","title","playing","paused","won","lost","cleared","failed","gameover"].includes(s.phase))
+        out.phase = s.phase;
+      if (Number.isSafeInteger(s.tick) && s.tick >= 0) out.tick = s.tick;
+      for (const key of ["score","hull","playerX","playerY"]) {
+        const v = s.metrics?.[key];
+        if (Number.isFinite(v) && Math.abs(v) <= 1e8) out[key] = Math.round(v * 100) / 100;
+      }
+      if (binding.slots?.length) declared(out, s.metrics).catch(() => {});
+      if (binding.slots?.length || Object.keys(out).length) return out;
+    } catch {}
+  }
+  function point(e) {
+    return {x:Math.round(e.clientX / innerWidth * 1000) / 1000, y:Math.round(e.clientY / innerHeight * 1000) / 1000};
+  }
+  function pointer(e) {
+    if (!e.isTrusted || !active() || !ready || !port || document.hidden) return;
+    if (e.type === "pointercancel" || !e.isPrimary || e.button !== 0 ||
+        e.composedPath().some(el => el.isContentEditable || el.matches?.("input,textarea,select,[role=textbox]"))) return forget();
+    if (e.type === "pointerdown") {
+      forget();
+      down = {id:e.pointerId, start:performance.now(), from:point(e), before:snapshot(),
+        viewport:{width:innerWidth,height:innerHeight}};
+      forgetTimer = setTimeout(forget, 10000);
+    } else if (down && down.id === e.pointerId) {
+      const {from, start, before, viewport} = down;
+      forget();
+      if (viewport.width !== innerWidth || viewport.height !== innerHeight) return;
+      const to = point(e);
+      const action = Math.hypot((to.x-from.x)*innerWidth,(to.y-from.y)*innerHeight) > 6 ? "drag" : "tap";
+      const durationMs = Math.round(performance.now() - start);
+      const entry = recent = {start, gesture:{action, pointer:e.pointerType, from, to, viewport,
+        durationMs, elapsedMs:durationMs, ...(before ? {before} : {})}};
+      sampleTimer = setTimeout(() => {
+        if (recent !== entry || document.hidden || !active()) return;
+        const after = snapshot();
+        if (after) Object.assign(entry.gesture, {after, elapsedMs:Math.round(performance.now() - start)});
+      }, 180);
+      forgetTimer = setTimeout(forget, 15000);
+    }
+  }
+  const pointers = ["pointerdown","pointerup","pointercancel"];
+  for (const name of pointers) addEventListener(name, pointer, true);
+  addEventListener("resize", forget);
+  if (typeof document !== "undefined") document.addEventListener?.("visibilitychange", forget);
+
   function report(kind, text, error, event) {
     if (!active() || seen.size >= ${MAX_RUNTIME_FAULTS}) return;
     const frames = [];
@@ -176,6 +260,19 @@ const install = String.raw`function install(binding) {
     if (!active()) return close();
     if (!valid(msg) || msg.seq <= inbound || event.ports.length) return;
     if (msg.type === "dispose" && Object.keys(msg).length === 6) return close();
+    if (msg.type === "read_moment" && Object.keys(msg).length === 7 && ready &&
+        typeof msg.requestId === "string" && /^[a-zA-Z0-9][\w-]{0,127}$/.test(msg.requestId)) {
+      inbound = msg.seq;
+      const selected = recent;
+      if (selected) {
+        const wait = selected.start + selected.gesture.durationMs + 200 - performance.now();
+        if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
+      }
+      const gesture = selected && recent === selected && !document.hidden &&
+        performance.now() - selected.start < 15000 ? selected.gesture : null;
+      if (selected === recent) forget();
+      return emit({type:"moment", requestId:msg.requestId, gesture});
+    }
     if (msg.type !== "capture_cover" || Object.keys(msg).length !== 7 || used ||
         typeof msg.requestId !== "string" || !/^[a-zA-Z0-9][\w-]{0,127}$/.test(msg.requestId)) return;
     inbound = msg.seq;
@@ -220,6 +317,10 @@ const install = String.raw`function install(binding) {
     removeEventListener("pagehide", close);
     for (const name of interrupts) removeEventListener(name, interrupt, true);
     if (typeof document !== "undefined") document.removeEventListener?.("visibilitychange", visibility);
+    forget();
+    for (const name of pointers) removeEventListener(name, pointer, true);
+    removeEventListener("resize", forget);
+    if (typeof document !== "undefined") document.removeEventListener?.("visibilitychange", forget);
     draws.clear();
     delete window.__VOXA_REVIEW_DRAW__;
     delete window.__VOXA_REVIEW_FRAME__;

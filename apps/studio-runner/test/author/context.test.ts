@@ -162,6 +162,21 @@ it("loads every reviewed skill and reference using only compiled deployment file
   }
 }, 30_000);
 
+it("restores the exact v0.3.5 create and repair system without adopting its policy for new work", () => {
+  const input = {brief: "Make a garden with two gates", engine: "three-3d" as const, edit: null,
+    locks: [], capabilities: ["deepseek" as const], phase: "create" as const, mediaPolicy: {}};
+  const pinned = "289d3b92ac1dce39680065ea69685ebbb0181caebe6ca6bc6959c7f55062722f";
+  expect(defaultComposeContext(input).policyDigest).not.toBe(pinned);
+  for (const phase of ["create", "repair"] as const) {
+    const previous = defaultComposeContext({...input, phase}, pinned);
+    expect(previous.policyDigest).toBe(pinned);
+    expect(createHash("sha256").update(previous.system).digest("hex")).toBe(phase === "create"
+      ? "4975b4ad16cbb70b84c57c814ffe5df356209729017746778a371816d6207e8f"
+      : "94b739e6a2975f742b38a334e198823eaeb48a19e58561956e66fc632b9b3a3f");
+  }
+  expect(defaultComposeContext({...input, edit: "Remove a gate"}, pinned).policyDigest).not.toBe(pinned);
+});
+
 it("reproduces only an exact v0.3.4 cloud policy for a checkpoint and never for a new job", () => {
   const input = {brief: "Make a garden with two gates", engine: "three-3d" as const, edit: null,
     locks: [], capabilities: ["deepseek" as const], phase: "create" as const, mediaPolicy: {}};

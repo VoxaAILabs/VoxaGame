@@ -26,6 +26,8 @@ import { auditStatic } from "./static-browser.js";
 import { CloudD1Repo } from "../../pressmake-cloud/src/storage/d1-repo.js";
 import { hashWithPepper } from "../../pressmake-cloud/src/auth/pkce.js";
 import { auditWaveC } from "./wave-c-browser.js";
+import { defaultComposeContext } from "../src/author/context.js";
+import { auditMoment, prepareLamp } from "./live-moment-browser.js";
 import { auditWorkspace } from "./workspace-browser.js";
 import { projectVersionDecision } from "@pressmake/core/authoring";
 import { criticReply } from "./author/critic-fixture.js";
@@ -153,7 +155,7 @@ async function check(
   return report.receipt;
 }
 
-async function setup(live = false, captureCover = false, failProfile?: "touch_portrait" | "desktop_pointer") {
+async function setup(live = false, captureCover = false, failProfile?: "touch_portrait" | "desktop_pointer", lamp = false) {
   const h = await harness();
   h.clock.set(new Date(Date.now()));
   Object.assign(h.env, {
@@ -168,6 +170,7 @@ async function setup(live = false, captureCover = false, failProfile?: "touch_po
   const template = { templateId: "gate-rush", templateVersion: templateVersion("gate-rush") };
   try {
     const manifest = await scaffoldOfficial(template.templateId as "gate-rush", dir);
+    if (lamp) await prepareLamp(dir, manifest);
     const hash = await sealCatalogSource(context(h), template, {
       manifest,
       read: (path) => readFile(join(dir, path)),
@@ -270,6 +273,7 @@ async function setup(live = false, captureCover = false, failProfile?: "touch_po
   expect((await api(h, "/supervisor/claim", {})).status).toBe(401);
   expect((await api(h, "/supervisor/claim", {}, token, { headers: { origin: portal } })).status).toBe(401);
   await runNext(runtime, signal);
+  if (lamp) return { h, runtime, releaseId: "", transport, queue, send, initial };
   const snap = await transport(owner).fetchProgressSnapshot(j.jobId, signal);
   const input = {
     projectId: j.projectId,
@@ -1153,7 +1157,7 @@ it("keeps a single job heartbeat in flight while a slow renewal is pending", asy
   } finally { release(); vi.useRealTimers(); h.close(); }
 }, 30000);
 
-it.each(["usage-first", "reply-first", "queued", "invalid", "authorization", "legacy-corrupt", "cancelled"])(
+it.each(["usage-first", "reply-first", "queued", "v0.3.4", "v0.3.5", "invalid", "authorization", "legacy-corrupt", "cancelled"])(
   "binds the exact paid turn across recovery (%s)", async scenario => {
     const { h, runtime, initial, transport } = await setup();
     const db = h.db.sqlite;
@@ -1177,7 +1181,7 @@ it.each(["usage-first", "reply-first", "queued", "invalid", "authorization", "le
       const deliver = (body: unknown) => api(h, "/supervisor/reconcile", body, service);
       const send = vi.fn(async () => {
         if (scenario === "usage-first") await data(deliver(receipt()));
-        if (scenario === "queued" || scenario === "legacy-corrupt") h.clock.advanceSeconds(61);
+        if (scenario === "queued" || scenario === "legacy-corrupt" || scenario.startsWith("v0.")) h.clock.advanceSeconds(61);
         if (scenario === "cancelled") await data(api(h, "/jobs/" + job.jobId + "/cancel", { commandId: "halt" }));
         if (scenario === "invalid") {
           expect((await deliver(receipt({ tools: [], usage: 57 }))).status).toBe(400);
@@ -1186,7 +1190,16 @@ it.each(["usage-first", "reply-first", "queued", "invalid", "authorization", "le
         }
         return stream("deepseek", tool);
       });
+      // Captured from the original cloud composer on this exact source and edit.
+      // Reclaim with the current default composer after the paid request was lost.
+      const legacy = scenario === "v0.3.4" ? "4aa8984cdaaa0c1a2c45a13b6ac520082aa6b24eee9435000305318e7abf6d4d"
+        : scenario === "v0.3.5" ? "c3250d6e727bfe795f190f07db21c9fbc84fe677c556bf797952d4f8c689d83f" : undefined;
       const run = () => runNext({ ...runtime, providers: work => ({ ...runtime.providers(work),
+        ...(legacy && !work.checkpoint ? {composeContext: (input: Parameters<typeof defaultComposeContext>[0]) => {
+          const pinned = defaultComposeContext(input, legacy);
+          if (pinned.policyDigest !== legacy) throw Error("Legacy fixture drift");
+          return pinned;
+        }} : {}),
         router: new CloudRouter([deployment(send)]) }) }, signal);
       if (scenario === "authorization") {
         db.exec(`CREATE TRIGGER fail_begin BEFORE UPDATE OF status ON studio_operations
@@ -1198,9 +1211,13 @@ it.each(["usage-first", "reply-first", "queued", "invalid", "authorization", "le
         expect(send).not.toHaveBeenCalled();
         h.clock.advanceSeconds(61);
       }
-      if (["queued", "legacy-corrupt", "cancelled"].includes(scenario)) {
+      if (legacy || ["queued", "legacy-corrupt", "cancelled"].includes(scenario)) {
         await expect(run()).rejects.toThrow("STALE_LEASE");
-        if (scenario === "queued") await reclaimExpired(ctx, job.jobId);
+        if (legacy || scenario === "queued") await reclaimExpired(ctx, job.jobId);
+        if (legacy) {
+          const key = String(state().checkpoint_digest);
+          expect(await readJson(ctx, tenant(ctx) + "/cas/" + key, key)).toMatchObject({policyDigest: legacy});
+        }
         await Promise.all([data(deliver(receipt(reply))), data(deliver(receipt(reply)))]);
         if (scenario === "legacy-corrupt") {
           const hash = String(state().checkpoint_digest);
@@ -1981,3 +1998,51 @@ it("yields the queue between Voxa tasks, resumes rig and animation parts, and se
     expect(posts).toEqual(["base", "rig", "walk", "idle"]);
   } finally { vi.unstubAllGlobals(); vi.unstubAllEnvs(); h.close(); }
 }, 30000);
+
+it.runIf(process.env.VOXA_MOMENT_SCREENSHOTS && process.env.VOXA_WEB_SMOKE).each([false, true])(
+  "marks a live non-score action, edits, compares playable builds and restores (touch %s)", async mobile => {
+    const {h, runtime, initial, transport, queue} = await setup(false, false, undefined, true);
+    const {projectId} = initial.build;
+    const client = transport(owner);
+    try {
+      await openAccount(context(h), "tokens", 1000);
+      const requests: string[] = [];
+      const worker: Runtime = {...runtime, providers(work) {
+        const {policy} = runtime.providers(work);
+        return {policy, router: new CloudRouter([deployment(async (_, init) => {
+          requests.push(String(init!.body));
+          return stream("deepseek", queue.shift()!);
+        })])};
+      }};
+      queue.splice(0, queue.length, {name: "edit_file", parentRevision: 1,
+        path: "src/main.ts", find: 'lit ? "● ○ ○"', replace: 'lit ? "● ● ●"'}, play);
+      await auditMoment(h, projectId, mobile, async (prompt, cmd) => {
+        expect(cmd.change.moment.identity.buildId).toBe(initial.build.buildId);
+        await runNext(worker, signal);
+        expect(requests).toHaveLength(2);
+        for (const body of requests) {
+          const [system, user] = JSON.parse(body).messages;
+          const input = JSON.parse(user.content);
+          expect(input.context).toContain(prompt);
+          expect(input.previewAction).toEqual(cmd.change.moment.observation);
+          expect(input.baseProject.metricSlots).toEqual(["lit"]);
+          expect(input.parentRevision).toBe(1);
+          expect(body).not.toContain(cmd.change.moment.identity.mountId);
+          if (process.env.VOXA_MAP_INTEGRATION) {
+            expect(system.content).toContain("playDirection");
+            expect(input.baseProject.alternativeToTry).toMatchObject({compare: "quick", metric: "lit",
+              expected: true, observed: true, alternativeInputs: [{type: "tap", holdMs: 30}]});
+            expect(input.baseProject.map.locations).toContainEqual(expect.objectContaining({path: "src/main.ts", name: "lit"}));
+          }
+        }
+        expect((await client.loadWorkspace(projectId, signal)).project.currentRevision).toBe(2);
+        const legacy = await data(api(h, "/projects/" + projectId, undefined, owner,
+          {headers: {accept: "application/vnd.voxa.studio.v2+json", "x-studio-rule-checks": "1"}}));
+        expect(JSON.stringify(legacy.messages)).not.toContain('"observation"');
+      }, async () => {
+        await runNext(worker, signal);
+        expect((await client.revision(projectId, 3, signal)).sourceManifestDigest).toBe(initial.build.sourceManifestDigest);
+        expect(requests).toHaveLength(2);
+      });
+    } finally { h.close(); }
+  }, 90000);

@@ -37,7 +37,7 @@ export interface PulledJob {
   job: StudioJob;
   project: StudioProject;
   command: {
-    change?: { prompt: string; modelChoice?: StudioStart["modelChoice"] } | { kind: "check" };
+    change?: Omit<NonNullable<AuthorLease["edit"]>, "commandId"> | { kind: "check" };
     checkTarget?: CheckTarget;
   };
   start: StudioStart;
@@ -98,10 +98,10 @@ export class ControlHttp {
     return this.call("reconcile", { operationId, requestDigest, outcome, reply }, signal);
   }
   claim(signal: AbortSignal) {
-    return this.call<PulledJob | null>("claim", {}, signal);
+    return this.call<PulledJob | null>("claim", {moments: true}, signal);
   }
   claimNext(signal: AbortSignal, staticCapable = false) {
-    return this.call<PulledJob | {renewalDue: true} | null>("claim", {includeRenewal: true, ...(staticCapable ? {staticCapable} : {})}, signal);
+    return this.call<PulledJob | {renewalDue: true} | null>("claim", {includeRenewal: true, moments: true, ...(staticCapable ? {staticCapable} : {})}, signal);
   }
   renewals(signal: AbortSignal): PlayRenewalSupervisor {
     return {
@@ -173,6 +173,7 @@ export class HttpAuthorControl implements AuthorControl {
             edit: {
               commandId: job.commandId,
               prompt: change.prompt,
+              ...(change.moment ? { moment: change.moment } : {}),
               ...(change.modelChoice ? { modelChoice: change.modelChoice } : {}),
             },
           }

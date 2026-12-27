@@ -15,7 +15,8 @@ type File = SourceManifest["files"][number];
 type Origin = NonNullable<StudioProject["source"]>;
 type Catalog = {templateId: string; templateVersion: string} | {releaseId: string};
 
-export const tenant = (ctx: StudioContext) => "tenant/" + id(ctx.ownerId);
+type SourceReader = StudioContext | {objects: Pick<StudioContext["objects"], "get">};
+export const tenant = (ctx: Pick<StudioContext, "ownerId">) => "tenant/" + id(ctx.ownerId);
 
 export async function store(ctx: StudioContext, key: string, bytes: string | Uint8Array, hash: string) {
   const result = await ctx.objects.put(key, bytes, {
@@ -31,7 +32,7 @@ export async function storeJson(ctx: StudioContext, value: unknown) {
   return hash;
 }
 
-export async function readVerified(ctx: StudioContext, key: string, hash: string, size?: number) {
+export async function readVerified(ctx: SourceReader, key: string, hash: string, size?: number) {
   const object = await ctx.objects.get(key);
   requireStudio(object && object.size <= CLOUD_LIMITS.maxSingleFileBytes &&
     (size === undefined || object.size === size), "INVALID_SOURCE", 410);
@@ -40,7 +41,7 @@ export async function readVerified(ctx: StudioContext, key: string, hash: string
   return bytes;
 }
 
-export async function readJson(ctx: StudioContext, key: string, hash: string) {
+export async function readJson(ctx: SourceReader, key: string, hash: string) {
   return JSON.parse(new TextDecoder().decode(await readVerified(ctx, key, hash))) as unknown;
 }
 
@@ -109,7 +110,7 @@ export async function sealCatalogSource(ctx: StudioContext, origin: Catalog, sou
   return hash;
 }
 
-export async function loadSource(ctx: StudioContext, root: string, hash: string): Promise<StudioSource> {
+export async function loadSource(ctx: SourceReader, root: string, hash: string): Promise<StudioSource> {
   requireStudio(isValidSha256Hex(hash));
   const manifest = validateManifest(await readJson(ctx, root + "/manifest/" + hash, hash));
   const files = new Map(manifest.files.map(f => [f.path, f]));

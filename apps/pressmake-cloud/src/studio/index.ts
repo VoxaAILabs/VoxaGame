@@ -92,7 +92,7 @@ async function route(ctx: StudioContext, req: FeatureRequest) {
     }
     if (key && resource === "projects") {
       if (!sub && v2) return jsonOk(await workspace(ctx, id(key), url.searchParams, req.config.origins.portalOrigin,
-        request.headers.get("x-studio-rule-checks") === "1"));
+        request.headers.get("x-studio-rule-checks") === "1", request.headers.get("x-studio-moments") === "1"));
       if (!sub) return jsonOk(await project(ctx, id(key)));
       if (sub === "revisions" && item) return jsonOk(await revision(ctx, id(key), number(item)));
     }

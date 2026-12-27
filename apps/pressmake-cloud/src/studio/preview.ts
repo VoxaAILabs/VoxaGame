@@ -11,7 +11,8 @@ import type { PreviewHandler, FeatureHandler, FeatureServices } from "../feature
 import { build, buildFileKey } from "./builds.js";
 import { atomic, parse, id, StudioError, encode, event, record, requireStudio, sql, type StudioContext } from "./core.js";
 import { activeProject } from "./covers.js";
-import { readJson, store, tenant } from "./sources.js";
+import { previewMetricSlots } from "@pressmake/cloud-contract/studio/device-rule";
+import { loadSource, readJson, store, tenant } from "./sources.js";
 import type { StudioDiagnosticReceipt, StudioFrameCapture } from "./wire.js";
 import { injectPreviewPrelude, PRELUDE_PATH, previewPrelude } from "./preview-prelude.js";
 export { servePreviewRelay } from "./preview-relay.js";
@@ -126,7 +127,7 @@ export const handleStudioPreview: PreviewHandler = async ({url, request, reposit
   if (!mime.ok) return denied();
   const capabilityHash = await sha256Hex(secret!);
   const challenge = path === PRELUDE_PATH ? await previewChallenge(secret!) : null;
-  const lookup = repository.prepare(`SELECT g.*, b.artifact_digest FROM studio_preview_grants g
+  const lookup = repository.prepare(`SELECT g.*, b.artifact_digest, b.source_manifest_digest FROM studio_preview_grants g
     JOIN studio_projects p ON p.owner_id=g.user_id AND p.project_id=g.project_id
     JOIN users u ON u.id=g.user_id AND u.suspended_at IS NULL
     JOIN studio_builds b ON b.project_id=g.project_id AND b.build_id=g.build_id AND b.status<>'rejected'
@@ -134,7 +135,7 @@ export const handleStudioPreview: PreviewHandler = async ({url, request, reposit
     .bind(url.host, capabilityHash, mountId, Number(generation));
   const row = await lookup.first();
   if (!row) return denied();
-  const {artifact_digest: artifactDigest, ...fields} = row;
+  const {artifact_digest: artifactDigest, source_manifest_digest: sourceDigest, ...fields} = row;
   if (typeof artifactDigest !== "string" || !isValidSha256Hex(artifactDigest)) return denied();
   const parsed = StudioPreviewGrantSchema.safeParse(record(fields));
   if (!parsed.success) return denied();
@@ -144,7 +145,26 @@ export const handleStudioPreview: PreviewHandler = async ({url, request, reposit
     projectId: grant.projectId, buildId: grant.buildId}, request.method, now());
   if (!allowed()) return denied();
   if (challenge) {
-    const script = previewPrelude({parentOrigin, challenge, expiresAt: grant.expiresAt, origin: url.origin,
+    // Only salted selectors enter the private frame. No design prose, keys
+    // or raw project files. Missing optional observations never block play.
+    let slots: string[] = [];
+    if (typeof sourceDigest === "string" && request.method === "GET") {
+      const ctx = {ownerId: grant.userId, objects};
+      try {
+        const src = await loadSource(ctx, tenant(ctx), sourceDigest);
+        const design = src.manifest.files.find(f => f.path === "design-constraints.json");
+        if (design && design.bytes <= 512000) {
+          const raw = JSON.parse(new TextDecoder().decode(await src.read(design.path)));
+          slots = await Promise.all(previewMetricSlots(raw).map(name => sha256Hex(challenge + ":" + name)));
+        }
+      } catch { /* Coordinates and the fixed state vocabulary still work. */ }
+      const fresh = await lookup.first();
+      if (!fresh || fresh.artifact_digest !== artifactDigest || fresh.revoked_at !== null ||
+          fresh.source_manifest_digest !== sourceDigest || fresh.user_id !== grant.userId ||
+          fresh.project_id !== grant.projectId || fresh.build_id !== grant.buildId ||
+          fresh.parent_origin !== parentOrigin || fresh.expires_at !== grant.expiresAt || !allowed()) return denied();
+    }
+    const script = previewPrelude({parentOrigin, challenge, slots, expiresAt: grant.expiresAt, origin: url.origin,
       identity: {mountId: grant.mountId, generation: grant.generation, buildId: grant.buildId, artifactDigest}});
     return new Response(request.method === "HEAD" ? null : script, {headers: {
       "content-type": "application/javascript; charset=utf-8", "cache-control": "no-store",
