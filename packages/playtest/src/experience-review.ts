@@ -113,8 +113,8 @@ async function persistFrames(samples: Capture[], zero: number, run: Frame["run"]
 
 // Record state even on a completed input sequence whose postcondition failed.
 // A failed dispatch, missing release or a timeout before the outcome read is a gap.
-function sampleAction(view: ViewportPreset, probe: ExperienceProbe, prior: ExperienceProbe | undefined,
-  outcome: { before: GameSnapshot; after: GameSnapshot }, inputs: Edge[], releases: Input[]) {
+function sampleAction(view: ViewportPreset, probe: ExperienceProbe, prior: ExperienceReviewRequest["prior"],
+  outcome: { before: GameSnapshot; after: GameSnapshot }, inputs: Edge[], releases: Edge[]) {
   const { before, after } = outcome;
   if (before.phase !== "playing" || before.seed !== after.seed || before.sceneId !== after.sceneId ||
       after.tick <= before.tick) return;
@@ -122,8 +122,8 @@ function sampleAction(view: ViewportPreset, probe: ExperienceProbe, prior: Exper
   const edges = [...inputs.map(e => ({ ...e, down: true })),
     ...releases.filter(e => e.step < sequence.length).map(e => ({ ...e, down: false }))].sort((a,b) => a.atMs - b.atMs);
   if (!actionInputsMatch(sequence, view.hasTouch, edges)) return;
-  const names = new Set([probe.metric?.name, probe.finalState?.name, prior?.metric?.name, prior?.finalState?.name,
-    ...stateDelta(before, after).map(change => change.name)]);
+  const names = new Set([probe.metric?.name, probe.finalState?.name, prior?.probe.metric?.name,
+    prior?.probe.finalState?.name, ...prior?.metrics ?? [], ...stateDelta(before, after).map(change => change.name)]);
   const metrics = [...names].flatMap(name => {
     if (!name || name.length > 80 || !Object.hasOwn(before.metrics, name) || !Object.hasOwn(after.metrics, name) ||
         isClockMetricKey(name) || isFrameTimingKey(name) || isNonDeterministicAudioAmplitudeKey(name)) return [];
@@ -137,7 +137,7 @@ function sampleAction(view: ViewportPreset, probe: ExperienceProbe, prior: Exper
   return ReplaySampleSchema.safeParse({
     viewportId: view.id, width: view.width, height: view.height, fromTick: before.tick, toTick: after.tick,
     pathDigest: sha256Hex(replayPath(probe, view.id)),
-    controlsDigest: sha256Hex(canonicalJson(inputs.map(i => [i.step, i.control, i.point ?? null]))),
+    controlsDigest: sha256Hex(canonicalJson(edges.map(i => [i.step, i.down, i.control, i.point ?? null]))),
     metrics, objects: objects.slice(0, 4),
     events: after.recentEvents.filter(e => e && e.length <= 128 && !before.recentEvents.includes(e)).slice(0, 4),
   }).data;
@@ -247,7 +247,7 @@ async function play(source: ReviewSource, ctx: ReviewContext, probe: ExperienceP
       await replay(true);
       await capture("repeat");
     }
-    const report = await session.evaluate<{ inputs: Edge[]; releases?: Input[]; windows: unknown;
+    const report = await session.evaluate<{ inputs: Edge[]; releases?: Edge[]; windows: unknown;
       outcome?: "reached" | "sampled" | "unknown" }>(
       "(() => { window.__PRESSMAKE_HOST_AUDIO_PROBE__?.read(); return window.__pmReviewClock.finish() })()");
     const zero = report.inputs[0]?.atMs;
@@ -269,7 +269,7 @@ async function play(source: ReviewSource, ctx: ReviewContext, probe: ExperienceP
       controls: canonicalJson(initialInputs.map(i => [i.control, i.point ?? null])),
       mapped, legends,
       sample: outcome && !session.pageErrors.length && !session.consoleErrors.length
-        ? sampleAction(viewport, probe, ctx.experienceReviewRequest?.prior?.probe, outcome, initialInputs, report.releases ?? []) : undefined,
+        ? sampleAction(viewport, probe, ctx.experienceReviewRequest?.prior, outcome, initialInputs, report.releases ?? []) : undefined,
       inputs, frames: store ? await persistFrames(samples, zero, run, store, ctx) : [],
       audio: store ? await storeGameAudio(audio, report.windows, zero, store) : undefined,
       completed: completed && !lost && !session.pageErrors.length && !session.consoleErrors.length,

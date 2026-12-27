@@ -58,9 +58,15 @@ export function priorAction(base: Base, next: ExperienceProbe | undefined, direc
   // If only the expected outcome changed, read the old metric on the normal run.
   // Keep undirected legacy projects on their original path when there is no extra work.
   const changed = evidence.environments.some(e => !next || replayPath(probe, e.viewportId) !== replayPath(next, e.viewportId));
-  if (!changed && (!directed || canonicalJson(probe.metric ?? null) === canonicalJson(next?.metric ?? null) &&
-      canonicalJson(probe.finalState ?? null) === canonicalJson(next?.finalState ?? null))) return;
-  return { sourceRev, evidenceId: evidence.evidenceId, probe, ...(!directed ? { only: true } : {}) };
+  if (!changed && !directed) return;
+  // Read a few old changes even if they go flat. A delta-only list would silently
+  // lose exactly the counter that stopped responding in the new version.
+  const metrics = [...new Set(baselineSamples(base).flatMap(row => row.metrics.filter(m =>
+    m.name !== probe.metric?.name && m.name !== probe.finalState?.name && m.from !== m.to &&
+    discrete(m.from) && discrete(m.to)).map(m => m.name)))].slice(0, 4);
+  if (!changed && !metrics.length && canonicalJson(probe.metric ?? null) === canonicalJson(next?.metric ?? null) &&
+      canonicalJson(probe.finalState ?? null) === canonicalJson(next?.finalState ?? null)) return;
+  return { sourceRev, evidenceId: evidence.evidenceId, probe, metrics, ...(!directed ? { only: true } : {}) };
 }
 
 type Observation = Omit<ReplaySample, "controlsDigest"> & { controlsDigest?: string };
@@ -80,13 +86,16 @@ function sample(ev: PlaytestEvidence, source: string, probe: ExperienceProbe, id
     if (!view || view.width !== env.viewportWidth || view.height !== env.viewportHeight ||
         view.action !== probe.action || view.expected !== probe.expected ||
         !directionInputsMatch(view, "primary", probe[id] ?? probe.mobile)) return;
+    const primary = view.frames.filter(f => f.run === "primary");
+    const from = primary.find(f => f.role === "before"), to = primary.find(f => f.role === "after");
+    if (from?.phase !== "playing" || from.tick == null || to?.tick == null || to.tick <= from.tick ||
+        primary.filter(f => f.role === "before").length !== 1 || primary.filter(f => f.role === "after").length !== 1) return;
+    const row = review.samples?.find(s => s.viewportId === id);
+    if (row && (row.fromTick < from.tick || row.toTick > to.tick)) return;
     // Older records have trusted presses and per-frame deltas, but no release
     // or pointer-position digest. Report the actual range without certifying parity.
     if (!review.samples && checked(ev, id) && cue(ev, id) === "observed") {
-      const primary = view.frames.filter(f => f.run === "primary");
-      const from = primary.find(f => f.role === "before"), to = primary.find(f => f.role === "after");
-      if (from?.phase !== "playing" || from.tick == null || to?.tick == null || to.tick <= from.tick ||
-          (to.changedFraction ?? 0) <= 0 || to.sha256Hex === from.sha256Hex) return;
+      if ((to.changedFraction ?? 0) <= 0 || to.sha256Hex === from.sha256Hex) return;
       const metrics = to.changes.flatMap(c => c.from !== null && c.to !== null && typeof c.from === typeof c.to &&
         c.name.length <= 80 && String(c.from).length <= 120 && String(c.to).length <= 120 &&
         !isClockMetricKey(c.name) && !isFrameTimingKey(c.name) && !isNonDeterministicAudioAmplitudeKey(c.name)
@@ -121,7 +130,11 @@ function compareViewport(base: Base, ev: PlaytestEvidence, source: string, id: V
   }
   const before = sample(old, base.sourceRev, probe, id);
   const after = sample(ev, source, probe, id, same ? undefined : base);
-  if (!before || !after) return gap("Missing bound input or result. Check the saved path and visible cue.");
+  if (!before || !after) {
+    const saved = before?.metrics.slice(0, 4).map(m => [m.name, m.from, m.to]);
+    return gap("Missing bound input or result." + (saved?.length ? " Saved only " + JSON.stringify(saved) : "") +
+      (same && checked(ev, id) ? " Current plan passed its checks." : " Check the saved path and visible cue."));
+  }
   if (before.controlsDigest && after.controlsDigest && before.controlsDigest !== after.controlsDigest)
     return gap("Delivered keys or pointer positions changed.");
   const feedback = cue(old, id) + " → " + (same ? cue(ev, id) : "unverified");
@@ -145,6 +158,9 @@ function compareViewport(base: Base, ev: PlaytestEvidence, source: string, id: V
   // Only compare declared discrete postconditions. Never grade wall time, pixels,
   // incidental movement, open-ended numeric trajectories or inferred shortcuts.
   if (probe.metric && points[0]!.a!.from !== probe.metric.equals && points.some(({ a, b }) => a!.to !== b!.to)) {
+    if (same && checked(ev, id) && canonicalJson(probe.metric) === canonicalJson(ev.experienceProbe?.metric ?? null) &&
+        canonicalJson(probe.finalState ?? null) === canonicalJson(ev.experienceProbe?.finalState ?? null))
+      return gap("Current primary check and repeated observation disagree. " + detail);
     return { status: "changed", detail };
   }
   if (!same || !checked(ev, id)) return gap("No independent current check of the old input. " + detail);
@@ -152,14 +168,16 @@ function compareViewport(base: Base, ev: PlaytestEvidence, source: string, id: V
 }
 
 /** Author diagnostics only. Never contributes assertions, eligibility or a repair round. */
-export function editReplayFeedback(base: Base, ev: PlaytestEvidence, source: string, artifact: string) {
+export function editReplayFeedback(base: Base, ev: PlaytestEvidence, source: string, artifact: string, english = false) {
   const old = base.evidence;
   const start = "Saved v" + base.revision + " input check (untrusted observations). ";
+  const missing = english ? `The result of the v${base.revision} controls could not be fully checked.`
+    : `未能完整核对第 ${base.revision} 版操作的结果。`;
   if (ev.artifactDigestHex !== artifact || old.evidenceId === ev.evidenceId ||
       old.seed !== ev.seed || old.startSceneId !== ev.startSceneId || old.testSuiteVersion !== ev.testSuiteVersion ||
       ev.verificationTrack !== "full_gate" || ev.pageErrors.length || ev.consoleErrors.length ||
       ev.gameplayMode !== old.gameplayMode || ev.experienceReview?.sourceRev && ev.experienceReview.sourceRev !== source)
-    return start + "Unverified. Check the same scene, seed, build and runtime.";
+    return { detail: start + "Unverified. Check the same scene, seed, build and runtime.", notice: missing };
   const rows = old.environments.map(({ viewportId: id, viewportWidth, viewportHeight }) => {
     const env = ev.environments.filter(e => e.viewportId === id);
     if (env.length !== 1 || env[0]!.viewportWidth !== viewportWidth || env[0]!.viewportHeight !== viewportHeight)
@@ -167,7 +185,13 @@ export function editReplayFeedback(base: Base, ev: PlaytestEvidence, source: str
     return { id, ...compareViewport(base, ev, source, id) };
   });
   const changed = rows.some(r => r.status === "changed");
-  return start + rows.map(r => r.id + " " + r.status + " " + scrubMediaProviderText(sanitizeLocalPathsForStorage(r.detail)).slice(0, 520)).join(" | ") +
+  const detail = start + rows.map(r => r.id + " " + r.status + " " + scrubMediaProviderText(sanitizeLocalPathsForStorage(r.detail)).slice(0, 520)).join(" | ") +
     (changed ? " If unintended, restore the saved consequence and cue before finishing, then replay. Respect requested rule changes and allowed shortcuts." :
       " Inspect the cue in play. Samples do not prove feel.");
+  // Only host text and a ledger revision can reach visible chat. The observed
+  // difference may be exactly what the creator asked to change.
+  if (changed) return { detail, notice: english
+    ? `The same controls gave a different result. You can return to v${base.revision} in history.`
+    : `同样的操作得到了不同的结果，可从历史记录回到第 ${base.revision} 版。` };
+  return rows.some(r => r.status === "unverified") ? { detail, notice: missing } : { detail };
 }

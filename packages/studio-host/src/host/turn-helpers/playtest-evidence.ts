@@ -1151,7 +1151,7 @@ export async function playtestCandidateWorkspaceOp(
       ? "Repair the gameplay logic and replay both paths. Keep the rule unchanged."
       : "Verify the original rule against these observations before freezing the next version. Preserve intentional shortcuts. Leave unresolved outcomes unverified.");
     const uiSummaryNotes = [
-      base && currentEditBase(ctx, base) && editReplayFeedback(base, evidence, candidate.preparedSourceDigest, built.artifactDigestHex),
+      base && currentEditBase(ctx, base) && editReplayFeedback(base, evidence, candidate.preparedSourceDigest, built.artifactDigestHex).detail,
       ...ruleNotes,
       coveredAllBaseViewports && sanitizeLocalPathsForStorage(directionFeedback(candidate.design, evidence)),
       candidate.tuningHint,
