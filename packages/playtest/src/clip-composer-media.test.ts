@@ -84,12 +84,12 @@ it("muxes a 2s portrait trim and a trailer on time, retaining audible source aud
         segments: [{ clip, startSec: 0.35, endSec: 2.35 }],
       };
 
+      const decoder = new OfflineAudioContext(1, 1, 48_000);
       async function inspect(output: Uint8Array<ArrayBuffer>, sampleTime: number) {
         const resultBlob = new Blob([output], { type: "video/webm" });
         const metadata = await probeClipMetadata(resultBlob, signal);
         const video = document.createElement("video");
         const url = URL.createObjectURL(resultBlob);
-        const audio = new AudioContext();
         const seek = (time: number) => new Promise<void>((resolve) => {
           video.addEventListener("seeked", () => resolve(), { once: true });
           video.currentTime = time;
@@ -112,24 +112,23 @@ it("muxes a 2s portrait trim and a trailer on time, retaining audible source aud
           const captured = (video as HTMLVideoElement & { captureStream(): MediaStream }).captureStream();
           const audioTrackCount = captured.getAudioTracks().length;
           for (const track of captured.getTracks()) track.stop();
-          const analyzer = audio.createAnalyser();
-          audio.createMediaElementSource(video).connect(analyzer);
-          const silenceSpeakers = audio.createGain();
-          silenceSpeakers.gain.value = 0;
-          analyzer.connect(silenceSpeakers).connect(audio.destination);
-          await audio.resume();
-          await video.play();
-          await new Promise((resolve) => setTimeout(resolve, 175));
-          const samples = new Float32Array(analyzer.fftSize);
-          analyzer.getFloatTimeDomainData(samples);
-          const peak = samples.reduce((max, n) => Math.max(max, Math.abs(n)), 0);
+
+          // Keep the 2048-frame window ending 175 ms after the sampled video frame.
+          // Both windows are inside the clip, clear of the title and end cards.
+          const audio = await decoder.decodeAudioData(await resultBlob.arrayBuffer());
+          const endFrame = Math.round((sampleTime + 0.175) * audio.sampleRate);
+          if (audio.length < endFrame) throw new Error("Muxed audio ends before the sample window");
+          let peak = 0;
+          for (let channel = 0; channel < audio.numberOfChannels; channel++) {
+            const samples = audio.getChannelData(channel).subarray(endFrame - 2048, endFrame);
+            for (const sample of samples) peak = Math.max(peak, Math.abs(sample));
+          }
           return { ...metadata, pixels, audioTrackCount, peak };
         } finally {
           video.pause();
           video.removeAttribute("src");
           video.load();
           URL.revokeObjectURL(url);
-          await audio.close();
         }
       }
 
@@ -145,6 +144,7 @@ it("muxes a 2s portrait trim and a trailer on time, retaining audible source aud
       };
     });
 
+    console.info("Real WebM body peaks", { trim: results.trim.peak, trailer: results.trailer.peak });
     for (const [result, expected] of [[results.trim, 2], [results.trailer, 2.48]] as const) {
       expect(Math.abs(result.durationSec - expected)).toBeLessThan(0.12);
       expect([result.width, result.height]).toEqual([320, 180]);

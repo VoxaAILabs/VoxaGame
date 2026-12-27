@@ -68,6 +68,11 @@ import {
   type CanvasTouchDrag,
   actionRecordingEndTick,
   postRestartRecordingEndTick,
+  restartCheckpoints,
+  type RestartBoundary,
+  type RestartTrajectory,
+  IN_PAGE_ARM_RESTART_FN,
+  IN_PAGE_TAKE_RESTART_FN,
   IN_PAGE_ARM_INPUT_DELIVERY_FN,
   IN_PAGE_CLEAR_RECORDER_FN,
   IN_PAGE_DRAIN_RECORDER_FN,
@@ -1575,7 +1580,7 @@ export class PlaywrightPlaytestRunner {
       let gestureEvidence: MobileGestureProbeEvidence | undefined;
       let snapInputEnd: GameSnapshot | null = null;
       let snapAfterRestart: GameSnapshot | null = null;
-      let postRestartDrained: DrainedTrajectory = { points: [], violations: [] };
+      let postRestartDrained: RestartTrajectory = { points: [], violations: [] };
       let finalRestartError: string | undefined;
 
       if (startOk && hookDetected) {
@@ -1973,12 +1978,13 @@ export class PlaywrightPlaytestRunner {
             });
           }
           const preRestartTick = snapBeforeRestart?.tick ?? 26;
-          await page.evaluate(IN_PAGE_CLEAR_RECORDER_FN);
+          await page.evaluate(IN_PAGE_ARM_RESTART_FN);
           await triggerRealRestart(inputContext, page, vp.hasTouch, trace, preRestartTick);
           const waitForReset = (timeout: number) =>
             page
               .waitForFunction(
                 (beforeTick: number) => {
+                  if ((window as unknown as { __pmRestart?: { observed: boolean } }).__pmRestart?.observed) return true;
                   const hook = (window as unknown as {
                     __PRESSMAKE__?: { getSnapshot?: () => { phase?: string; tick?: number } };
                   }).__PRESSMAKE__;
@@ -2002,12 +2008,15 @@ export class PlaywrightPlaytestRunner {
             }
           }
           await waitForPlaytestBootReady(page, true, effectiveBootTimeoutMs);
-          await page.evaluate(IN_PAGE_CLEAR_RECORDER_FN);
-          await page.waitForTimeout(80);
+          if (gameplayMode === "action") await page.waitForTimeout(80);
+          const boundary = await page.evaluate<RestartBoundary | null>(IN_PAGE_TAKE_RESTART_FN);
+          if (gameplayMode !== "action") await page.waitForTimeout(80);
           const snapAfterRes = await readCheckpoint(page);
-          snapAfterRestart = snapAfterRes.ok ? snapAfterRes.snapshot : null;
           if (!snapAfterRes.ok) {
             postRestartDrained.violations.push(`post-restart snapshot malformed: ${snapAfterRes.error}`);
+          } else {
+            ({ before: snapBeforeRestart, after: snapAfterRestart } =
+              restartCheckpoints(snapBeforeRestart, snapAfterRes.snapshot, boundary, gameplayMode));
           }
           // If restart returns to menu, re-enter playing via the real Start control so post-restart
           // dynamics and seed/scene binding are ALWAYS verified (never skipped!)
@@ -2042,11 +2051,12 @@ export class PlaywrightPlaytestRunner {
             const drained = await drainRecordedTrajectory(page, gameplayMode);
             postRestartDrained = {
               points: drained.points,
+              liveTick: restart.tick,
               ...(controlTicks.length ? { restartTargetTick: controlTicks[0]! } : {}),
               violations: [...postRestartDrained.violations, ...drained.violations],
             };
           };
-          if (snapAfterRestart && snapAfterRestart.phase === "menu") {
+          if (snapAfterRes.ok && snapAfterRes.snapshot.phase === "menu") {
             await page.evaluate(IN_PAGE_CLEAR_RECORDER_FN);
             await triggerRealStart(inputContext, page, vp, trace);
             const afterMenuStartRes = await readCheckpoint(page);
@@ -2069,8 +2079,8 @@ export class PlaywrightPlaytestRunner {
               }
               await recordRestart(afterMenuStartRes.snapshot);
             }
-          } else if (snapAfterRestart && snapAfterRestart.phase === "playing") {
-            await recordRestart(snapAfterRestart);
+          } else if (snapAfterRes.ok && snapAfterRes.snapshot.phase === "playing") {
+            await recordRestart(snapAfterRes.snapshot);
           }
         } catch (err) {
           if (params.signal?.aborted) throw err;

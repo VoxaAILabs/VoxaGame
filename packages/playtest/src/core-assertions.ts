@@ -136,6 +136,44 @@ export function postRestartRecordingEndTick(
   return desired;
 }
 
+export interface RestartBoundary {
+  before: unknown;
+  after?: unknown;
+}
+
+export interface RestartTrajectory extends DrainedTrajectory {
+  // Earlier action samples expose transient leaks, but cannot by themselves
+  // prove the restarted game is still advancing at the live checkpoint.
+  liveTick?: number;
+}
+
+// Keep the later live checkpoint for the recording horizon. A missing input
+// or rollback observation leaves the original strict checkpoint in force.
+export function restartCheckpoints(
+  before: GameSnapshot | null,
+  live: GameSnapshot,
+  boundary: RestartBoundary | null,
+  mode: GameplayVerificationMode,
+) {
+  if (!boundary?.after) return { before, after: live };
+  const delivered = GameSnapshotSchema.parse(boundary.before);
+  const reset = GameSnapshotSchema.parse(boundary.after);
+  if (!before || delivered.tick < before.tick || reset.tick >= delivered.tick) return { before, after: live };
+  if (delivered.seed !== before.seed || delivered.sceneId !== before.sceneId ||
+      live.seed !== reset.seed || live.sceneId !== reset.sceneId ||
+      (live.phase !== "playing" && live.phase !== "menu") ||
+      live.tick < reset.tick || missingRequiredMetrics(live, mode).length) {
+    throw new Error("Inconsistent restart telemetry at input delivery, reset or live checkpoint");
+  }
+  // A menu has no gameplay to earn new points. Check it before Start can
+  // clear a delayed write, without hiding a dirty initial reset.
+  if (mode === "action" && live.phase === "menu" && live.metrics.score !== reset.metrics.score) {
+    throw new Error("Score changed before re-entering play after restart");
+  }
+  if (live.phase === "menu") return { before: delivered, after: live };
+  return { before: delivered, after: reset };
+}
+
 function appendedEvents(before: readonly string[], after: readonly string[]): readonly string[] {
   // The telemetry event list retains a rolling tail. Match its surviving prefix before
   // attributing newly appended events, including a second occurrence of the same event.
@@ -890,12 +928,28 @@ function projectRetainedAudioUnlockForRestart(
   };
 }
 
+// A queued reward can land one step earlier or later. Require the same
+// transition in both runs, bracketed by agreeing consecutive samples.
+// A persistent offset, extra reward, or missing neighbor is not timing skew.
+function shiftedScoreTransition(
+  points: readonly TrajectoryPoint[],
+  index: number,
+  control: ReadonlyMap<number, TrajectoryPoint>,
+): boolean {
+  const { tick, score } = points[index]!;
+  const prev = points[index - 1], next = points[index + 1];
+  if (prev?.tick !== tick - 1 || next?.tick !== tick + 1 ||
+      control.get(prev.tick)?.score !== prev.score || control.get(next.tick)?.score !== next.score) return false;
+  const baseline = control.get(tick)?.score;
+  return (score === prev.score && baseline === next.score) || (score === next.score && baseline === prev.score);
+}
+
 export function evaluateRestartCleanliness(
   inStart: GameSnapshot | null,
   inEnd: GameSnapshot | null,
   afterRestart: GameSnapshot | null,
   ctrlPoints: readonly TrajectoryPoint[],
-  postRestartDrained: DrainedTrajectory,
+  postRestartDrained: RestartTrajectory,
   expectedSeed: number,
   expectedSceneId: string,
   gameplayMode: GameplayVerificationMode = "action",
@@ -1148,17 +1202,20 @@ export function evaluateRestartCleanliness(
     if (!ctrlByTick.has(pt.tick)) ctrlByTick.set(pt.tick, pt);
   }
   const matchedPostRestartTicks = new Set<number>();
-  for (const pt of postRestartDrained.points) {
+  for (const [index, pt] of postRestartDrained.points.entries()) {
     if (pt.snapshot.seed !== expectedSeed || pt.snapshot.sceneId !== expectedSceneId) {
       return {
         ok: false,
         reason: `Post-restart gameplay drifted seed/scene at tick ${pt.tick}: got (seed=${pt.snapshot.seed}, scene=${pt.snapshot.sceneId}), expected (seed=${expectedSeed}, scene=${expectedSceneId})`,
       };
     }
-    if (pt.tick < 8) continue;
     const baseline = ctrlByTick.get(pt.tick);
     if (!baseline) continue;
-    matchedPostRestartTicks.add(pt.tick);
+    if (pt.score !== baseline.score && !shiftedScoreTransition(postRestartDrained.points, index, ctrlByTick)) {
+      return { ok: false, reason: `Post-restart score diverged at tick ${pt.tick} (ctrl=${baseline.score}, postRestart=${pt.score})` };
+    }
+    if (pt.tick < 8) continue;
+    if (pt.tick >= (postRestartDrained.liveTick ?? 0)) matchedPostRestartTicks.add(pt.tick);
     const dx = Math.abs(pt.x - baseline.x);
     const dy = Math.abs(pt.y - baseline.y);
     if (dx > 6 || dy > 12) {
@@ -1178,7 +1235,7 @@ export function evaluateRestartCleanliness(
     };
   }
 
-  return { ok: true, detail: `beforeTick=${inEnd.tick}, movedDist=${movedDist.toFixed(2)}, matchedDistinct=${matchedPostRestartTicks.size}` };
+  return { ok: true, detail: `beforeTick=${inEnd.tick}, beforeScore=${inScore}, resetTick=${afterRestart.tick}, resetScore=${score}, movedDist=${movedDist.toFixed(2)}, matchedDistinct=${matchedPostRestartTicks.size}` };
 }
 
 /**
@@ -2360,10 +2417,21 @@ export function inPageInstallRecorder(gameplayMode: GameplayVerificationMode, ex
   window.__pmSamples = [];
   window.__pmRecorderErrors = [];
   window.__pmSawPlaying = false;
+  let restart;
   const VALID_PHASES = new Set(["menu", "playing", "paused", "upgrade", "cleared", "failed"]);
   const sample = () => {
     try {
       const s = window.__PRESSMAKE__ && window.__PRESSMAKE__.getSnapshot ? window.__PRESSMAKE__.getSnapshot() : null;
+      if (restart && !restart.after) {
+        // Start a fresh trajectory at the first playable or menu rollback.
+        // Keep its samples even if the host is blocked returning from input.
+        if (!Number.isSafeInteger(s?.tick)) throw new Error("Invalid restart sample");
+        if (s.tick < restart.before.tick && (s.phase === "playing" || s.phase === "menu")) {
+          restart.after = structuredClone(s);
+          window.__pmSamples = [];
+          window.__pmSawPlaying = false;
+        }
+      }
       if (s?.phase !== "playing") window.__pmPauseActionTiming?.();
       if (!s || typeof s !== "object") {
         if (window.__pmSawPlaying) {
@@ -2381,7 +2449,8 @@ export function inPageInstallRecorder(gameplayMode: GameplayVerificationMode, ex
           const arr = window.__pmSamples;
           const prev = arr.length > 0 ? arr[arr.length - 1] : null;
           if (prev && window.__pmRestartEnds?.has(prev.tick)) return;
-          if (!prev || prev.tick !== s.tick || prev.phase !== s.phase) {
+          if (!prev || prev.tick !== s.tick || prev.phase !== s.phase ||
+              (restart?.after && !recordPhaseChanges && prev.metrics?.score !== s.metrics?.score)) {
             arr.push(structuredClone(s));
             const timing = window.__pmInputDelivery?.responseTiming;
             if (timing && timing.samples.length < 2400) timing.samples.push([s.tick, globalThis.performance?.now()]);
@@ -2397,6 +2466,32 @@ export function inPageInstallRecorder(gameplayMode: GameplayVerificationMode, ex
   // Action trajectories and targeted idle retries can observe actual intermediate steps.
   // The recorder already coalesces repeated notifications for the same tick.
   if (!recordPhaseChanges || ${sampleSubsteps}) window.__pmSampleFixedStep = sample;
+  // The trace runs before game handlers. Also sample on bubble while the
+  // host is still awaiting native input or the next round trip.
+  window.__pmRestart = {
+    get observed() { return !!restart?.after; },
+    arm() {
+      window.__pmControlTrace?.onDelivery(event => {
+        if (!event.isTrusted || !(event.code === "KeyR" || event.target?.closest?.('${REAL_RESTART_SELECTORS.join(",")}'))) return;
+        try {
+          restart = { before: structuredClone(window.__PRESSMAKE__.getSnapshot()) };
+        } catch (error) {
+          window.__pmRecorderErrors.push("Restart capture failed: " + error);
+        }
+      });
+    },
+    take() {
+      window.__pmControlTrace?.onDelivery(undefined);
+      const boundary = restart;
+      restart = undefined;
+      // Keep the existing recording window for generic and sandbox games.
+      if (recordPhaseChanges || !boundary?.after) {
+        window.__pmSamples = [];
+        window.__pmSawPlaying = false;
+      }
+      return boundary;
+    },
+  };
   if (typeof window.addEventListener === "function") {
     // Auto-running games can already be playing while the host measures the
     // first screen. Boot duration differs across runs. Anchor comparisons to
@@ -2413,8 +2508,13 @@ export function inPageInstallRecorder(gameplayMode: GameplayVerificationMode, ex
     };
     const startEvents = ["pointerdown", "touchstart", "mousedown", "keydown"];
     if (recordPhaseChanges) for (const name of startEvents) window.addEventListener(name, begin, true);
-    const sampleStart = () => {
+    const sampleRestart = event => {
+      if (restart && !restart.after && event.isTrusted) sample();
+    };
+    for (const type of [...startEvents, "keyup"]) window.addEventListener(type, sampleRestart);
+    const sampleStart = event => {
       if (!window.__pmSawPlaying) sample();
+      else sampleRestart(event);
     };
     window.addEventListener("click", sampleStart, false);
     window.addEventListener("touchend", sampleStart, false);
@@ -2552,6 +2652,17 @@ export async function runStartProbe(options: {
 }
 
 export const REAL_RESTART_SELECTORS = ['[data-pm-action="restart"]', "#btn-hud-restart", "#btn-restart"] as const;
+
+export const IN_PAGE_ARM_RESTART_FN = `(() => {
+  ${IN_PAGE_CLEAR_RECORDER_FN};
+  window.__pmRestart?.arm();
+})()`;
+
+export const IN_PAGE_TAKE_RESTART_FN = `(() => {
+  const boundary = window.__pmRestart?.take();
+  if (window.__pmRecorderErrors?.length) throw new Error(window.__pmRecorderErrors.slice(0, 3).join(" | "));
+  return boundary ?? null;
+})()`;
 
 // Return pointer control to the browser before clicking a restart control.
 // Pointer-locked games may expose that control in their pause overlay.

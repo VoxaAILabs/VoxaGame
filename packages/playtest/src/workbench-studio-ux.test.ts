@@ -774,7 +774,8 @@ async function openStudioUxWorkbench(opts: {
     },
   );
 
-  await page.goto(`${WORKBENCH_ORIGIN}/`);
+  // Allow a cold bundle load, then wait for Workbench initialization without blocking on unrelated media.
+  await page.goto(`${WORKBENCH_ORIGIN}/`, { waitUntil: "domcontentloaded", timeout: 15_000 });
   await page.evaluate(() => (window as UxFixtureWindow).__PM_WORKBENCH_TEST__.waitForInit());
   return { page, pageErrors, consoleErrors };
 }
