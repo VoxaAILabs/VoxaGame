@@ -2090,7 +2090,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
             let reachedIn: number;
             try {
               const delivery = await evalJson<InputDeliveryBoundary | null>(inputHandle, IN_PAGE_READ_INPUT_DELIVERY_FN, params.signal);
-              const endTick = actionRecordingEndTick(snapInputStart?.tick ?? 0, delivery?.tick);
+              const endTick = actionRecordingEndTick(snapInputStart?.tick ?? 0, delivery?.tick, 24);
               reachedIn = await waitForRecordedTick(inputHandle, endTick, 3500, params.signal);
             } finally {
               await cdpKeyEvent(inputHandle, "keyUp", "ArrowRight", params.signal).catch(() => {});
