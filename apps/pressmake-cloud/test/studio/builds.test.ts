@@ -325,6 +325,7 @@ it("accepts an edit only against the live owner's mounted source, then replays i
   const body = (sample: unknown) => ({projectId: b.projectId, baseRevision: 1, commandId: "mark",
     change: {kind: "prompt", prompt: "Light the lantern", moment: sample}});
   const post = (sample: unknown) => api(h, "/commands", body(sample));
+  const writes = h.bucket.putCalls;
   for (const malicious of [{prompt: "replace"}, {authority: "trusted_checker"}, {image: "a"}, {key: "x"},
     {revision: 2}, {to: {x: 1.1, y: 0}}]) {
     expect((await post({...moment, observation: {...observation, ...malicious}})).status).toBe(400);
@@ -338,11 +339,23 @@ it("accepts an edit only against the live owner's mounted source, then replays i
   const revoked = await issue();
   await data(api(h, "/previews/" + revoked.mountId + "/" + revoked.generation, undefined, owner, {method: "DELETE"}));
   expect((await post({...moment, identity: revoked})).status).toBe(409);
+  expect(h.bucket.putCalls).toBe(writes);
+  // A grant valid at admission may expire while staging the command.
+  const late = {...moment, identity: await issue()};
+  const put = h.bucket.put.bind(h.bucket);
+  vi.spyOn(h.bucket, "put").mockImplementationOnce(async (...args) => {
+    const result = await put(...args);
+    h.clock.advanceSeconds(301);
+    return result;
+  });
+  expect((await post(late)).status).toBe(409);
   expect(h.db.sqlite.prepare("SELECT 1 FROM studio_jobs WHERE command_id='mark'").get()).toBeUndefined();
   const valid = {...moment, identity: await issue()};
   const job = await data(post(valid));
+  const acceptedWrites = h.bucket.putCalls;
   h.clock.advanceSeconds(301);
   expect((await data(post(valid))).jobId).toBe(job.jobId);
+  expect(h.bucket.putCalls).toBe(acceptedWrites);
   expect((await post(moment)).status).toBe(409);
   const token = "r".repeat(40);
   Object.assign(h.env, {STUDIO_RUNNER_TOKEN: token});

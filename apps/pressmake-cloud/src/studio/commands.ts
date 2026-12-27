@@ -174,6 +174,23 @@ export function edit(ctx: StudioContext, raw: unknown, options: {checkTarget?: C
     }
     const restored = change.kind === "restore" && target ? {...target, revision: p.revisionCount + 1,
       parentRevision: baseRevision, jobId, createdAt: now} : null;
+    // Reject an invalid mount before storing the private prompt and gesture.
+    // Recheck in the writer transaction with a fresh clock after object I/O.
+    // Exact retries have already resolved through command().
+    const observed = moment?.identity;
+    const grantGuard = observed ? `AND EXISTS (
+      SELECT 1 FROM studio_preview_grants g JOIN studio_builds b USING(project_id,build_id)
+      JOIN studio_revisions r USING(project_id,revision,source_manifest_digest)
+      JOIN users u ON u.id=g.user_id AND u.suspended_at IS NULL
+      WHERE g.user_id=studio_projects.owner_id AND g.project_id=studio_projects.project_id
+      AND g.mount_id=? AND g.generation=? AND g.build_id=? AND b.artifact_digest=?
+      AND b.revision=studio_projects.current_revision AND b.status IN ('verified','sealed')
+      AND g.revoked_at IS NULL AND g.expires_at>?)` : "";
+    const grantArgs = () => observed ? [observed.mountId, observed.generation, observed.buildId,
+      observed.artifactDigest, ctx.now().toISOString()] : [];
+    if (observed) requireStudio(await sql(ctx, `SELECT 1 FROM studio_projects
+      WHERE project_id=? AND owner_id=? AND current_revision=? AND archived_at IS NULL ${grantGuard}`,
+      projectId, ctx.ownerId, baseRevision, ...grantArgs()).first(), "REVISION_CONFLICT", 409);
     await storeJson(ctx, payload);
     if (change.kind === "repair") {
       const prompt = await repairPrompt(ctx, projectId, baseRevision, change.diagnosticId);
@@ -185,17 +202,6 @@ export function edit(ctx: StudioContext, raw: unknown, options: {checkTarget?: C
       change.kind === "build" || change.kind === "check" || change.kind === "publish" ? change.kind : "author";
     const immediate = !!target && !options.buildRestored;
     const jobBase = options.buildRestored && restored ? restored.revision : baseRevision;
-    // Recheck the private grant in the writer transaction. An exact command
-    // retry is resolved by command() before checking the (possibly expired) grant.
-    const observed = moment?.identity;
-    const grantGuard = observed ? `AND EXISTS (
-      SELECT 1 FROM studio_preview_grants g JOIN studio_builds b USING(project_id,build_id)
-      JOIN studio_revisions r USING(project_id,revision,source_manifest_digest)
-      JOIN users u ON u.id=g.user_id AND u.suspended_at IS NULL
-      WHERE g.user_id=studio_projects.owner_id AND g.project_id=studio_projects.project_id
-      AND g.mount_id=? AND g.generation=? AND g.build_id=? AND b.artifact_digest=?
-      AND b.revision=studio_projects.current_revision AND b.status IN ('verified','sealed')
-      AND g.revoked_at IS NULL AND g.expires_at>?)` : "";
     await conditionalBatch(ctx, "REVISION_CONFLICT", [
       ...(review ? [cancelWriter(ctx, review, now), event(ctx, review, "terminal")] : []),
       insertJob(ctx, {projectId, jobId, commandId, payloadDigest, kind, baseRevision: jobBase}, immediate ? change.kind : undefined),
@@ -210,8 +216,7 @@ export function edit(ctx: StudioContext, raw: unknown, options: {checkTarget?: C
         ...(change.kind === "keep" ? [change.revision] : []), immediate ? 1 : 0,
         projectId, ctx.ownerId, p.writerJobId, baseRevision, p.generation, p.revisionCount, p.bestRevision,
         ...(change.kind === "keep" ? [projectId, change.revision, target!.sourceManifestDigest] : []),
-        ...(observed ? [observed.mountId, observed.generation, observed.buildId, observed.artifactDigest,
-          ctx.now().toISOString()] : [])),
+        ...grantArgs()),
       ...(change.kind === "prompt" ? [turn(ctx, projectId, jobId, baseRevision, change.prompt,
         moment ? {buildId: moment.identity.buildId, data: moment.observation} : undefined)] : []),
       ...(change.kind === "repair" ? [message(ctx, projectId, jobId, baseRevision, "turn", "user",
