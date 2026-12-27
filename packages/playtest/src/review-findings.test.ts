@@ -95,6 +95,9 @@ it("compares delivered holds and the same metric, without equating a shorter sam
   expect(status({ start: snapshot(1, true) })?.status).toBe("insufficient");
   expect(status({ horizonMs: 150 })?.status).toBe("insufficient");
   expect(status({ end: snapshot(7, false) })?.status).toBe("observed");
+  data.view.inputs.at(-1)!.control = "Enter";
+  expect(status({ end: snapshot(7, false) })?.status).toBe("insufficient");
+  data.view.inputs.at(-1)!.control = "Space";
   data.otherCompleted = false;
   expect(status({})?.status).toBe("insufficient");
 });

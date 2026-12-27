@@ -64,13 +64,38 @@ export function directionProbe(design: Decision): ExperienceProbe | undefined {
 export const DIRECTION_OBSERVATION = "Input comparison";
 export const DIRECTION_REPAIR = "Check the intended consequence and its visible cue. If the shortcut is valid, keep it and revise the hypothesis. Otherwise repair the interaction and replay the same inputs.";
 
+/** Review inputs record presses only. Match the actual control set at each
+ * step, including every touch or chord member, before counting an outcome. */
+export function directionInputsMatch(view: ExperienceReviewView, run: "primary" | "alternative", path: Readonly<Sequence>) {
+  const end = view.frames.find(f => f.run === run && f.role === (run === "primary" ? "after" : "alternative"));
+  if (!end) return false;
+  const touch = view.viewportId !== "desktop";
+  const inputs = view.inputs.filter(edge => edge.run === run && (run !== "primary" || edge.step < path.length));
+  if (inputs.some((edge, i) => edge.step >= path.length || edge.atMs < 0 || edge.atMs > end.atMs + end.uncertaintyMs ||
+      (i > 0 && edge.step < inputs[i - 1]!.step))) return false;
+  return path.every((step, i) => {
+    const expected = step.type === "wait" ? [] : step.type === "key" ? [step.code] :
+      step.type === "chord" ? [...new Set(step.codes)] :
+      step.type === "multiTap" && (touch || step.points.length > 1) ? step.points.map(() => "touch") :
+      [touch ? "touch" : "MouseLeft"];
+    const actual = inputs.filter(edge => edge.step === i).map(edge => edge.control);
+    expected.sort();
+    return actual.length === expected.length && actual.sort().every((control, index) => control === expected[index]);
+  });
+}
+
 /** Only interpret the runner's paired diagnostic. A plan, a lone metric,
  * movement, or an unrelated generic skip finding cannot stand in for it. */
 export function directionObservation(design: Decision, view: ExperienceReviewView) {
   const trial = design.playDirection?.compare;
   if (!trial || view.alternative !== actions[trial] || view.action !== design.experienceProbe?.action) return;
   const observed = view.findings.filter(f => f.aspect === "skip" && f.observation.startsWith(DIRECTION_OBSERVATION + " "));
-  if (observed.length === 1) return observed[0];
+  if (observed.length !== 1) return;
+  const primary = design.experienceProbe;
+  const other = directionProbe(design);
+  if (observed[0]!.status === "insufficient" || (primary && other &&
+      directionInputsMatch(view, "primary", primary[view.viewportId] ?? primary.mobile) &&
+      directionInputsMatch(view, "alternative", other[view.viewportId] ?? other.mobile))) return observed[0];
 }
 
 export function directionFeedback(design: Decision, ev: PlaytestEvidence): string {

@@ -27,19 +27,14 @@ export function sameDirection(base: DesignConstraints, next: DesignConstraints) 
 
 function corroborated(view: ExperienceReviewView, design: DesignConstraints, same: boolean) {
   const primary = design.experienceProbe;
-  const other = directionProbe(design);
-  if (!primary?.metric || !other) return false;
+  if (!primary?.metric) return false;
   const { name, equals } = primary.metric;
   for (const run of ["primary", "alternative"] as const) {
-    const probe = run === "primary" ? primary : other;
-    const path = probe[view.viewportId] ?? probe.mobile;
     const frames = view.frames.filter(f => f.run === run);
     const first = frames.find(f => f.role === "before");
     const end = frames.find(f => f.role === (run === "primary" ? "after" : "alternative"));
     if (!first || first.phase !== "playing" || first.tick == null || end?.tick == null || first.tick >= end.tick ||
-        !frames.some(f => f.role === "during") || (end.changedFraction ?? 0) <= 0 || end.sha256Hex === first.sha256Hex ||
-        !path.every((step, index) => step.type === "wait" || view.inputs.some(edge => edge.run === run &&
-          edge.step === index && edge.atMs >= 0 && edge.atMs <= end.atMs + end.uncertaintyMs))) return false;
+        !frames.some(f => f.role === "during") || (end.changedFraction ?? 0) <= 0 || end.sha256Hex === first.sha256Hex) return false;
     const reached = end.changes.some(c => c.name === name && c.from != null && c.from !== equals && c.to === equals);
     if (reached !== (run === "primary" || same)) return false;
   }

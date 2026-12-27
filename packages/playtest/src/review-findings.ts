@@ -1,4 +1,4 @@
-import { DIRECTION_OBSERVATION, DIRECTION_REPAIR, type GameSnapshot } from "@pressmake/protocol";
+import { DIRECTION_OBSERVATION, DIRECTION_REPAIR, directionInputsMatch, type GameSnapshot } from "@pressmake/protocol";
 import type {
   AssertionResult, ExperienceProbe, ExperienceReviewRequest, ExperienceReviewView, TerminalOutcomeRunEvidence,
 } from "@pressmake/protocol";
@@ -159,9 +159,6 @@ export function reviewFindings(data: ReviewInput): Finding[] {
     const { name, equals } = probe.metric;
     const from = a.start?.metrics[name], to = b.end?.metrics[name];
     const alternate = data.request.alternative[view.viewportId] ?? data.request.alternative.mobile;
-    const delivered = (path: ReviewInput["sequence"], run: Frame["run"]) =>
-      path.every((s, i) => s.type === "wait" ||
-        view.inputs.some(input => input.run === run && input.step === i));
     // A repeat elsewhere in the path cannot stand in for releasing the
     // chosen control. Check the actual down/up span at the changed step.
     const held = sequence.length === alternate.length ? sequence.findIndex((step, i) => {
@@ -173,7 +170,7 @@ export function reviewFindings(data: ReviewInput): Finding[] {
     const shortened = long !== undefined && short !== undefined && long >= 150 && short <= long / 2;
     const duration = shortened ? " (" + Math.round(long) + " vs " + Math.round(short) + " ms held)" : "";
     const comparable = contrast && (held >= 0 ? !data.distinctInputs && shortened : data.distinctInputs) && after && alt &&
-      delivered(sequence, "primary") && delivered(alternate, "alternative") &&
+      directionInputsMatch(view, "primary", sequence) && directionInputsMatch(view, "alternative", alternate) &&
       a.start?.tick != null && a.end && a.end.tick > a.start.tick && b.start?.tick != null && b.end && b.end.tick > b.start.tick &&
       a.horizonMs != null && b.horizonMs != null && b.horizonMs >= a.horizonMs - 15 &&
       b.horizonMs <= a.horizonMs + Math.max(150, 2 * alt.uncertaintyMs) &&
