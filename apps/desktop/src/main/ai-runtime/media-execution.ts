@@ -1,4 +1,4 @@
-import { isAuthorStudyPath } from "@pressmake/core/authoring";
+import { allowsAuthorStudy, isAuthorStudyPath } from "@pressmake/core/authoring";
 import { mediaPermissionDigest, permittedStageModel, stageModelPlan } from "@pressmake/core";
 import type { StageModelScope } from "@pressmake/protocol";
 import { creatorMediaPolicy, mediaBlocked, mediaDecision, type CreatorMediaPolicy } from "@pressmake/protocol";
@@ -338,7 +338,8 @@ export class DesktopMediaExecutor {
     });
     this.policies.set(projectId, next);
     if (next.rules.length) this.host.backgroundMediaJobs.revoke(projectId, (kind, provider, slot) =>
-      mediaBlocked(next, kind, { provider, slot }) || (kind === "model3d" && mediaBlocked(next, "reference") && !mediaBlocked(prior, "reference")));
+      mediaBlocked(next, kind, { provider, slot }) || (kind === "image" && isAuthorStudyPath(slot) && !allowsAuthorStudy(next)) ||
+      (kind === "model3d" && mediaBlocked(next, "reference") && !mediaBlocked(prior, "reference")));
     return next;
   }
 
@@ -1171,7 +1172,10 @@ export class DesktopMediaExecutor {
     opts?: { waitBudgetMs?: number; noticeScope?: string },
   ): Promise<ImageAssetGenerationOutcome> {
     assertMediaWaitBudget(opts?.waitBudgetMs);
-    this.authorize(params.projectId, "image", params.providerId, params.collectionOptions?.outputPath, params.caller);
+    const grant = this.authorize(params.projectId, "image", params.providerId, params.collectionOptions?.outputPath, params.caller);
+    if (isAuthorStudyPath(params.collectionOptions?.outputPath) && !allowsAuthorStudy(grant)) {
+      throw new Error("CREATOR_MEDIA_RESTRICTED: composition study");
+    }
     if (signal.aborted) {
       const err = new Error("Image generation cancelled");
       err.name = "AbortError";
@@ -1274,6 +1278,13 @@ export class DesktopMediaExecutor {
     });
     signal.throwIfAborted();
     const journal = this.host.getOrOpenMediaJobJournal();
+    // Image fingerprints intentionally allow ordinary destination changes.
+    // Reusing an operation ID must not convert a private study into an asset.
+    const destination = params.collectionOptions?.outputPath;
+    const previous = journal.getJobByOperationId(params.projectId, "image", operationId)?.collectionOptions?.outputPath;
+    if (isAuthorStudyPath(previous) && previous !== destination) {
+      throw new Error("Cannot redirect a composition study to a different destination.");
+    }
     const claim = journal.enqueueSubmission({
       projectId: params.projectId,
       kind: "image",
@@ -1427,10 +1438,13 @@ export class DesktopMediaExecutor {
     signal: AbortSignal,
     opts?: { caller?: "agent" | "workbench" | "system" },
   ): Promise<ImageAssetGenerationOutcome> {
-    this.authorize(projectId, "image", undefined, undefined, opts?.caller);
+    const policy = this.authorize(projectId, "image", undefined, undefined, opts?.caller);
     signal.throwIfAborted();
     const journal = this.host.getOrOpenMediaJobJournal();
     const job = journal.getJobByOperationId(projectId, "image", MediaOperationIdSchema.parse(operationId));
+    if (isAuthorStudyPath(job?.collectionOptions?.outputPath) && !allowsAuthorStudy(policy)) {
+      throw new Error("CREATOR_MEDIA_RESTRICTED: composition study");
+    }
     if (job) return this.readImageJob(journal.resumeJob(job.jobId).job);
     return {
       outcome: "unknown_outcome", provider: "media-router", model: "auto-image",

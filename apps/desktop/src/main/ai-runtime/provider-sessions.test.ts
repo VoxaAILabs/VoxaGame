@@ -1,4 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
+import { authorStudy } from "@pressmake/core/authoring";
 import { creatorMediaPolicy, firstPlayablePolicy } from "@pressmake/protocol";
 import { executeUnifiedHostTool } from "@pressmake/agent";
 import { modelScope, stageModelPlan, generateProceduralGlbBuffer } from "@pressmake/core";
@@ -183,8 +184,66 @@ it("preserves isolated code and only blocks long literal stored secrets", async 
   });
 });
 
+it("keeps a composition study out of asset notifications, cross-turn collection and manual resume", async () => {
+  const rootDir = await mkdtemp(path.join(os.tmpdir(), "pm-study-"));
+  tempDirs.push(rootDir);
+  const host = makeMockHost({ rootDir, settings: AiSettingsSchema.parse({}), secrets: { openai: "local-test" } });
+  const bytes = encodePngRgba({ width: 3, height: 2, rgba: new Uint8Array(24).fill(89) });
+  const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({ data: [{ b64_json: bytes.toString("base64") }] }));
+  const media = new DesktopMediaExecutor({ ...host, artifactCacheRoot: () => path.join(rootDir, "artifacts"), fetchImpl });
+  const projectId = "study-project";
+  const prompt = "Generate a reference image.";
+  const policy = media.bindPolicy(projectId, creatorMediaPolicy(prompt));
+  const study = authorStudy(policy, "attempt", prompt)!;
+  const notices: string[] = [];
+  const unsubscribe = host.backgroundMediaJobs.subscribe(n => notices.push(n.operationId));
+  const signal = new AbortController().signal;
+  const submit = async (idempotencyKey: string, outputPath: string) => media.generateImageOperationWithSettings(
+    await host.getSettings(), { projectId, caller: "agent", prompt, providerId: "openai", idempotencyKey,
+      collectionOptions: { outputPath } }, signal, { waitBudgetMs: 0 });
+  try {
+    await expect(submit("target", study.outputPath)).resolves.toMatchObject({ outcome: "pending" });
+    await expect(submit("texture", "assets/floor.png")).resolves.toMatchObject({ outcome: "pending" });
+    await vi.waitFor(() => expect(notices).toContain("texture"));
+    await vi.waitFor(() => expect(host.getOrOpenMediaJobJournal().getJobByOperationId(projectId, "image", "target")?.status).toBe("completed"));
+    await expect(submit("target", study.outputPath)).resolves.toMatchObject({ outcome: "completed" });
+    await expect(media.recoverWorkerImage(projectId, "target", signal)).resolves.toMatchObject({
+      outcome: "completed", bytesBase64: bytes.toString("base64"),
+    });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(notices).toEqual(["texture"]);
+    const receipts = media.formatCrossTurnMediaReceipts(projectId, "unified");
+    expect(receipts).toContain("assets/floor.png");
+    expect(receipts).not.toContain(study.outputPath);
+    await expect(media.resumeMediaOperation(projectId, "image", "target", signal, { caller: "agent" }))
+      .rejects.toThrow(/composition stud/i);
+    media.bindPolicy(projectId, creatorMediaPolicy("No reference images"));
+    await expect(media.recoverWorkerImage(projectId, "target", signal)).rejects.toThrow("CREATOR_MEDIA_RESTRICTED");
+    await expect(submit("denied", study.outputPath)).rejects.toThrow("CREATOR_MEDIA_RESTRICTED");
+    await expect(submit("target", "assets/borrowed.png")).rejects.toThrow(/study/i);
+    await expect(submit("texture", "assets/floor.png")).resolves.toMatchObject({ outcome: "completed" });
+    const generateImage = vi.fn(async () => { throw Error("Unexpected generation"); });
+    const tools = {
+      mode: "execute" as const, toolSurface: "unified" as const, workspaceDir: rootDir, ops: createRestrictedWorkspaceOps(rootDir),
+      callbacks: { generateImage, resumeMediaOperation: () => media.resumeMediaOperation(projectId, "image", "target", signal) },
+    };
+    const manual = await executeUnifiedHostTool(tools, "pressmake_asset", { action: "generate_image", prompt, outputPath: study.outputPath });
+    expect(manual.ok).toBe(false);
+    expect(generateImage).not.toHaveBeenCalled();
+    const resumed = await executeUnifiedHostTool(tools, "pressmake_asset", {
+      action: "resume_media", kind: "image", operationId: "target", outputPath: "assets/borrowed.png",
+    });
+    expect(resumed.ok).toBe(false);
+    await expect(readFile(path.join(rootDir, "assets/borrowed.png"))).rejects.toMatchObject({ code: "ENOENT" });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  } finally {
+    unsubscribe();
+    await host[Symbol.asyncDispose]();
+  }
+});
+
 describe("Wave 3C — Desktop Staged Provider Session Routing & Honest Execution Receipts", () => {
-  it.each(["none", "creator", "study"] as const)(
+  it.each(["none", "creator", "invalid", "study"] as const)(
     "publishes v1, blind review and staging self-review to v2 with MCP inside exec and zero provider tool items (%s)", async target => {
     const rootDir = await mkdtemp(path.join(os.tmpdir(), "pm-codex-exec-"));
     tempDirs.push(rootDir);
@@ -248,7 +307,7 @@ describe("Wave 3C — Desktop Staged Provider Session Routing & Honest Execution
       prompts.push(req.stageRouting!.stage);
       if (refining) {
         expect(req.userAttachments!.length).toBeGreaterThan(1);
-        if (target !== "none") {
+        if (target === "creator" || target === "study") {
           expect(req.userAttachments![8]!.dataUrl).toBe(dataUrl);
           expect(req.userPrompt).toContain("mobile clean_gameplay action Frame 2");
         }
@@ -302,7 +361,7 @@ describe("Wave 3C — Desktop Staged Provider Session Routing & Honest Execution
         expect(checked.content.some(item => item.type === "image")).toBe(true);
         const summary = JSON.parse(checked.content[0]!.text!);
         expect(summary.promotable).toBe(true);
-        if (target !== "none") {
+        if (target === "creator" || target === "study") {
           const comparison = summary.reviewContext.shotComparison;
           expect(comparison.targets[0]).toMatchObject({
             number: 1, sha256Hex: sha256Hex(reference), views: ["Capture 2"],
@@ -433,7 +492,8 @@ describe("Wave 3C — Desktop Staged Provider Session Routing & Honest Execution
         skeletonId: "blank", autoBootstrapV1: false });
       const ids = { projectId: opened.project.projectId, projectSessionId: opened.projectSessionId };
       const first = await host.submitAgentTurn({ ...ids, expectedRevision: 0, expectedCasVersion: 0, prompt, turnToken: "study-turn",
-        ...(target === "creator" ? { userAttachments: [{ id: "creator", name: "mobile-scene.png", mediaType: "image/png" as const, dataUrl }] } : {}),
+        ...(target === "creator" || target === "invalid" ? { userAttachments: [{ id: "creator", name: "mobile-scene.png",
+          mediaType: "image/png" as const, dataUrl: target === "creator" ? dataUrl : "data:image/png;base64,YmFk" }] } : {}),
       });
       expect(first.committed, first.errorMessage).toBe(true);
       expect(first.revision?.revision).toBe(1);

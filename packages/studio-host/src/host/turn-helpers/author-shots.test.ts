@@ -84,9 +84,16 @@ it("does not silently substitute a different viewport, camera, phase, overlay or
   expect(packetShots([frame], manifest)).toEqual([undefined]);
 });
 
-it("never creates an image grant from visual intent or the permission to consult images", () => {
-  for (const brief of ["Detailed scenery", "Use reference images", "Generate a reference image. Do not generate images."]) {
-    expect(authorStudy(creationMediaPolicy(brief), "current", brief)).toBeUndefined();
+it("requires explicit generation consent even when the creator permits images or existing assets", () => {
+  for (const brief of ["Detailed scenery", "Use reference images", "Generate a reference image. Do not generate images.",
+    "Use external assets", "请用图片", "不生成参考图", "别生成参考图", "允许生图，但别生成参考图",
+    "别同时生成参考图", "生成参考图只是示例", "Use images. Only use reference images.", "Generate a reference image. No paid assets."]) {
+    expect(authorStudy(creationMediaPolicy(brief), "current", brief), brief).toBeUndefined();
+  }
+  for (const brief of ["请生成参考图", "做太空游戏并生成参考图", "允许生图", "Allow image generation", "Build a garden and generate a reference image."]) {
+    expect(authorStudy(creationMediaPolicy(brief), "current", brief), brief).toMatchObject({
+      outputPath: "art-source/author-study/current.png",
+    });
   }
   const image = attachment(png(2, 2));
   expect(creatorTargets([image], creationMediaPolicy("No reference images"))).toEqual([]);

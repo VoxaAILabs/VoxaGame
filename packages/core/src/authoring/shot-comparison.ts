@@ -109,14 +109,22 @@ export function isAuthorStudyPath(path: string | undefined) {
   return !!path && /^art-source\/author-study\/[a-z0-9_-]+\.png$/i.test(path);
 }
 
+/** An image grant may cover existing files or just one production asset.
+ * Require an affirmative generation instruction in the effective policy.
+ * A more specific reference instruction takes precedence over generic art. */
+export function allowsAuthorStudy(policy: CreatorMediaPolicy | undefined) {
+  if (mediaBlocked(policy, "image") || mediaDecision(policy, "reference") !== "allow") return false;
+  const grants = effectiveMediaRules(policy).filter(r => r.effect === "allow" && !r.provider && !r.slot);
+  const references = grants.filter(r => r.source === "reference");
+  if (references.length) return references.every(({ evidence }) =>
+    /^(?:请?(?:做|制作|设计|创建).+并且?)?(?:请|允许|同意|先|帮我|同时|并且?)*生成\s*参考图(?=$|用于|用来|作为|再|并|来)/u.test(evidence) ||
+    /^(?:please )?(?:(?:build|make|create|design) .+ and )?generate (?:a )?reference images?(?:$| (?:for|of|showing|with|to) )/iu.test(evidence));
+  return grants.some(r => r.source === "image" &&
+    /^(?:(?:允许|同意|启用|使用)(?:生成图片|生成图像|生图)|(?:allow|permit|enable|use) image generation\b|generate images\b)/iu.test(r.evidence));
+}
+
 export function authorStudy(policy: CreatorMediaPolicy | undefined, attemptId: string, brief: string) {
-  if (!/^[a-z0-9_-]+$/i.test(attemptId) || mediaBlocked(policy, "image") ||
-      mediaDecision(policy, "reference") !== "allow") return;
-  // Permission to consult existing references does not authorize generation.
-  const explicit = effectiveMediaRules(policy).some(rule =>
-    rule.source === "reference" && rule.effect === "allow" && !rule.provider && !rule.slot &&
-    /生成参考图|\bgenerate (?:a )?reference image\b/iu.test(rule.evidence));
-  if (!explicit && mediaDecision(policy, "image") !== "allow") return;
+  if (!/^[a-z0-9_-]+$/i.test(attemptId) || !allowsAuthorStudy(policy)) return;
   const viewport = viewportHint(brief) ?? "desktop";
   const outputPath = "art-source/author-study/" + attemptId + ".png";
   const aspectRatio = viewport === "mobile" ? "9:16" : "16:9";

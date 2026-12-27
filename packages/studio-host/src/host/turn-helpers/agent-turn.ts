@@ -1299,6 +1299,7 @@ export async function submitAgentTurnOp(
             stageWorkspace = attemptWorkDir;
             const running = session.run({
               ...stageInput, creatorMessage,
+              ...(creatorMessage !== null && targets && !targets.images.length ? { authorStudyAvailable: true as const } : {}),
               ...(creatorMessage !== null && approvedQuestionnaire ? { approvedQuestionnaire } : {}),
               ...(editObservations ? { editObservations } : {}),
             }, (event) => {
