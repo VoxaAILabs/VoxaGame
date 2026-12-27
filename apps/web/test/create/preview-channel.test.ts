@@ -222,5 +222,11 @@ it("summarizes the location and observable change without exposing coordinates o
     from: {x: 0.88, y: 0.9}, to: {x: 0.88, y: 0.9}, before: {score: 1}, after: {score: 2}} as const;
   expect(describeMoment(tr, 2, tap)).toBe("v2 · 点了右下方 · 得分 1 → 2");
   expect(describeMoment(tr, 2, {...tap, action: "drag", from: {x: 0.1, y: 0.4}, to: {x: 0.5, y: 0.6},
-    before: {playerX: 2}, after: {playerX: 2}})).toBe("v2 · 从左侧拖到中间");
+    before: {playerX: 2}, after: {playerX: 2}})).toBe("v2 · 从左侧向右拖动一大段");
+  const drag = {...tap, action: "drag" as const, from: {x: .28, y: .5}, to: {x: .385, y: .5},
+    before: {declared: [false]}, after: {declared: [true]}};
+  expect(describeMoment(tr, 2, drag)).toBe("v2 · 从左侧向右拖动一小段 · 游戏状态变了");
+  expect(describeMoment(tr, 2, {...drag, to: {x: .68, y: .5}})).toBe("v2 · 从左侧向右拖动一大段 · 游戏状态变了");
+  expect(describeMoment(tr, 2, {...drag, before: {declared: [false, 2]}, after: {declared: [true, 3.5]}}))
+    .toBe("v2 · 从左侧向右拖动一小段 · 2 → 3.5");
 });
