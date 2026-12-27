@@ -1528,8 +1528,10 @@ export function createTurnController(context: TurnControllerContext) {
   }
 
   function setComposerMode(mode: "execute" | "plan"): void {
+    const changed = localState.composerMode !== mode;
     localState.composerMode = mode;
-    recentPlay?.render();
+    if (changed && hasPointEditAttachments(localState.composerAttachments)) renderComposerAttachments();
+    else recentPlay?.render();
     dom.btnModeExecute.classList.toggle("active", mode === "execute");
     dom.btnModePlan.classList.toggle("active", mode === "plan");
     dom.composerPlanBanner.classList.toggle("hidden", mode !== "plan");
@@ -2464,6 +2466,9 @@ export function createTurnController(context: TurnControllerContext) {
   }
 
   let paintListener: AbortController | undefined;
+  // A picker click is scoped to one local target. Keep that intent with the
+  // draft if its attachments, composer mode, or active project change.
+  const pickedPaint = new WeakMap<typeof drafts.workspace, { attachmentId: string; text: string }>();
   function renderComposerAttachments(): void {
     paintListener?.abort();
     const draft = activeDraft();
@@ -2525,8 +2530,10 @@ export function createTurnController(context: TurnControllerContext) {
       if (paint && pointEntry?.verifiedEntityBinding && !pointEntry.invalidatedReason &&
           items.length === 1 && draft === drafts.workspace && localState.composerMode === "execute") {
         paintListener = new AbortController();
+        const picked = pickedPaint.get(draft);
         dom.composerAttachmentsRow.appendChild(createPointPaintPicker({
           original: paint.original,
+          ...(picked?.attachmentId === att.id ? { inserted: picked.text } : {}),
           input: dom.composerInput,
           signal: paintListener.signal,
           setText: (text) => {
@@ -2538,6 +2545,7 @@ export function createTurnController(context: TurnControllerContext) {
               return;
             }
             setComposerPromptText(text);
+            pickedPaint.set(draft, { attachmentId: att.id, text });
           },
         }));
       }
@@ -3965,6 +3973,7 @@ export function createTurnController(context: TurnControllerContext) {
     const consumeSubmitted = () => {
       if (submitted !== drafts.workspace) return;
       if (localState.composerDraftVersion === textVersion && dom.composerInput.value === text) {
+        pickedPaint.delete(submitted);
         setComposerPromptText("", false);
         context.skills.closeSkillMentionPopover();
       }
@@ -4111,6 +4120,14 @@ export function createTurnController(context: TurnControllerContext) {
       ? pointEditSamples.get(pointEditAttachments[0]!.id)?.stableObjectRef : undefined;
     const singlePointEditEntry = attachments.length === 1 ? pointEditSamples.get(attachments[0]!.id) : undefined;
     const singlePointEditBinding = singlePointEditEntry?.verifiedEntityBinding;
+    const picked = pickedPaint.get(submitted);
+    const localPaint = picked?.text === raw;
+    if (localPaint && (localState.composerMode !== "execute" || !singlePointEditBinding ||
+        !singlePointEditEntry?.attachmentHint.paint || attachments[0]?.id !== picked.attachmentId)) {
+      shell.showToast(tr("底色只在本地调整。请回到执行模式，保留原选区，或重新输入要求。",
+        "Paint is a local edit. Use Execute with the original selection, or enter a new request."));
+      return;
+    }
     const hasEarlierQueuedWork = Boolean(
       activeSnap &&
       !activeSnap.activeTurn &&
@@ -4126,6 +4143,12 @@ export function createTurnController(context: TurnControllerContext) {
       !shell.isSyncPendingSnapshot(activeSnap) &&
       !activeSnap.needsRepair
     ) {
+      // Queued prompts go directly to the model and skip local resolution.
+      if (localPaint) {
+        shell.showToast(tr("项目正在修改，已保留底色和选区。请稍后再发送。",
+          "Project busy. Your paint and selection were kept. Send again when ready."));
+        return;
+      }
       if (selectedMoment) {
         shell.showToast(tr("片段只适用于当前版本，请等本次修改结束。", "This moment belongs to the current version. Wait for this edit to finish."));
         return;
@@ -4460,6 +4483,10 @@ export function createTurnController(context: TurnControllerContext) {
       }
     }
 
+    if (localPaint) {
+      shell.showToast(tr("无法确认这次底色调整，已保留输入，请重新点选。", "Paint change unconfirmed. Your draft was kept. Select the object again."));
+      return;
+    }
     if (!momentCurrent()) return expiredMoment();
     if (!ownsDraft() || (beforeSubmit && !beforeSubmit())) return;
     const directTuning = !context.creatorSession?.isSupported() && localState.composerMode === "execute" && snap.config && !selectedObj && attachments.length === 0
@@ -4695,6 +4722,7 @@ export function createTurnController(context: TurnControllerContext) {
         });
     });
     dom.composerInput.addEventListener("input", () => {
+      pickedPaint.delete(drafts.workspace);
       localState.composerDraftVersion += 1;
       cancelComposerEnhance(false);
       if (!dom.composerInput.value.trim()) clearComposerEnhanceUndo();

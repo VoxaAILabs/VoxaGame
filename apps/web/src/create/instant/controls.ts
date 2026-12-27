@@ -13,6 +13,7 @@ export interface SceneBindings {
   initial: number;
   controls: ReturnType<typeof bindControls>;
   signal: AbortSignal;
+  recorded: () => void;
   playback: (source: "example" | "player" | null) => void;
   feedback: (description: string) => void;
   stats: (description: string) => void;
@@ -80,7 +81,10 @@ export function bindControls(
       const dash = taps.has("dash");
       taps.clear();
       return { left: down.has("left"), right: down.has("right"), jump: down.has("jump"),
-        up: down.has(up), down: down.has("back"), dash };
+        // Only a direction key aims a dash upwards. Space and the jump pad
+        // jump without changing aim, just as in the desktop game.
+        up: up === "go" ? down.has("go") : held.has("KeyW") || held.has("ArrowUp"),
+        down: down.has("back"), dash };
     },
   };
 }

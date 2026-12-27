@@ -1162,7 +1162,12 @@ describe("Batch 1A Stage Point-and-Edit ('指哪改哪')", () => {
 
     it("executes point-to-edit locally across two gears, camera zoom, zero-key, concurrent submits, fallbacks, stale guards, ACK faults, and undo/redo", async () => {
       vi.stubGlobal("window", globalThis);
-      vi.stubGlobal("document", { createElement: () => new FakeElement() });
+      const created: FakeElement[] = [];
+      vi.stubGlobal("document", { createElement: () => {
+        const el = new FakeElement();
+        created.push(el);
+        return el;
+      } });
       const elements = new Map<string, FakeElement>();
       const dom = new Proxy({}, {
         get(_target, key: string) {
@@ -1190,6 +1195,7 @@ describe("Batch 1A Stage Point-and-Edit ('指哪改哪')", () => {
 
       let mountGeneration = 10;
       let aiReady = false; // Zero-key by default!
+      let busy = false;
       let canEdit = true;
       let degraded = false;
       let bridgeMode: "connected" | "disconnected" = "connected";
@@ -1685,7 +1691,7 @@ describe("Batch 1A Stage Point-and-Edit ('指哪改哪')", () => {
         creatorSession,
         stage,
         shell: {
-          isAnyWriteRunning: () => false,
+          isAnyWriteRunning: () => busy,
           isSyncPendingSnapshot: () => false,
           isCurrentWorkspaceRevision: () => true,
           showToast,
@@ -1839,8 +1845,38 @@ describe("Batch 1A Stage Point-and-Edit ('指哪改哪')", () => {
         expect(dom.composerInput!.value).toBe("把这个改成蓝色，并且点击后加10分");
         controller.resetComposerAttachments();
 
-        // 7. Connected AI fallbacks: compound+new rules, negation, camera-follow, undeclared prop, next_restart, multiple attachments
         aiReady = true;
+        // A swatch inserts a local edit. A busy project must not turn that
+        // choice and the accompanying screenshot into a queued model call.
+        dom.composerInput!.value = "";
+        expect(attachGear("gear-a")).toEqual({ ok: true });
+        const swatch = created.findLast(el => el.style.backgroundColor === "#facc15")!;
+        swatch.dispatch("click");
+        expect(dom.composerInput!.value).toBe("改成#facc15");
+        busy = true;
+        await controller.handleComposerSubmit();
+        busy = false;
+        controller.drainPromptQueueIfIdle();
+        await new Promise(resolve => setTimeout(resolve, 0));
+        expect(submitAgentTurn).not.toHaveBeenCalled();
+        expect(dom.composerInput!.value).toBe("改成#facc15");
+        expect(controller.getDraftAttachments("workspace")).toHaveLength(1);
+        expect(dispatchEditCommand).not.toHaveBeenCalled();
+        const originalPick = controller.getDraftAttachments("workspace");
+        controller.setComposerMode("plan");
+        await controller.handleComposerSubmit();
+        expect(dom.composerInput!.value).toBe("改成#facc15");
+        controller.setComposerMode("execute");
+        expect(attachGear("gear-b")).toEqual({ ok: true });
+        await controller.handleComposerSubmit();
+        expect(submitAgentTurn).not.toHaveBeenCalled();
+        expect(controller.getDraftAttachments("workspace")).toHaveLength(2);
+        controller.setDraftAttachments("workspace", originalPick);
+        await controller.handleComposerSubmit();
+        expect(stageStateProps["gear-a"]?.color).toBe("#facc15");
+        expect(submitAgentTurn).not.toHaveBeenCalled();
+
+        // 7. Connected AI fallbacks: compound+new rules, negation, camera-follow, undeclared prop, next_restart, multiple attachments
         for (const fallbackPrompt of [
           "把这个改成蓝色，并且点击后加10分",
           "make this bigger smaller",

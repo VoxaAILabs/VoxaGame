@@ -1,5 +1,32 @@
 import { expect, it } from "vitest";
 import { readSample, sampleFor, sampleLink, suggestedEdit, savePick, savedPick } from "../../src/create/instant/catalog.js";
+import { bindControls } from "../../src/create/instant/controls.js";
+
+it("keeps jump and upward dash distinct while Space still paddles in the boat", () => {
+  const win = new EventTarget();
+  const area = {
+    ownerDocument: {
+      defaultView: win,
+      createElement: () => Object.assign(new EventTarget(), { dataset: {}, setAttribute() {} }),
+    },
+    appendChild() {},
+  } as unknown as HTMLElement;
+  const press = (code: string) => win.dispatchEvent(Object.assign(new Event("keydown"), { code }));
+  for (const id of ["pixel-dash", "reedlight-post"]) {
+    const sample = sampleFor(id, "en-US")!;
+    const session = new AbortController();
+    const controls = bindControls(area, sample, session.signal, () => {}, () => {});
+    press("Space");
+    press("ShiftLeft");
+    expect(controls.read()).toMatchObject(id === "pixel-dash"
+      ? { jump: true, dash: true, up: false }
+      : { up: true, jump: false, dash: false });
+    controls.clear();
+    press("ArrowUp");
+    expect(controls.read()).toMatchObject({ up: true, jump: id === "pixel-dash" });
+    session.abort();
+  }
+});
 
 const url = (query: string) => new URL(query, "https://play.bigsmart.cc");
 it.each(["pixel-dash", "reedlight-post"])("shares exactly the public %s setup, with storage optional", id => {

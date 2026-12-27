@@ -55,7 +55,10 @@ export async function mount(opts: SceneBindings): Promise<Stage> {
     const input = controls.read();
     if (sim.state.phase !== "playing") return input;
     if (takeoff !== undefined) apex = Math.max(apex, takeoff - sim.state.player.y - PLAYER_HALF_H);
-    return tape.next(sim.state, input, input.left || input.right || input.jump || input.dash || input.down);
+    const prior = tape.take;
+    const move = tape.next(sim.state, input, input.left || input.right || input.jump || input.dash || input.down);
+    if (tape.take !== prior) opts.recorded();
+    return move;
   }, events => {
     for (const event of events) {
       audio.playEvent(event);

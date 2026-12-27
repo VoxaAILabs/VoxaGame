@@ -22,6 +22,7 @@ export function pointPaintValue(phrase: string): string | undefined {
 
 export function createPointPaintPicker(opts: {
   original: string;
+  inserted?: string;
   input: HTMLTextAreaElement;
   setText: (text: string) => void;
   signal: AbortSignal;
@@ -38,7 +39,7 @@ export function createPointPaintPicker(opts: {
   const hint = document.createElement("span");
   hint.className = "pm-point-paint-hint";
   const swatches: HTMLButtonElement[] = [];
-  let inserted: string | undefined;
+  let inserted = opts.inserted;
   const refresh = () => {
     const draft = opts.input.value.trim();
     const preview = pointPaintValue(draft);
