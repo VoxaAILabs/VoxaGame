@@ -1,6 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { directionProbe, type ExperienceProbe, type GameSnapshot } from "@pressmake/protocol";
 import type { Browser } from "playwright-core";
 import { afterAll, beforeAll, expect, it } from "vitest";
@@ -73,7 +74,8 @@ async function inspect(probe: ExperienceProbe, options: {
         evaluate: <T>(script: string) => page.evaluate<T>(script),
         readSnapshot: () => page.evaluate<GameSnapshot>("window.snapshot()"),
         sendCdp: (method, args) => cdp.send(method as "Page.captureScreenshot", args),
-        pause: ms => { delays.push(ms); return page.waitForTimeout(ms); }, close: () => page.close(),
+        // Keep the full requested delay without a browser round trip for each wait.
+        pause: ms => { delays.push(ms); return delay(ms); }, close: () => page.close(),
         clickPoint: async () => {}, tapPoint: async () => {},
         capturePngBytes: async () => undefined, pageErrors, consoleErrors: [], waivedConsoleErrors: [],
       };

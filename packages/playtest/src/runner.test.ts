@@ -797,7 +797,34 @@ describe("item354 gesture audio and delayed HUD in Chromium", () => {
     const delayedArtifact = await build2dFixture("2d-delayed", { mode: "delayed-visual" });
     // The long wait also extends control A. Cancellation must interrupt that idle run.
     const abortController = new AbortController();
-    const cancelTimer = setTimeout(() => abortController.abort(new Error("user_cancelled")), 1200);
+    // Starting the timer before Chromium launches can pass without testing the idle run.
+    const launch = chromium.launch.bind(chromium);
+    let cancelledDuringIdle = false;
+    const spy = vi.spyOn(chromium, "launch").mockImplementationOnce(async options => {
+      const browser = await launch(options);
+      const open = browser.newContext.bind(browser);
+      vi.spyOn(browser, "newContext").mockImplementation(async opts => {
+        const context = await open(opts);
+        context.on("page", page => {
+          const wait = page.waitForTimeout.bind(page);
+          vi.spyOn(page, "waitForTimeout").mockImplementation(async ms => {
+            if (ms < 12_000) return wait(ms);
+            const pending = wait(ms);
+            const timer = setTimeout(() => abortController.abort(new Error("user_cancelled")), 1200);
+            try {
+              await pending;
+            } catch (error) {
+              cancelledDuringIdle = abortController.signal.aborted;
+              throw error;
+            } finally {
+              clearTimeout(timer);
+            }
+          });
+        });
+        return context;
+      });
+      return browser;
+    });
     try {
       await expect(
         runner.run({
@@ -827,8 +854,9 @@ describe("item354 gesture audio and delayed HUD in Chromium", () => {
         }),
       ).rejects.toThrow();
     } finally {
-      clearTimeout(cancelTimer);
+      spy.mockRestore();
     }
+    expect(cancelledDuringIdle).toBe(true);
   }, 30_000);
 });
 

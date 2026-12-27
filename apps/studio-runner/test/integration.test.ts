@@ -1003,7 +1003,13 @@ if (process.env.VOXA_WEB_SMOKE)
       expect(await page.locator('[data-action="remix"]:visible').count()).toBe(0);
       await page.goto(portal + "/create?remix=" + releaseId);
       await page.locator('[data-testid="remix-fork-btn"]').waitFor({ timeout: 3000 });
-      await page.locator(".vs-grid img").first().evaluate(image => (image as HTMLImageElement).decode());
+      // Remix shows the source work. Open the creation page to check its template covers.
+      await page.goto(portal + "/create");
+      await page.locator(".vs-grid img").first().waitFor({ timeout: 3000 });
+      for (const image of await page.locator(".vs-grid img").all()) {
+        await image.scrollIntoViewIfNeeded();
+        await image.evaluate((element) => (element as HTMLImageElement).decode());
+      }
       expect(errors).toEqual([]);
       expect(h.db.sqlite.prepare("SELECT count(*) AS n FROM studio_projects").get()!.n).toBe(1);
     } finally {
