@@ -53,12 +53,31 @@ describe("sustained outcomes between alternating simulation ticks", () => {
     });
   }
 
-  it("uses only real neighbors for the result and only exact matches for response timing", async () => {
+  it("requires a real idle result at the same tick even after a separate button visibly responds", async () => {
     const run = recording();
-    expect(await assess(run)).toMatchObject({ passed: true, message: expect.stringMatching(/3 sustained/),
-      response: { matchedTicks: 1, firstFeedbackTicks: 2 } });
+    const requests: number[] = [];
+    const onMissingControl = (tick: number) => { requests.push(tick); };
+    expect(await assess(run, { onMissingControl })).toMatchObject({
+      passed: false, message: expect.stringContaining("Insufficient same-tick"),
+    });
+    expect(requests).toEqual([20]);
+
+    // The button lights up at tick 13, but a sensor alternates on its own. The
+    // original paints only saw odd ticks, so every pair of neighbors agreed.
+    const priorControl = parseDrainedTrajectory(run.idle, [], "generic-interactive");
+    const flicker = Array.from({ length: 15 }, (_, i) => sample(9 + i, (9 + i) % 2 === 0 ? 1 : 0));
+    expect(await assess({ ...run, idle: flicker }, { priorControl, onMissingControl })).toMatchObject({ passed: false });
+    expect(await assess(run, { priorControl, onMissingControl })).toMatchObject({ passed: false });
+    const conflicting = [...run.idle, sample(24, 1)];
+    conflicting.splice(4, 0, sample(16));
+    expect(await assess({ ...run, idle: conflicting }, { priorControl })).toMatchObject({ passed: false });
+
     run.idle.splice(4, 0, sample(16));
-    expect(await assess(run)).toMatchObject({ passed: true, message: "observed", response: { matchedTicks: 2 } });
+    expect(await assess(run, { priorControl, onMissingControl })).toMatchObject({
+      passed: true, message: "observed", response: { matchedTicks: 2, firstFeedbackTicks: 2 },
+    });
+    expect(await assess(run, { onMissingControl })).toMatchObject({ passed: true });
+    expect(requests).toEqual([20]);
   });
 
   const negatives: Record<string, (r: ReturnType<typeof recording>) => void> = {

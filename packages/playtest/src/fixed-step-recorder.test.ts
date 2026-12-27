@@ -14,7 +14,7 @@ it("observes real simulation substeps across offset 50ms paints without inferrin
     schemaVersion: 1 as const, seed: 42, sceneId: "track", phase: "playing" as const, tick, objects: [], recentEvents: [],
     metrics: { playerX: x, playerY: tick, hull: 1, maxHull: 1, score: 0, ringsPassed: 0, boostCharge: 0, upgradeCount: 0 },
   });
-  function record(offset: number, responds: boolean, drift = 0) {
+  function record(offset: number, responds: boolean, drift = 0, idleRetry = false) {
     let tick = 0, paint!: () => void;
     const host = {
       requestAnimationFrame: (callback: () => void) => { paint = callback; },
@@ -22,7 +22,7 @@ it("observes real simulation substeps across offset 50ms paints without inferrin
       __pmSamples: [], __pmRecorderErrors: [],
     };
     const poses = createFixedStepPresentation(0, Number, (a: number) => a);
-    new Function("window", inPageInstallRecorder("action"))(host);
+    new Function("window", inPageInstallRecorder(idleRetry ? "generic-interactive" : "action", true, idleRetry))(host);
     vi.stubGlobal("__pmSampleFixedStep", Reflect.get(host, "__pmSampleFixedStep"));
     try {
       paint();
@@ -34,6 +34,7 @@ it("observes real simulation substeps across offset 50ms paints without inferrin
     } finally { vi.unstubAllGlobals(); }
   }
   const idle = record(0, false);
+  expect(record(1, false, 0, true).points.map(p => p.tick)).toEqual(idle.points.map(p => p.tick));
   const compare = (responds: boolean, drift?: number) => evaluateSameTickDifferential(
     idle, record(1, responds, drift), snapshot(0, 0), snapshot(0, 0), { tick: 7, recentEvents: [] });
   expect(compare(true)).toMatchObject({ ok: true, detail: expect.stringContaining("matchedDistinct=126") });

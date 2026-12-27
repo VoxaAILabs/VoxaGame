@@ -1542,6 +1542,7 @@ export class PlaywrightPlaytestRunner {
     let quality: ViewportQuality | undefined;
     let baseControl: DrainedTrajectory = ctrlDrained;
     let experienceAssertionIndex = -1;
+    let missingOutcomeTick: number | undefined;
     const inputContext = await this.createHardenedContext({
       browser: params.browser,
       viewport: vp,
@@ -1884,6 +1885,7 @@ export class PlaywrightPlaytestRunner {
         const outcome = await assessExperienceResult({
           probe: params.profile.experienceProbe, result: probeResult, error: probeError ?? inputInteractionError,
           control: ctrlDrained, active: inputDrained, deliveryTick: inputDelivery?.tick,
+          onMissingControl: tick => { missingOutcomeTick = tick; },
           before: beforeInputFrame, after: capturedAction ? frameAction : undefined,
         });
         if (outcome.passed && actionCadence) env.actionFrameCadence = actionCadence;
@@ -2281,13 +2283,23 @@ export class PlaywrightPlaytestRunner {
           active: inputDrained, control: recoveredInput.recoveredControl ?? ctrlDrained, delivery: inputDelivery,
         });
       }
-      if (recoveredInput.recoveredControl && params.profile.experienceProbe && experienceAssertionIndex >= 0) {
+      // Reuse the idle-only collector after timing and restart captures. A recovered
+      // differential already includes a real retry, so never stack another pass.
+      const probe = params.profile.experienceProbe;
+      const outcomeControl = recoveredInput.recoveredControl ?? (inputCheck.ok && probe && missingOutcomeTick !== undefined
+        ? await this.collectRegressionIdleControl({
+          browser: params.browser, ...(params.softwareWebgl ? { softwareWebgl: true } : {}),
+          viewport: vp, allowedOrigin, url, profile: params.profile, gameplayMode, probe,
+          targetTick: missingOutcomeTick + 4, consoleErrors, waivedConsoleErrors, pageErrors,
+          ...(params.signal ? { signal: params.signal } : {}),
+        }) : undefined);
+      if (outcomeControl && probe && experienceAssertionIndex >= 0) {
         const expAssertion = assertions[experienceAssertionIndex]!;
         let expPassedAfterRecovery = expAssertion.passed;
         if (!expAssertion.passed) {
           const reOutcome = await assessExperienceResult({
-            probe: params.profile.experienceProbe, result: probeResult, error: probeError ?? inputInteractionError,
-            control: recoveredInput.recoveredControl, active: inputDrained, deliveryTick: inputDelivery?.tick,
+            probe, result: probeResult, error: probeError ?? inputInteractionError,
+            control: outcomeControl, priorControl: ctrlDrained, active: inputDrained, deliveryTick: inputDelivery?.tick,
             before: beforeInputFrame, after: capturedAction ? frameAction : undefined,
           });
           expAssertion.passed = reOutcome.passed;
@@ -2295,12 +2307,12 @@ export class PlaywrightPlaytestRunner {
           expPassedAfterRecovery = reOutcome.passed;
           if (reOutcome.passed && actionCadence) env.actionFrameCadence = actionCadence;
         }
-        if (expPassedAfterRecovery && params.profile.experienceProbe.metric && !representativeAudio) {
+        if (recoveredInput.recoveredControl && expPassedAfterRecovery && probe.metric && !representativeAudio) {
           const recoveredIdleHostAudio = recoveredInput.recoveredIdleHostAudioComplete
             ? mergeHostAudioObservations(ctrlHostAudio, recoveredInput.recoveredIdleHostAudio)
             : undefined;
           const recoveredAudio = observeRepresentativeAudio({
-            metric: params.profile.experienceProbe.metric,
+            metric: probe.metric,
             delivery: inputDelivery,
             active: inputDrained,
             idle: recoveredInput.recoveredControl,
@@ -2915,56 +2927,33 @@ export class PlaywrightPlaytestRunner {
       await probeContext.close().catch(() => {});
     }
 
+    let missingTick: number | undefined;
+    const sample = {
+      probe: params.probe, result: probeResult, error: probeError,
+      active: activeDrained, deliveryTick: delivery?.tick,
+      before: capturedBefore ? beforePath : undefined, after: capturedAfter ? afterPath : undefined,
+    };
     let outcome = await assessExperienceResult({
-      probe: params.probe,
-      result: probeResult,
-      error: probeError,
-      control: params.baseControl,
-      active: activeDrained,
-      deliveryTick: delivery?.tick,
-      before: capturedBefore ? beforePath : undefined,
-      after: capturedAfter ? afterPath : undefined,
+      ...sample, control: params.baseControl, onMissingControl: tick => { missingTick = tick; },
     });
-
-    if (!outcome.passed && params.probe.metric && !probeError && probeResult && delivery !== null) {
-      const baseTicks = new Set(params.baseControl.points.map((p) => p.tick));
-      const uncoveredTicks = activeDrained.points
-        .filter(
-          (p) =>
-            p.tick >= delivery.tick &&
-            p.snapshot.metrics[params.probe.metric!.name] === params.probe.metric!.equals,
-        )
-        .map((p) => p.tick)
-        .filter((t) => !baseTicks.has(t));
-      if (uncoveredTicks.length > 0) {
-        const idleControl = await this.collectRegressionIdleControl({
-          browser: params.browser,
-          viewport: vp,
-          allowedOrigin: params.allowedOrigin,
-          url: params.url,
-          profile: params.profile,
-          gameplayMode: params.gameplayMode,
-          probe: params.probe,
-          targetTick: Math.max(...uncoveredTicks) + 4,
-          consoleErrors: params.consoleErrors,
-          waivedConsoleErrors: params.waivedConsoleErrors,
-          pageErrors: params.pageErrors,
-          ...(params.softwareWebgl ? { softwareWebgl: true } : {}),
-          ...(params.signal ? { signal: params.signal } : {}),
-        });
-        if (idleControl) {
-          outcome = await assessExperienceResult({
-            probe: params.probe,
-            result: probeResult,
-            error: probeError,
-            control: idleControl,
-            priorControl: params.baseControl,
-            active: activeDrained,
-            deliveryTick: delivery.tick,
-            before: capturedBefore ? beforePath : undefined,
-            after: capturedAfter ? afterPath : undefined,
-          });
-        }
+    if (missingTick !== undefined) {
+      const idleControl = await this.collectRegressionIdleControl({
+        browser: params.browser,
+        viewport: vp,
+        allowedOrigin: params.allowedOrigin,
+        url: params.url,
+        profile: params.profile,
+        gameplayMode: params.gameplayMode,
+        probe: params.probe,
+        targetTick: missingTick + 4,
+        consoleErrors: params.consoleErrors,
+        waivedConsoleErrors: params.waivedConsoleErrors,
+        pageErrors: params.pageErrors,
+        ...(params.softwareWebgl ? { softwareWebgl: true } : {}),
+        ...(params.signal ? { signal: params.signal } : {}),
+      });
+      if (idleControl) {
+        outcome = await assessExperienceResult({ ...sample, control: idleControl, priorControl: params.baseControl });
       }
     }
 
@@ -3009,7 +2998,7 @@ export class PlaywrightPlaytestRunner {
       await page.goto(params.url, { waitUntil: "domcontentloaded", timeout: params.profile.bootTimeoutMs });
       await waitForPlaytestBootReady(page, true, params.profile.bootTimeoutMs);
       await page.waitForTimeout(160);
-      await page.evaluate(inPageInstallRecorder(params.gameplayMode, true));
+      await page.evaluate(inPageInstallRecorder(params.gameplayMode, true, true));
       await triggerRealStart(context, page, params.viewport, [], { replayProbe: params.probe });
       await waitForRecordedTick(
         page,
