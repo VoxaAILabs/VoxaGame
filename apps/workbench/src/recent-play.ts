@@ -74,6 +74,7 @@ export function createRecentPlay(context: Context, available: () => boolean) {
   let pinned: Clip | undefined;
   let expired = false;
   let pinnedAt = 0;
+  let activity = 0;
   let scope = "";
   let last: { frame: Frame; time: number } | undefined;
   let stop: (() => void) | undefined;
@@ -158,8 +159,10 @@ export function createRecentPlay(context: Context, available: () => boolean) {
       reset();
       scope = bound.key;
       stop = bridge.observePlay((gesture, before, after, duration, elapsed, start, end) => {
-        if (state.shell.activeTab !== "game" || binding(before)?.key !== scope || !valid() ||
-            binding(after)?.key !== scope || after.tick < before.tick || gesture.action === "change" || shell.isAnyWriteRunning()) return;
+        if (state.shell.activeTab !== "game" || binding(before)?.key !== scope ||
+            binding(after)?.key !== scope || after.tick < before.tick || gesture.action === "change") return;
+        activity++;
+        if (!valid() || shell.isAnyWriteRunning()) return;
         const now = performance.now() - elapsed;
         if (clips.at(-1)?.gesture.action === "change" && clips.at(-1)!.at >= now - duration - 300) clips.pop();
         if (now - (clips.at(-1)?.at ?? -Infinity) < 80) return;
@@ -175,6 +178,7 @@ export function createRecentPlay(context: Context, available: () => boolean) {
     // Existing sealed builds may only publish projections. Preserve the actual
     // transition without attributing it to an input the bridge did not observe.
     const prev = last?.frame;
+    if (prev && (frame.phase !== prev.phase || frame.score !== prev.score || frame.hull !== prev.hull)) activity++;
     if (prev && now - last!.time <= 1500 && now - (clips.at(-1)?.at ?? -Infinity) > 1500 &&
         (frame.phase !== prev.phase || frame.score !== prev.score || frame.hull !== prev.hull ||
         prev.objects.some(b => frame.objects.some(o => o.objectId === b.objectId && o.screenBounds &&
@@ -201,6 +205,7 @@ export function createRecentPlay(context: Context, available: () => boolean) {
 
   return {
     render, reset,
+    activity: () => activity,
     clear() { expired = false; pinned = undefined; reset(); },
     dispose() { invalidate(); if (timer) clearTimeout(timer); unmode(); unproject(); unsession?.(); },
     selected: () => pinned ?? (expired ? null : undefined),

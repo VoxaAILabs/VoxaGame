@@ -331,7 +331,19 @@ function observeCanvasActions(port: Pick<StagePortLike, "postMessage">, project:
   });
   const names = Array.isArray(slots) ? slots.slice(0, 4) : [];
   const sample = () => {
-    const frame = project() as StageProjectionPayload;
+    // Retain only positional fields, even while a pointer is held. A full
+    // inspector frame may include labels, editable strings or large overlays.
+    const raw = project() as StageProjectionPayload;
+    const { sceneId, seed, tick, phase, score, hull, appliedRevision, viewport } = raw;
+    const objects = raw.objects.slice(0, 128).flatMap(o => {
+      const b = o.screenBounds;
+      if (!b || o.visible === false || !/^[a-zA-Z0-9_.:-]{1,64}$/.test(o.objectId) ||
+          (o.sceneId && o.sceneId !== sceneId)) return [];
+      return [{ objectId: o.objectId, label: "", kind: "", screenBounds: { x: b.x, y: b.y, w: b.w, h: b.h } }];
+    });
+    const frame = { protocolVersion: 1, sceneId, seed, tick, phase, score, hull, appliedRevision, objects,
+      ringsPassed: 0, totalRings: 0, maxHull: 0, boostCharge: 0, selectedObjectId: null,
+      viewport: { cssWidth: viewport.cssWidth, cssHeight: viewport.cssHeight, dpr: viewport.dpr } };
     if (!names.length) return { frame };
     try {
       const hook = (window as Window & { __PRESSMAKE__?: { getSnapshot?(): {
@@ -374,7 +386,8 @@ function observeCanvasActions(port: Pick<StagePortLike, "postMessage">, project:
       bound.add(canvas);
       canvas.addEventListener("pointerdown", e => {
         if (!e.isTrusted || !e.isPrimary || e.button !== 0 || canvas.isContentEditable) return;
-        down = { id: e.pointerId, at: performance.now(), frame: sample(), from: point(e) };
+        try { down = { id: e.pointerId, at: performance.now(), frame: sample(), from: point(e) }; }
+        catch { down = undefined; }
       }, options);
       canvas.addEventListener("pointercancel", () => { down = undefined; }, options);
       canvas.addEventListener("pointerup", e => {
@@ -391,7 +404,8 @@ function observeCanvasActions(port: Pick<StagePortLike, "postMessage">, project:
             e.metaKey || e.altKey || e.ctrlKey || e.shiftKey) return;
         switch (e.key) {
           case "ArrowLeft": case "ArrowRight": case "ArrowUp": case "ArrowDown":
-            send({ action: e.key.slice(5).toLowerCase() }, sample(), 0);
+            try { send({ action: e.key.slice(5).toLowerCase() }, sample(), 0); }
+            catch { /* Optional observation must not interrupt play. */ }
         }
       }, options);
     }

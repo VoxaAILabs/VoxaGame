@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import type { AiSettings, LiveStageProgressSnapshot, PlaytestEvidence, RevisionRecord } from "@pressmake/protocol";
 import type { StudioProjectSnapshot } from "../types.js";
-import { gameplayCandidate, gameplayFeedback, repairUsage } from "./gameplay-feedback.js";
+import { buildLocalRetest, gameplayCandidate, gameplayFeedback, repairUsage } from "./gameplay-feedback.js";
 
 const revision = { projectId:"p", revision:2, evidenceId:"proof2", artifactDigestHex:"a".repeat(64),
   sourceRev:"b".repeat(64) } as RevisionRecord;
@@ -31,6 +31,19 @@ it("requires a source and artifact bound report, never infers a rule from a boot
   expect(gameplayFeedback(revision, checked)).toContain(candidate.quote);
   expect(gameplayFeedback({...revision,sourceRev:candidate.sourceRev},checked)).toBeUndefined();
   expect(gameplayFeedback({...revision,artifactDigestHex:"changed"},checked)).toBeUndefined();
+});
+
+it("builds only an isolated, version-bound request after host opt-in", () => {
+  const current = { ...snap, projectSessionId: "session" };
+  const enabled = { ...progress, gameplayRepair: { ...candidate, localRetest: true as const } };
+  expect(buildLocalRetest(current, progress, "turn")).toBeUndefined();
+  expect(buildLocalRetest(current, { ...enabled, casVersion: 3 }, "turn")).toBeUndefined();
+  expect(buildLocalRetest(current, enabled, "turn")).toEqual({
+    projectId: "p", projectSessionId: "session", expectedRevision: 2, expectedCasVersion: 4,
+    prompt: expect.stringMatching(/在本机重测并保存修复稿|Retest and save the repair locally/),
+    turnToken: "turn", gameplayRepairSourceRev: candidate.sourceRev, applyVerifiedRepair: true,
+    verificationTrack: "full_gate", maxAiRepairRounds: 0,
+  });
 });
 
 it("describes the configured service before submitting a model request", () => {

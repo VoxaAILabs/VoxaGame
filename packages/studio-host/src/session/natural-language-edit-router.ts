@@ -1157,6 +1157,8 @@ function feelRequest(text: string, selected: boolean): [FeelAxis, number] | unde
   if (/^(?:节奏(?:太快了?|慢|更慢)|slower pace)$/i.test(phrase)) return ["pace", -1];
 }
 
+// undefined means another edit grammar may recognize the request. An empty
+// result is a recognized control with an unsafe or ambiguous requested change.
 function liveChanges(input: ResolveNaturalLanguageEditInput, text: string): Change[] | undefined {
   const doc = input.documentView;
   const axis = feelRequest(text, Boolean(input.selectedEntityId));
@@ -1176,24 +1178,25 @@ function liveChanges(input: ResolveNaturalLanguageEditInput, text: string): Chan
     const field = (prefix?.[2] ?? suffix?.[1] ?? assignment?.[1])?.trim().toLowerCase();
     if (!field || field.length > 80 || !/^[\p{L}\p{N} _.-]+$/u.test(field)) return;
     specs = numbers.filter(s => [s.key, s.label, s.labelEn].some(t => t?.trim().toLowerCase() === field));
-    if (specs.length !== 1) return;
+    if (!specs.length) return;
+    if (specs.length !== 1) return [];
     if (assignment) exact = Number(assignment[2]);
     else direction = /^(提高|增加|调高|调大|大|高|increase|raise)$/i.test((prefix?.[1] ?? suffix?.[2])!.trim()) ? 1 : -1;
   }
-  if (!specs.length || specs.length > 6) return;
+  if (!specs.length || specs.length > 6) return [];
   const changes: Change[] = [];
   for (const spec of specs) {
     const owners = doc.entities.filter(e => e.tuningKeys.includes(spec.key));
     const owner = owners[0];
     if (owners.length > 1 || (axis && !owner) || (input.selectedEntityId && owner?.entityId !== input.selectedEntityId) ||
         owner?.editableProps.some(p => p.key === spec.key && p.applyPolicy !== "live") ||
-        changes.length && changes[0]!.owner !== (owner?.entityId ?? null)) return;
+        changes.length && changes[0]!.owner !== (owner?.entityId ?? null)) return [];
     const current = doc.values[spec.key];
-    if (typeof current !== "number" || current < spec.min || current > spec.max) return;
+    if (typeof current !== "number" || current < spec.min || current > spec.max) return [];
     const sign = axis && spec.liveFeel?.higher === "less" ? -1 : 1;
     const value = quantize(exact ?? current + direction! * sign * buildStepDelta(spec.min, spec.max, spec.step, .16),
       spec.min, spec.max, spec.step);
-    if (!Number.isFinite(value) || value === current || (exact !== undefined && exact !== value)) return;
+    if (!Number.isFinite(value) || value === current || (exact !== undefined && exact !== value)) return [];
     changes.push({ spec, value, owner: owner?.entityId ?? null });
   }
   return changes;
@@ -1210,6 +1213,8 @@ export function resolveDeclaredNaturalLanguageEdit(input: ResolveNaturalLanguage
   for (const clause of clauses) {
     const updates = liveChanges(input, clause);
     if (!updates) return legacy();
+    if (!updates.length) return { kind: "not_declared", impactScope: "unknown", suggestedPath: "coding_agent",
+      reason: "The declared control has no unambiguous live change in this selection." };
     changes.push(...updates);
   }
   const keys = changes.map(c => c.spec.key);

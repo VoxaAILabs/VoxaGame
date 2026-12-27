@@ -3221,6 +3221,11 @@ export function createTurnController(context: TurnControllerContext) {
     const selection = opts?.gameplayRepair;
     const candidate = selection && gameplayCandidate(snap, selection.progress);
     const localRepair = opts?.applyVerifiedRepair === true;
+    const initialMount = localRepair ? stage.getMountGeneration() : undefined;
+    const initialActivity = recentPlay?.activity();
+    const keptPlaying = () => localRepair && (stage.getMountGeneration() !== initialMount ||
+      shellState.surface !== "workspace" || recentPlay?.activity() !== initialActivity ||
+      context.preview.isPointEditActive?.() || document.activeElement === dom.stageFrame);
     const cannotRetest = () => context.stream.addNote("agent", tr(
       "修复稿未能在本机通过重测，当前版本已保留。", "Local retest did not pass. Your version is unchanged."));
     if (localRepair && (!selection || !supportsLocalRetest(candidate) || opts?.retryAttempt !== undefined ||
@@ -3547,7 +3552,8 @@ export function createTurnController(context: TurnControllerContext) {
         context.revisions.resetDiffComparison();
         const playing = shellState.activeTab !== "game" || document.activeElement === dom.stageFrame ||
           context.liveGrowth?.isPlayingDraft?.() ||
-          Boolean(document.pointerLockElement || stage.getAbState()?.active || stage.getLastProjection()?.phase === "playing") ||
+          Boolean(document.pointerLockElement || stage.getAbState()?.active ||
+            (localRepair ? keptPlaying() : stage.getLastProjection()?.phase === "playing")) ||
           context.preview.isAnnotatorOpen() || context.preview.isStageRecording() || context.preview.isPickModeActive();
         stageState.aiPreviewPending = true;
         const repairNote =
@@ -3570,12 +3576,13 @@ export function createTurnController(context: TurnControllerContext) {
         const legacyRun = playing && mounted && !mounted.artifactDigestHex && !mounted.isDraft &&
           mounted.projectSessionId === origSessionId && mounted.revision !== revision;
         const details = [
-          legacyRun ? tr(`v${revision} 已可试玩，当前这局正在继续。`, `v${revision} is ready. Your current game continues.`) : "",
+          legacyRun || (localRepair && playing) ? tr(`v${revision} 已可试玩，当前这局正在继续。`, `v${revision} is ready. Your current game continues.`) : "",
           ...draftNotices,
         ].filter(Boolean).join(" ");
         context.stream.addNote(
           "agent",
-          `${res.assistantMessage || res.revision.summary}${repairNote}`,
+          localRepair ? tr(`重测通过，已保存为 v${revision}。`, `Retest passed. Saved v${revision}.`) :
+            `${res.assistantMessage || res.revision.summary}${repairNote}`,
           {
             ...settledTimeline,
             aiRevision: revision,
@@ -3593,13 +3600,17 @@ export function createTurnController(context: TurnControllerContext) {
           ok: true,
         }).catch(() => {});
         if (!playing) {
-          const preview = await context.preview.mountPreviewRevision({ projectSessionId: origSessionId, revision, captureFreeze: true }).catch((err: unknown) => {
+          const preview = await context.preview.mountPreviewRevision({
+            projectSessionId: origSessionId, revision, captureFreeze: !localRepair,
+            ...(localRepair ? { canSwap: () => shell.isCurrentWorkspaceRevision(latest) && !keptPlaying() } : {}),
+          }).catch((err: unknown) => {
             if (shell.isCurrentWorkspaceRevision(latest)) {
               shell.showToast(tr(`v${revision} 已保存。预览启动失败：${err instanceof Error ? err.message : String(err)}`, `v${revision} saved. Preview failed to start: ${err instanceof Error ? err.message : String(err)}`));
             }
             return null;
           });
-          if (preview) shell.showToast(tr(`已更新至 v${revision}`, `Updated to v${revision}`));
+          if (preview && stage.getCurrentPreview() === preview && preview.revision === revision &&
+              preview.artifactDigestHex === res.revision.artifactDigestHex) shell.showToast(tr(`已更新至 v${revision}`, `Updated to v${revision}`));
         }
       } else if (res.errorCode === "LOCKED_RULE_VIOLATION" && res.violatedRuleIds?.length && res.lockedRuleCandidate) {
         const { candidateSourceRev, ...baseline } = res.lockedRuleCandidate;
@@ -4290,8 +4301,11 @@ export function createTurnController(context: TurnControllerContext) {
         const isHistory = nlOutcome.kind === "undo" || nlOutcome.kind === "redo";
         const action = nlOutcome.kind === "undo" ? tr("已撤销", "Undone") : tr("已重做", "Redone");
         const allowUndo = !isHistory && nlOutcome.resolution?.kind === "edit_command" && nlOutcome.resolution.liveOwners;
+        const mount = allowUndo ? stage.getMountGeneration() : undefined;
         context.stream.addNote("agent", isHistory ? action : tr(`舞台已更新：${details}。`, `Stage updated · ${details}`), {
-          subtext: tr(`零编码回合 · 舞台已实时确认 r${ackedRev}（⌘Z 可即时撤销）。`, `Live draft r${ackedRev} · Undo with Ctrl/⌘Z.`),
+          subtext: allowUndo ? tr("现在就能接着玩。满意后，点击舞台下方的保存。", "Keep playing. Save below the stage when it feels right.") :
+            isHistory ? tr("可以接着试玩。", "Keep playing to try it.") :
+            tr(`零编码回合 · 舞台已实时确认 r${ackedRev}（⌘Z 可即时撤销）。`, `Live draft r${ackedRev} · Undo with Ctrl/⌘Z.`),
           ...(allowUndo ? {
             actionLabel: tr("撤销这次调整", "Undo change"),
             onAction: async () => {
@@ -4299,7 +4313,9 @@ export function createTurnController(context: TurnControllerContext) {
               const session = client?.getSnapshot();
               if (!client || !session || !shell.isCurrentWorkspaceRevision(snap) || shell.isAnyWriteRunning() ||
                   session.projectSessionEpoch !== outcome.snapshot?.projectSessionEpoch ||
-                  session.documentRevision !== rev || stage.isCandidatePreview() || stage.getAbState()?.active) {
+                  session.documentRevision !== rev || stage.getMountGeneration() !== mount ||
+                  stage.getCurrentPreview()?.revision !== snap.pointers.previewRev ||
+                  stage.isCandidatePreview() || stage.getAbState()?.active) {
                 shell.showToast(tr("已切换版本或有更新的修改。", "The version or draft changed."));
                 return;
               }

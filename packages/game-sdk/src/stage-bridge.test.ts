@@ -89,6 +89,57 @@ function createPortPair() {
 }
 
 describe("createStageDirectEditBridge", () => {
+  it("observes only subscribed game canvas actions and samples declared numeric slots without labels or text", async () => {
+    vi.useFakeTimers();
+    const listeners = new Map<string, (event: Record<string, unknown>) => void>();
+    const canvas = { addEventListener(key: string, fn: (event: Record<string, unknown>) => void, opts: { signal: AbortSignal }) {
+      listeners.set(key, fn);
+      opts.signal.addEventListener("abort", () => listeners.delete(key));
+    } };
+    let lit = false;
+    const summary = () => ({ sceneId: "main", seed: 9, tick: lit ? 3 : 1, phase: "playing" });
+    const win = { parent: {}, location: { hostname: "localhost", search: "?pm_bridge=1" },
+      innerWidth: 800, innerHeight: 600, __PRESSMAKE__: {
+        getSnapshot: () => ({ ...summary(), metrics: { lit, unrelated: 99, name: "secret text" } }),
+      } };
+    vi.stubGlobal("window", win);
+    vi.stubGlobal("MutationObserver", class { observe() {} disconnect() {} });
+    vi.stubGlobal("document", { querySelectorAll: () => [canvas] });
+    const bridge = createStageDirectEditBridge({ getObjects: makeObjects, getStateSummary: summary, applyInitialEditableDocument: false });
+    const { hostPort, clientMessages, sendToHost } = createPortPair();
+    const detach = bridge.attachPort(hostPort);
+    try {
+      expect(listeners.size).toBe(0);
+      sendToHost({ type: "pm:bridge:observe_play", enabled: true, slots: ["lit", "name"] });
+      const key = { target: canvas, isTrusted: true };
+      for (const e of [{ key: "x" }, { key: "ArrowUp", isComposing: true }, { key: "ArrowUp", isTrusted: false }]) {
+        listeners.get("keydown")!({ ...key, ...e });
+      }
+      await vi.advanceTimersByTimeAsync(400);
+      expect(clientMessages).toEqual([]);
+      const pointer = { ...key, pointerId: 1, isPrimary: true, button: 0, clientX: 400, clientY: 300 };
+      listeners.get("pointerdown")!(pointer);
+      lit = true;
+      listeners.get("pointerup")!({ ...pointer, clientX: 200 });
+      await vi.advanceTimersByTimeAsync(300);
+      expect(clientMessages).toMatchObject([{ type: "pm:bridge:play_action",
+        gesture: { action: "drag", from: { x: .5, y: .5 }, to: { x: .25, y: .5 } },
+        before: { readings: [false, null] }, after: { readings: [true, null] },
+      }]);
+      expect(JSON.stringify(clientMessages)).not.toMatch(/secret|unrelated|Hero Fox|editableProps/);
+      listeners.get("keydown")!({ ...key, key: "ArrowUp" });
+      sendToHost({ type: "pm:bridge:observe_play", enabled: false });
+      await vi.advanceTimersByTimeAsync(300);
+      expect(listeners.size).toBe(0);
+      expect(clientMessages).toHaveLength(1);
+    } finally {
+      detach();
+      bridge.dispose();
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("returns real ACKs over MessageChannel and rejects stale or partially invalid revision commands", async () => {
     const objects = makeObjects();
     const applied = vi.fn((id: string, patch: Record<string, StageEditablePropValue>) => {
