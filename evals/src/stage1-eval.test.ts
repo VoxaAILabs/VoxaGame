@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { runStage1HardGates } from "./stage1-gates.js";
 
 describe("@pressmake/evals — Stage 1 Hard Gates + 3 Mutation Faults + 10-Turn Compound Loop", () => {
+  // The ten-turn Linux run can take eight minutes. Keep per-build and child timeouts intact.
   it("passes all 5 Stage 1 reliability & quality gates end-to-end", async () => {
     const report = await runStage1HardGates();
     expect(report.gate1CreateV1Passed).toBe(true);
@@ -19,5 +20,5 @@ describe("@pressmake/evals — Stage 1 Hard Gates + 3 Mutation Faults + 10-Turn 
     expect(report.gate5Compound10TurnAndAssetVisiblePassed).toBe(true);
     expect(report.allPassed).toBe(true);
     expect(report.finalRevision).toBeGreaterThanOrEqual(6);
-  }, 480_000);
+  }, 720_000);
 });
