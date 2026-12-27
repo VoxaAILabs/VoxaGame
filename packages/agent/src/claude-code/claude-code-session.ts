@@ -12,6 +12,7 @@ import {
   MAX_REFERENCE_IMAGE_BASE64_CHARS,
   MAX_REFERENCE_IMAGE_RAW_BYTES,
   TurnQuestionnaireSchema,
+  formatEditObservations,
   formatQuestionnaireAnswers,
   resolveEffectiveTurnEffort,
   type ClaudeCodeEffort,
@@ -769,6 +770,7 @@ export class ClaudeCodeCodingSession implements CodingSession {
       const fullPrompt = [
         `${resumeSessionId ? "" : formatTranscriptHandoffPrefix(this.transcript)}${request.userPrompt}`,
         answersBlock,
+        formatEditObservations(request),
         visualContextBlock,
       ]
         .filter(Boolean)

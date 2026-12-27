@@ -2651,7 +2651,14 @@ describe("@pressmake/studio-host — M0 host lifecycle, env sandbox, credentials
   }, 60_000);
 
   it("rejects a same-revision remount during project discovery before opening the author session", async () => {
-    const factory = vi.fn(() => createDeterministicStudioSession());
+    const requests: CodingRunRequest[] = [];
+    const factory = vi.fn(async () => {
+      const session = await createDeterministicStudioSession();
+      return { ...session, run: async (input: CodingRunRequest) => {
+        requests.push(input);
+        return session.run(input);
+      } };
+    });
     const host = new StudioHost({ playtest: makePassingPlaytestExecutor(), codingSessionFactory: factory });
     const readMap = projectMap.editProjectContext;
     const map = vi.spyOn(projectMap, "editProjectContext");
@@ -2671,13 +2678,26 @@ describe("@pressmake/studio-host — M0 host lifecycle, env sandbox, credentials
         expect((await mount(14562)).bridgeNonce).not.toBe(view.bridgeNonce);
         return block;
       });
-      await expect(host.submitAgentTurn({ ...scope, prompt: "Change this", expectedRevision: 1, expectedCasVersion: casVersion,
-        playMoment: { action: "tap", from: { x: .3, y: .2 }, to: { x: .3, y: .2 }, revision: 1, casVersion,
-          sceneId: "main", seed: 42, artifactDigestHex: view.artifactDigestHex, mountProof: sha256Hex(view.bridgeNonce),
+      const request = { ...scope, prompt: "Change this", expectedRevision: 1, expectedCasVersion: casVersion,
+        playMoment: { action: "tap" as const, from: { x: .3, y: .2 }, to: { x: .3, y: .2 }, revision: 1, casVersion,
+          sceneId: "untrusted_scene_51", seed: 42, artifactDigestHex: view.artifactDigestHex, mountProof: sha256Hex(view.bridgeNonce),
           documentRevision: draft.documentRevision, projectSessionEpoch: draft.projectSessionEpoch,
-          frames: [{ ...frame, ms: 0 }, { ...frame, ms: 90, tick: 2 }] } })).rejects.toThrow(/play moment expired/);
+          frames: [{ ...frame, ms: 0 }, { ...frame, ms: 90, tick: 2 }] } };
+      await expect(host.submitAgentTurn(request)).rejects.toThrow(/play moment expired/);
       expect(map).toHaveBeenCalledOnce();
       expect(factory).not.toHaveBeenCalled();
+
+      const current = await mount(14563);
+      await host.submitAgentTurn({ ...request, playMoment: { ...request.playMoment, mountProof: sha256Hex(current.bridgeNonce) } });
+      expect(requests).toHaveLength(1);
+      const turn = requests[0]!;
+      expect(turn.command).toMatchObject({ prompt: request.prompt });
+      expect(turn.userPrompt).toContain(request.prompt);
+      expect(turn.userPrompt).toContain("stage_context");
+      expect(turn.userPrompt + turn.systemPrompt).not.toMatch(/untrusted_scene_51|Untrusted source pointers/);
+      expect(turn.editObservations?.moment).toContain("untrusted_scene_51");
+      expect(turn.editObservations?.project).toContain("Untrusted source pointers");
+      expect(JSON.stringify(turn.editObservations)).not.toContain(current.bridgeNonce);
     } finally {
       map.mockRestore();
       await host.close();

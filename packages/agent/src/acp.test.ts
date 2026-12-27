@@ -1310,6 +1310,7 @@ describe("AcpCodingSession end-to-end lifecycle (execute, stdio relay, fork/fall
 
     const res1 = await session1.run(makeRunRequest(ws1, {
       effortMode: "auto", nextRevision: 1, stageRouting: { stage: "bootstrap-playable" },
+      editObservations: { project: "untrusted_source_62" },
     }), (ev) => events1.push(ev));
     expect(res1.settled).toBe(true);
     expect(res1.finalText).toContain("Done via execute-http");
@@ -1340,6 +1341,8 @@ describe("AcpCodingSession end-to-end lifecycle (execute, stdio relay, fork/fall
       params: { _meta?: { antigravity?: { systemPrompt?: { append?: string } } } };
     };
     expect(newRpc.params._meta?.antigravity?.systemPrompt?.append).toContain("Press Make test system prompt");
+    expect(JSON.stringify(newRpc)).not.toContain("untrusted_source_62");
+    expect(JSON.stringify(log1.find(e => e.method === "session/prompt"))).toContain("untrusted_source_62");
 
     // Verify snapshot format
     expect(res1.snapshot.adapterKind).toBe("acp-cli");

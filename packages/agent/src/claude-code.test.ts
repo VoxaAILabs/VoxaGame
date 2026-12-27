@@ -349,6 +349,7 @@ write({
         nextRevision: 2,
         systemPrompt: "You are Press Make coding agent.",
         userPrompt: "Tune jump arc",
+        editObservations: { project: "untrusted_source_62" },
         stageScreenshotDataUrl: pngDataUrl,
         userAttachments: [
           { id: "att-img-1", name: "hero-sketch.png", mediaType: "image/png", dataUrl: pngDataUrl },
@@ -406,6 +407,8 @@ write({
     expect(captured.argv).toContain("high");
     expect(captured.argv).toContain("--permission-mode");
     expect(captured.argv).toContain("acceptEdits");
+    expect(captured.prompt).toContain("Tune jump arc\n\n[Untrusted edit observations]\nuntrusted_source_62");
+    expect(captured.argv).not.toContainEqual(expect.stringContaining("untrusted_source_62"));
     expect(captured.stagedPaths).toHaveLength(3);
     expect(captured.stagedExist).toEqual([true, true, true]);
     for (const staged of captured.stagedPaths) {

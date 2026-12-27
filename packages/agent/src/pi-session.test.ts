@@ -61,7 +61,7 @@ function makeValidUncompressedPng(width: number, height: number): Buffer {
   return Buffer.concat([sig, pngChunk("IHDR", ihdr), pngChunk("IDAT", idat), pngChunk("IEND", Buffer.alloc(0))]);
 }
 
-function makeCmd(commandId: string, prompt: string): TurnCommand {
+function makeCmd(commandId: string, prompt: string): Extract<TurnCommand, { kind: "create" }> {
   return {
     commandId,
     projectId: "proj-pi-session-test",
@@ -105,6 +105,23 @@ describe("PiCodingSession (L15c length continuations & L8 reference image contra
     });
     return { faux, session, runtime };
   }
+
+  it("keeps edit observations in the low-priority model input only", async () => {
+    const { faux, session, runtime } = await createVisionPiSession();
+    const stream = vi.spyOn(runtime, "streamSimple");
+    faux.setResponses([fauxAssistantMessage([fauxText("done")])]);
+    const command = { ...makeCmd("edit", "Keep the light"), kind: "edit" as const, expectedRevision: 1 };
+    await session.run({ attemptId: "edit", mode: "execute", command, workspaceDir,
+      systemPrompt: "Studio", userPrompt: command.prompt, editObservations: { moment: "untrusted_action_53" } });
+    const input = stream.mock.calls[0]?.[1];
+    const system = JSON.stringify(input?.messages.filter(m => m.role === "system"));
+    const user = JSON.stringify(input?.messages.filter(m => m.role === "user"));
+    expect(system).toContain("Studio");
+    expect(system).not.toContain("untrusted_action_53");
+    expect(user).toContain("Keep the light");
+    expect(user).toContain("untrusted_action_53");
+    expect(command.prompt).toBe("Keep the light");
+  });
 
   it.each([true, false])("disables Pi's default HTTP idle timer only for isolated workshop text (%s)", async isolated => {
     const { faux, session, runtime } = await createVisionPiSession(16384, isolated);

@@ -25,6 +25,7 @@ import {
   MAX_REFERENCE_IMAGE_BASE64_CHARS,
   MAX_REFERENCE_IMAGE_RAW_BYTES,
   PiSessionSnapshotSchema,
+  formatEditObservations,
   formatQuestionnaireAnswers,
   resolveEffectiveTurnEffort,
   type ByokApiProtocol,
@@ -672,6 +673,7 @@ export class PiCodingSession implements CodingSession {
         `${this.pendingCrossEngineHandoff ?? ""}${request.userPrompt}`,
         attachmentCaption,
         answersBlock,
+        formatEditObservations(request),
       ]
         .filter(Boolean).join("\n\n");
       const promptAndWait = async (promptText: string, images?: ImageContent[]) => {

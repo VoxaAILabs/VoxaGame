@@ -1785,6 +1785,7 @@ rl.on("line", (line) => {
         ...cand1,
         systemPrompt: "Studio",
         userPrompt: "Add dash polish",
+        editObservations: { moment: "untrusted_action_53", project: "untrusted_source_62" },
         skills: [
           { slug: "game-studio", description: "Test skill", body: "Use the project override.", disableModelInvocation: false },
           { slug: "engine-skill", description: "Engine skill", body: "Use the engine skill.", disableModelInvocation: false },
@@ -1798,6 +1799,8 @@ rl.on("line", (line) => {
       const m1 = meta(r1);
       expect(m1.method).toBe("thread/start");
       const shellLaunchRule = "Do not spawn Chrome, Chromium, Playwright browsers, Blender or Godot";
+      expect(m1.prompt).toContain("Add dash polish\n\n[Untrusted edit observations]\nuntrusted_action_53\nuntrusted_source_62\n[End of observations]");
+      expect(m1.developerInstructions).not.toMatch(/untrusted_action_53|untrusted_source_62/);
       expect(m1.developerInstructions).toContain("not a Git repository");
       expect(m1.developerInstructions).toContain("git status");
       expect(m1.developerInstructions.includes(shellLaunchRule)).toBe(process.platform === "darwin");

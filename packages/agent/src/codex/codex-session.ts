@@ -25,6 +25,7 @@ import {
   effectiveMediaRules,
   mediaBlocked,
   ExternalCliSnapshotSchema,
+  formatEditObservations,
   formatQuestionnaireAnswers,
   renderCreationRules,
   resolveEffectiveTurnEffort,
@@ -1945,6 +1946,7 @@ export class CodexCodingSession implements CodingSession {
         advice,
         attachmentCaption,
         answersBlock,
+        formatEditObservations(request),
         // Repair rounds can reuse the thread while staging a fresh directory for each run.
         stagedSkills ? formatStagedSkillsReadHint(stagedSkills.root, "your filesystem tools") : "",
       ].filter(Boolean).join("\n\n");

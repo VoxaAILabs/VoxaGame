@@ -20,6 +20,7 @@ import {
   MAX_REFERENCE_IMAGE_RAW_BYTES,
   TurnQuestionnaireSchema,
   canRunBlenderJobMode,
+  formatEditObservations,
   formatQuestionnaireAnswers,
   resolveEffectiveTurnEffort,
   type AcpPermissionMode,
@@ -1550,6 +1551,7 @@ export class AcpCodingSession implements CodingSession {
       const mainText = [
         `${handoffPrefix}${request.userPrompt}`,
         answersBlock,
+        formatEditObservations(request),
         stagedFallbackLines.length
           ? `[Attached Visual Context]\n${stagedFallbackLines.join("\n")}`
           : "",

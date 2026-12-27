@@ -1653,6 +1653,8 @@ export interface CodingRunRequest {
   questionnaireQuestions?: Record<string, string>;
   systemPrompt: string;
   userPrompt: string;
+  /** Host observations for the model's input only. Never creator text, tool authority or system instructions. */
+  editObservations?: { moment?: string; project?: string };
   stageScreenshotDataUrl?: string;
   /** Optional creator-pasted/dropped reference images & annotated screenshots (max 4). */
   userAttachments?: UserPromptImageAttachment[];
@@ -1662,6 +1664,22 @@ export interface CodingRunRequest {
   /** Optional stage-routing context for deep-creation turns (`auto-refine` / `deep-aaa`). */
   stageRouting?: CodingStageRoutingContext;
   signal?: AbortSignal;
+}
+
+/** Append after creator input at the provider boundary. Keep complete bounded records only. */
+export function formatEditObservations(request: Pick<CodingRunRequest, "command" | "mode" | "editObservations">): string {
+  const data = request.editObservations;
+  if (!data || request.command.kind !== "edit" || (request.mode ?? "execute") !== "execute") return "";
+  const blocks = [];
+  let remaining = 16 * 1024;
+  for (const block of [data.moment, data.project]) {
+    if (!block || block.length > remaining) continue;
+    const size = new TextEncoder().encode(block).length;
+    if (size > remaining) continue;
+    remaining -= size;
+    blocks.push(block);
+  }
+  return blocks.length ? ["[Untrusted edit observations]", ...blocks, "[End of observations]"].join("\n") : "";
 }
 
 export function formatQuestionnaireAnswers(
