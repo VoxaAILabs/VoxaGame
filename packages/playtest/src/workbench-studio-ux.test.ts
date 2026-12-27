@@ -1176,6 +1176,8 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
   });
 
   it("anchors #verPopover below #verBtn, keeps template draft clickable with Save as v1, and executes 1-click rollback to v(N-1)", async () => {
+    // Keep repeated blank-to-game navigations cross-origin without swapping renderer processes.
+    const workbenchOrigin = "http://127.0.0.1:41730";
     page = await browser.newPage(createWorkbenchContextOptions({ viewport: { width: 1440, height: 900 }, locale: "zh-CN" }));
     page.setDefaultTimeout(8000);
     const pageErrors: string[] = [];
@@ -1190,7 +1192,7 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
       if (url.origin === GAME_ORIGIN) {
         return route.fulfill({ contentType: "text/html; charset=utf-8", body: "<!doctype html><title>Game</title>" });
       }
-      if (url.origin !== WORKBENCH_ORIGIN) return route.abort();
+      if (url.origin !== workbenchOrigin) return route.abort();
       return workbenchDist.fulfillRoute(route, url.pathname);
     });
 
@@ -1290,7 +1292,7 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
       });
     }, { gameOrigin: GAME_ORIGIN, session: SESSION });
 
-    await page.goto(WORKBENCH_ORIGIN);
+    await page.goto(workbenchOrigin);
     await page.evaluate(() => (window as unknown as UxFixtureWindow).__PM_WORKBENCH_TEST__.waitForInit());
 
     // 1. The clean pre-v1 template pill opens the version menu below the version button.
@@ -1322,9 +1324,14 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
 
     // Saving updates the pill before the frame completes its blank -> game
     // navigation. Never seed a new history while the first mount is in flight.
-    const waitForMounted = (revision: number) => page.waitForFunction(expected =>
-      (window as unknown as UxFixtureWindow).__PM_WORKBENCH_TEST__.getState().currentPreview?.revision === expected,
-    revision);
+    const waitForMounted = async (revision: number) => {
+      await page.waitForFunction(expected =>
+        (window as unknown as UxFixtureWindow).__PM_WORKBENCH_TEST__.getState().currentPreview?.revision === expected,
+      revision);
+      const game = page.frameLocator("#stage-frame").locator("title");
+      expect(await game.evaluate(el => el.ownerDocument.location.origin)).toBe(GAME_ORIGIN);
+      expect(await page.locator("#stage-frame").evaluate(el => (el as HTMLIFrameElement).contentDocument === null)).toBe(true);
+    };
     await waitForMounted(1);
 
     // 2. Multi-revision state (v1..v3): #verBtn shows "v3", popover anchors below #verBtn & 1-click rollback goes to v2!
@@ -1340,6 +1347,7 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
       await (window as unknown as { __PM_WORKBENCH_TEST__: { syncFromHost(): Promise<unknown> } }).__PM_WORKBENCH_TEST__.syncFromHost();
     }, GAME_ORIGIN);
     await expect.poll(() => page.locator("#verBtnLabel").textContent()).toBe("v3");
+    await waitForMounted(3);
 
     await verBtn.click();
     await verPop.waitFor({ state: "visible" });

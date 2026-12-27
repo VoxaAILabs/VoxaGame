@@ -35,8 +35,9 @@ it("binds skill drafts and Art Style Bible fields to the current project/session
   try {
     const page = await browser.newPage(createWorkbenchContextOptions({ viewport: { width: 1380, height: 900 }, locale: "zh-CN" }));
     page.setDefaultTimeout(5000);
-    const origin = "http://workbench.fixture";
-    const previewOrigin = "http://game.fixture";
+    // Keep the preview cross-origin without process swaps when the stage resets to about:blank.
+    const origin = "http://127.0.0.1:43126";
+    const previewOrigin = "http://127.0.0.1:43127";
     await page.route("**/*", async (route) => {
       const url = new URL(route.request().url());
       if (url.origin === previewOrigin) return route.fulfill({ contentType: "text/html", body: "<!doctype html><title>Game</title>" });
@@ -135,6 +136,9 @@ it("binds skill drafts and Art Style Bible fields to the current project/session
     }, { previewOrigin });
     await page.goto(`${origin}/?uiMode=developer`);
     await page.evaluate(() => (window as unknown as M10Window).__PM_WORKBENCH_TEST__.waitForInit());
+    const game = page.frameLocator("#stage-frame").locator("title");
+    expect(await game.evaluate(el => el.ownerDocument.location.origin)).toBe(previewOrigin);
+    expect(await page.locator("#stage-frame").evaluate(el => (el as HTMLIFrameElement).contentDocument === null)).toBe(true);
 
     const composer = page.locator("#composer-input");
     const mentionList = page.locator("#skill-mention-list");
@@ -259,7 +263,7 @@ it("binds skill drafts and Art Style Bible fields to the current project/session
     await page.locator("#ver-list .pop-row").filter({ hasText: "v1 ·" }).getByRole("button", { name: "回退" }).click();
     await expect.poll(() => style.inputValue()).toBe("v1 ink");
     await page.locator('[data-tab="assets"]').click();
-    // Wait for Chromium's compositor frame commit so the hidden cross-origin preview OOPIF releases hit-testing.
+    // Wait for the compositor commit so the hidden cross-origin preview releases hit-testing.
     await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
     await expect.poll(() => saveArt.isDisabled()).toBe(false);
     await saveArt.click();
