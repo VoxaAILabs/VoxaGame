@@ -568,6 +568,13 @@ export const SubmitAgentTurnRequestSchema = z
     turnToken: z.string().min(1).max(128).optional(),
   })
   .strict()
+  // Approval and candidate recovery can return before ordinary author context is built.
+  .refine(req => !req.playMoment || Boolean(
+    req.projectSessionId && req.expectedRevision > 0 && !req.approvedPlanId && !req.titlePosterCandidateId &&
+    !req.resumeFromCandidateSourceRev && !req.resumeCandidateBaseline && !req.resumeFailureContext &&
+    !req.gameplayRepairSourceRev && !req.authorizedRuleChangeIds?.length &&
+    req.stageScreenshotDataUrl === undefined && !req.userAttachments?.length),
+    "Play moments require an ordinary edit of the mounted version")
   .refine(req => !req.applyVerifiedRepair || Boolean(
     req.projectSessionId && req.gameplayRepairSourceRev && req.expectedRevision > 0 && req.turnToken &&
     req.maxAiRepairRounds === 0 && req.verificationTrack === "full_gate" &&
@@ -575,7 +582,6 @@ export const SubmitAgentTurnRequestSchema = z
     !req.titlePosterCandidateId && !req.selectedObject && !req.approvedPlanId && !req.authorizedRuleChangeIds &&
     !req.resumeFromCandidateSourceRev && !req.resumeCandidateBaseline && !req.resumeFailureContext &&
     !req.expectedBaseSourceRev && !req.depthMode && !req.effortMode), "Local repair must be isolated from author requests");
-export { playMomentContext } from "./session/play-moment.js";
 export type SubmitAgentTurnRequest = z.infer<typeof SubmitAgentTurnRequestSchema>;
 
 export const RunFullShipVerificationRequestSchema = z

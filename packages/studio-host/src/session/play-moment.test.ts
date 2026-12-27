@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { EditableDocumentViewSchema, PlayMomentSchema, type DesignConstraints } from "@pressmake/protocol";
 import type { StudioHostOpsContext } from "../host/types.js";
-import { SubmitAgentTurnRequestSchema, playMomentContext } from "../rpc.js";
+import { SubmitAgentTurnRequestSchema } from "../rpc.js";
+import { playMomentContext } from "./play-moment.js";
 import { resolveDeclaredNaturalLanguageEdit } from "./natural-language-edit-router.js";
 
 const projectSessionId = "56577071-26ac-4a46-b952-767ee8f26bb6";
@@ -48,6 +49,15 @@ describe("private play observations", () => {
       expect(() => playMomentContext(host, { ...req, ...patch })).toThrow();
     }
     expect(playMomentContext(host, { ...scope, prompt })).toBeUndefined();
+  });
+
+  it("rejects mixed play moments before recovery or approval can short-circuit author checks", () => {
+    for (const extra of [{ resumeFromCandidateSourceRev: "b".repeat(64) }, { approvedPlanId: "plan" },
+      { authorizedRuleChangeIds: ["rule"] }, { gameplayRepairSourceRev: "b".repeat(64) },
+      { expectedRevision: 0 }, { projectSessionId: undefined }]) {
+      expect(SubmitAgentTurnRequestSchema.safeParse({ ...req, ...extra }).success).toBe(false);
+    }
+    expect(SubmitAgentTurnRequestSchema.parse({ ...req, originalPrompt: prompt })).toMatchObject({ prompt, originalPrompt: prompt });
   });
 
   it("bounds samples, disallows text readings, mixed runs and arbitrary payloads", () => {

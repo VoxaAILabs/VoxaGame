@@ -128,8 +128,8 @@ import { localRepairRequested, applyRepair } from "./apply-repair.js";
 import { checkedDirectionHead, directionGain, directionLabel, sameDirection } from "./direction-repair.js";
 import { replayGameplayRepair } from "./gameplay-repair.js";
 import { formatArtDirectionHint } from "../../project-lifecycle.js";
+import { playMomentContext } from "../../session/play-moment.js";
 import {
-  playMomentContext,
   SubmitAgentTurnRequestSchema,
   type SubmitAgentTurnRequest,
 } from "../../rpc.js";

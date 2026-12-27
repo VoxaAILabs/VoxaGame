@@ -70,7 +70,7 @@ export async function editProjectContext(
     if (state?.previewRev !== base.revision || state.casVersion !== base.casVersion) return;
     const map = buildProjectMap({ files, changedPaths, changedConfigKeys,
       ...(selected ? { focus: { objectId: selected.objectId, sceneId: selected.sceneId } } : {}) });
-    if (!map.scanned) return;
+    if (!map.scanned) return "No source indexed. Inspect the current workspace before editing.";
     const data = pointers(map, previous);
     // Do not truncate through a path or leave an incomplete JSON object.
     for (const rows of [data.modules, data.imports, data.bindings, data.possible, data.changes ?? [], data.review,
@@ -81,6 +81,6 @@ export async function editProjectContext(
       JSON.stringify(data);
   } catch {
     signal.throwIfAborted();
-    return;
+    return "Base project map unavailable. Inspect the current workspace before editing.";
   }
 }

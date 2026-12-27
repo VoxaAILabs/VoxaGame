@@ -6,6 +6,7 @@ export * from "./codec.js";
 export * from "./artifact.js";
 export * from "./creative.js";
 export * from "./gameplay-rule.js";
+export * from "./play-direction.js";
 export * from "./creative-job.js";
 export * from "./creator-media.js";
 export * from "./engine.js";

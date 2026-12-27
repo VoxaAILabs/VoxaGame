@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { ExperienceProbeSchema, GameplayRuleSchema } from "./creative.js";
+import { directionProbe, directionFeedback } from "./play-direction.js";
 import { boundGameplayContrast, summarizeGameplayRule } from "./gameplay-rule.js";
 import { PlaytestEvidenceSchema, hasPlayableCheckpointEvidence, type PlaytestEvidence } from "./playtest.js";
 
@@ -86,8 +87,7 @@ it("withholds the positive observation for partial, mismatched or uncorroborated
   }
 });
 
-it("keeps the author's differential outside the creator rule, including touch and landscape paths", async () => {
-  const { directionProbe, directionFeedback } = await import("./gameplay-rule.js");
+it("keeps the author's differential outside the creator rule, including touch and landscape paths", () => {
   const playDirection = { aim: "discovery", chosen: "select then move", over: "hold to fill", keep: "ripple", compare: "omit-last" as const };
   const primary = design.experienceProbe;
   const sample = { ...design, playDirection, experienceProbe: { ...primary, "mobile-landscape": [...primary.mobile].reverse() } };
