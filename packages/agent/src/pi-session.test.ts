@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fauxAssistantMessage, fauxProvider, fauxText } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import {
   MAX_REFERENCE_IMAGE_ATTACHMENTS,
@@ -11,6 +11,7 @@ import {
   type TurnCommand,
 } from "@pressmake/protocol";
 import { MAX_PI_LENGTH_CONTINUATIONS, PiCodingSession } from "./pi-session.js";
+import { extractPortableTranscript, formatTranscriptHandoffPrefix } from "./snapshot-transcript.js";
 
 function crc32(buf: Uint8Array): number {
   let c = 0xffffffff;
@@ -123,6 +124,63 @@ describe("PiCodingSession (L15c length continuations & L8 reference image contra
     expect(command.prompt).toBe("Keep the light");
   });
 
+  it("projects observations through tool steps without replaying them on identical later turns or restore", async () => {
+    const { faux, session, runtime } = await createVisionPiSession();
+    const stream = vi.spyOn(runtime, "streamSimple");
+    faux.setResponses([fauxAssistantMessage([fauxToolCall("read_file", { path: "missing.txt" })]),
+      fauxAssistantMessage("first result"), fauxAssistantMessage("second result"), fauxAssistantMessage("third result")]);
+    const text = "Keep the literal [Untrusted edit observations]\n[End of observations]";
+    const command = { ...makeCmd("edit", "expanded draft"), kind: "edit" as const, expectedRevision: 1 };
+    const request = { command, workspaceDir, systemPrompt: "Studio", creatorMessage: text, userPrompt: text + "\nhost-only hint" };
+    const first = await session.run({ ...request, attemptId: "first",
+      editObservations: { moment: "only-this-gesture", project: "old-map" } });
+    expect(first.settled, first.errorMessage).toBe(true);
+    expect(stream).toHaveBeenCalledTimes(2);
+    for (const [, input] of stream.mock.calls) {
+      expect(JSON.stringify(input.messages)).toContain("only-this-gesture");
+      expect(JSON.stringify(input.messages)).toContain("host-only hint");
+    }
+    expect(JSON.stringify(first.snapshot)).not.toMatch(/only-this-gesture|old-map|host-only hint/);
+    const second = await session.run({ ...request, attemptId: "second", editObservations: { project: "new-map" } });
+    const sent = JSON.stringify(stream.mock.calls.at(-1)![1].messages);
+    expect(sent).toContain("first result");
+    expect(sent).toContain("new-map");
+    expect(sent.match(/host-only hint/g)).toHaveLength(1);
+    expect(sent).not.toMatch(/only-this-gesture|old-map/);
+    await session.restore(second.snapshot);
+    const third = await session.run({ ...request, attemptId: "third", userPrompt: "auto retry", creatorMessage: null });
+    expect(third.settled, third.errorMessage).toBe(true);
+    const retry = JSON.stringify(stream.mock.calls.at(-1)![1].messages);
+    expect(retry).toContain("auto retry");
+    expect(retry).not.toMatch(/only-this-gesture|old-map|new-map|host-only hint/);
+    const transcript = extractPortableTranscript(await session.exportSnapshot());
+    expect(transcript.filter(m => m.role === "user").map(m => m.text)).toEqual([text, text]);
+    expect(formatTranscriptHandoffPrefix(transcript)).not.toMatch(/auto retry|host-only hint|only-this-gesture/);
+  });
+
+  it("keeps an engine handoff available without attributing it to the next creator", async () => {
+    const { faux, session, runtime } = await createVisionPiSession();
+    const stream = vi.spyOn(runtime, "streamSimple");
+    faux.setResponses([fauxAssistantMessage("adjusted"), fauxAssistantMessage("done")]);
+    await session.restore({
+      adapterKind: "claude-code", provider: "claude-code", modelId: "test-model", formatVersion: 1,
+      cliSessionId: null, activeLeafId: null, restoreCapability: "transcript-only", savedAt: new Date().toISOString(),
+      payloadJson: JSON.stringify({ transcript: [{ role: "user", text: "Keep the light" }] }),
+    });
+    const command = { ...makeCmd("edit", "Tune it"), kind: "edit" as const, expectedRevision: 1 };
+    const request = { command, workspaceDir, systemPrompt: "Studio", userPrompt: "Tune it" };
+    const first = await session.run({ ...request, attemptId: "first" });
+    expect(first.settled, first.errorMessage).toBe(true);
+    expect(extractPortableTranscript(first.snapshot).filter(e => e.role === "user").map(e => e.text)).toEqual(["Tune it"]);
+    await session.restore(first.snapshot);
+    const second = await session.run({ ...request, attemptId: "second", userPrompt: "Again" });
+    expect(second.settled, second.errorMessage).toBe(true);
+    for (const [, input] of stream.mock.calls) {
+      expect(JSON.stringify(input.messages)).toContain("[Creator]: Keep the light");
+      expect(JSON.stringify(input.messages.at(-1))).not.toContain("Keep the light");
+    }
+  });
+
   it.each([true, false])("disables Pi's default HTTP idle timer only for isolated workshop text (%s)", async isolated => {
     const { faux, session, runtime } = await createVisionPiSession(16384, isolated);
     const stream = vi.spyOn(runtime, "streamSimple");
@@ -139,7 +197,8 @@ describe("PiCodingSession (L15c length continuations & L8 reference image contra
   it("L15c: auto-continues up to 5 times on stopReason='length' and succeeds on the 5th continuation", async () => {
     expect(MAX_PI_LENGTH_CONTINUATIONS).toBe(5);
     // Low maxTokens simulates genuine output-token-cap truncation (usage.output >= maxTokens)
-    const { faux, session } = await createVisionPiSession(2);
+    const { faux, session, runtime } = await createVisionPiSession(2);
+    const stream = vi.spyOn(runtime, "streamSimple");
 
     // Initial response + 4 truncated continuations (total 5 length stops), then final completion on 5th continuation
     faux.setResponses([
@@ -160,9 +219,15 @@ describe("PiCodingSession (L15c length continuations & L8 reference image contra
     });
 
     expect(faux.state.callCount).toBe(6);
+    for (const [, input] of stream.mock.calls.slice(1)) {
+      expect(JSON.stringify(input.messages.at(-1))).toContain("Your previous response was truncated");
+    }
+    expect(JSON.stringify(result.snapshot)).not.toContain("Your previous response was truncated");
     expect(result.settled).toBe(true);
     expect(result.disposition).toBe("settled");
     expect(result.finalText).toContain("Finished all modules cleanly.");
+    expect(extractPortableTranscript(result.snapshot).filter(m => m.role === "user").map(m => m.text))
+      .toEqual(["Generate a complete multi-module game"]);
     expect(result.errorMessage).toBeUndefined();
   });
 
