@@ -383,10 +383,8 @@
 /* 3. Feel A/B Replay Panel (inside view-tuning) */
 .pm-feel-ab-section {
   margin-top: 12px;
-  padding: 12px;
-  border-radius: 10px;
-  border: 1px solid var(--pm-line-strong, rgba(255, 255, 255, 0.12));
-  background: var(--pm-surface, #1a1a1d);
+  padding: 12px 0 0;
+  border-top: 1px solid var(--pm-line-strong);
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -425,19 +423,9 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding: 8px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--pm-line, rgba(255, 255, 255, 0.08));
-  background: var(--pm-surface-2, #222226);
-}
-
-.pm-feel-variant-box.is-b {
-  border-color: var(--pm-line-strong, rgba(255, 255, 255, 0.16));
-}
-
-.pm-feel-variant-tag {
-  font-size: 10.5px;
-  color: var(--pm-text-3, #71717a);
+  min-width: 0;
+  color: var(--pm-text-2);
+  font-size: 11.5px;
 }
 
 .pm-feel-variant-box strong {
@@ -480,7 +468,8 @@
 
 .pm-feel-metrics-table th,
 .pm-feel-metrics-table td {
-  padding: 5px 6px;
+  padding: 5px 2px;
+  overflow-wrap: normal;
   text-align: left;
   border-bottom: 1px solid var(--pm-line, rgba(255, 255, 255, 0.07));
 }
@@ -1508,4 +1497,43 @@
     min-width: 120px;
     max-width: 156px;
   }
+}
+
+/* Material paint belongs to a single verified point attachment. */
+.composer-att-chip[data-point-edit-mode="direct_entity"] {
+  max-width: 100%;
+}
+
+.pm-point-paint {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  color: var(--pm-text-2);
+  font-size: 11.5px;
+}
+
+.pm-point-paint button,
+.pm-point-paint input {
+  width: 22px;
+  height: 22px;
+  padding: 1px;
+  border: 1px solid var(--pm-line-strong);
+  border-radius: 5px;
+  background: var(--pm-pane);
+  cursor: pointer;
+}
+
+.pm-point-paint :enabled:hover {
+  outline: 1px solid var(--pm-text);
+  outline-offset: 1px;
+}
+
+.pm-point-paint :disabled {
+  cursor: default;
+}
+
+.pm-point-paint-hint {
+  flex-basis: 100%;
 }

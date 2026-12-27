@@ -32,7 +32,8 @@ import {
   buildLocalFallbackFastPlan,
   getArtRecipeUiCopy,
 } from "./fast-brief-bar.js";
-import { createFeelABPanel } from "./feel-ab-panel.js";
+import { createPointPaintPicker, pointPaintValue } from "./point-paint.js";
+import { createFeelABPanel, feelBenchmarksFor } from "./feel-ab-panel.js";
 import {
   buildFallbackExportTargetsGrouped,
   buildFallbackQualificationReport,
@@ -717,6 +718,136 @@ describe("Workbench Phase 2/3 Modular Studio UX", () => {
     expect(zhSwitcherText).toContain("已切换 · ⌘Z 可撤销");
 
     switcher.dispose();
+  });
+
+  it("previews a custom paint selection without replacing typed words or acting on detached picks", () => {
+    const input = new FakeElement("textarea");
+    const controller = new AbortController();
+    const setText = vi.fn((text: string) => { input.value = text; });
+    const picker = createPointPaintPicker({
+      original: "#ff9900", input: input as unknown as HTMLTextAreaElement, setText, signal: controller.signal,
+    }) as unknown as FakeElement;
+    const color = picker.findAll(el => el.type === "color")[0]!;
+    const swatch = picker.findAll(el => el.type === "button")[0]!;
+    color.value = "#1234ab";
+    color.dispatch("change");
+    expect(input.value).toBe("改成#1234ab");
+    input.value = "改成亮蓝色";
+    input.dispatch("input");
+    expect(color.value).toBe("#6aa0f8");
+    expect(pointPaintValue("改成蓝色")).toBe("#3b82f6");
+    expect(pointPaintValue("改成亮蓝色并放大")).toBeUndefined();
+    swatch.click();
+    expect(input.value).toBe("改成亮蓝色");
+    input.value = "";
+    input.dispatch("input");
+    controller.abort();
+    swatch.click();
+    expect(setText).toHaveBeenCalledOnce();
+  });
+
+  it("matches only live numeric declarations in the selected fixture, with explicit aliases", () => {
+    const spec = { key: "boatTopSpeed", label: "Speed", type: "number", min: 5.5, max: 12.5, step: 0.5,
+      defaultValue: 8.5, category: "feel" } as const;
+    for (const key of ["boatTopSpeed", "detentSteps", "jamPenaltyEnabled", "constructor", "toString"]) {
+      expect(feelBenchmarksFor({ ...spec, key })).toEqual([]);
+    }
+    expect(feelBenchmarksFor({ ...spec, key: "chaseDistance", max: 20 })).toEqual([]);
+    expect(feelBenchmarksFor({ ...spec, key: "orbitDamping" }).map(o => o.id)).toEqual(["bm-orbit-settle"]);
+    expect(feelBenchmarksFor({ ...spec, key: "cascadeCooldownTicks", min: 0, max: 12, step: 1 }).map(o => o.id))
+      .toEqual(["bm-mechanism-recover"]);
+    expect(feelBenchmarksFor({ ...spec, key: "steerRate" }).map(o => o.pack))
+      .toEqual(Array(3).fill("action-driving"));
+  });
+
+  it("tries a local change without replay, restores only its own edit and ignores stale actions", async () => {
+    const container = new FakeElement("section");
+    const project = makeProjectSnapshot();
+    const initial = makeCreatorSnap();
+    const spec = { key: "boatTopSpeed", label: "Speed", type: "number", min: 5.5, max: 12.5, step: 0.5,
+      defaultValue: 8.5, category: "feel" } as const;
+    let session = makeCreatorSnap({ documentView: {
+      ...initial.documentView, specs: [spec], values: { boatTopSpeed: 8.5 },
+    } });
+    const update = (value: number, operationId: string) => {
+      const documentRevision = session.documentRevision + 1;
+      session = { ...session, documentRevision, documentView: {
+        ...session.documentView, documentRevision, values: { boatTopSpeed: value },
+      } };
+      return { ok: true, result: { operationId, documentRevision }, stageAckConfirmed: false };
+    };
+    let mount = 4;
+    const dispatchEdit = vi.fn(async () => update(10, "trial-1"));
+    const undo = vi.fn(async () => update(8.5, "undo-1"));
+    const runFeelABReplay = vi.fn();
+    const onPlay = vi.fn();
+    const panel = createFeelABPanel({
+      container: container as unknown as HTMLElement,
+      desktop: { runFeelABReplay },
+      creatorSession: {
+        canEditLive: () => true, getSnapshot: () => session, dispatchEdit, undo,
+        getEffectiveParamValue: () => session.documentView.values.boatTopSpeed,
+      } as unknown as CreatorSessionClient,
+      getProjectSnapshot: () => project, getMountGeneration: () => mount, onPlay,
+    });
+    const button = (key: string) => container.findAll(el => el.dataset.feelAction === key)[0];
+    panel.render();
+    expect(button("run")).toBeUndefined();
+    expect(container.allText()).not.toContain("boatTopSpeed");
+    expect(container.findAll(el => el.dataset.feelControl === "bookmark")).toHaveLength(0);
+    await expect(panel.runComparison()).resolves.toBeNull();
+    expect(runFeelABReplay).not.toHaveBeenCalled();
+    const oldTry = button("adopt")!;
+    oldTry.click();
+    await vi.waitFor(() => expect(button("restore")).toBeDefined());
+    expect(dispatchEdit).toHaveBeenCalledWith(expect.objectContaining({
+      expectedDocumentRevision: 1, projectSessionEpoch: 2, patch: { boatTopSpeed: 10 }, verifyRuntimeValue: true,
+    }));
+    expect(container.allText()).toContain("舞台尚未确认");
+    button("restore")!.click();
+    await vi.waitFor(() => expect(button("restore")).toBeUndefined());
+    expect(undo).toHaveBeenCalledWith("trial-1");
+    oldTry.click();
+    expect(dispatchEdit).toHaveBeenCalledTimes(1);
+    button("play")!.click();
+    expect(onPlay).toHaveBeenCalledOnce();
+    button("adopt")!.click();
+    await vi.waitFor(() => expect(button("restore")).toBeDefined());
+    const stale = button("restore")!;
+    mount++;
+    stale.click();
+    expect(undo).toHaveBeenCalledOnce();
+    mount--;
+    session = { ...session, documentRevision: session.documentRevision + 1 };
+    stale.click();
+    expect(undo).toHaveBeenCalledOnce();
+    session = { ...session, projectSessionId: "next" };
+    panel.reset();
+    stale.click();
+    expect(undo).toHaveBeenCalledOnce();
+    expect(container.classList.contains("hidden")).toBe(true);
+  });
+
+  it("keeps trial editing available after a failed or stale fixed example", async () => {
+    const container = new FakeElement("section");
+    let session = makeCreatorSnap();
+    const desktop = { runFeelABReplay: vi.fn(async () => { throw new Error("Error invoking IPC runFeelABReplay"); }) };
+    const panel = createFeelABPanel({
+      container: container as unknown as HTMLElement,
+      desktop,
+      creatorSession: { getSnapshot: () => session, canEditLive: () => true, getEffectiveParamValue: () => 1.8 } as unknown as CreatorSessionClient,
+      getProjectSnapshot: makeProjectSnapshot,
+    });
+    panel.render();
+    expect(container.allText()).toContain("不会重放你的操作");
+    await panel.runComparison();
+    expect(container.allText()).toContain("仍可在游戏里试改");
+    expect(container.allText()).not.toContain("IPC");
+    const result = panel.runComparison();
+    session = makeCreatorSnap({ documentRevision: 2 });
+    await result;
+    expect(container.allText()).not.toContain("暂不可用");
+    expect(panel.getLastResult()).toBeNull();
   });
 
   it("3. FeelABPanel runs zero-wall-clock replay from fixed bookmark and adopts variant B via EditCommand", async () => {

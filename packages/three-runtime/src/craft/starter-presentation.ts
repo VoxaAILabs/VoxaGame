@@ -133,6 +133,8 @@ export interface StarterCraftStageMaterialsHandle {
   readonly ground: CraftMaterialHandle;
   readonly heroPrimary: CraftMaterialHandle;
   readonly heroAccent: CraftMaterialHandle;
+  /** Keep the authored pigment until repainted. Texture ownership stays with the stage. */
+  clonePaintable(source: THREE.MeshStandardMaterial, authoredColor: THREE.ColorRepresentation): THREE.MeshStandardMaterial;
   applyRecipe(recipeOrFamily: BoundArtRecipe | BoundArtRecipeFamilyId): void;
   dispose(): void;
 }
@@ -597,6 +599,28 @@ export function createStarterCraftStageMaterials(
     ground,
     heroPrimary,
     heroAccent,
+    clonePaintable(source, authoredColor) {
+      const material = source.clone();
+      material.color.set(authoredColor);
+      const original = material.color.clone();
+      material.customProgramCacheKey = () => "craft-paint-v1";
+      material.onBeforeCompile = (shader) => {
+        shader.uniforms.craftOriginalColor = { value: original };
+        shader.fragmentShader = "uniform vec3 craftOriginalColor;\n" + shader.fragmentShader.replace(
+          "#include <map_fragment>",
+          `#include <map_fragment>
+          #ifdef USE_MAP
+            if (any(notEqual(diffuse, craftOriginalColor))) {
+              // Linear luminance, with a soft lift for dark pigment. Keep alpha,
+              // surface normals, roughness, metalness and scene lighting intact.
+              float value = dot(sampledDiffuseColor.rgb, vec3(0.2126, 0.7152, 0.0722));
+              diffuseColor.rgb = diffuse * sqrt(value);
+            }
+          #endif`,
+        );
+      };
+      return material;
+    },
     applyRecipe(next) {
       if (disposed) return;
       activeRecipe = resolveRecipe(next, activeRecipe.family);

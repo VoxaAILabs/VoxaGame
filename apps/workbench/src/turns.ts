@@ -1,3 +1,4 @@
+import { createPointPaintPicker, pointPaintValue } from "./studio-ux/point-paint.js";
 import { createRecentPlay } from "./recent-play.js";
 import { buildLocalRetest, gameplayCandidate, supportsLocalRetest } from "./live-growth/gameplay-feedback.js";
 import {
@@ -2235,6 +2236,11 @@ export function createTurnController(context: TurnControllerContext) {
       return currentAfterMiss.ok ? { handled: false, kind: "not_declared" } : reject(currentAfterMiss.reason);
     }
 
+    // Picker values and qualified shades have an exact local target. A
+    // resolver miss must not submit a colour choice as an agent request.
+    const paint = entry.attachmentHint.paint;
+    const paintValue = paint && pointIntent.eligible && pointIntent.intent === "entity" &&
+      pointIntent.normalizedText.includes("#") ? pointPaintValue(pointIntent.normalizedText) : undefined;
     let lastScopeFailureReason: string | null = null;
     const scopeIsValid = (
       resolution: NaturalLanguageEditResolution,
@@ -2257,6 +2263,11 @@ export function createTurnController(context: TurnControllerContext) {
         stageProjection: frame,
       });
       if (!res.ok) lastScopeFailureReason = res.reason;
+      if (paint && paintValue) {
+        if (!res.ok || res.fieldKey !== paint.key || resolution.kind !== "edit_command") return false;
+        const actual = resolution.command.patch[paint.key];
+        return typeof actual === "string" && pointPaintValue(actual)?.toLowerCase() === paintValue.toLowerCase();
+      }
       return res.ok;
     };
     let verifiedResolution: NaturalLanguageEditResolution | undefined;
@@ -2299,6 +2310,11 @@ export function createTurnController(context: TurnControllerContext) {
         localEditDiagnostics.ackMismatch += 1;
       }
       return outcome;
+    }
+
+    if (paintValue) {
+      return { handled: true, kind: "not_declared", rejected: true,
+        rejectReason: tr("无法确认这次底色调整，已保留输入，请重新点选。", "Paint change unconfirmed. Your draft was kept. Select the object again.") };
     }
 
     if (
@@ -2447,7 +2463,9 @@ export function createTurnController(context: TurnControllerContext) {
     );
   }
 
+  let paintListener: AbortController | undefined;
   function renderComposerAttachments(): void {
+    paintListener?.abort();
     const draft = activeDraft();
     recentPlay?.render();
     if (draft.pendingNotice) {
@@ -2503,6 +2521,26 @@ export function createTurnController(context: TurnControllerContext) {
 
       chip.append(img, name, rm);
       dom.composerAttachmentsRow.appendChild(chip);
+      const paint = pointEntry?.attachmentHint.paint;
+      if (paint && pointEntry?.verifiedEntityBinding && !pointEntry.invalidatedReason &&
+          items.length === 1 && draft === drafts.workspace && localState.composerMode === "execute") {
+        paintListener = new AbortController();
+        dom.composerAttachmentsRow.appendChild(createPointPaintPicker({
+          original: paint.original,
+          input: dom.composerInput,
+          signal: paintListener.signal,
+          setText: (text) => {
+            const snap = projectState.snapshot;
+            if (!snap || !pointEntry.verifiedEntityBinding || activeDraft() !== draft ||
+                !draft.attachments.includes(att) || pointEditSamples.get(att.id) !== pointEntry ||
+                !checkPointEditStaticSessionState(snap, pointEntry, pointEntry.verifiedEntityBinding).ok) {
+              shell.showToast(tr("画面已变化，请重新点选。", "The stage changed. Select the object again."));
+              return;
+            }
+            setComposerPromptText(text);
+          },
+        }));
+      }
     }
   }
 
@@ -4300,10 +4338,18 @@ export function createTurnController(context: TurnControllerContext) {
         const details = nlOutcome.summary ?? raw;
         const isHistory = nlOutcome.kind === "undo" || nlOutcome.kind === "redo";
         const action = nlOutcome.kind === "undo" ? tr("已撤销", "Undone") : tr("已重做", "Redone");
-        const allowUndo = !isHistory && nlOutcome.resolution?.kind === "edit_command" && nlOutcome.resolution.liveOwners;
+        const paint = singlePointEditEntry?.attachmentHint.paint;
+        const applied = paint && outcome.result?.normalizedPatch?.[paint.key];
+        const newColor = typeof applied === "string" && /^#(?:[a-f0-9]{3}|[a-f0-9]{6})$/i.test(applied) ? applied : null;
+        const allowUndo = !isHistory && nlOutcome.resolution?.kind === "edit_command" &&
+          (nlOutcome.resolution.liveOwners || newColor);
         const mount = allowUndo ? stage.getMountGeneration() : undefined;
-        context.stream.addNote("agent", isHistory ? action : tr(`舞台已更新：${details}。`, `Stage updated · ${details}`), {
-          subtext: allowUndo ? tr("草稿已暂存在本机，可以接着玩。要生成新版时再点下方的保存。", "Your draft is saved on this device. Keep playing and click Save below when you want a new version.") :
+        const receipt = newColor && paint
+          ? tr(`舞台已更新底色参数 ${paint.original} → ${newColor}`, `Stage paint parameter updated · ${paint.original} → ${newColor}`)
+          : null;
+        context.stream.addNote("agent", receipt ?? (isHistory ? action : tr(`舞台已更新：${details}。`, `Stage updated · ${details}`)), {
+          subtext: receipt ? tr("光照和纹理会影响颜色，请看舞台上的效果。", "See the stage for the result under its lighting and texture.") :
+            allowUndo ? tr("草稿已暂存在本机，可以接着玩。要生成新版时再点下方的保存。", "Your draft is saved on this device. Keep playing and click Save below when you want a new version.") :
             isHistory ? tr("可以接着试玩。", "Keep playing to try it.") :
             tr(`零编码回合 · 舞台已实时确认 r${ackedRev}（⌘Z 可即时撤销）。`, `Live draft r${ackedRev} · Undo with Ctrl/⌘Z.`),
           ...(allowUndo ? {
@@ -4311,7 +4357,8 @@ export function createTurnController(context: TurnControllerContext) {
             onAction: async () => {
               const client = context.creatorSession;
               const session = client?.getSnapshot();
-              if (!client || !session || !shell.isCurrentWorkspaceRevision(snap) || shell.isAnyWriteRunning() ||
+              if (!client || !session || session.projectSessionId !== snap.projectSessionId ||
+                  !shell.isCurrentWorkspaceRevision(snap) || shell.isAnyWriteRunning() ||
                   session.projectSessionEpoch !== outcome.snapshot?.projectSessionEpoch ||
                   session.documentRevision !== rev || stage.getMountGeneration() !== mount ||
                   stage.getCurrentPreview()?.revision !== snap.pointers.previewRev ||
@@ -4319,8 +4366,9 @@ export function createTurnController(context: TurnControllerContext) {
                 shell.showToast(tr("已切换版本或有更新的修改。", "The version or draft changed."));
                 return;
               }
-              const undo = await client.undo(outcome.result!.operationId);
-              shell.showToast(undo.ok && undo.stageAckConfirmed ? tr("已撤销这次调整", "Change undone") :
+              const undo = await client.undo(outcome.result!.operationId).catch(() => null);
+              if (projectState.snapshot?.projectSessionId !== snap.projectSessionId || stage.getMountGeneration() !== mount) return;
+              shell.showToast(undo?.ok && undo.stageAckConfirmed ? tr("已撤销这次调整", "Change undone") :
                 tr("未能确认舞台已恢复，请检查草稿。", "Stage restoration unconfirmed. Check your draft."));
             },
           } : {}),
