@@ -238,9 +238,10 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
       }
     }
   };
+  const directionMode = () => composedPhase?.value.sourceOnly ? "source-only" : composedPhase?.value.directionPatches === true;
   // A direction note alone cannot start a paid media request or a starter preview.
   const hasWork = () => changedSource(lease.source, checkpoint.manifest,
-    !edit && start.kind === "blank" && composedPhase?.value.directionPatches === true);
+    !edit && start.kind === "blank" && directionMode() !== false);
   const stagePreview = async () => {
     if (!runtime.stagePreview || checkpoint.preview || !hasWork()) return;
     const sourceManifestDigest = digest(checkpoint.manifest);
@@ -252,7 +253,10 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
   };
   const baseFiles = new Map(lease.source.files.map(file => [file.path, file.digest]));
   const composer = runtime.composeContext ?? defaultComposeContext;
+  // Capabilities belong to the sealed parent. A file created during this turn
+  // cannot change the policy fingerprint on a later lease reclaim.
   const composeInput = () => ({
+    hasDesignFile: baseFiles.has("design-constraints.json"),
     brief: start.prompt, edit: edit?.prompt ?? null, engine: checkpoint.manifest.engine,
     ...(priorEdits.length ? { priorEdits } : {}),
     ...(checkpoint.decisions.length ? { decisions: checkpoint.decisions.map(raw => decisionSchema.parse(JSON.parse(raw))) } : {}),
@@ -326,7 +330,7 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
         "Use import * as THREE from 'three'. In onInit(ctx) add your world to ctx.scene and position ctx.camera before the first frame.",
         "Use onFixedStep(ctx, dt, elapsed) for gameplay in seconds, onFrame(ctx, dt, elapsed) for visuals and onReset(ctx, seed) for replay.",
         "Use ctx.phase, ctx.setStatusText(text), ctx.isTouchActionActive(id) and getState() returning {metrics} for live feedback.",
-        (composed.directionPatches ? "For finite rounds only: " : "") +
+        (composed.directionPatches || composed.sourceOnly ? "For finite rounds only: " : "") +
           "Finish with ctx.setPhase(won ? 'cleared' : 'failed', {title, subtitle}) and play?.notifyGameOver().",
         "VoxaPlayClientRuntime.notifyStarted(roundId?: string) and notifyGameOver(roundId?: string) take only an optional string. Omit it for the current round.",
         "Use ctx.isMuted() for scene audio and play.audio.muted for VoxaPlayClientRuntime.",
@@ -554,7 +558,7 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
         }
         let executed;
         try {
-          executed = await vfs.execute(tool, lease.scene, signal, composedPhase?.value.directionPatches === true);
+          executed = await vfs.execute(tool, lease.scene, signal, directionMode());
         } catch (error) {
           if (!(error instanceof EditRejected)) throw error;
           stop({ error: error.message, ...(error.detail ?? { hint: "Read the current source and revise the edit." }) });

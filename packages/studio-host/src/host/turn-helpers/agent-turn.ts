@@ -1252,7 +1252,7 @@ export async function submitAgentTurnOp(
             lastRequest = input;
             stageState.current?.beginRun();
             if (isBlankOriginalCreate && ctx.project.engineId !== "godot-4" && !input.repairFeedback) {
-              if (!req.resumeFromCandidateSourceRev && !sealedConstraints?.playDirection && creatorMessage !== null) {
+              if (!req.resumeFromCandidateSourceRev && sealedConstraints && !sealedConstraints.playDirection && creatorMessage !== null) {
                 stageInput.userPrompt += "\n" + playDirectionGuidance(toolSurface);
               }
               stageInput.userPrompt += "\n" + TUNING_GUIDANCE + "\n" + GAMEPLAY_RULE_GUIDANCE +

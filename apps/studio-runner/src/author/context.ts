@@ -1,7 +1,7 @@
 import { composeAuthorContext, type AuthorContextInput } from "@pressmake/core/authoring";
 import { cloudHostCapabilities, GAMEPLAY_RULE_GUIDANCE as ruleGuidance, PLAY_DIRECTION_GUIDANCE, playDirectionGuidance } from "@pressmake/protocol";
 import type { ComposeContext } from "./control.js";
-import { digest, instructions, previousInstructions } from "./tools.js";
+import { digest, instructions, previousInstructions, sourceOnlyInstructions } from "./tools.js";
 
 const capabilities = cloudHostCapabilities({
   cloudWorkspace: { available: true, reason: "Restricted virtual project files and sealed previews" },
@@ -18,6 +18,7 @@ const observations =
 const previousHost = hostBase(previousInstructions);
 const previousWithDirection = [previousHost, observations, PLAY_DIRECTION_GUIDANCE].join("\n");
 const host = [hostBase(instructions), observations].join("\n");
+const sourceOnlyHost = [hostBase(sourceOnlyInstructions), observations].join("\n");
 const createHost = [host, playDirectionGuidance("cloud")].join("\n");
 const editHost = [host, "Preserve unrelated playDirection choices. If needed, write_file on design-constraints.json can merge just changed coreLoop or playDirection fields as JSON text."].join("\n");
 const previousVersions = ["cloud-play-direction", "cloud-v0.3.5", "cloud-v0.3.4"] as const;
@@ -25,6 +26,11 @@ const previousVersions = ["cloud-play-direction", "cloud-v0.3.5", "cloud-v0.3.4"
 export function defaultComposeContext(input: Parameters<ComposeContext>[0], pinned?: string) {
   const current = compose(input);
   if (pinned && pinned !== current.policyDigest) {
+    // Earlier compact-writing leases did not distinguish projects without a design.
+    if (input.hasDesignFile === false) {
+      const previous = compose({ ...input, hasDesignFile: true });
+      if (previous.policyDigest === pinned) return previous;
+    }
     // v0.3.5 and v0.3.4 share the old host, but only v0.3.5 has rule guidance.
     for (const version of previousVersions) {
       const previous = compose(input, version);
@@ -38,14 +44,17 @@ export function defaultComposeContext(input: Parameters<ComposeContext>[0], pinn
 
 function compose(input: Parameters<ComposeContext>[0], version?: typeof previousVersions[number]) {
   const oldHost = version === "cloud-play-direction" ? previousWithDirection : version ? previousHost : undefined;
-  const initialHost = input.edit === null && !input.remix && (!input.skeleton || input.skeleton === "blank") ? createHost : editHost;
-  const hostPolicy = oldHost ?? (input.phase === "repair" ? host : initialHost);
+  const sourceOnly = !version && input.hasDesignFile === false;
+  const fresh = input.edit === null && !input.remix && (!input.skeleton || input.skeleton === "blank");
+  const initialHost = sourceOnly ? sourceOnlyHost : fresh ? createHost : editHost;
+  const repairHost = sourceOnly ? sourceOnlyHost : host;
+  const hostPolicy = oldHost ?? (input.phase === "repair" ? repairHost : initialHost);
   const availableMedia = Object.entries(input.mediaPolicy).flatMap(([kind, route]) =>
     route.choice.mode === "explicit" && input.capabilities.includes(route.choice.provider) ? [kind] : []);
   const edits = [...(input.priorEdits ?? []), ...(input.edit !== null ? [input.edit] : [])];
   const common: AuthorContextInput = {
     brief: input.brief, engine: input.engine, capabilities,
-    edit: edits,
+    edit: edits, hasDesignFile: !sourceOnly,
     ...(input.skeleton ? { skeleton: input.skeleton } : {}),
     locks: input.locks.flatMap((statement, i) => statement.trim() ? [{
       id: "constraint-" + (i + 1), category: "rule" as const, lockedAtRevision: 1, statement,
@@ -68,14 +77,14 @@ function compose(input: Parameters<ComposeContext>[0], version?: typeof previous
   }, "cloud", version) : input.phase === "repair" ? repair : initial;
   // Add the shared rule instructions once. Keep the host policy stable for
   // outstanding author leases. The request digest binds the actual prompt.
-  const guidance = version !== "cloud-v0.3.4" ? [
+  const guidance = !sourceOnly && version !== "cloud-v0.3.4" ? [
     current.system.includes(ruleGuidance) || current.context.includes(ruleGuidance) ? "" : ruleGuidance,
     "Cloud rule diagnostics support key and tap sequences. Expose scalar metrics in getSnapshot().metrics before and after input. Boot and device motion alone cannot verify a gameplay rule.",
   ].filter(Boolean) : [];
   return {
     ...current, includesBrief: true, system: [current.system, hostPolicy, ...guidance].join("\n\n"),
-    directionPatches: !version,
-    policyDigest: digest({ initial, repair, host: oldHost ?? [initialHost, host], media: input.mediaPolicy, license: input.mediaLicense ?? null }),
+    directionPatches: !version && !sourceOnly, sourceOnly,
+    policyDigest: digest({ initial, repair, host: oldHost ?? [initialHost, repairHost], media: input.mediaPolicy, license: input.mediaLicense ?? null }),
     sharedPolicyDigest: current.policyDigest,
   };
 }
