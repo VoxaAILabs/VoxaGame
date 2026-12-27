@@ -14,6 +14,19 @@ export const PLAY_DIRECTION_GUIDANCE = [
   "This is revisable author intent. Never lock inferences. Only explicit constraints belong in gameplayRule. Check real feedback, repair mismatches and replay. Respect subsequent edits.",
 ].join(" ");
 
+// A host label, never free-form game or model text in the workbench's continue command.
+export function directionLabel(design: Pick<DesignConstraints, "playDirection">, english: boolean) {
+  switch (design.playDirection?.compare) {
+    case "omit-last": return english ? "Effect of the last input" : "最后一步的操作反馈";
+    case "repeat-first": return english ? "Effect of changing controls" : "换一种操作的反馈";
+    case "quick": return english ? "Effect of release timing" : "松手时机的反馈";
+  }
+}
+
+export function matchesDirectionLabel(design: Pick<DesignConstraints, "playDirection">, label: string) {
+  return label === directionLabel(design, true) || label === directionLabel(design, false);
+}
+
 const actions = {
   "omit-last": "Stop before the last control",
   "repeat-first": "Use the first control instead of the last",

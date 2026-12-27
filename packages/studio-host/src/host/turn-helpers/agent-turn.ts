@@ -8,7 +8,7 @@ import { cp, mkdtemp, readdir, realpath, rm } from "node:fs/promises";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import {
-  PLAY_DIRECTION_GUIDANCE, directionObservation, DIRECTION_REPAIR, GAMEPLAY_RULE_GUIDANCE,
+  PLAY_DIRECTION_GUIDANCE, directionLabel, matchesDirectionLabel, directionObservation, DIRECTION_REPAIR, GAMEPLAY_RULE_GUIDANCE,
   boundGameplayContrast, firstPlayablePolicy, lightingGaps, requiresExperienceProbe, requiresRealisticLighting,
   PlaytestEvidenceSchema,
   hasPlayableCheckpointEvidence,
@@ -125,7 +125,7 @@ import {
 } from "./refinement-decision.js";
 import { refinementTools } from "./refinement-tools.js";
 import { localRepairRequested, applyRepair } from "./apply-repair.js";
-import { checkedDirectionHead, directionGain, directionLabel, sameDirection } from "./direction-repair.js";
+import { checkedDirectionHead, directionGain, sameDirection } from "./direction-repair.js";
 import { replayGameplayRepair } from "./gameplay-repair.js";
 import { formatArtDirectionHint } from "../../project-lifecycle.js";
 import { playMomentContext } from "../../session/play-moment.js";
@@ -529,7 +529,7 @@ export async function submitAgentTurnOp(
       const selected = await verifyDesignConstraintsPreserved({ store: ctx.store, sourceRev: pin.sourceRev,
         baseline: sealedConstraints, allowArtDirectionChange: false, allowCustomInstructionsChange: false });
       const proposed = selected && sameDirection(sealedConstraints, selected) &&
-        [directionLabel(selected, true), directionLabel(selected, false)].includes(pin.ruleQuote);
+        matchesDirectionLabel(selected, pin.ruleQuote);
       if (!selected || (!proposed && boundGameplayContrast(selected)?.action !== pin.ruleQuote))
         throw new LedgerConflictError("The selected gameplay repair is missing its verified rule.");
       gameplayGuard(selected);

@@ -1,7 +1,9 @@
 import { expect, it } from "vitest";
 import type { AiSettings, LiveStageProgressSnapshot, PlaytestEvidence, RevisionRecord } from "@pressmake/protocol";
 import type { StudioProjectSnapshot } from "../types.js";
-import { buildLocalRetest, gameplayCandidate, gameplayFeedback, repairUsage } from "./gameplay-feedback.js";
+import { ExperienceProbeSchema } from "@pressmake/protocol";
+import { setActiveWorkbenchLocale } from "../i18n/runtime-locale.js";
+import { localRepairDifference, buildLocalRetest, gameplayCandidate, gameplayFeedback, repairUsage } from "./gameplay-feedback.js";
 
 const revision = { projectId:"p", revision:2, evidenceId:"proof2", artifactDigestHex:"a".repeat(64),
   sourceRev:"b".repeat(64) } as RevisionRecord;
@@ -50,4 +52,33 @@ it("describes the configured service before submitting a model request", () => {
   const service = (baseUrl: string) => ({activeEngine:"pi-byok",byok:{providerId:"custom",baseUrl}} as AiSettings);
   expect(repairUsage(service("http://127.0.0.1:8000/v1"))).toMatch(/本机|local/i);
   expect(repairUsage(service("https://model.example/v1"))).toMatch(/收费|charges/i);
+});
+
+it("explains only version-bound local comparisons, independently of the stored label language", () => {
+  const steps = [{ type: "tap", at: { target: "first" }, holdMs: 300 }, { type: "tap", at: { target: "second" } }];
+  const experienceProbe = ExperienceProbeSchema.parse({ action: "try", expected: "respond",
+    metric: { name: "status", equals: 1 }, desktop: steps, mobile: steps });
+  try {
+    for (const [compare, quote, zh, en] of [
+      ["repeat-first", "换一种操作的反馈", "重复第一次操作", "repeating the first action"],
+      ["omit-last", "Effect of the last input", "跳过最后一步", "skipping the last step"],
+      ["quick", "松手时机的反馈", "提前松开", "releasing early"],
+    ] as const) {
+      const design = { experienceProbe, playDirection: { compare, aim: "a", chosen: "b", over: "c", keep: "d" } };
+      const repair = { ...candidate, localRetest: true as const, quote };
+      const verified: LiveStageProgressSnapshot = { ...progress, gameplayRepair: repair,
+        verificationTrack: "full_gate", verificationLevel: "gameplay_verified" };
+      const text = (p: LiveStageProgressSnapshot) => localRepairDifference(p.gameplayRepair, design, revision, p);
+      setActiveWorkbenchLocale("zh-CN");
+      expect(text(verified)).toContain(zh);
+      setActiveWorkbenchLocale("en-US");
+      expect(text(verified)).toContain(en);
+      expect(text({ ...verified, gameplayRepair: { ...candidate, quote } })).toBeUndefined();
+      expect(text({ ...verified, gameplayRepair: { ...repair, quote: "unrelated rule" } })).toBeUndefined();
+      expect(text({ ...verified, evidenceId: "old" })).toBeUndefined();
+      expect(localRepairDifference(repair, { playDirection: design.playDirection }, revision, verified)).toBeUndefined();
+    }
+  } finally {
+    setActiveWorkbenchLocale(null);
+  }
 });

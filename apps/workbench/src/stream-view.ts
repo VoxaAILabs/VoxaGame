@@ -1,4 +1,4 @@
-import { gameplayCandidate, gameplayFeedback, localRepairLabel, repairUsage, supportsLocalRetest } from "./live-growth/gameplay-feedback.js";
+import { gameplayCandidate, gameplayFeedback, localRepairDifference, localRepairLabel, repairUsage, supportsLocalRetest } from "./live-growth/gameplay-feedback.js";
 import {
   resolveVisualDeliveryStatus,
   resolveVisualGateMode,
@@ -2115,12 +2115,14 @@ export function createStreamView(context: StreamViewContext) {
       card.appendChild(hint);
     }
     const candidate = gameplayCandidate(snap, progress);
+    const difference = localRepairDifference(candidate, snap.constraints, rev, progress);
     const gameplay = gameplayFeedback(rev, ev) ??
-      (candidate && tr(`待验证 · ${candidate.quote}`, `Not yet verified · ${candidate.quote}`));
-    if (gameplay) {
+      (!difference && candidate && tr(`待验证 · ${candidate.quote}`, `Not yet verified · ${candidate.quote}`));
+    for (const text of [gameplay, difference]) {
+      if (!text) continue;
       const line = document.createElement("div");
       line.className = "stream-result-gap";
-      line.textContent = gameplay;
+      line.textContent = text;
       card.appendChild(line);
     }
     if (candidate && progress) {

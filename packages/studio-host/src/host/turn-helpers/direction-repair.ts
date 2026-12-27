@@ -1,20 +1,11 @@
 import { verifyDesignConstraintsPreserved, readDesignConstraintsFromSourceRev } from "@pressmake/core";
 import {
-  canonicalJson, directionObservation, directionProbe, hasPlayableCheckpointEvidence, mediaBlocked,
+  canonicalJson, directionLabel, directionObservation, directionProbe, hasPlayableCheckpointEvidence, mediaBlocked,
   type CreationJobReceipt, type DesignConstraints, type ExperienceReviewView, type PlaytestEvidence, type RevisionRecord,
 } from "@pressmake/protocol";
 import type { CachedVerifiedCandidatePlaytest, OpenProjectSession } from "../types.js";
 import { experienceReviewOptions, readExperience } from "./experience-review.js";
 import { assessRefinementPerformance } from "./refinement-decision.js";
-
-// A host label, never free-form game or model text in the workbench's continue command.
-export function directionLabel(design: DesignConstraints, english: boolean) {
-  switch (design.playDirection?.compare) {
-    case "omit-last": return english ? "Effect of the last input" : "最后一步的操作反馈";
-    case "repeat-first": return english ? "Effect of changing controls" : "换一种操作的反馈";
-    case "quick": return english ? "Effect of release timing" : "松手时机的反馈";
-  }
-}
 
 export function sameDirection(base: DesignConstraints, next: DesignConstraints) {
   const signature = (d: DesignConstraints) => canonicalJson({
