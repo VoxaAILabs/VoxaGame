@@ -59,9 +59,20 @@ it.each(["controls", "batches"])("uses real Chromium events, isolated idle contr
   const root = await mkdtemp(path.join(os.tmpdir(), "action-review-"));
   const { executablePath } = await resolveChromiumBinary();
   const browser = await chromium.launch({ headless: true, chromiumSandbox: true, ...(executablePath ? { executablePath } : {}) });
-  let pages = 0;
+  const runs: string[][] = [];
   let cancelAfterFirstBatch: AbortController | undefined;
-  let batchCloses = 0;
+  // Each action needs its own idle replay. Setup may repeat there, the final input must not.
+  const checkRuns = (expected: string[]) => {
+    const actual: string[] = [];
+    for (const [index, keys] of runs.entries()) {
+      if (!keys.length || (keys.length === 1 && keys[0] === "KeyU")) continue;
+      actual.push(keys.join("+"));
+      expect(runs[index + 1]).toEqual(keys.slice(0, -1));
+    }
+    expect(actual).toEqual(expected);
+    expect(browser.contexts()).toHaveLength(0);
+    runs.length = 0;
+  };
   const source = (touch: boolean): ReviewSource => ({
     viewport: touch ? { ...desktop, id: "mobile", isMobile: true, hasTouch: true } : desktop,
     url: "data:text/html," + encodeURIComponent(`<meta name="viewport" content="width=device-width,initial-scale=1">
@@ -97,7 +108,8 @@ it.each(["controls", "batches"])("uses real Chromium events, isolated idle contr
     </script>`),
     bootTimeoutMs: 5000,
     open: async mode => {
-      pages++;
+      const inputs: string[] = [];
+      runs.push(inputs);
       const page = await browser.newPage({ viewport: desktop, hasTouch: touch, isMobile: touch, offline: true });
       await page.addInitScript(hostAudioProbeScript(mode));
       const cdp = await page.context().newCDPSession(page);
@@ -106,11 +118,16 @@ it.each(["controls", "batches"])("uses real Chromium events, isolated idle contr
         waitForBootReady: async () => {}, triggerRealStart: async () => {},
         evaluate: <T>(expr: string) => page.evaluate<T>(expr),
         readSnapshot: () => page.evaluate<GameSnapshot>("window.snapshot()"),
-        sendCdp: (method, args) => cdp.send(method as "Page.captureScreenshot", args),
+        sendCdp: async (method, args) => {
+          const receipt = await cdp.send(method as "Page.captureScreenshot", args);
+          if (args.type === "rawKeyDown") inputs.push(String(args.code));
+          if (args.type === "touchStart") inputs.push("touch");
+          return receipt;
+        },
         pause: ms => page.waitForTimeout(ms),
         close: async () => {
           await page.close();
-          if (cancelAfterFirstBatch && ++batchCloses === 12) cancelAfterFirstBatch.abort();
+          if (!inputs.length && runs.at(-2)?.[0] === "Digit6") cancelAfterFirstBatch?.abort();
         },
         clickPoint: async () => {}, tapPoint: async () => {},
         capturePngBytes: async () => undefined, pageErrors: [], consoleErrors: [], waivedConsoleErrors: [],
@@ -132,19 +149,19 @@ it.each(["controls", "batches"])("uses real Chromium events, isolated idle contr
       }));
       const first = cells.slice(0,6);
       expect(await inspect(cells)).toBeUndefined(); // oversized direct request
-      expect(pages).toBe(0);
+      expect(runs).toHaveLength(0);
       const batched = await inspect(first, undefined, false, [[cells[6]!, { ...cells[0]!, id: "duplicate" }]]);
       expect(batched?.actions?.filter(a => a.status === "observed").map(a => a.id)).toEqual(cells.map(c => c.id));
       expect(batched?.actions?.at(-1)).toMatchObject({ id: "duplicate", status: "unavailable", captures: 0 });
-      expect(pages).toBe(14);
+      const digits = cells.map((_, i) => "Digit" + (i + 1));
+      checkRuns(digits);
       cancelAfterFirstBatch = new AbortController();
       await expect(inspect(first, cancelAfterFirstBatch.signal, false, [[cells[6]!]])).rejects.toMatchObject({ name: "AbortError" });
-      expect(batchCloses).toBe(12);
-      expect(browser.contexts()).toHaveLength(0);
+      checkRuns(digits.slice(0, first.length));
       return;
     }
     expect(await inspect([tap], undefined, true)).toBeUndefined();
-    expect(pages).toBe(0);
+    expect(runs).toHaveLength(0);
     // A held pose needs a complete screenshot bracket before keyup.
     const held: ActionProbe = { ...delayed, id: "hold", desktop: [{ type: "key", code: "KeyH", holdMs: 800 }],
       precondition: undefined, anchor: "held", observeMs: 200 };
@@ -152,7 +169,7 @@ it.each(["controls", "batches"])("uses real Chromium events, isolated idle contr
     expect(review.actions?.map(a => [a.id, a.status])).toEqual([
       ["open", "observed"], ["hold", "observed"], ["paint", "observed"], ["also-paint", "unavailable"],
     ]);
-    expect(pages).toBe(6);
+    checkRuns(["KeyU+KeyF", "KeyH", "touch"]);
     expect(review.actionsDigestHex).toBe(actionReviewDigest(review));
     expect(actionReviewDigest({ ...review, mappedPhrases: ["Unfold"] })).not.toBe(review.actionsDigestHex);
     expect(actionReviewDigest({ ...review, seed: 9 })).not.toBe(review.actionsDigestHex);
