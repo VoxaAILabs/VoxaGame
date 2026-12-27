@@ -1,5 +1,5 @@
 import path from "node:path";
-import { isOutsideRoot, probeImageBytes, readRegularFileBounded } from "@pressmake/core";
+import { isOutsideRoot, probeImageBytes, readRegularFileBounded, sanitizeLocalPathsForStorage } from "@pressmake/core";
 import { linkAuthorShots, type AuthorReference, type AuthorShot } from "@pressmake/core/authoring";
 import { reviewManifestForEvidence, type PlaytestEvidence, type VisualReviewEvidenceFrame,
   type VisualReviewEvidenceManifest } from "@pressmake/protocol";
@@ -37,7 +37,7 @@ export function packetShots(frames: readonly BlindVisualCriticFrame[], manifest:
 
 export interface CandidateTargets {
   brief: string;
-  read(): Promise<readonly AuthorTarget[]>;
+  read?(): Promise<readonly AuthorTarget[]>;
   /** Refinement targets already accompany the baseline in the author request. */
   attached?: boolean;
 }
@@ -65,7 +65,7 @@ export async function candidateShots(input: {
   signal?: AbortSignal | undefined;
 }) {
   const { targets, evidence, root, evidenceDir, sourceRev, signal } = input;
-  const resolved = await targets.read();
+  const resolved = await targets.read?.() ?? [];
   if (!resolved.length && !input.keyFrame) return;
   const references = resolved.map(t => t.reference);
   const manifest = evidence.startSceneId === input.scene && evidence.seed === input.seed ? capturedManifest(evidence) : undefined;
@@ -87,9 +87,14 @@ export async function candidateShots(input: {
     if (isOutsideRoot(path.relative(evidenceDir, file))) return;
     try {
       const bytes = await readRegularFileBounded(file, 1_500_000, signal);
-      if (sha256Hex(bytes) !== frame.sha256Hex || probeImageBytes(bytes, { stillOnly: true }).mediaType !== "image/png") return;
+      if (sha256Hex(bytes) !== frame.sha256Hex) return;
+      const info = probeImageBytes(bytes, { stillOnly: true });
+      if (info.mediaType !== "image/png") return;
       const label = "Capture " + (frames.length + 1);
-      captures.push(describe(frame, manifest!, label));
+      const captured = describe(frame, manifest!, label);
+      captured.shot.width = info.width;
+      captured.shot.height = info.height;
+      captures.push(captured);
       frames.push({ name: [label, shot.viewport, entry.camera].join(" "), dataUrl: "data:image/png;base64," + bytes.toString("base64") });
     } catch {
       signal?.throwIfAborted();
@@ -104,10 +109,12 @@ export async function candidateShots(input: {
   const generated = !targets.attached && resolved.find(t => t.reference.source === "generated-study");
   const comparison = {
     sourceRev, artifactDigestHex: evidence.artifactDigestHex, seed: evidence.seed, inputTraceDigest: manifest?.inputTraceDigest,
-    ...(input.keyFrame ? { keyFrame: input.keyFrame } : {}),
+    ...(input.keyFrame ? { keyFrame: sanitizeLocalPathsForStorage(input.keyFrame) } : {}),
     captures,
     targets: shotLinks(targets.brief, captures.map(c => c.shot), references),
-    guidance: "Match target ordinal in the original author attachments or the separate generated study. Compare size, contrast and visible consequences only if view and pose agree. No exact lens match. Missing or mismatched shots are unverified. Replay the same input and viewport.",
+    guidance: (references.length ? "Match target ordinal in author attachments or the separate generated study. " :
+      "Key frame is editable design intent only. ") +
+      "Compare size, contrast and visible consequences only if view and pose agree. No exact lens match. Missing or mismatched shots are unverified. Replay the same input and viewport.",
   };
   return { frames, comparison, ...(generated ? { authorReferenceDataUrl: generated.image.dataUrl } : {}) };
 }

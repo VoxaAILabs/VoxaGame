@@ -36,7 +36,7 @@ export function creatorTargets(images: readonly UserPromptImageAttachment[] | un
       const info = probeImageBytes(bytes, { maxBytes: MAX_REFERENCE_IMAGE_RAW_BYTES, stillOnly: true });
       if (info.mediaType !== image.mediaType || encoded.replace(/=+$/, "") !== bytes.toString("base64").replace(/=+$/, "")) return [];
       image.dataUrl = "data:" + info.mediaType + ";base64," + bytes.toString("base64");
-      return [{ image, reference: { number: index + 1, source: "creator" as const, sha256Hex: sha256Hex(bytes),
+      return [{ image, reference: { number: index + 1, width: info.width, height: info.height, source: "creator" as const, sha256Hex: sha256Hex(bytes),
         ...(image.name ? { name: image.name } : {}) } }];
     } catch {
       return [];

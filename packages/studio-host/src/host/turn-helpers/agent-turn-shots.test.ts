@@ -67,7 +67,7 @@ it("uses the actual selected packet order even when critic sampling reordered th
   const built = await buildBlindVisualCriticPacket({ manifest, originalPrompt: "Explore.", evidenceBaseDir: root, maxFrames: 2 });
   if (!built.ok) throw new Error(built.reason);
   const { shots } = refinementAttachments(built.packet.frames, manifest, [image("UI.png")], creationMediaPolicy(""));
-  expect(shots[1]).toEqual({ label: "Frame 2", role: "hud_overlay", viewport: "mobile", phase: "action" });
+  expect(shots[1]).toEqual({ width: 1, height: 1, label: "Frame 2", role: "hud_overlay", viewport: "mobile", phase: "action" });
 });
 
 it("distinguishes an authorized single asset from image generation and avoids guessing unknown roles", () => {

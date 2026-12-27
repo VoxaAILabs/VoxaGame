@@ -4,6 +4,8 @@ import { effectiveMediaRules, mediaBlocked, mediaDecision, type CreatorMediaPoli
  * descriptors. Never return filenames, creator prose, paths or image contents. */
 export interface AuthorShot {
   label: string;
+  width?: number;
+  height?: number;
   role: "clean_gameplay" | "hud_overlay" | "action_burst";
   viewport?: "desktop" | "mobile" | "mobile-landscape";
   phase?: "action" | "start" | "before input" | "alternate view" | "peak" | "after";
@@ -11,6 +13,8 @@ export interface AuthorShot {
 
 export interface AuthorReference {
   number: number;
+  width?: number;
+  height?: number;
   name?: string;
   source?: "creator" | "generated-study";
   sha256Hex?: string;
@@ -43,7 +47,7 @@ function phaseHint(text: string): AuthorShot["phase"] {
  * Match only within an indicated device, presentation and moment. Host camera
  * labels describe views, not lens intrinsics or identical game-space poses. */
 export function linkAuthorShots(brief: string, shots: readonly AuthorShot[], references: readonly AuthorReference[]) {
-  return references.map(({ number, name, source = "creator", sha256Hex, viewport, phase }, index) => {
+  return references.map(({ number, name, source = "creator", sha256Hex, viewport, phase, width, height }, index) => {
     const hint = source === "creator" ? brief.match(new RegExp(
       "(?:图(?:片)?|\\b(?:image|reference|ref))\\s*#?\\s*" + number +
       "(?!\\d)([^,，。;；\\n]{1,80})", "iu",
@@ -61,8 +65,15 @@ export function linkAuthorShots(brief: string, shots: readonly AuthorShot[], ref
       const key = shot.viewport + "/" + ui(shot);
       if (!picks.has(key) || (shot.phase === "action" && picks.get(key)?.phase !== "action")) picks.set(key, shot);
     }
-    const matches = [...picks.values()].sort((a, b) => Number(ui(a)) - Number(ui(b)));
-    return { number, source, ordinal: index + 1, sha256Hex, role, viewport, phase, matches } as const;
+    // An anonymous portrait could be a tall asset or a handset screenshot.
+    // Aspect is a viewing suggestion only. Never assign a role or device from it.
+    const distance = (s: AuthorShot) => width && height && s.width && s.height
+      ? Math.abs(Math.log((width * s.height) / (height * s.width))) : Infinity;
+    const matches = [...picks.values()].sort((a, b) => distance(a) - distance(b) || Number(ui(a)) - Number(ui(b)));
+    const closest = matches[0];
+    const aspectHint = !viewport && closest && Number.isFinite(distance(closest))
+      ? closest.label + " has the closest aspect ratio. Device and purpose are unconfirmed." : undefined;
+    return { number, source, ordinal: index + 1, sha256Hex, width, height, role, viewport, phase, matches, aspectHint } as const;
   });
 }
 
@@ -78,11 +89,12 @@ export function authorShotIndex(brief: string, shots: readonly AuthorShot[], ref
   };
   return [
     "Author-only shot index. Targets follow the baseline, in listed order. Never use targets as captures or production assets.",
-    ...linkAuthorShots(brief, shots, references).map(({ number, role, source, viewport, phase, matches }) => {
+    ...linkAuthorShots(brief, shots, references).map(({ number, role, source, viewport, phase, matches, aspectHint }) => {
       const target = source === "creator" ? "Reference " + number : "Generated study";
       const labels = matches.map(s => [s.viewport, s.role, s.phase, s.label].join(" "));
       const missing = "no comparable " + [viewport, phase, role === "UI" ? "HUD" : "gameplay"].filter(Boolean).join(" ") + " view. Recapture before judging.";
-      return target + " (" + role + ") " + (labels.length ? "↔ " + labels.join(", ") + " — " + cues[role] + "." : missing);
+      return target + " (" + role + ") " + (labels.length ? "↔ " + labels.join(", ") + " — " + cues[role] + "." : missing) +
+        (aspectHint ? " " + aspectHint : "");
     }),
     "Check inferred roles, angle and moment visually. Without camera intrinsics, projection is unknown. Skip mismatched views.",
     fallback, replay,
