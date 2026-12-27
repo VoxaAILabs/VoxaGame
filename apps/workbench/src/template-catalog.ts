@@ -82,6 +82,7 @@ export function resolveStarterPromptRecipes(
       return [...tpl.starterPromptRecipes];
     }
   }
+  if (skeletonId && skeletonId !== "blank") return [];
   if (isEn) {
     return [
       "Design a top-down pixel dungeon adventure with auto-attacks, loot chests, and 3 stages",

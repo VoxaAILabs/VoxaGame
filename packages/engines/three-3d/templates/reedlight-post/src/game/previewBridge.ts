@@ -1,4 +1,5 @@
 import { createStageDirectEditBridge } from "@pressmake/game-sdk";
+import { handleStageRetry, type StageRetry } from "@pressmake/game-sdk/recent-play";
 import type { LiveArtRecipeDescriptor, LiveArtRecipePatchResponse } from "@pressmake/three-runtime/live-art-recipe";
 import type { Run, Tuning } from "./state.ts";
 import { RIDER_STOPS } from "./stack.ts";
@@ -21,6 +22,7 @@ interface BridgeHandshakeMeta {
 }
 
 export interface BridgeControllerDeps {
+  recent?: StageRetry;
   getRun: () => Run;
   getTuning: () => Tuning;
   applyTuningPatch: (patch: Partial<Tuning>) => void;
@@ -91,6 +93,7 @@ export function initDormantPreviewBridge(deps: BridgeControllerDeps): () => void
   let selectedObjectId: string | null = null;
 
   const stopPort = () => {
+    deps.recent?.connect(false);
     if (projTimer !== null) {
       window.clearInterval(projTimer);
       projTimer = null;
@@ -121,6 +124,7 @@ export function initDormantPreviewBridge(deps: BridgeControllerDeps): () => void
     const s = deps.getRun();
     return {
       appliedRevision: tuning.getAppliedRevision(),
+      recentTake: deps.recent?.take(),
       type: "pm:bridge:projection",
       protocolVersion: 1,
       phase: s.phase,
@@ -150,6 +154,10 @@ export function initDormantPreviewBridge(deps: BridgeControllerDeps): () => void
     const reqId = typeof msg.reqId === "string" ? msg.reqId : undefined;
 
     if (tuning.handleTuningMessage(msg, activePort, projection)) return;
+    if (handleStageRetry(msg, activePort, deps.recent, deps.getRun(), tuning.getAppliedRevision())) {
+      pushProjection();
+      return;
+    }
     if (msg.type === "pm:bridge:patch_object") {
       const objectId = typeof msg.objectId === "string" ? msg.objectId : "";
       const documentRevision =
@@ -269,6 +277,7 @@ export function initDormantPreviewBridge(deps: BridgeControllerDeps): () => void
     const port = ev.ports[0]!;
     activePort = port;
     port.onmessage = ev => { if (activePort === port) handlePortMessage(ev); };
+    deps.recent?.connect(true);
     port.start();
     port.postMessage({
       type: "pm:bridge:ready",

@@ -1647,7 +1647,7 @@ describe("Workbench LAN Mobile QR Modal & 3D Assets Workshop UX", () => {
       await p.locator("#cloud-publish-modal").waitFor({ state: "visible" });
       const publishBtn = p.locator('[data-cloud-action="publish"]');
       await publishBtn.waitFor({ state: "visible" });
-      expect(await publishBtn.textContent()).toBe("一键发布");
+      expect(await publishBtn.textContent()).toBe("生成试玩链接");
 
       // A blocked v1 cannot be uploaded on failure or supply the readiness for the newly sealed v2.
       await p.evaluate(() => {
@@ -1703,7 +1703,7 @@ describe("Workbench LAN Mobile QR Modal & 3D Assets Workshop UX", () => {
 
       const publishBtn = p.locator('[data-cloud-action="publish"]');
       await publishBtn.waitFor({ state: "visible" });
-      expect(await publishBtn.textContent()).toBe("一键发布");
+      expect(await publishBtn.textContent()).toBe("生成试玩链接");
       expect(await p.evaluate(() => (window as unknown as Lan3dFixtureWindow).qaLan3d.cloudPublishCalls.length)).toBe(0);
 
       expect(await p.locator('[data-cloud-action="run-full-ship-check"]').count()).toBe(0);

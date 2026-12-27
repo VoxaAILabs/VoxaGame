@@ -11,6 +11,7 @@ import {
   type BridgeProjectedStageObject,
   type PointEditFrameIdentity,
 } from "./bridge-client.js";
+import { pointPaintValue } from "./studio-ux/point-paint.js";
 import { tr } from "./i18n/runtime-locale.js";
 import { canonicalizeEditablePropSpec } from "./session/creator-session-client.js";
 import {
@@ -826,6 +827,7 @@ const POINT_EDIT_GENERIC_NOUNS = [
 const POINT_EDIT_MATERIAL_KEY_RE = /^(?:color|tint|roughness|metalness|opacity|glazeFinish|emissive)$/i;
 
 export interface PointEditAttachmentHint {
+  readonly paint?: { readonly key: string; readonly original: string };
   readonly mode: "direct_entity" | "pixel_reference" | "synchronizing";
   readonly chipLabel: string;
   readonly placeholder: string;
@@ -869,11 +871,17 @@ export function describePointEditAttachmentHint(input: {
         stageEntity?.label?.trim() ||
         input.verifiedEntityBinding.stableObjectRef.label.trim() ||
         input.verifiedEntityBinding.entityId;
+      const colors = liveProps.filter(spec => spec.type === "color");
+      const primary = colors.filter(spec => /^(color|tint)$/i.test(spec.key));
+      const paint = primary.length === 1 ? primary[0] : colors.length === 1 ? colors[0] : undefined;
+      const current = paint && (stageEntity?.props?.[paint.key] ?? doc.props[paint.key] ?? paint.defaultValue);
+      const original = typeof current === "string" && current.startsWith("#") && pointPaintValue(current);
       const examples: string[] = [];
       if (liveProps.some((spec) => spec.type === "color")) examples.push(tr("改成红色", "make it red"));
       if (liveProps.some((spec) => spec.key === "scale")) examples.push(tr("放大一点", "make it bigger"));
       return {
         mode: "direct_entity",
+        ...(paint && original ? { paint: { key: paint.key, original } } : {}),
         chipLabel: tr(`已点中「${label}」· 可直接调整`, `Selected "${label}" · Direct edit ready`),
         placeholder: tr(
           `已点中物体「${label}」，可以直接调整${examples.length ? `（如${examples.join("、")}）` : ""}`,
@@ -1174,7 +1182,12 @@ export function normalizePointEditPrompt(input: {
     .replace(/\s+/g, " ")
     .trim();
 
-  if (!POINT_EDIT_ENTITY_PROMPT_RE.test(singleEditPhrase(normalized))) {
+  const phrase = singleEditPhrase(normalized);
+  if (!POINT_EDIT_ENTITY_PROMPT_RE.test(phrase)) {
+    const shade = pointPaintValue(phrase);
+    if (shade && /亮|\bbright\b/i.test(phrase)) {
+      return { eligible: true, intent: "entity", normalizedText: shade, targetEntityId: input.pointedEntity.entityId };
+    }
     return { eligible: false, reason: "unsupported_single_edit" };
   }
 
@@ -1579,10 +1592,10 @@ export function createStagePointEditController(
         );
       } else {
         deps.hintText.textContent = hasEditableTargets
-          ? tr("单击想调整的物体，或拖框附上位置参考图 · Esc 取消", "Click an object to edit, or drag a box as a reference · Esc to cancel")
+          ? tr("点选物体直接改，或框出想改的地方", "Pick an object to edit or drag to mark an area")
           : objectListIncomplete
-            ? tr("当前画面无法确认点选目标：单击或拖框将作为位置参考图 · Esc 取消", "Selectable objects unavailable: click or drag to attach a position reference · Esc to cancel")
-            : tr("当前画面未声明可点改物体：单击或拖框将作为位置参考图 · Esc 取消", "No direct-edit objects declared: click or drag to attach a position reference · Esc to cancel");
+            ? tr("暂时认不出物体，点一下或框选位置附图", "Can't identify objects here. Click or drag to attach a reference.")
+            : tr("点一下或框选想改的地方，附到对话里", "Click or drag to attach this area to your message");
       }
       return true;
     } catch {

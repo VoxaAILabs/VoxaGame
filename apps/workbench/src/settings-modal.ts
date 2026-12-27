@@ -324,6 +324,15 @@ export function createSettingsModal(context: SettingsModalContext) {
 
   function updateAiFooterChrome(): void {
     const ready = isAiReady();
+    dom.welcomeOverlay?.toggleAttribute?.("data-needs-ai", !ready);
+    if (ready) dom.inpWelcomeHeroIdea?.removeAttribute?.("aria-describedby");
+    else dom.inpWelcomeHeroIdea?.setAttribute?.("aria-describedby", "home-create-note");
+    const createLabel = dom.btnWelcomeHeroCreate?.querySelector?.("span");
+    if (createLabel) {
+      const key = ready ? "home.heroCreate" : "home.checkIdea";
+      createLabel.dataset.i18n = key;
+      createLabel.textContent = i18n.t(key);
+    }
     const canOpenSwitcher = hasAnySwitcherCandidateFrom(settingsState.aiSettings, localState);
     dom.composerAiDot.className = ready ? "status-dot" : "status-dot amber";
     dom.composerAiCaret.classList.toggle("hidden", !canOpenSwitcher);
@@ -502,7 +511,7 @@ export function createSettingsModal(context: SettingsModalContext) {
       setNavBadge(dom.navBadgeGodot, tr("未安装", "Not installed"), "default");
     }
     setNavBadge(dom.navBadgeMcp, tr("13 工具", "13 tools"), "ready");
-    const appVer = `v${shellState.desktopInfo?.appVersion ?? "0.3.8"}`;
+    const appVer = `v${shellState.desktopInfo?.appVersion ?? "0.3.9"}`;
     setNavBadge(dom.navBadgeDiagnostics, appVer, "default");
     dom.appUpdateVersionBadge.textContent = appVer;
     setNavBadge(dom.navBadgeStudio, i18n.getLocale(), "default");
@@ -752,6 +761,9 @@ export function createSettingsModal(context: SettingsModalContext) {
     localState.aiModalProjectId = null;
     dom.aiSettingsModal.classList.remove("open");
     dom.aiSettingsModal.setAttribute("aria-hidden", "true");
+    if (shell.getSurface?.() === "home" && dom.inpWelcomeHeroIdea?.value.trim()) {
+      dom.inpWelcomeHeroIdea.focus({ preventScroll: true });
+    }
     if (dom.inpByokSecret) dom.inpByokSecret.value = "";
     context.assets.refreshOpenSlotDrawer();
   }

@@ -9,6 +9,7 @@ import {
   ExecutionPlanProposalSchema,
   ExternalCliSnapshotSchema,
   MAX_REFERENCE_IMAGE_ATTACHMENTS,
+  MAX_REFINEMENT_ORIGINALS,
   MAX_REFERENCE_IMAGE_BASE64_CHARS,
   MAX_REFERENCE_IMAGE_RAW_BYTES,
   TurnQuestionnaireSchema,
@@ -552,7 +553,8 @@ export class ClaudeCodeCodingSession implements CodingSession {
         }
       }
 
-      const attachments = (request.userAttachments ?? []).slice(0, MAX_REFERENCE_IMAGE_ATTACHMENTS);
+      const refining = request.stageRouting?.isolatedRefinement;
+      const attachments = (request.userAttachments ?? []).slice(0, refining ? MAX_REFINEMENT_ORIGINALS : MAX_REFERENCE_IMAGE_ATTACHMENTS);
       for (let i = 0; i < attachments.length; i++) {
         const att = attachments[i]!;
         const compact = downscalePngDataUrlForAi(att.dataUrl, 1280);
@@ -563,7 +565,7 @@ export class ClaudeCodeCodingSession implements CodingSession {
         const filePath = path.join(dir, `attachment-${i + 1}-${safeBase}.${parsed.ext}`);
         await writeAttachment(filePath, parsed.bytes);
         stagedLines.push(
-          `- Creator attached reference image${att.name ? ` (${att.name})` : ""}: ${filePath}`,
+          `- ${refining ? "Author review image" : "Creator attached reference image"}${att.name ? ` (${att.name})` : ""}: ${filePath}`,
         );
       }
 

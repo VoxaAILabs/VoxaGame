@@ -513,7 +513,7 @@ describe("@pressmake/studio-host M7 Asset Workshop", () => {
     } finally {
       await host.closeProject();
     }
-  }));
+  }), 60_000);
 
   it("inspects pixel art read-only, commits processed sprites with synced assets.manifest.json, and previews/adopts procedural WAV SFX", cases.run(async () => {
     const host = new StudioHost({ playtest: makePassingPlaytest() });

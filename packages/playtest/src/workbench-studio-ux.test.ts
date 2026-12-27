@@ -3,7 +3,6 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import {
   ART_RECIPE_FAMILY_IDS,
   CANONICAL_TEMPLATE_CATALOG,
-  FEATURED_WEB_TEMPLATES,
   templateCoverFile,
   ART_RECIPE_PRESETS,
   type ArtRecipeFamilyId,
@@ -840,19 +839,27 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
     expect(welcomeBodyText).not.toContain("\u9996\u7248\u8303\u56f4 vs \u540e\u7eed\u6269\u5c55");
     expect(welcomeBodyText).not.toContain("\u521b\u4f5c\u524d\u89c4\u5212");
 
-    // Submit form -> pure user prompt reaches project creation without any manual style suffix
+    // An original needs a connection. Keep the exact input until a second explicit submit.
+    await p.locator("#btn-welcome-hero-create").click();
+    await p.locator("#ai-settings-modal.open").waitFor();
+    expect(await p.evaluate(() => (window as UxFixtureWindow).uxQa.createdProjects)).toEqual([]);
+    expect(await p.evaluate(() => (window as UxFixtureWindow).uxQa.submittedTurns)).toEqual([]);
+    await p.locator("#btn-ai-save-apply").click();
+    expect(await welcomeInput.inputValue()).toBe("做一款海边卡丁车漂移");
+    // Explicit template adaptation still enters the workspace without an account.
+    await welcomeInput.fill("改编 reedlight-post 模板，做一款海边卡丁车漂移");
     await p.locator("#btn-welcome-hero-create").click();
     await expect.poll(() =>
       p.evaluate(() => (window as UxFixtureWindow).uxQa.createdProjects.length),
     ).toBe(1);
     const created = await p.evaluate(() => (window as UxFixtureWindow).uxQa.createdProjects[0]);
-    expect(created?.initialPrompt).toBe("\u505a\u4e00\u6b3e\u6d77\u8fb9\u5361\u4e01\u8f66\u6f02\u79fb");
+    expect(created?.skeletonId).toBe("reedlight-post");
 
     // Workspace composer also has zero style dropdown DOM and 0px jump while typing + IME
     expect(await p.locator("#ws-composer-tools-slot #composer-fast-brief-bar").count()).toBe(0);
     expect(await p.locator("[data-art-pill-trigger]").count()).toBe(0);
     const composerInput = p.locator("#composer-input");
-    expect(await composerInput.inputValue()).toBe("\u505a\u4e00\u6b3e\u6d77\u8fb9\u5361\u4e01\u8f66\u6f02\u79fb");
+    expect(await composerInput.inputValue()).toBe("改编 reedlight-post 模板，做一款海边卡丁车漂移");
     await composerInput.fill("");
 
     const beforeComposerBox = await p.locator("#composer-box").boundingBox();
@@ -2099,7 +2106,11 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
     expect(await blankCard.locator("svg").count()).toBe(0);
     expect(await blankCard.locator(".welcome-recent-name").textContent()).toBe("\u6df1\u591c\u4fee\u8868\u94fa");
 
-    // 2. Home shows four ranked 3D templates. Check each built cover, including its binding to the card.
+    expect(await p.locator("#welcome-recents").evaluate(node =>
+      Boolean(node.compareDocumentPosition(document.getElementById("home-templates-section")!) & Node.DOCUMENT_POSITION_FOLLOWING),
+    )).toBe(true);
+
+    // 2. Home shows the featured 2D and 3D templates. Check each built cover, including its binding to the card.
     const welcomeInputInsetLeft = await p.locator("#inp-welcome-hero-idea").evaluate((el) => {
       const form = el.closest("#welcome-hero-form")!;
       return (el.getBoundingClientRect().left - form.getBoundingClientRect().left) + parseFloat(getComputedStyle(el).paddingLeft);
@@ -2116,8 +2127,8 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
         await img.decode();
         return [img.closest("article")?.dataset.quickSkeleton, new URL(img.src).pathname];
       })));
-    expect(homeCovers).toEqual(FEATURED_WEB_TEMPLATES.filter(t => t.engine === "three-3d").slice(0, 4)
-      .map(({ templateId }) => [templateId, "/media/" + templateCoverFile(templateId)]));
+    expect(homeCovers).toEqual(["pixel-dash", "unbound-nightline", "reedlight-post", "breakwater-ops"]
+      .map((templateId) => [templateId, "/media/" + templateCoverFile(templateId)]));
 
     const noHorizontalOverflow = (node: Element) => node.scrollWidth <= node.clientWidth + 1;
     for (const width of [960, 560]) {

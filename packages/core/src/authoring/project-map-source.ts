@@ -151,7 +151,9 @@ export function scanSource(path: string, text: string, settings: ReadonlySet<str
       const siblings = member && settings.has(value) ? fields.get(syntax(i - 2) ?? "")?.size : 0;
       const op = syntax(after);
       const next = syntax(after + 1);
-      const write = op === "=" && next !== "=" && next !== ">" ||
+      const prefix = member ? i - 3 : i - 1;
+      const write = (syntax(prefix) === "+" || syntax(prefix) === "-") && syntax(prefix - 1) === syntax(prefix) ||
+        op === "=" && next !== "=" && next !== ">" ||
         /^[+*/%-]$/.test(op ?? "") && next === "=" ||
         (op === "+" || op === "-") && next === op;
       const definition = !literal && /^(function|class|func)$/.test(prev ?? "");

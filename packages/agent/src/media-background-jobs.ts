@@ -1,4 +1,5 @@
 import type { MediaOperationKind } from "@pressmake/protocol";
+import { isAuthorStudyPath } from "@pressmake/core/authoring";
 import { redactMediaProviderText } from "./media-network.js";
 
 export interface BackgroundMediaJobProgress {
@@ -438,6 +439,9 @@ export class BackgroundMediaJobManager {
   }
 
   private publishNotice(entry: ActiveEntry<unknown>, classified: MediaJobSettledClassification): void {
+    // Only the originating author can inspect a study. Asset-ready notices
+    // also reach the workbench, independently of the agent's notice queue.
+    if (entry.kind === "image" && isAuthorStudyPath(entry.outputPath)) return;
     const httpStatus = safeHttpStatus(classified.httpStatus);
     const providerErrorCode = safeErrorToken(classified.providerErrorCode);
     const providerErrorCategory = safeErrorToken(classified.providerErrorCategory);

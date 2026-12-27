@@ -44,7 +44,8 @@ export function reviewClockScript(mode: ExperienceReviewRequest["audio"]) {
       // the bounded replay in this isolated verification page.
       const release = e => {
         if (active && e.isTrusted && releases.length < 64)
-          releases.push({ step, atMs: now(), control: e.code ?? (e.pointerType === "touch" ? "touch" : "MouseLeft") });
+          releases.push({ step, atMs: now(), ...(e.type === "pointerup" ? { point: [e.clientX, e.clientY] } : {}),
+            control: e.code ?? (e.pointerType === "touch" ? "touch" : ["MouseLeft", "MouseMiddle", "MouseRight"][e.button] ?? "mouse") });
       };
       window.addEventListener("keyup", release, true);
       window.addEventListener("pointerup", release, true);

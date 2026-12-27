@@ -165,6 +165,20 @@ describe("StudioHost Phase 2/3 thin Studio UX RPCs", () => {
         variantB: { enemySpawnBudget: 2 },
       })).rejects.toThrow(/没有与书签能力基准对应的声明/);
 
+      for (const [bookmarkId, key] of [
+        ["bm-core-action", "boatTopSpeed"],
+        ["bm-orbit-settle", "turnRate"],
+        ["bm-mechanism-recover", "detentSteps"],
+      ] as const) {
+        await expect(host.runFeelABReplay({
+          ...scope, bookmarkId, variantA: { [key]: 4 }, variantB: { [key]: 5 },
+        })).rejects.toThrow(/没有与书签能力基准对应的声明/);
+      }
+      await expect(host.runFeelABReplay({
+        ...scope, bookmarkId: "bm-core-action",
+        variantA: { steerRate: 1, turnRate: 1.5 }, variantB: { steerRate: 1.8, turnRate: 0.9 },
+      })).rejects.toThrow(/重复指定/);
+
       // 3. Honest Four-Layer Qualification report (never claims real target device or blind human passed)
       const qual = await host.getQualificationReport({ ...scope });
       expect(qual.layers.target_device_budget.status).toBe("unverified_on_target_device");

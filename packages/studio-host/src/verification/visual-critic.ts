@@ -449,7 +449,7 @@ function selectPairedManifestFrameIndices(
   return { a: [...selected].map(p => p.a), b: [...selected].map(p => p.b) };
 }
 
-function selectManifestFramesForReview(
+export function selectManifestFramesForReview(
   frames: VisualReviewEvidenceManifest["frames"],
   maxFrames: number,
 ): VisualReviewEvidenceManifest["frames"] {

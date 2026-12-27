@@ -1663,6 +1663,8 @@ export interface CodingRunRequest {
   stageScreenshotDataUrl?: string;
   /** Optional creator-pasted/dropped reference images & annotated screenshots (max 4). */
   userAttachments?: UserPromptImageAttachment[];
+  /** The initial author turn has a live, private study reader and no supplied attachments. */
+  authorStudyAvailable?: true;
   /** Optional failed candidate CAS sourceRev when resuming a targeted repair turn. */
   resumeFromCandidateSourceRev?: string;
   repairFeedback?: AiRepairFeedback;

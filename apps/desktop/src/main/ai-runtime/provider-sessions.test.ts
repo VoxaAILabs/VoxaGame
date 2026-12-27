@@ -1,4 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
+import { authorStudy } from "@pressmake/core/authoring";
 import { creatorMediaPolicy, firstPlayablePolicy } from "@pressmake/protocol";
 import { executeUnifiedHostTool } from "@pressmake/agent";
 import { modelScope, stageModelPlan, generateProceduralGlbBuffer } from "@pressmake/core";
@@ -183,21 +184,100 @@ it("preserves isolated code and only blocks long literal stored secrets", async 
   });
 });
 
+it("keeps a composition study out of asset notifications, cross-turn collection and manual resume", async () => {
+  const rootDir = await mkdtemp(path.join(os.tmpdir(), "pm-study-"));
+  tempDirs.push(rootDir);
+  const host = makeMockHost({ rootDir, settings: AiSettingsSchema.parse({}), secrets: { openai: "local-test" } });
+  const bytes = encodePngRgba({ width: 3, height: 2, rgba: new Uint8Array(24).fill(89) });
+  const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({ data: [{ b64_json: bytes.toString("base64") }] }));
+  const media = new DesktopMediaExecutor({ ...host, artifactCacheRoot: () => path.join(rootDir, "artifacts"), fetchImpl });
+  const projectId = "study-project";
+  const prompt = "Generate a reference image.";
+  const policy = media.bindPolicy(projectId, creatorMediaPolicy(prompt));
+  const study = authorStudy(policy, "attempt", prompt)!;
+  const notices: string[] = [];
+  const unsubscribe = host.backgroundMediaJobs.subscribe(n => notices.push(n.operationId));
+  const signal = new AbortController().signal;
+  const submit = async (idempotencyKey: string, outputPath: string) => media.generateImageOperationWithSettings(
+    await host.getSettings(), { projectId, caller: "agent", prompt, providerId: "openai", idempotencyKey,
+      collectionOptions: { outputPath } }, signal, { waitBudgetMs: 0 });
+  try {
+    await expect(submit("target", study.outputPath)).resolves.toMatchObject({ outcome: "pending" });
+    await expect(submit("texture", "assets/floor.png")).resolves.toMatchObject({ outcome: "pending" });
+    await vi.waitFor(() => expect(notices).toContain("texture"));
+    await vi.waitFor(() => expect(host.getOrOpenMediaJobJournal().getJobByOperationId(projectId, "image", "target")?.status).toBe("completed"));
+    await expect(submit("target", study.outputPath)).resolves.toMatchObject({ outcome: "completed" });
+    await expect(media.recoverWorkerImage(projectId, "target", signal)).resolves.toMatchObject({
+      outcome: "completed", bytesBase64: bytes.toString("base64"),
+    });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(notices).toEqual(["texture"]);
+    const receipts = media.formatCrossTurnMediaReceipts(projectId, "unified");
+    expect(receipts).toContain("assets/floor.png");
+    expect(receipts).not.toContain(study.outputPath);
+    await expect(media.resumeMediaOperation(projectId, "image", "target", signal, { caller: "agent" }))
+      .rejects.toThrow(/composition stud/i);
+    media.bindPolicy(projectId, creatorMediaPolicy("No reference images"));
+    await expect(media.recoverWorkerImage(projectId, "target", signal)).rejects.toThrow("CREATOR_MEDIA_RESTRICTED");
+    await expect(submit("denied", study.outputPath)).rejects.toThrow("CREATOR_MEDIA_RESTRICTED");
+    await expect(submit("target", "assets/borrowed.png")).rejects.toThrow(/study/i);
+    await expect(submit("texture", "assets/floor.png")).resolves.toMatchObject({ outcome: "completed" });
+    const generateImage = vi.fn(async () => { throw Error("Unexpected generation"); });
+    const tools = {
+      mode: "execute" as const, toolSurface: "unified" as const, workspaceDir: rootDir, ops: createRestrictedWorkspaceOps(rootDir),
+      callbacks: { generateImage, resumeMediaOperation: () => media.resumeMediaOperation(projectId, "image", "target", signal) },
+    };
+    const manual = await executeUnifiedHostTool(tools, "pressmake_asset", { action: "generate_image", prompt, outputPath: study.outputPath });
+    expect(manual.ok).toBe(false);
+    expect(generateImage).not.toHaveBeenCalled();
+    const resumed = await executeUnifiedHostTool(tools, "pressmake_asset", {
+      action: "resume_media", kind: "image", operationId: "target", outputPath: "assets/borrowed.png",
+    });
+    expect(resumed.ok).toBe(false);
+    await expect(readFile(path.join(rootDir, "assets/borrowed.png"))).rejects.toMatchObject({ code: "ENOENT" });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  } finally {
+    unsubscribe();
+    await host[Symbol.asyncDispose]();
+  }
+});
+
 describe("Wave 3C — Desktop Staged Provider Session Routing & Honest Execution Receipts", () => {
-  it("publishes v1, blind review and staging self-review to v2 with MCP inside exec and zero provider tool items", async () => {
+  it.each(["none", "creator", "invalid", "study"] as const)(
+    "publishes v1, blind review and staging self-review to v2 with MCP inside exec and zero provider tool items (%s)", async target => {
     const rootDir = await mkdtemp(path.join(os.tmpdir(), "pm-codex-exec-"));
     tempDirs.push(rootDir);
     const dir = path.join(rootDir, "project");
     const modelId = "gpt-6.3-astra";
     const runtime = makeMockHost({ rootDir, secrets: {}, settings: AiSettingsSchema.parse({
-      activeEngine: "codex-cli", codex: { enabled: true, modelId, reasoningEffort: "xhigh" },
+      activeEngine: "codex-cli", codex: { enabled: true, modelId, reasoningEffort: "xhigh", imageGenerationEnabled: true },
     }) });
     let initialRequest: { payload: string; runId?: string; effort: string } | undefined;
     const screenshots: string[] = [];
     const prompts: string[] = [];
     let authorWorkspace: string | undefined;
     let privateHandoff = false;
-    const prompt = "Build a detailed 3D night rally game with street lamps.";
+    const prompt = target === "none" ? "Build a detailed 3D night rally game with street lamps." :
+      "Build a detailed 3D night rally game with street lamps and generate a reference image for the mobile composition.";
+    const reference = encodePngRgba({ width: 3, height: 2, rgba: new Uint8Array(24).fill(99) });
+    const dataUrl = "data:image/png;base64," + reference.toString("base64");
+    const media = makeMockMediaExecutor();
+    const journal = runtime.getOrOpenMediaJobJournal();
+    let submitted = 0;
+    let complete: (() => void) | undefined;
+    media.generateImageOperationWithSettings = async (_settings, args, _signal, opts) => {
+      expect(opts?.waitBudgetMs).toBe(0);
+      expect(args.aspectRatio).toBe("9:16");
+      expect(args.referenceImages).toBeUndefined();
+      submitted++;
+      const { job } = journal.claimSubmission({
+        projectId: args.projectId!, kind: "image", providerId: "offline", model: "offline",
+        idempotencyKey: args.idempotencyKey!, operationScoped: true, requestFingerprint: sha256Hex(Buffer.from(args.prompt)),
+        collectionOptions: args.collectionOptions!,
+      });
+      complete = () => journal.recordCompleted(job.jobId, { mediaType: "image/png", contentHash: sha256Hex(reference) });
+      return { outcome: "pending", provider: "offline", model: "offline", jobId: job.jobId };
+    };
     // Simulate only the provider. No item/started, item/completed or MCP stream
     // events. The real HTTP bridge executes operations against the active grant.
     vi.spyOn(CodexCodingSession.prototype, "run").mockImplementation(async function (this: CodexCodingSession, req, _emit, callbacks, turn) {
@@ -225,7 +305,17 @@ describe("Wave 3C — Desktop Staged Provider Session Routing & Honest Execution
         };
       }
       prompts.push(req.stageRouting!.stage);
-      if (refining) expect(req.userAttachments!.length).toBeGreaterThan(1);
+      if (refining) {
+        expect(req.userAttachments!.length).toBeGreaterThan(1);
+        if (target === "creator" || target === "study") {
+          expect(req.userAttachments![8]!.dataUrl).toBe(dataUrl);
+          expect(req.userPrompt).toContain("mobile clean_gameplay action Frame 2");
+        }
+      } else {
+        expect(req.userAttachments?.[0]?.dataUrl).toBe(target === "creator" ? dataUrl : undefined);
+        expect(!!callbacks?.authorStudy).toBe(target === "study");
+        expect(req.systemPrompt.includes("art-source/author-study/")).toBe(target === "study");
+      }
       const ops = createRestrictedWorkspaceOps(req.workspaceDir);
       const design = JSON.parse(await ops.readText("design-constraints.json"));
       design.experienceProbe = { action: "Accelerate the vehicle", expected: "Car moves forward",
@@ -248,7 +338,7 @@ describe("Wave 3C — Desktop Staged Provider Session Routing & Honest Execution
           method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + bridge.authToken },
           body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
         });
-        const payload = await response.json() as { result: { isError?: boolean; content: { type: string; text?: string }[] } };
+        const payload = await response.json() as { result: { isError?: boolean; content: { type: string; text?: string; data?: string }[] } };
         return payload.result;
       };
       try {
@@ -256,11 +346,35 @@ describe("Wave 3C — Desktop Staged Provider Session Routing & Honest Execution
         expect(attempt.isError).toBe(true);
         const update = await call("pressmake_tuning", { patch: { lampCount: refining ? 8 : 4 } });
         expect(update.isError, update.content[0]?.text).toBeFalsy();
+        if (!refining && target === "study") {
+          const outputPath = callbacks!.authorStudy!.outputPath;
+          const generated = await call("pressmake_asset", {
+            action: "generate_image", prompt: "Street lamps during the turn", outputPath, waitSeconds: 0,
+          });
+          expect(generated.isError, generated.content[0]?.text).toBeFalsy();
+          expect(JSON.parse(generated.content[0]!.text!)).toMatchObject({ outcome: "pending", workspaceFileWritten: false });
+          complete!();
+          await expect(ops.readBytes(outputPath)).rejects.toThrow();
+        }
         const checked = await call("pressmake_verify", { action: "playtest_candidate" });
         expect(checked.isError, checked.content[0]?.text).toBeFalsy();
         expect(checked.content.some(item => item.type === "image")).toBe(true);
         const summary = JSON.parse(checked.content[0]!.text!);
         expect(summary.promotable).toBe(true);
+        if (target === "creator" || target === "study") {
+          const comparison = summary.reviewContext.shotComparison;
+          expect(comparison.targets[0]).toMatchObject({
+            number: 1, sha256Hex: sha256Hex(reference), views: ["Capture 2"],
+            source: target === "creator" ? "creator" : "generated-study",
+          });
+          expect(comparison.captures.slice(0, 2).map((c: { shot: { viewport: string }; tick: number }) => [c.shot.viewport, c.tick]))
+            .toEqual([["desktop", 20], ["mobile", 20]]);
+          const bytes = checked.content.filter(c => c.type === "image").map(c => Buffer.from(c.data!, "base64"));
+          expect(bytes.slice(0, summary.attachedScreenshots).map(sha256Hex))
+            .toEqual(comparison.captures.map((c: { sha256Hex: string }) => c.sha256Hex));
+          expect(bytes.slice(summary.attachedScreenshots)).toEqual(!refining && target === "study" ? [reference] : []);
+          expect(checked.content[0]!.text).not.toContain(reference.toString("base64"));
+        }
         screenshots.push(summary.artifactDigestHex);
         if (!refining) {
           const db = new DatabaseSync(path.join(dir, ".pressmake", "ledger.sqlite"), { readOnly: true });
@@ -277,12 +391,24 @@ describe("Wave 3C — Desktop Staged Provider Session Routing & Honest Execution
     });
     let reviews = 0;
     const host = new StudioHost({
-      blenderExecutor: null, maxVisualRefinementRounds: 1,
-      codingSessionFactory: ({ project, workspaceDir, playtestCandidate, onStageReceipt }) => ({
+      blenderExecutor: null, maxVisualRefinementRounds: 1, mediaJobsDbPath: journal.dbPath,
+      mediaProviderFactory: ({ projectId }) => ({
+        providerAccountId: "media-default", modelName: "auto-image",
+        provider: {
+          kind: "byok-http", displayName: "Offline", id: "media-router", guaranteesIdempotencyKeyDedup: false,
+          async isAvailable() { return true; },
+          async generateImage() { throw new Error("Unexpected second submission"); },
+          async fetchJobArtifact({ idempotencyKey }) {
+            expect(journal.getJobByOperationId(projectId!, "image", idempotencyKey!)?.status).toBe("completed");
+            return { bytes: reference, mediaType: "image/png" };
+          },
+        },
+      }),
+      codingSessionFactory: ({ project, workspaceDir, playtestCandidate, onStageReceipt, turnToken }) => ({
         adapterKind: "mock", async cancel() {}, async awaitSettled() {}, async restore() {},
         async exportSnapshot() { return makeSettledRunResult("codex-cli", modelId).snapshot; },
-        run: (request, onEvent) => runDesktopStagedAgentTurn(runtime, makeMockMediaExecutor(),
-          { project, workspaceDir, request, toolSurface: "unified" },
+        run: (request, onEvent) => runDesktopStagedAgentTurn(runtime, media,
+          { project, workspaceDir, request, toolSurface: "unified", ...(turnToken ? { turnToken } : {}) },
           { stage: request.stageRouting!.stage, ...(onStageReceipt ? { onStageReceipt } : {}) }, onEvent ?? (() => {}),
           request.signal ?? new AbortController().signal, async ({ action }) => ({ ok: false, action }), async opts => {
             const { qualityAssessment, ...result } = await playtestCandidate!(opts);
@@ -293,6 +419,7 @@ describe("Wave 3C — Desktop Staged Provider Session Routing & Honest Execution
         modelId: "blind-critic", requiresDualViewport: true,
         async evaluateBlindFrames(packet) {
           expect(packet.frames).toHaveLength(8);
+          expect(packet.frames.some(f => f.bytes.equals(reference))).toBe(false);
           expect(new Set(packet.frames.filter(f => f.phase === "action").map(f => f.viewport)))
             .toEqual(new Set(["desktop", "mobile"]));
           const passed = ++reviews === 2;
@@ -314,6 +441,7 @@ describe("Wave 3C — Desktop Staged Provider Session Routing & Honest Execution
           };
         },
         async compareBlindPairwise(packet) {
+          expect([...packet.leftFrames, ...packet.rightFrames].some(f => f.bytes.equals(reference))).toBe(false);
           const left = packet.presentedOrder[0] === "B";
           return { winner: left ? "left" : "right", scoreDelta: left ? -12 : 12, rationale: "Better lighting" };
         },
@@ -363,7 +491,10 @@ describe("Wave 3C — Desktop Staged Provider Session Routing & Honest Execution
       const opened = await host.createProject({ targetDir: dir, name: "Rally", engineId: "three-3d",
         skeletonId: "blank", autoBootstrapV1: false });
       const ids = { projectId: opened.project.projectId, projectSessionId: opened.projectSessionId };
-      const first = await host.submitAgentTurn({ ...ids, expectedRevision: 0, expectedCasVersion: 0, prompt });
+      const first = await host.submitAgentTurn({ ...ids, expectedRevision: 0, expectedCasVersion: 0, prompt, turnToken: "study-turn",
+        ...(target === "creator" || target === "invalid" ? { userAttachments: [{ id: "creator", name: "mobile-scene.png",
+          mediaType: "image/png" as const, dataUrl: target === "creator" ? dataUrl : "data:image/png;base64,YmFk" }] } : {}),
+      });
       expect(first.committed, first.errorMessage).toBe(true);
       expect(first.revision?.revision).toBe(1);
       await host.awaitCreationReview();
@@ -372,6 +503,8 @@ describe("Wave 3C — Desktop Staged Provider Session Routing & Honest Execution
         ["bootstrap-playable", "completed"], ["visual-critic", "completed"], ["targeted-refinement", "completed"],
       ]);
       expect(privateHandoff).toBe(true);
+      expect(submitted).toBe(target === "study" ? 1 : 0);
+      expect(JSON.stringify(receipt)).not.toContain(reference.toString("base64"));
       expect(prompts).toEqual(["bootstrap-playable", "targeted-refinement"]);
       // Snapshot the merged request at provider dispatch, including the live host's
       // bootstrap, skills, stage-routing and unified tool layers.
@@ -384,16 +517,7 @@ describe("Wave 3C — Desktop Staged Provider Session Routing & Honest Execution
         goal: count(policy.goal), verification: count(policy.verification),
         finish: count(policy.finish), original: count(prompt), tools: count("Registered Press Make Unified Tools"),
         check: count('pressmake_verify (action: "playtest_candidate")'),
-      }).toMatchInlineSnapshot(`
-        {
-          "check": 1,
-          "finish": 1,
-          "goal": 1,
-          "original": 1,
-          "tools": 1,
-          "verification": 1,
-        }
-      `);
+      }).toEqual({ check: 1, finish: 1, goal: 1, original: 1, tools: 1, verification: 1 });
       expect(payload).not.toMatch(/one subject|one nearby|one focal subject|Compose the existing modules|Camera Shots|actions =|Stop once|3–5 个/);
       expect(receipt.activeDraftRevision).toBe(2);
       for (const revision of [1, 2]) {
@@ -402,7 +526,8 @@ describe("Wave 3C — Desktop Staged Provider Session Routing & Honest Execution
           artifactDigestHex: screenshots[revision - 1] });
         const stage = receipt.stageReceipts!.find(r => r.stage === prompts[revision - 1])!;
         expect(stage).toMatchObject({ artifactDigestHex: evidence.artifactDigestHex, actualProviderId: "codex-cli",
-          attemptActions: ["pressmake_update_tuning_config", "pressmake_playtest_candidate"],
+          attemptActions: ["pressmake_update_tuning_config", ...(revision === 1 && target === "study" ? ["pressmake_generate_image"] : []),
+            "pressmake_playtest_candidate"],
           attemptFailures: ["pressmake_play_session"] });
         expect(stage.unmetNote).toBeUndefined();
       }

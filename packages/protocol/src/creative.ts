@@ -1074,11 +1074,26 @@ export function buildDirectorPromptEnhancerMessages(params: DirectorPromptEnhanc
 
 /** One revisable author decision, never a creator instruction or a locked rule. */
 const directionNote = z.string().trim().min(1).max(240);
+const implementation = z.object({
+  simulation: directionNote, presentation: directionNote, reset: directionNote,
+}).strict();
 export const PlayDirectionSchema = z.object({
   aim: directionNote, chosen: directionNote, over: directionNote, keep: directionNote,
+  keyFrame: directionNote.optional(),
+  implementation: implementation.optional(),
   compare: z.enum(["repeat-first", "omit-last", "quick"]).optional(),
 }).strict();
 export type PlayDirection = z.infer<typeof PlayDirectionSchema>;
+
+// A sparse author edit. Null withdraws a comparison without opening or changing a creator rule.
+const hasChange = (value: object) => Object.keys(value).length > 0;
+export const DirectionPatchSchema = z.object({
+  coreLoop: directionNote.optional(),
+  playDirection: PlayDirectionSchema.partial().extend({
+    implementation: implementation.partial().refine(hasChange).optional(),
+    compare: PlayDirectionSchema.shape.compare.nullable(),
+  }).refine(hasChange).optional(),
+}).strict().refine(hasChange);
 
 export const DesignConstraintsSchema = z
   .object({

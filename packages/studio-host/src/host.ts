@@ -1,4 +1,5 @@
 import { experienceReviewOptions } from "./host/turn-helpers/experience-review.js";
+import { editBaseline, editReplayFeedback } from "./host/turn-helpers/edit-replay.js";
 import { generateTitlePosterOp } from "./host/title-poster.js";
 import { Local3dOps } from "./host/local-3d-ops.js";
 import type { Local3dApi, Local3dWorkerStart } from "@pressmake/protocol";
@@ -81,6 +82,7 @@ import { DraftPreviewManager, type BuildDraftPreviewResult } from "./dev-preview
 import { prepareOriginalIdea } from "./host/original-idea.js";
 import {
   createCreatorChatSession,
+  inferReplyLanguage,
   sanitizeDirectorSpecDisplay,
   sanitizePlanText,
   sanitizeRuntimeEventForDisplay,
@@ -4454,6 +4456,13 @@ export class StudioHost {
       ...(this.externalStagingBaseDir ? { externalStagingBaseDir: this.externalStagingBaseDir } : {}),
       playtest: {
         suiteVersion: this.playtest.suiteVersion,
+        compareEdit: (previous, evidence, source, artifact) => {
+          const base = editBaseline(ctx);
+          if (!base || base.sourceRev !== previous.sourceRev || base.revision !== previous.revision ||
+              base.casVersion !== params.command.expectedCasVersion || base.evidence.evidenceId !== previous.evidenceId) return;
+          const prompt = params.visibleUserPrompt ?? ("prompt" in params.command ? params.command.prompt : undefined);
+          return editReplayFeedback(base, evidence, source, artifact, inferReplyLanguage(prompt, undefined) === "en");
+        },
         run: async (p, sealedDesign) => {
           assertCurrent?.();
           if (params.requireReviewedEvidence) {
