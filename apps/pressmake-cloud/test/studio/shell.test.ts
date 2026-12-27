@@ -5,6 +5,12 @@ import { seed } from "../play/seed.js";
 const base = "https://play.bigsmart.cc";
 it("keeps a browser's language across public navigation and honors explicit choices", () => {
   const headers = { "accept-language": "en;q=0.4,zh-Hans;q=0.9" };
+  for (const path of ["/p/my-game", "/g/game-id"]) {
+    expect(shellLocale(new Request(base + path, { headers }))).toBe("en-US");
+    expect(shellLocale(new Request(base + path, { headers: { ...headers, cookie: "vg_lang=zh-CN" } }))).toBe("zh-CN");
+    expect(shellLocale(new Request(base + path + "?lang=en", { headers: { cookie: "vg_lang=zh-CN" } }))).toBe("en-US");
+    expect(shellLocale(new Request(base + path + "?lang=zh", { headers: { cookie: "vg_lang=en-US" } }))).toBe("zh-CN");
+  }
   for (const path of ["/", "/play", "/create"]) {
     expect(shellLocale(new Request(base + path, { headers }))).toBe("zh-CN");
     expect(shellLocale(new Request(base + path))).toBe("en-US");

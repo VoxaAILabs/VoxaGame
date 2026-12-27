@@ -15,7 +15,7 @@ export function shellLocale(request: Request): Locale {
   const cookie = language(request.headers.get("cookie")?.match(/(?:^|;\s*)vg_lang=([^;]+)/)?.[1]);
   if (explicit || cookie) return (explicit ?? cookie)!;
   // Public game links retain the published English edition by default.
-  if (url.pathname.startsWith("/g/")) return "en-US";
+  if (url.pathname.startsWith("/g/") || url.pathname.startsWith("/p/")) return "en-US";
   let best = 0, locale: Locale = "en-US";
   for (const item of (request.headers.get("accept-language") ?? "").split(",")) {
     const [tag, weight] = item.trim().split(/;\s*q=/i);
