@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { SourceManifestSchema, scanTextForSecrets, type SourceManifest } from "@pressmake/cloud-contract";
-import { BROWSER_PROJECT_PATH, DesignConstraintsSchema, directionProbe, type ExperienceProbe, type PlayDirection } from "@pressmake/protocol";
+import { BROWSER_PROJECT_PATH, DesignConstraintsSchema, DirectionPatchSchema, directionProbe, type ExperienceProbe, type PlayDirection } from "@pressmake/protocol";
 import { previewMetricSlots } from "@pressmake/cloud-contract/studio/device-rule";
 import { applyDirectionPatch, buildProjectMap, DIRECTION_PATCH_HINT, directionReceipt, type ProjectMap } from "@pressmake/core/authoring";
 import type { PreviewObservation } from "@pressmake/protocol/studio";
@@ -242,7 +242,7 @@ export class AuthorVfs {
     return usage;
   }
 
-  async execute(input: unknown, scene: unknown, signal: AbortSignal, directionPatches = true): Promise<ToolResult> {
+  async execute(input: unknown, scene: unknown, signal: AbortSignal, directionPatches: boolean | "source-only" = true): Promise<ToolResult> {
     signal.throwIfAborted();
     const parsed = AuthorToolSchema.safeParse(input);
     if (!parsed.success) throw Error("INVALID_TOOL");
@@ -349,6 +349,12 @@ export class AuthorVfs {
     const bytes = Buffer.from(content);
     if (bytes.length > this.#policy.maxTextBytes) throw Error("BUDGET_EXCEEDED");
     if (usage === "config") {
+      // A stale optional direction call has no target on a minimal root. Never
+      // create a placeholder or discard later code writes from the paid batch.
+      if (directionPatches === "source-only" && !previous && path === "design-constraints.json" && tool.name === "write_file" &&
+          DirectionPatchSchema.safeParse(designRecord(content)).success) {
+        return { output: { path, applied: false, reason: "No design file to patch. Continue in source." } };
+      }
       const issues = projectJsonIssues(path, content, this.#policy.tuningFiles.includes(path));
       if (issues.length) throw new EditRejected(tool.name === "apply_tuning_patch" ? "INVALID_TUNING" : "SCHEMA_INVALID",
         { path, issues, hint: schemaHint });

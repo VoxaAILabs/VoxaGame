@@ -3,10 +3,12 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, expect, it, vi } from "vitest";
 import { api, context, data, harness, owner, portal, queued, viewer } from "../../pressmake-cloud/test/studio/harness.js";
+import { sha256Hex } from "@pressmake/protocol/node";
+import { readJson, tenant } from "../../pressmake-cloud/src/studio/sources.js";
 import { openAccount, sealCatalogSource } from "../../pressmake-cloud/src/studio/index.js";
 import { ControlHttp } from "../src/control-http.js";
 import { drain, runNext, type Runtime } from "../src/daemon.js";
-import { CloudRouter, digest, outputWindows, type AuthorTool } from "../src/author/index.js";
+import { CloudRouter, digest, outputWindows, type Checkpoint, type AuthorTool } from "../src/author/index.js";
 import { compile } from "../src/build/isolated.js";
 import { scaffoldOfficial, templateVersion } from "../src/catalog.js";
 import { deployment, pin, play, signal, stream } from "./author/support.js";
@@ -185,5 +187,41 @@ it("closes a mismatched deployment checkpoint without replaying the settled oper
     expect(db.prepare("SELECT actual FROM studio_operations").all()).toEqual([{actual: 57}]);
     expect(await runNext(runtime, signal)).toBe(false);
     expect(send).toHaveBeenCalledOnce();
+  } finally { h.close(); }
+});
+
+it.each(["phaser-2d", "three-3d"] as const)("authors a minimal %s root in one batch without creating design metadata", async engine => {
+  const code = "export function createGame() { return { wind: 0 }; }";
+  const calls = [
+    { name: "write_file", path: "design-constraints.json", parentRevision: 1,
+      content: JSON.stringify({ coreLoop: "Tilt to steer the wind and bend the grass" }) },
+    { name: "write_file", path: "src/main.ts", parentRevision: 1, content: code },
+    { name: "request_decision", payload: JSON.stringify({ question: "Keep the sky dark?" }) },
+  ];
+  const tool_calls = calls.map(({ name, ...args }, index) => ({ index, function: { name, arguments: JSON.stringify(args) } }));
+  const send = vi.fn<typeof fetch>().mockResolvedValueOnce(new Response([
+    { choices: [{ delta: { tool_calls }, finish_reason: "tool_calls" }] }, { choices: [], usage: { total_tokens: 50 } },
+  ].map(frame => "data: " + JSON.stringify(frame) + "\n\n").join("")));
+  const {h, runtime} = await fixture(send);
+  try {
+    const job = await queued(h, {kind: "blank", engine, commandId: "wind", prompt: "Play with wind", constraints: [], modelChoice: pin});
+    const providers = runtime.providers;
+    await runNext({...runtime, providers(work) {
+      expect(work.source.files.map(f => f.path)).toEqual(["dependencies.lock", "src/main.ts"]);
+      return providers(work);
+    }}, signal);
+    expect(send).toHaveBeenCalledOnce();
+    const request = JSON.parse(String(send.mock.calls[0]![1]!.body));
+    expect(request.messages[0].content).toContain("Work directly in source");
+    expect(request.messages[0].content).not.toMatch(/playDirection|keyFrame|gameplayRule|design-constraints|Inspect index.html/);
+    const row = h.db.sqlite.prepare("SELECT stage,checkpoint_digest FROM studio_jobs WHERE job_id=?").get(job.jobId)!;
+    expect(row.stage).toBe("waiting_decision");
+    const ctx = context(h);
+    const hash = String(row.checkpoint_digest);
+    const checkpoint = await readJson(ctx, tenant(ctx) + "/cas/" + hash, hash) as Checkpoint;
+    expect(checkpoint.history[0]!.result).toMatchObject({ applied: false });
+    expect(checkpoint.manifest.files.map(f => f.path)).toEqual(["dependencies.lock", "src/main.ts"]);
+    const entry = checkpoint.manifest.files.find(f => f.path === "src/main.ts")!;
+    expect(entry.digest).toBe(sha256Hex(code));
   } finally { h.close(); }
 });

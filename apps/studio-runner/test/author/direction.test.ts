@@ -131,18 +131,35 @@ it("adds a key frame to a pre-existing direction without normalizing earlier not
   expect(JSON.parse(Buffer.from(saved.change!.blob!.bytes).toString())).toEqual({ ...base, playDirection: { ...legacy, keyFrame } });
 });
 
-it("reclaims a pre-patch 3D submission with exactly the same wire body and operation ID", async () => {
+// Includes both the pre-patch deployment and the first compact deployment
+// which offered direction patches even on a root without a design file.
+it.each([previousPolicy, "651015a2aa9376190308103d43a4e9f081121805df92a0a24305cec00d9fae26"])(
+  "reclaims a prior 3D submission with the same wire body and operation ID for %s", async pinned => {
   const h = harness({ kind: "blank", commandId: "garden", engine: "three-3d", prompt: "Make a garden with two gates", constraints: [] });
   h.lease.project.engine = h.lease.source.engine = h.lease.policy.source.locks[0]!.engine = "three-3d";
   h.lease.sourceManifestDigest = digest(h.lease.source);
   h.lease.policy.allowExternalAssets = false;
   const send = vi.fn<typeof fetch>().mockResolvedValueOnce(stream("deepseek", write, true));
   const pending = await runAuthorLease(h.launcher, { ...h.runtime(send),
-    composeContext: input => defaultComposeContext(input, previousPolicy) }, h.snapshot());
-  expect(h.lease.checkpoint?.policyDigest).toBe(previousPolicy);
+    composeContext: input => defaultComposeContext(input, pinned) }, h.snapshot());
+  expect(h.lease.checkpoint?.policyDigest).toBe(pinned);
   if (pending.stage !== "pending_reconciliation") throw Error("Missing reconciliation");
   const { operationId, requestDigest } = pending.submission.operation.route;
   h.commands.push({ name: "request_decision", question: "Which palette?" });
   await runAuthorLease(h.launcher, h.runtime(), h.reclaim({ kind: "reconciled", operationId, requestDigest, result: "not_executed" }));
   expect(h.requests).toEqual([{ operationId, body: String(send.mock.calls[0]![1]!.body) }]);
+});
+
+it("accepts a complete author-written design on a minimal project and keeps the same policy after reclaim", async () => {
+  const h = harness();
+  h.lease.policy.source.maxBytes = h.lease.policy.source.maxTextBytes = 8192;
+  const design = { ...base, creatorRequest: h.lease.start.prompt, lockedRules: [], userHardConstraints: [] };
+  h.commands.push(note(design), { name: "request_decision", question: "Which palette?" });
+  expect((await runAuthorLease(h.launcher, h.runtime(), h.snapshot())).stage).toBe("waiting_decision");
+  const first = h.commits.find(c => c.change?.path === path)!.change!;
+  expect(JSON.parse(Buffer.from(first.blob!.bytes).toString())).toEqual(design);
+  const pinned = h.lease.checkpoint!.policyDigest;
+  h.commands.push(write, play);
+  expect((await runAuthorLease(h.launcher, h.runtime(), h.reclaim({kind: "decision", answer: "Warm"}))).stage).toBe("waiting_playtest");
+  expect(h.lease.checkpoint!.policyDigest).toBe(pinned);
 });
