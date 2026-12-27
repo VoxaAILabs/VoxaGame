@@ -1058,8 +1058,11 @@ export async function getCreationJobProgressOp(
     const snapshot = saved?.snapshot;
     if (!manager || receipt?.activeDraftRevision !== saved?.revision ||
         (snapshot && snapshot.casVersion !== saved?.casVersion)) {
-      return snapshot?.terminal && progressMatchesRevisionArtifact(snapshot, saved?.artifactDigestHex)
-        ? withRevisionStatus(ctx, snapshot, saved) : null;
+      if (!snapshot?.terminal || !progressMatchesRevisionArtifact(snapshot, saved?.artifactDigestHex)) return null;
+      // Historical progress can follow a rollback. A private repair requires
+      // its original publication CAS and a matching receipt on disk.
+      const { gameplayRepair: _expired, ...history } = snapshot;
+      return withRevisionStatus(ctx, history, saved);
     }
     if (saved && receipt && !progressMatchesRevisionArtifact(receipt, saved.artifactDigestHex)) return null;
   }

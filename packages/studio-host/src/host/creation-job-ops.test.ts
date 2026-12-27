@@ -785,7 +785,10 @@ it("keeps CreationJobReceipt scoped to creation revisions on post-creation edits
       totalTokens: 20_216_977,
       terminal: true,
     });
-    host["requireProject"]().ledger.recordCreationProgress(ids.projectId, progressAtV2!);
+    host["requireProject"]().ledger.recordCreationProgress(ids.projectId, {
+      ...progressAtV2!,
+      gameplayRepair: { baselineRevision: 2, sourceRev: "d".repeat(64), quote: "Prior draft", localRetest: true },
+    });
     // Older receipts can carry all usage and artifact provenance in runs.
     await saveCreationJobReceipt(projectDir, { ...creationJob, stageReceipts: [] });
     expect.soft(await host.getCreationJobProgress(ids)).toMatchObject({
@@ -915,9 +918,13 @@ it("keeps CreationJobReceipt scoped to creation revisions on post-creation edits
         evidenceId: v2.revision!.evidenceId, terminal: true, elapsedMs: 2_829_786,
         stepCount: 391, totalTokens: 20_216_977,
       };
-      expect.soft(await host2.getCreationJobProgress(ids2)).toMatchObject(restored);
+      const rollbackProgress = await host2.getCreationJobProgress(ids2);
+      expect.soft(rollbackProgress).toMatchObject(restored);
+      expect(rollbackProgress?.gameplayRepair).toBeUndefined();
       await rm(path.join(projectDir, ".pressmake", "creation-job.json"));
-      expect.soft(await host2.getCreationJobProgress(ids2)).toMatchObject(restored);
+      const history = await host2.getCreationJobProgress(ids2);
+      expect.soft(history).toMatchObject(restored);
+      expect(history?.gameplayRepair).toBeUndefined();
       const rolledDb = new DatabaseSync(ledgerPath);
       try {
         const update = rolledDb.prepare("UPDATE creation_progress SET snapshot=? WHERE project_id=? AND revision=2");

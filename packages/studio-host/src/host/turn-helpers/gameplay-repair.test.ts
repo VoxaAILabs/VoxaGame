@@ -101,7 +101,15 @@ it("uses the same editable hypothesis, paired samples and full device coverage f
   };
   const a = sample(false), b = sample(true);
   expect(directionGain(a, b)).toBe(true);
+  // A revisable comparison needs no exclusive creator rule. Missing fields in
+  // a later design should invalidate the comparison without aborting review.
+  const noRule = structuredClone(directed);
+  delete noRule.gameplayRule;
+  expect(directionGain({ ...a, design: noRule }, { ...b, design: noRule })).toBe(true);
+  expect(directionGain(a, { ...b, design: noRule })).toBe(false);
   for (const mutate of [
+    (x: typeof b) => { delete x.design.playDirection; },
+    (x: typeof b) => { delete x.design.experienceProbe; },
     (x: typeof b) => { x.evidence.experienceReview!.views.pop(); },
     (x: typeof b) => { x.evidence.experienceReview!.views[0]!.inputs.pop(); },
     (x: typeof b) => { x.evidence.experienceReview!.views[1]!.frames.at(-1)!.changes[0]!.to = 1; },

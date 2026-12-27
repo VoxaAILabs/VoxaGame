@@ -9,7 +9,8 @@ import { assessRefinementPerformance } from "./refinement-decision.js";
 
 export function sameDirection(base: DesignConstraints, next: DesignConstraints) {
   const signature = (d: DesignConstraints) => canonicalJson({
-    direction: d.playDirection, probe: d.experienceProbe, rule: d.gameplayRule, checks: d.regressionProbes ?? [],
+    direction: d.playDirection ?? null, probe: d.experienceProbe ?? null, rule: d.gameplayRule ?? null,
+    checks: d.regressionProbes ?? [],
     actions: d.actionProbes ?? [],
   });
   return !!directionProbe(base) && signature(base) === signature(next);
