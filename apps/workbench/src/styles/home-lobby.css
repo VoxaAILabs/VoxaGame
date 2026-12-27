@@ -360,8 +360,7 @@
   box-shadow: 0 1px 3px rgba(18, 22, 30, 0.12);
 }
 
-/* Workspace Titlebar Right Actions (Pick / QR / Publish) */
-#appWindow #tb-ws-right .tb-pick-btn,
+/* Workspace Titlebar Right Actions (QR / Share) */
 #appWindow #tb-ws-right .tb-lan-btn {
   display: inline-flex;
   align-items: center;
@@ -377,7 +376,6 @@
   white-space: nowrap;
 }
 
-#appWindow #tb-ws-right .tb-pick-btn:hover:not(:disabled),
 #appWindow #tb-ws-right .tb-lan-btn:hover:not(:disabled) {
   border-color: transparent;
   background: rgba(255, 255, 255, 0.08);
@@ -385,38 +383,33 @@
 }
 
 #appWindow #tb-ws-right .tb-lan-btn.is-live,
-#appWindow #tb-ws-right .tb-lan-btn.active,
-#appWindow #tb-ws-right .tb-pick-btn.active {
+#appWindow #tb-ws-right .tb-lan-btn.active {
   border-color: transparent;
   background: rgba(255, 255, 255, 0.12);
   color: rgba(255, 255, 255, 0.94);
 }
 
 #appWindow #tb-ws-right .tb-lan-btn.is-live:hover:not(:disabled),
-#appWindow #tb-ws-right .tb-lan-btn.active:hover:not(:disabled),
-#appWindow #tb-ws-right .tb-pick-btn.active:hover:not(:disabled) {
+#appWindow #tb-ws-right .tb-lan-btn.active:hover:not(:disabled) {
   border-color: transparent;
   background: rgba(255, 255, 255, 0.16);
   color: #ffffff;
 }
 
-#appWindow[data-theme="light"] #tb-ws-right .tb-pick-btn:hover:not(:disabled),
 #appWindow[data-theme="light"] #tb-ws-right .tb-lan-btn:hover:not(:disabled) {
   background: rgba(18, 22, 30, 0.06);
   color: #16171a;
 }
 
 #appWindow[data-theme="light"] #tb-ws-right .tb-lan-btn.is-live,
-#appWindow[data-theme="light"] #tb-ws-right .tb-lan-btn.active,
-#appWindow[data-theme="light"] #tb-ws-right .tb-pick-btn.active {
+#appWindow[data-theme="light"] #tb-ws-right .tb-lan-btn.active {
   border-color: transparent;
   background: rgba(18, 22, 30, 0.1);
   color: #16171a;
 }
 
 #appWindow[data-theme="light"] #tb-ws-right .tb-lan-btn.is-live:hover:not(:disabled),
-#appWindow[data-theme="light"] #tb-ws-right .tb-lan-btn.active:hover:not(:disabled),
-#appWindow[data-theme="light"] #tb-ws-right .tb-pick-btn.active:hover:not(:disabled) {
+#appWindow[data-theme="light"] #tb-ws-right .tb-lan-btn.active:hover:not(:disabled) {
   background: rgba(18, 22, 30, 0.14);
   color: #16171a;
 }
@@ -484,6 +477,22 @@ html[data-ui-mode="creator"] #appWindow[data-surface="workspace"][data-active-ta
   margin: 0 auto;
   padding: 52px 44px 56px;
   box-sizing: border-box;
+}
+
+#welcome-overlay[data-needs-ai] [data-home-inspo="neon"],
+#welcome-overlay:not([data-needs-ai]) #home-create-note {
+  display: none;
+}
+
+#appWindow #home-create-note {
+  margin: 12px 0 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--hl-ink);
+}
+
+#appWindow #welcome-overlay[data-needs-ai] .pm-hero {
+  margin-bottom: 32px;
 }
 
 /* Hero Composer */
@@ -747,7 +756,7 @@ html[data-ui-mode="creator"] #appWindow[data-surface="workspace"][data-active-ta
   border-radius: 12px;
 }
 
-/* 3 Quiet Inspiration Chips */
+/* Inspiration chips */
 #appWindow #welcome-overlay .pm-inspo-row {
   margin-top: 14px;
   display: flex;
@@ -985,7 +994,18 @@ html[data-ui-mode="creator"] #appWindow[data-surface="workspace"][data-active-ta
   display: block;
 }
 
-/* Frosted-Glass Hover / Focus Pills (No solid white CTA on cards) */
+/* Template actions also need to work without a hover gesture. */
+#appWindow #welcome-overlay .welcome-recent-item:first-child .pm-card-actions,
+#appWindow #welcome-overlay .welcome-remix-card .pm-card-actions {
+  opacity: 1;
+  transform: none;
+}
+#appWindow #welcome-overlay .welcome-remix-card .pm-glass-pill {
+  background: rgba(14, 15, 19, .78);
+  color: #fff;
+  min-height: 26px;
+}
+
 #appWindow #welcome-overlay .pm-card-actions {
   position: absolute;
   right: 10px;
@@ -1071,7 +1091,7 @@ html[data-ui-mode="creator"] #appWindow[data-surface="workspace"][data-active-ta
 #appWindow #welcome-overlay .welcome-recent-sub {
   font-size: 11.5px;
   line-height: 1.35;
-  color: var(--hl-ink-3);
+  color: var(--hl-ink-2);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   overflow: hidden;
@@ -1210,7 +1230,6 @@ html[data-ui-mode="creator"] #appWindow[data-surface="workspace"][data-active-ta
 }
 
 @media (max-width: 760px) {
-  #appWindow #tb-ws-right #btn-pick-mode span,
   #appWindow #tb-ws-right #btn-lan-preview span {
     position: absolute;
     clip-path: inset(50%);
@@ -1246,6 +1265,18 @@ html[data-ui-mode="creator"] #appWindow[data-surface="workspace"][data-active-ta
   #appWindow #welcome-overlay .pm-sec-head {
     flex-wrap: wrap;
     row-gap: 6px;
+  }
+}
+
+@media (max-height: 680px) {
+  #appWindow #welcome-overlay .pm-lobby {
+    padding-top: 18px;
+  }
+  #appWindow #welcome-overlay .pm-hero-title {
+    margin-bottom: 14px;
+  }
+  #appWindow #welcome-overlay[data-needs-ai] .pm-hero {
+    margin-bottom: 18px;
   }
 }
 

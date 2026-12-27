@@ -107,9 +107,29 @@
     return reducedMotion || !supportsWebGL2();
   }
 
-  function resolvePageLocale() {
-    const raw = (document.documentElement.lang || "en").trim().toLowerCase();
-    return raw.startsWith("zh") ? "zh-CN" : "en";
+  // Only the two supported locales can cross into the web studio.
+  const language = new URLSearchParams(location.search).get("lang");
+  const chinese = language === "zh-CN" || (language !== "en-US" && /^zh\b/i.test(navigator.language));
+  const localized = (en, zh) => chinese ? zh : en;
+
+  function initHomeLinks() {
+    if (!document.getElementById("heroStage")) return;
+    const locale = localized("en-US", "zh-CN");
+    document.documentElement.lang = locale;
+    if (chinese) {
+      document.title = "VoxaGame — 先玩一局，再改出你的手感。";
+      document.querySelectorAll("[data-zh]").forEach((el) => {
+        el.textContent = el.dataset.zh;
+      });
+      document.querySelector(".nav-links")?.setAttribute("aria-label", "主导航");
+      document.getElementById("demoSwitcher")?.setAttribute("aria-label", "3D 游戏演示");
+      document.getElementById("presetRow")?.setAttribute("aria-label", "午夜赛线场景预设");
+    }
+    document.querySelectorAll("[data-studio]").forEach((link) => {
+      const url = new URL(link.href);
+      url.searchParams.set("lang", locale);
+      link.href = url.href;
+    });
   }
 
   function findDemoMeta(id) {
@@ -135,31 +155,32 @@
 
     if (activeDemo === "runespire") {
       if (mode === "poster" || fallbackReason) {
-        hint.textContent = "5v5 fantasy MOBA · WebGL2 required for interactive combat";
+        hint.textContent = localized("Still preview · WebGL2 required to play", "静态预览 · 试玩需要 WebGL2");
         return;
       }
       if (touch) {
-        hint.textContent = "Drag thumbstick to move · Tap skills to cast";
+        hint.textContent = localized("Drag to move · Tap skills to cast", "拖动摇杆移动 · 点按释放技能");
       } else {
-        hint.innerHTML =
-          'Press <span class="kbd">WASD</span> to move · <span class="kbd">1–4</span> cast · <span class="kbd">Space</span> attack · Click battlefield to play';
+        hint.innerHTML = localized(
+          '<span class="kbd">WASD</span> move · <span class="kbd">1–4</span> skills · <span class="kbd">Space</span> attack',
+          '<span class="kbd">WASD</span> 移动 · <span class="kbd">1–4</span> 技能 · <span class="kbd">Space</span> 攻击'
+        );
       }
       return;
     }
 
     if (mode === "video") {
-      hint.textContent =
-        fallbackReason === "low-fps"
-          ? "Switched to recorded gameplay for smooth playback · Tap a look below to swap"
-          : "Real gameplay capture · Tap any preset below to swap the scene";
+      hint.textContent = localized("Recorded gameplay · Pick a scene below", "实机录像 · 在下方选择场景");
       return;
     }
 
     if (touch) {
-      hint.textContent = "Live 3D street cruise · Tap any look below to remix";
+      hint.textContent = localized("Live 3D cruise · Pick a scene below", "实时 3D 巡航 · 在下方选择场景");
     } else {
-      hint.innerHTML =
-        'Press <span class="kbd">WASD</span> or <span class="kbd">↑↓←→</span> to drive · <span class="kbd">Space</span> drift · <span class="kbd">Shift</span> boost';
+      hint.innerHTML = localized(
+        '<span class="kbd">WASD</span> drive · <span class="kbd">Space</span> drift · <span class="kbd">Shift</span> boost',
+        '<span class="kbd">WASD</span> 驾驶 · <span class="kbd">Space</span> 漂移 · <span class="kbd">Shift</span> 加速'
+      );
     }
   }
 
@@ -185,7 +206,7 @@
       const showSwitchLoader = activeDemo === "nightline" && mode === "webgl" && !gameReady;
       loadingPill.hidden = !showSwitchLoader;
       if (showSwitchLoader && loadingLabel) {
-        loadingLabel.textContent = "Loading 3D street…";
+        loadingLabel.textContent = localized("Loading 3D street…", "正在加载赛道…");
       }
     }
 
@@ -197,20 +218,16 @@
     if (nightlinePill) {
       nightlinePill.hidden = activeDemo !== "nightline" || !gameReady || mode !== "webgl";
     }
-
-    if (activeDemo !== "nightline") {
-      setFeedback("");
-    }
   }
 
   function updateRunespireHudState() {
     const label = document.getElementById("runespireModeLabel");
     const btn = document.getElementById("runespireActionBtn");
     if (label) {
-      label.textContent = runespireManual ? "Playing" : "Auto-Battle";
+      label.textContent = runespireManual ? localized("Playing", "对战中") : localized("Auto-Battle", "自动战斗");
     }
     if (btn) {
-      btn.textContent = runespireManual ? "Resume Auto" : "Replay";
+      btn.textContent = runespireManual ? localized("Resume Auto", "恢复自动") : localized("Replay", "再来一局");
     }
   }
 
@@ -221,8 +238,8 @@
       if (!btn) continue;
       btn.classList.toggle("is-muted", muted);
       btn.setAttribute("aria-pressed", String(!muted));
-      btn.setAttribute("aria-label", muted ? "Unmute game audio" : "Mute game audio");
-      btn.title = muted ? "Sound off — click to unmute" : "Sound on — click to mute";
+      btn.setAttribute("aria-label", muted ? localized("Unmute game audio", "开启游戏声音") : localized("Mute game audio", "静音"));
+      btn.title = btn.getAttribute("aria-label");
     }
   }
 
@@ -287,7 +304,17 @@
     video.removeAttribute("data-src-active");
   }
 
+  let shareGeneration = 0;
+  function resetPresetShare() {
+    shareGeneration++;
+    const presetLink = document.getElementById("presetLink");
+    if (presetLink) presetLink.hidden = true;
+    const copy = document.getElementById("copyPreset");
+    if (copy) copy.textContent = localized("Copy scene link", "复制场景链接");
+  }
+
   function updatePresetButtons() {
+    resetPresetShare();
     document.querySelectorAll("[data-preset-id]").forEach((btn) => {
       const id = btn.getAttribute("data-preset-id");
       const isActive = id === activePreset;
@@ -298,18 +325,6 @@
     if (undoBtn) {
       undoBtn.hidden = presetHistory.length === 0;
     }
-  }
-
-  function setFeedback(html) {
-    const el = document.getElementById("remixFeedback");
-    if (!el) return;
-    if (!html) {
-      el.hidden = true;
-      el.innerHTML = "";
-      return;
-    }
-    el.innerHTML = html;
-    el.hidden = false;
   }
 
   function switchVideoPreset(presetId) {
@@ -357,12 +372,12 @@
     updateHeroHintCopy(reason);
   }
 
-  function applyHeroPreset(nextId, opts = {}) {
+  function applyHeroPreset(nextId, { isUndo = false } = {}) {
     if (activeDemo !== "nightline") return;
     const p = findPreset(nextId);
     if (!p) return;
 
-    if (!opts.isUndo && p.id !== activePreset) {
+    if (!isUndo && p.id !== activePreset) {
       presetHistory.push(activePreset);
       if (presetHistory.length > 12) presetHistory.shift();
     }
@@ -379,12 +394,6 @@
       }
     } else if (mode === "video") {
       switchVideoPreset(p.id);
-    }
-
-    if (opts.feedbackHtml !== undefined) {
-      setFeedback(opts.feedbackHtml);
-    } else if (opts.fromChip) {
-      setFeedback("");
     }
   }
 
@@ -403,6 +412,34 @@
       activePreset = urlPreset;
     }
 
+    const presetLink = document.getElementById("presetLink");
+    if (presetLink) {
+      presetLink.setAttribute("aria-label", localized("Scene link", "场景链接"));
+      presetLink.addEventListener("click", () => presetLink.select());
+      document.getElementById("copyPreset")?.addEventListener("click", async (event) => {
+        if (activeDemo !== "nightline") return;
+        const button = event.currentTarget;
+        const gen = ++shareGeneration;
+        const link = new URL(CFG.websiteUrl);
+        link.search = new URLSearchParams({ demo: "nightline", preset: activePreset, lang: localized("en-US", "zh-CN") });
+        link.hash = "";
+        presetLink.hidden = true;
+        try {
+          await navigator.clipboard.writeText(link.href);
+          if (gen !== shareGeneration) return;
+          button.textContent = localized("Link copied", "链接已复制");
+          setTimeout(() => { if (gen === shareGeneration) resetPresetShare(); }, 2200);
+        } catch {
+          if (gen !== shareGeneration) return;
+          presetLink.value = link.href;
+          presetLink.hidden = false;
+          button.textContent = localized("Copy link below", "请复制下方链接");
+          presetLink.focus({ preventScroll: true });
+          presetLink.select();
+        }
+      });
+    }
+
     const presetRow = document.getElementById("presetRow");
     if (presetRow) {
       presetRow.innerHTML =
@@ -410,55 +447,30 @@
           .map(
             (p) => `
           <button type="button" class="preset-chip${p.id === activePreset ? " active" : ""}" data-preset-id="${p.id}" aria-pressed="${p.id === activePreset}">
-            <span>${p.label}</span>
+            <span>${localized(p.label, p.labelZh)}</span>
+            <span class="compact-label">${localized(p.shortLabel, p.labelZh)}</span>
           </button>`
           )
           .join("") +
-        `<button type="button" class="undo-chip" id="heroUndoBtn" hidden>↶ Undo change</button>`;
+        `<button type="button" class="undo-chip" id="heroUndoBtn" hidden><span aria-hidden="true">↶</span> ${localized("Undo", "撤销")}</button>`;
 
       presetRow.querySelectorAll("[data-preset-id]").forEach((btn) => {
         btn.addEventListener("click", () => {
-          applyHeroPreset(btn.getAttribute("data-preset-id"), { fromChip: true });
+          applyHeroPreset(btn.getAttribute("data-preset-id"));
         });
       });
 
       document.getElementById("heroUndoBtn")?.addEventListener("click", () => {
         if (presetHistory.length === 0) return;
         const prev = presetHistory.pop();
-        applyHeroPreset(prev, {
-          isUndo: true,
-          feedbackHtml: `Rolled back to <strong>${findPreset(prev).label}</strong> — just like one-click undo inside VoxaGame.`,
-        });
+        applyHeroPreset(prev, { isUndo: true });
       });
     }
-
-    // Prompt bar submit — honest, zero fake AI calls (Nightline context)
-    const form = document.getElementById("remixForm");
-    const input = document.getElementById("remixInput");
-    form?.addEventListener("submit", (e) => {
-      e.preventDefault();
-      if (activeDemo !== "nightline") return;
-      const raw = (input?.value || "").trim();
-      if (!raw) {
-        input?.focus();
-        return;
-      }
-      const lower = raw.toLowerCase();
-      const matched = CFG.heroPresets.find((p) => p.keywords.some((kw) => lower.includes(kw)));
-      if (matched) {
-        applyHeroPreset(matched.id, {
-          feedbackHtml: `Switched to the built-in <strong>${matched.label}</strong> preset. In the desktop app, any sentence edits the actual game live — <a href="#download">get VoxaGame</a>.`,
-        });
-      } else {
-        setFeedback(
-          `This browser demo only includes the 4 live presets above (no cloud AI here). To reshape a game with your own sentences, <a href="#download">run VoxaGame locally</a>.`
-        );
-      }
-    });
 
     const heldKeys = new Map();
     const mountActiveDemo = (deferUntilIdle) => {
       heldKeys.clear();
+      resetPresetShare();
       const gen = ++demoGeneration;
       gameReady = false;
       lowFpsStreak = 0;
@@ -491,10 +503,10 @@
         if (gen !== demoGeneration || mode !== "webgl") return;
         const frame = freshFrame || document.getElementById("heroGameFrame");
         if (!frame) return;
-        frame.title = meta.iframeTitle;
+        frame.title = localized(meta.iframeTitle, activeDemo === "runespire" ? "试玩《圣符峡谷》" : "试玩《午夜赛线》");
         frame.hidden = false;
         if (activeDemo === "runespire") {
-          const lang = resolvePageLocale();
+          const lang = localized("en", "zh-CN");
           frame.src = `./game/runespire/index.html?embed=1&locale=${encodeURIComponent(lang)}`;
         } else {
           frame.src = `./game/nightline/index.html?embed=1&preset=${encodeURIComponent(activePreset)}`;
@@ -544,7 +556,7 @@
       isManual: () => runespireManual,
       isMuted: () => audioMuted,
       setMuted: (m) => setAudioMuted(Boolean(m), true),
-      applyPreset: (id) => applyHeroPreset(id, { fromChip: true }),
+      applyPreset: (id) => applyHeroPreset(id),
     };
 
     const speedEl = document.getElementById("liveSpeedVal");
@@ -620,7 +632,7 @@
         }
         if (speedEl) speedEl.textContent = `${data.speedKmh} KM/H`;
         if (stateEl) {
-          stateEl.textContent = data.manual ? "Driving" : "Auto-Cruise";
+          stateEl.textContent = data.manual ? localized("Driving", "驾驶中") : localized("Auto-Cruise", "自动驾驶");
         }
         if (typeof data.fps === "number" && data.fps > 0 && data.fps < 12) {
           lowFpsStreak += 1;
@@ -712,23 +724,26 @@
   function renderWorlds() {
     const gallery = document.getElementById("worldsGallery");
     if (!gallery) return;
+    const playUrl = document.getElementById("playPixelDash").href;
     gallery.innerHTML = CFG.worlds
       .map(
         (w) => `
       <article class="world-piece">
         <div class="world-frame">
-          <img src="${w.cover}" alt="${w.name}" loading="lazy" />
+          <img src="${w.cover}" alt="${localized(w.name, w.nameZh)}" loading="lazy" />
         </div>
         <div class="world-caption">
           <div class="world-title-row">
-            <h3>${w.name}</h3>
+            <h3>${localized(w.name, w.nameZh)}</h3>
             ${
               w.playableOnHero
-                ? `<a class="world-play-link" href="#top" data-drive-hero>Playable right above ↑</a>`
-                : ""
+                ? `<a class="world-play-link" href="#top" data-drive-hero>${localized("Drive here ↑", "回到顶部试驾 ↑")}</a>`
+                : w.id === "pixel-dash"
+                  ? `<a class="world-play-link" href="${playUrl}">${localized("Play & edit ↗", "试玩并改一改 ↗")}</a>`
+                  : ""
             }
           </div>
-          <p>${w.summary}</p>
+          <p>${localized(w.summary, w.summaryZh)}</p>
         </div>
       </article>`
       )
@@ -739,40 +754,24 @@
         e.preventDefault();
         switchHeroDemoFn?.("nightline");
         window.scrollTo({ top: 0, behavior: "smooth" });
-        document.getElementById("remixInput")?.blur();
+        document.querySelector('[data-demo-id="nightline"]')?.focus({ preventScroll: true });
       });
     });
   }
 
   function renderDownloadState() {
-    const statusEl = document.getElementById("installerStatus");
-    if (!statusEl) return;
-
-    const available = Object.values(CFG.downloads).filter((d) => Boolean(d.directUrl));
-    if (available.length > 0) {
-      statusEl.innerHTML = `
-        <div class="installer-pill">
-          <span class="installer-dot live" aria-hidden="true"></span>
-          <span>Desktop installers ready for download</span>
-        </div>
-        <div class="installer-links">
-          ${available
-            .map(
-              (d) =>
-                `<a class="btn-outline" href="${d.directUrl}" download>${d.label}</a>`
-            )
-            .join("")}
-        </div>
-      `;
-    } else {
-      statusEl.innerHTML = `
-        <div class="installer-pill">
-          <span class="installer-dot" aria-hidden="true"></span>
-          <span>Desktop installers coming soon (macOS &amp; Windows)</span>
-        </div>
-        <span>Signed .dmg and .exe builds are on the way. Until then, clone from GitHub and start in a minute with the commands on the right.</span>
-      `;
-    }
+    // Without a verified snapshot the HTML links still lead to GitHub Releases.
+    if (!CFG.version || !CFG.macArm64Url) return;
+    document.querySelectorAll("[data-mac-download]").forEach((link) => {
+      link.href = CFG.macArm64Url;
+    });
+    document.querySelectorAll("[data-release-version]").forEach((el) => {
+      el.textContent = "v" + CFG.version;
+      if (el.matches("a")) el.href = CFG.releasesUrl + "/tag/v" + CFG.version;
+    });
+    document.querySelectorAll("[data-platform-note]").forEach((el) => {
+      el.hidden = false;
+    });
   }
 
   function renderMcpTable() {
@@ -805,7 +804,7 @@
   function initCopyButtons() {
     document.querySelectorAll("[data-copy-source]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        copyText(CFG.sourceLaunchCmd, "Launch commands copied");
+        copyText(CFG.sourceLaunchCmd, localized("Launch commands copied", "已复制启动命令"));
       });
     });
 
@@ -820,6 +819,7 @@
   }
 
   function boot() {
+    initHomeLinks();
     bootPlayableHero();
     renderWorlds();
     renderDownloadState();

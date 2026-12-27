@@ -6,6 +6,38 @@ function file(path: string, text: string | object) {
 }
 
 describe("project map", () => {
+  it("connects a saved action to state writers, consumers, moved objects, shared assets and feedback", () => {
+    const files = [
+      file("design-constraints.json", {
+        playDirection: { keep: "untrusted cue" },
+        experienceProbe: { desktop: [{ type: "key", code: "KeyI" }], mobile: [{ type: "tap", at: { target: "ink" } }],
+          metric: { name: "stamped" } },
+        gameplayRule: { kind: "contrast", metric: { name: "creased" } },
+        regressionProbes: [{ metric: { name: "spare" } }],
+      }),
+      file("src/main.ts", "if (key === 'KeyI') ++box.stamped;\nnotify('imprint');"),
+      file("src/view.ts", "if (box.stamped) mark();"),
+      file("src/editable-document.json", { entities: [
+        { sceneId: "intro", entityId: "seal", assetSlotId: "other" },
+        { sceneId: "desk", entityId: "seal", assetSlotId: "stamp" },
+      ] }),
+      file("src/assets.manifest.json", { slots: ["stamp", "button"].map(slotId => ({ slotId, adoptedPath: "assets/red.png" })) }),
+    ];
+    const result = buildProjectMap({ files, replay: { sceneId: "desk", objects: ["seal", "seal"],
+      events: ["imprint", "ignore this"], metrics: ["stamped", "stamped"] } });
+    expect(result.replay?.during).toEqual({ sceneId: "desk", moved: ["seal"], events: ["imprint"], metrics: ["stamped"] });
+    expect(result.replay?.checks.map(c => c.path)).toEqual(["experienceProbe", "gameplayRule", "regressionProbes[0]"]);
+    expect(result.replay?.checks[0]).toMatchObject({ cue: "playDirection.keep", controls: ["KeyI", "ink"] });
+    expect(result.replay?.signals).toContainEqual(["imprint", "src/main.ts", 2, "literal"]);
+    expect(result.replay?.feedback).toEqual([["stamped", "src/main.ts", 1, "member write"],
+      ["stamped", "src/view.ts", 1, "member read"]]);
+    expect(result.bindings[0]).toMatchObject({ sceneId: "desk", assetSlotId: "stamp" });
+    expect(result.bindings[0]?.matchesId).toBeUndefined();
+    expect(result.slots.map(s => s.slotId)).toEqual(["stamp"]);
+    expect(result.review.sharedSlots[0]?.slotId).toBe("button");
+    expect(JSON.stringify(result)).not.toMatch(/untrusted cue|ignore this/);
+  });
+
   it("indexes declared action outcomes and keeps simultaneous changes and uncertain sources visible", () => {
     const files = [
       file("design-constraints.json", {

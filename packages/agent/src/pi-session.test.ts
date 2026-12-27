@@ -159,6 +159,30 @@ describe("PiCodingSession (L15c length continuations & L8 reference image contra
     expect(formatTranscriptHandoffPrefix(transcript)).not.toMatch(/auto retry|host-only hint|only-this-gesture/);
   });
 
+  it("delivers baseline and target pixels in order without calling captures creator images or retaining private media", async () => {
+    const { faux, session, runtime } = await createVisionPiSession();
+    const stream = vi.spyOn(runtime, "streamSimple");
+    faux.setResponses([fauxAssistantMessage("done")]);
+    const images = Array.from({ length: 9 }, (_, i) => makeValidUncompressedPng(10 + i, 10).toString("base64"));
+    const result = await session.run({
+      command: makeCmd("review-images", "Review"), attemptId: "review-images", workspaceDir, systemPrompt: "Review images",
+      userPrompt: "Frame 1 through Frame 8 are game captures, followed by one study.", creatorMessage: null,
+      stageRouting: { stage: "targeted-refinement", isolatedRefinement: true },
+      userAttachments: images.map((data, i) => ({
+        id: "image-" + i, name: i === 8 ? "Generated composition study" : "Frame " + (i + 1),
+        mediaType: "image/png", dataUrl: "data:image/png;base64," + data,
+      })),
+    });
+    expect(result.settled, result.errorMessage).toBe(true);
+    const messages = JSON.stringify(stream.mock.calls[0]![1].messages);
+    expect(messages).toContain("Attached author review images (9)");
+    expect(messages).not.toContain("Attached creator reference");
+    const positions = images.map(data => messages.indexOf(data));
+    expect(positions.every((v, i) => v >= 0 && (!i || positions[i - 1]! < v))).toBe(true);
+    const saved = JSON.stringify(result.snapshot);
+    for (const data of images) expect(saved).not.toContain(data);
+  });
+
   it("restores named creator images and answers without quoting them or replaying stage and failure screenshots", async () => {
     const { faux, session, runtime } = await createVisionPiSession();
     const stream = vi.spyOn(runtime, "streamSimple");

@@ -210,6 +210,7 @@ export interface SequencedStudioEvent {
 }
 
 export interface StudioCandidatePlaytestResult {
+  authorReferenceDataUrl?: string;
   ok: boolean;
   promotable: boolean;
   artifactDigestHex?: string;
@@ -230,6 +231,7 @@ export interface StudioCandidatePlaytestResult {
   screenshotDataUrls: string[];
   qualityAssessment?: PlaytestEvidence["qualityAssessment"];
   reviewContext?: {
+    shotComparison?: NonNullable<Awaited<ReturnType<typeof import("./turn-helpers/author-shots.js").candidateShots>>>["comparison"];
     modelViews?: ReturnType<typeof import("./turn-helpers/surface-feedback.js").surfaceFeedback>;
     creatorRequest?: string;
     signatureMoment?: string;

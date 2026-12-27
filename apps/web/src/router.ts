@@ -13,7 +13,7 @@ export async function routeWebShell(root: HTMLElement, url: URL, flags: WebFeatu
   const win = root.ownerDocument?.defaultView;
   const lifecycle = new AbortController();
   const { signal } = lifecycle;
-  let handle: CreateWorkbenchHandle | undefined;
+  let handle: Pick<CreateWorkbenchHandle, "dispose"> | undefined;
   const dispose = () => {
     lifecycle.abort();
     handle?.dispose();
@@ -32,7 +32,6 @@ export async function routeWebShell(root: HTMLElement, url: URL, flags: WebFeatu
   }
   const route = flags.studio && parseCreatePath(url.pathname);
   if (route && route.kind !== "preview") {
-    const { openCreate } = await import("./create/index.js");
     if (signal.aborted) return 404;
     function navigate(href: string, created = false) {
       if (!win || signal.aborted) return;
@@ -72,6 +71,18 @@ export async function routeWebShell(root: HTMLElement, url: URL, flags: WebFeatu
       },
       { signal },
     );
+    if (win && url.pathname === "/create" && url.searchParams.has("play")) {
+      const { readSample } = await import("./create/instant/catalog.js");
+      const pick = readSample(url, root.ownerDocument.documentElement.lang === "zh-CN" ? "zh-CN" : "en-US");
+      if (pick) {
+        const { openSample } = await import("./create/instant/view.js");
+        if (signal.aborted) return 404;
+        handle = { dispose: openSample(root, url, pick, signal, navigate) };
+        return 200;
+      }
+    }
+    const { openCreate } = await import("./create/index.js");
+    if (signal.aborted) return 404;
     return openCreate(root, url, {
       signal,
       onNavigate: navigate,

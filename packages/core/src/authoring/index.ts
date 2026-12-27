@@ -1,3 +1,4 @@
+export { authorShotIndex, linkAuthorShots, viewportHint, authorStudy, allowsAuthorStudy, isAuthorStudyPath, type AuthorShot, type AuthorReference } from "./shot-comparison.js";
 export { composeAuthorContext, type AuthorContextInput } from "./context.js";
 export { buildProjectMap, type ProjectMap } from "./project-map.js";
 export { readProjectMapFiles, type ProjectFocus, type ProjectMapFile, type ProjectMapInput } from "./project-map-input.js";
@@ -14,3 +15,4 @@ export {
   type ActionDeclaration, type CandidateActionEvidenceSummary, type CoverageRegressionCheckResult,
   type CandidateAdoptionHardGates, type ShouldAdoptRefinedCandidateInput, type CandidateAdoptionDecision,
 } from "./adoption.js";
+export { applyDirectionPatch, directionReceipt, DIRECTION_PATCH_HINT } from "./direction.js";

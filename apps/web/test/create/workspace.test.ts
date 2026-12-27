@@ -266,12 +266,13 @@ it("refuses a publication if any mounted identity field differs", () => {
     ).toBeNull();
   }
 });
-it("defaults to Chinese independently of browser language but honors URL and saved choices", () => {
-  expect(resolveCreateLocale()).toBe("zh-CN");
-  expect(resolveCreateLocale({languages: ["en-US"], navigatorLanguage: "en", documentLang: "en"})).toBe("zh-CN");
+it("keeps the shell language in Create and honors URL and saved choices", () => {
+  expect(resolveCreateLocale()).toBe("en-US");
+  expect(resolveCreateLocale({languages: ["en-US"], navigatorLanguage: "en", documentLang: "en"})).toBe("en-US");
+  expect(resolveCreateLocale({languages: ["fr", "zh-Hant"]})).toBe("zh-CN");
   expect(resolveCreateLocale({url: new URL("https://example.com/create?lang=en")})).toBe("en-US");
   const opts = { documentLang: "en", languages: ["fr", "zh-Hant"] };
-  expect(resolveCreateLocale(opts)).toBe("zh-CN");
+  expect(resolveCreateLocale(opts)).toBe("en-US");
   expect(resolveCreateLocale({ ...opts, cookie: "vg_lang=en-US" })).toBe("en-US");
   expect(
     resolveCreateLocale({ ...opts, cookie: "vg_lang=en-US", url: new URL("https://example.com/create?lang=zh") }),

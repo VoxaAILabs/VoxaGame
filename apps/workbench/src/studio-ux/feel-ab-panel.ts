@@ -1,27 +1,55 @@
-import { isOnTuningStepGrid, type TuningParamSpec } from "@pressmake/protocol";
+import {
+  FEEL_BOOKMARK_OPTIONS,
+  isOnTuningStepGrid,
+  resolveFeelParameter,
+  type FeelBookmarkOption,
+  type FeelCapabilityPack,
+  type TuningParamSpec,
+} from "@pressmake/protocol";
+import {
+  DRIVING_PHYSICS_PARAMETERS,
+  FOLLOW_CAMERA_3C_PARAMETERS,
+  DRIFT_FEEDBACK_PARAMETERS,
+} from "@pressmake/three-runtime/capabilities/action-driving";
+import {
+  ORBIT_SHOWCASE_CAMERA_PARAMETERS,
+  SURFACE_SCULPT_PAINT_PARAMETERS,
+  TACTILE_MATERIAL_CRAFT_PARAMETERS,
+} from "@pressmake/three-runtime/capabilities/tactile-object-studio";
+import {
+  MECHANISM_GRAPH_PARAMETERS,
+  TURN_TICK_PUZZLE_PARAMETERS,
+} from "@pressmake/three-runtime/capabilities/rule-puzzle-mechanics";
+import type { RuntimeDeclaredParameterSpec } from "@pressmake/three-runtime/runtime-session";
 import type { CreatorSessionClient } from "../session/creator-session-client.js";
-import type {
-  FeelABReplayResponse,
-  PressMakeDesktopBridge,
-  StudioProjectSnapshot,
-} from "../types.js";
-import { getActiveWorkbenchLocale, tr } from "../i18n/runtime-locale.js";
+import type { FeelABReplayResponse, PressMakeDesktopBridge, StudioProjectSnapshot } from "../types.js";
+import { getActiveWorkbenchLocale, isEnLocale, tr } from "../i18n/runtime-locale.js";
 import { localizeTuningSpecLabel } from "../tuning.js";
 
-export interface FeelBookmarkOption {
-  readonly id: string;
-  readonly label: string;
-  readonly labelEn: string;
-  readonly pack: "action-driving" | "tactile-object-studio" | "rule-puzzle-mechanics";
-}
+export { FEEL_BOOKMARK_OPTIONS, type FeelBookmarkOption };
 
-export const FEEL_BOOKMARK_OPTIONS: readonly FeelBookmarkOption[] = [
-  { id: "bm-core-action", label: "核心动作主片段", labelEn: "Core Action Loop", pack: "action-driving" },
-  { id: "bm-corner-drift", label: "弯道漂移与镜头阻尼", labelEn: "Corner Drift & Camera Damping", pack: "action-driving" },
-  { id: "bm-brake-recovery", label: "高速制动与回正", labelEn: "High-Speed Braking & Recovery", pack: "action-driving" },
-  { id: "bm-orbit-settle", label: "展台拖拽阻尼收敛", labelEn: "Turntable Drag Settle", pack: "tactile-object-studio" },
-  { id: "bm-mechanism-recover", label: "机关啮合与卡死恢复", labelEn: "Mechanism Jam & Recovery", pack: "rule-puzzle-mechanics" },
-];
+type NumericSpec = Extract<TuningParamSpec, { type: "number" }>;
+const declarations = (...modules: (readonly RuntimeDeclaredParameterSpec[])[]) =>
+  new Map(modules.flat().map(spec => [spec.key, spec]));
+const fixtures: Record<FeelCapabilityPack, ReadonlyMap<string, RuntimeDeclaredParameterSpec>> = {
+  "action-driving": declarations(DRIVING_PHYSICS_PARAMETERS, FOLLOW_CAMERA_3C_PARAMETERS, DRIFT_FEEDBACK_PARAMETERS),
+  "tactile-object-studio": declarations(ORBIT_SHOWCASE_CAMERA_PARAMETERS, TACTILE_MATERIAL_CRAFT_PARAMETERS, SURFACE_SCULPT_PAINT_PARAMETERS),
+  "rule-puzzle-mechanics": declarations(MECHANISM_GRAPH_PARAMETERS, TURN_TICK_PUZZLE_PARAMETERS),
+};
+
+export function feelBenchmarksFor(spec: NumericSpec): readonly FeelBookmarkOption[] {
+  return FEEL_BOOKMARK_OPTIONS.filter(({ pack }) => {
+    const target = resolveFeelParameter(pack, fixtures[pack], spec.key, "number");
+    // Only explicit aliases are range-normalized by the host. An exact key
+    // with a different scale would silently clamp the player's values.
+    return target && (target.key !== spec.key || (
+      (target.min === undefined || spec.min >= target.min) &&
+      (target.max === undefined || spec.max <= target.max) &&
+      (!target.unit || !spec.unit || target.unit === spec.unit) &&
+      (!target.step || spec.step >= target.step)
+    ));
+  });
+}
 
 export interface FeelABPanelOptions {
   readonly container: HTMLElement | null;
@@ -29,366 +57,397 @@ export interface FeelABPanelOptions {
   readonly creatorSession: CreatorSessionClient;
   readonly getProjectSnapshot: () => StudioProjectSnapshot | null;
   readonly getEffectiveParamValue?: (key: string, fallback: number | boolean) => number | boolean;
+  readonly getMountGeneration?: () => number;
   readonly onAdopted?: (key: string, value: number) => void;
+  readonly onPlay?: () => void;
   readonly showToast?: (msg: string, durationMs?: number) => void;
 }
 
-function suggestVariantB(spec: Extract<TuningParamSpec, { type: "number" }>, valA: number): number {
-  const span = spec.max - spec.min;
-  const step = spec.step > 0 ? spec.step : 0.1;
-  const delta = Math.max(step, Math.round((span * 0.18) / step) * step);
-  const candidate = valA + delta <= spec.max ? valA + delta : valA - delta;
-  const clamped = Math.max(spec.min, Math.min(spec.max, candidate));
-  return Number(clamped.toFixed(4));
+function suggestVariantB(spec: NumericSpec, value: number): number {
+  const delta = Math.max(1, Math.round((spec.max - spec.min) * 0.18 / spec.step));
+  const index = Math.round((value - spec.min) / spec.step);
+  const up = spec.min + (index + delta) * spec.step;
+  const next = up <= spec.max || value === spec.min ? Math.min(up, spec.max)
+    : spec.min + Math.max(0, index - delta) * spec.step;
+  return Number(next.toPrecision(13));
+}
+
+const METRIC_NAMES: Readonly<Record<string, string>> = {
+  meanTurnRadiusMeters: "Turn radius", brakingDistanceMeters: "Braking distance",
+  peakSpeedKmh: "Peak speed", peakAbsSlipRad: "Peak slip", cameraLagMeters: "Camera lag",
+  inputResponseLatencyTicks: "Input delay", orbitSettleResidualRad: "Residual rotation",
+  orbitPeakAngularVel: "Peak spin", orbitDistanceMeters: "View distance", alignedRatio: "Alignment",
+  lastRecoveryDurationTicks: "Recovery time", movesRemaining: "Moves left",
+};
+
+interface Basis {
+  sessionId: string;
+  epoch: number;
+  revision: number;
+  mount: number | undefined;
+  key: string;
+  a: number;
+  b: number;
 }
 
 export class FeelABPanel {
-  private selectedBookmarkId = "bm-core-action";
+  private selectedBookmarkId = "";
   private selectedParamKey: string | null = null;
   private variantBValue: number | null = null;
   private lastResult: FeelABReplayResponse | null = null;
   private busy = false;
   private generation = 0;
-  private comparisonBasis: {
-    sessionId: string;
-    epoch: number;
-    revision: number;
-    key: string;
-    a: number;
-    b: number;
-  } | null = null;
+  private comparisonBasis: Basis | null = null;
+  private trial: (Basis & { operationId: string; confirmed: boolean }) | null = null;
   private errorText = "";
 
   constructor(private readonly opts: FeelABPanelOptions) {}
 
-  private getNumericSpecs(): Array<Extract<TuningParamSpec, { type: "number" }>> {
-    const sessionSpecs = this.opts.creatorSession.getSnapshot()?.documentView.specs;
-    const projectSpecs = this.opts.getProjectSnapshot()?.config?.specs;
-    const specs = sessionSpecs && sessionSpecs.length > 0 ? sessionSpecs : projectSpecs ?? [];
-    return specs.filter(
-      (s): s is Extract<TuningParamSpec, { type: "number" }> => s.type === "number",
-    );
+  private getNumericSpecs(): NumericSpec[] {
+    const session = this.opts.creatorSession.getSnapshot();
+    const project = this.opts.getProjectSnapshot();
+    if (!project || !session || session.projectSessionId !== project.projectSessionId ||
+        session.projectId !== project.project.projectId) return [];
+    return session.documentView.specs.filter((s): s is NumericSpec => s.type === "number" && s.min < s.max);
   }
 
-  private getCurrentValue(spec: Extract<TuningParamSpec, { type: "number" }>): number {
-    if (this.opts.getEffectiveParamValue) {
-      const val = this.opts.getEffectiveParamValue(spec.key, spec.defaultValue);
-      if (typeof val === "number" && Number.isFinite(val)) return val;
-    }
-    const snapVal = this.opts.creatorSession.getEffectiveParamValue(spec.key, spec.defaultValue);
-    if (typeof snapVal === "number" && Number.isFinite(snapVal)) return snapVal;
-    const cfgVal = this.opts.getProjectSnapshot()?.config?.values?.[spec.key];
-    return typeof cfgVal === "number" && Number.isFinite(cfgVal) ? cfgVal : spec.defaultValue;
+  private getCurrentValue(spec: NumericSpec): number {
+    const value = this.opts.getEffectiveParamValue?.(spec.key, spec.defaultValue)
+      ?? this.opts.creatorSession.getEffectiveParamValue(spec.key, spec.defaultValue);
+    return typeof value === "number" ? value : spec.defaultValue;
+  }
+
+  private matches(basis: Basis, value: number): boolean {
+    const session = this.opts.creatorSession.getSnapshot();
+    const spec = this.getNumericSpecs().find(item => item.key === basis.key);
+    return Boolean(spec && this.opts.creatorSession.canEditLive() &&
+      session?.projectSessionId === basis.sessionId && session.projectSessionEpoch === basis.epoch &&
+      session.documentRevision === basis.revision && this.opts.getMountGeneration?.() === basis.mount &&
+      this.getCurrentValue(spec) === value);
+  }
+
+  private clearResult(): void {
+    this.errorText = "";
+    this.lastResult = null;
+    this.comparisonBasis = null;
   }
 
   getLastResult(): FeelABReplayResponse | null {
-    return this.lastResult;
+    return this.currentComparison() ? this.lastResult : null;
   }
 
   reset(): void {
     this.generation += 1;
     this.busy = false;
-    this.selectedBookmarkId = "bm-core-action";
-    this.comparisonBasis = null;
+    this.selectedBookmarkId = "";
     this.selectedParamKey = null;
     this.variantBValue = null;
-    this.lastResult = null;
-    this.errorText = "";
+    this.trial = null;
+    this.clearResult();
     this.render();
   }
 
-  async runComparison(): Promise<FeelABReplayResponse | null> {
-    const projectSnap = this.opts.getProjectSnapshot();
-    const specs = this.getNumericSpecs();
+  private readBasis(): Basis | null {
     const session = this.opts.creatorSession.getSnapshot();
-    if (!projectSnap || session?.projectSessionId !== projectSnap.projectSessionId ||
-        !this.opts.creatorSession.canEditLive() || specs.length === 0 || this.busy) return null;
-    const spec = specs.find((s) => s.key === this.selectedParamKey) ?? specs[0]!;
-    const valA = this.getCurrentValue(spec);
-    const valB = this.variantBValue;
-    if (valB === null || !isOnTuningStepGrid(valB, spec.min, spec.max, spec.step)) {
-      this.errorText = tr("请按参数步长输入有效的 B 组值。", "Enter a valid Variant B value aligned to the parameter step.");
+    const spec = this.getNumericSpecs().find(s => s.key === this.selectedParamKey);
+    if (this.busy || !session?.projectSessionId || !spec || !this.opts.creatorSession.canEditLive()) return null;
+    const a = this.getCurrentValue(spec);
+    const b = this.variantBValue;
+    if (b === null || b === a || !isOnTuningStepGrid(b, spec.min, spec.max, spec.step)) {
+      this.errorText = tr(
+        `请输入不同的值，范围 ${spec.min}–${spec.max}，步长 ${spec.step}。`,
+        `Choose a different value from ${spec.min} to ${spec.max} in steps of ${spec.step}.`,
+      );
       this.render();
       return null;
     }
+    return {
+      sessionId: session.projectSessionId, epoch: session.projectSessionEpoch, revision: session.documentRevision,
+      mount: this.opts.getMountGeneration?.(), key: spec.key, a, b,
+    };
+  }
 
-    if (typeof this.opts.desktop.runFeelABReplay !== "function") {
-      this.errorText = tr("当前运行环境暂未接入无墙钟手感重放通道", "Deterministic feel replay is unavailable in this environment");
-      this.render();
-      return null;
-    }
+  private benchmarks(spec: NumericSpec): readonly FeelBookmarkOption[] {
+    return typeof this.opts.desktop.runFeelABReplay === "function" ? feelBenchmarksFor(spec) : [];
+  }
 
+  async runComparison(): Promise<FeelABReplayResponse | null> {
+    const basis = this.readBasis();
+    const spec = this.getNumericSpecs().find(s => s.key === basis?.key);
+    const bookmark = spec && this.benchmarks(spec).find(item => item.id === this.selectedBookmarkId);
+    const project = this.opts.getProjectSnapshot();
+    if (!basis || !project || !bookmark || !this.opts.desktop.runFeelABReplay) return null;
     const generation = ++this.generation;
-    const current = () => generation === this.generation &&
-      this.opts.getProjectSnapshot()?.projectSessionId === projectSnap.projectSessionId;
-    const bookmark = this.selectedBookmarkId;
     this.busy = true;
-    this.lastResult = null;
-    this.comparisonBasis = null;
-    this.errorText = "";
+    this.clearResult();
     this.render();
     try {
       const res = await this.opts.desktop.runFeelABReplay({
-        projectId: projectSnap.project.projectId,
-        projectSessionId: projectSnap.projectSessionId,
-        bookmarkId: bookmark,
-        variantA: { [spec.key]: valA },
-        variantB: { [spec.key]: valB },
+        projectId: project.project.projectId,
+        projectSessionId: basis.sessionId,
+        bookmarkId: bookmark.id,
+        variantA: { [basis.key]: basis.a },
+        variantB: { [basis.key]: basis.b },
       });
-      const latest = this.opts.creatorSession.getSnapshot();
-      if (!current() || !this.opts.creatorSession.canEditLive() ||
-          latest?.projectSessionEpoch !== session.projectSessionEpoch ||
-          latest.documentRevision !== session.documentRevision ||
-          this.getCurrentValue(spec) !== valA || this.variantBValue !== valB ||
-          res.projectId !== projectSnap.project.projectId || res.bookmarkId !== bookmark ||
-          res.variantA[spec.key] !== valA || res.variantB[spec.key] !== valB) return null;
-      this.comparisonBasis = {
-        sessionId: projectSnap.projectSessionId,
-        epoch: session.projectSessionEpoch,
-        revision: session.documentRevision,
-        key: spec.key,
-        a: valA,
-        b: valB,
-      };
+      if (generation !== this.generation || !this.matches(basis, basis.a) ||
+          this.variantBValue !== basis.b || res.projectId !== project.project.projectId ||
+          res.bookmarkId !== bookmark.id || res.capabilityPack !== bookmark.pack ||
+          res.variantA[basis.key] !== basis.a || res.variantB[basis.key] !== basis.b) return null;
+      this.comparisonBasis = basis;
       this.lastResult = res;
-      this.render();
       return res;
-    } catch (err) {
-      if (current()) this.errorText = err instanceof Error ? err.message : String(err);
-      this.render();
+    } catch {
+      if (generation === this.generation && this.matches(basis, basis.a)) {
+        this.errorText = tr("示例对比暂不可用，仍可在游戏里试改。", "Example unavailable. You can still try the change in your game.");
+      }
       return null;
     } finally {
-      if (current()) {
+      if (generation === this.generation) {
         this.busy = false;
         this.render();
       }
     }
   }
 
-  private currentComparison() {
+  private currentComparison(): Basis | null {
     const basis = this.comparisonBasis;
-    const session = this.opts.creatorSession.getSnapshot();
-    const spec = this.getNumericSpecs().find((item) => item.key === basis?.key);
-    if (!basis || !spec || !this.lastResult || !this.opts.creatorSession.canEditLive() ||
-        session?.projectSessionId !== basis.sessionId || session.projectSessionEpoch !== basis.epoch ||
-        session.documentRevision !== basis.revision ||
-        this.lastResult.bookmarkId !== this.selectedBookmarkId || basis.key !== this.selectedParamKey ||
-        this.getCurrentValue(spec) !== basis.a || this.variantBValue !== basis.b) return null;
-    return { basis, spec };
+    return basis && this.lastResult?.bookmarkId === this.selectedBookmarkId && basis.key === this.selectedParamKey &&
+      this.variantBValue === basis.b && this.matches(basis, basis.a) ? basis : null;
   }
 
   async adoptVariantB(): Promise<boolean> {
-    const comparison = this.currentComparison();
-    if (this.busy || !comparison) return false;
-    const { basis, spec } = comparison;
+    const basis = this.currentComparison();
+    return basis ? this.apply(basis) : false;
+  }
+
+  private async apply(basis: Basis, restoreId?: string): Promise<boolean> {
+    if (this.busy || !this.matches(basis, restoreId ? basis.b : basis.a)) return false;
+    const generation = ++this.generation;
     this.busy = true;
+    this.clearResult();
     this.render();
-    const generation = this.generation;
-    const outcome = await this.opts.creatorSession.dispatchEdit({
-      target: { kind: "param", key: basis.key },
-      patch: { [basis.key]: basis.b },
-      source: "slider",
-      applyPolicy: "live",
-      projectSessionEpoch: basis.epoch,
-      expectedDocumentRevision: basis.revision,
-      label: tr("采用手感 A/B 对比参数", "Adopt Feel A/B Variant B"),
-    });
-    if (generation !== this.generation ||
-        this.opts.getProjectSnapshot()?.projectSessionId !== basis.sessionId) return false;
-    this.busy = false;
-    if (!outcome.ok) {
-      this.errorText = outcome.reason ?? tr("采用参数被拒绝", "Parameter adoption rejected");
-      this.render();
+    const current = () => generation === this.generation &&
+      this.opts.getProjectSnapshot()?.projectSessionId === basis.sessionId &&
+      this.opts.creatorSession.getSnapshot()?.projectSessionEpoch === basis.epoch &&
+      this.opts.getMountGeneration?.() === basis.mount;
+    try {
+      const outcome = restoreId ? await this.opts.creatorSession.undo(restoreId)
+        : await this.opts.creatorSession.dispatchEdit({
+          target: { kind: "param", key: basis.key },
+          patch: { [basis.key]: basis.b },
+          source: "slider",
+          applyPolicy: "live",
+          projectSessionEpoch: basis.epoch,
+          expectedDocumentRevision: basis.revision,
+          verifyRuntimeValue: true,
+          beforeDispatch: () => current() && this.matches(basis, basis.a)
+            ? { ok: true } : { ok: false, reason: "STALE_TRIAL" },
+          label: tr("试改手感", "Try a change"),
+        });
+      if (!current()) return false;
+      if (!outcome.ok || !outcome.result) {
+        this.errorText = tr("草稿已变化或暂时无法修改，请检查当前值。", "The draft changed or is unavailable. Check the current value.");
+        return false;
+      }
+      const { documentRevision, operationId } = outcome.result;
+      if (this.opts.creatorSession.getSnapshot()?.documentRevision !== documentRevision) return false;
+      const confirmed = Boolean(outcome.stageAckConfirmed && outcome.stageAck?.ok && outcome.stageAck.applyPolicy === "live");
+      this.trial = restoreId ? null : { ...basis, revision: documentRevision, operationId, confirmed };
+      this.variantBValue = basis.b;
+      if (!restoreId) {
+        const spec = this.getNumericSpecs().find(s => s.key === basis.key);
+        if (spec) this.variantBValue = suggestVariantB(spec, basis.b);
+      }
+      this.opts.onAdopted?.(basis.key, restoreId ? basis.a : basis.b);
+      this.opts.showToast?.(!confirmed ? tr("草稿已更新，舞台尚未确认。", "Draft updated. Stage confirmation pending.")
+        : restoreId ? tr("已还原这次试改", "Change restored") : tr("已暂存，可以继续玩。", "Draft saved. Keep playing."), 2400);
+      return true;
+    } catch {
+      if (current()) this.errorText = tr("调整未确认，请检查草稿或重新载入舞台。", "Change unconfirmed. Check the draft or reload the stage.");
       return false;
+    } finally {
+      if (generation === this.generation) {
+        this.busy = false;
+        this.render();
+      }
     }
-    this.lastResult = null;
-    this.comparisonBasis = null;
-    this.opts.onAdopted?.(spec.key, basis.b);
-    this.opts.showToast?.(tr("已采用 B 组参数（⌘Z 可撤销）", "Adopted Variant B (⌘Z to undo)"), 2400);
-    this.render();
-    return true;
   }
 
   render(): void {
     const root = this.opts.container;
     if (!root) return;
-    const projectSnap = this.opts.getProjectSnapshot();
     const specs = this.getNumericSpecs();
     root.replaceChildren();
-
-    if (!projectSnap || specs.length === 0) {
+    const spec = specs.find(item => item.key === this.selectedParamKey) ?? specs[0];
+    if (!spec) {
       root.classList.add("hidden");
       return;
     }
     root.classList.remove("hidden");
-
-    let spec = specs.find((s) => s.key === this.selectedParamKey);
-    if (!spec) {
-      spec = specs[0]!;
+    const current = this.getCurrentValue(spec);
+    if (this.lastResult && !this.currentComparison()) this.clearResult();
+    const rendered = this.opts.creatorSession.getSnapshot()!;
+    const mount = this.opts.getMountGeneration?.();
+    const isCurrent = (el: HTMLElement) => {
+      const session = this.opts.creatorSession.getSnapshot();
+      return !this.busy && root.contains(el) && session &&
+        this.opts.getProjectSnapshot()?.projectSessionId === rendered.projectSessionId &&
+        session.projectSessionId === rendered.projectSessionId &&
+        session.projectSessionEpoch === rendered.projectSessionEpoch && session.documentRevision === rendered.documentRevision &&
+        this.opts.getMountGeneration?.() === mount && this.getCurrentValue(spec) === current;
+    };
+    if (this.selectedParamKey !== spec.key) {
       this.selectedParamKey = spec.key;
-      this.variantBValue = suggestVariantB(spec, this.getCurrentValue(spec));
+      this.variantBValue = suggestVariantB(spec, current);
     }
-    const valA = this.getCurrentValue(spec);
-
+    const options = this.benchmarks(spec);
+    if (!options.some(o => o.id === this.selectedBookmarkId)) this.selectedBookmarkId = options[0]?.id ?? "";
+    const trial = this.trial && this.trial.key === spec.key && this.matches(this.trial, this.trial.b) ? this.trial : null;
     const head = document.createElement("div");
     head.className = "pm-ux-card-head";
     const title = document.createElement("h4");
-    title.textContent = tr("固定书签手感 A/B 对比", "Fixed-Bookmark Feel A/B Compare");
-    const badge = document.createElement("span");
-    badge.className = "pm-studio-pill";
-    badge.textContent = tr("无墙钟确定性重放", "Deterministic Replay");
-    head.append(title, badge);
-
+    title.textContent = tr("试改手感", "Try a change");
+    root.setAttribute("aria-label", title.textContent);
+    head.append(title);
     const sub = document.createElement("p");
     sub.className = "pm-studio-muted";
-    sub.textContent = tr(
-      "能力基准场景以相同书签和输入对照 A/B。指标来自固定步长回放，采用后可在当前作品试玩。",
-      "Compares A vs B on the same bookmark and deterministic inputs. Metrics come from fixed-step replay; adopt to test live.",
-    );
+    sub.textContent = trial ? (trial.confirmed
+      ? tr("已暂存。继续玩，满意后再保存为新版。", "Draft saved. Keep playing and save a version when ready.")
+      : tr("仅草稿已更新，舞台尚未确认。", "Draft updated. Stage confirmation pending."))
+      : tr("直接在当前游戏里试，可还原这一步。", "Try it in this game. You can undo this step.");
 
     const controls = document.createElement("div");
     controls.className = "pm-feel-ab-controls";
-
-    // Bookmark select
-    const bmLabel = document.createElement("label");
-    bmLabel.className = "pm-ux-field";
-    const bmSpan = document.createElement("span");
-    bmSpan.textContent = tr("固定书签", "Bookmark");
-    const bmSelect = document.createElement("select");
-    bmSelect.className = "text-field pm-ux-select";
-    bmSelect.dataset.feelControl = "bookmark";
-    bmSelect.disabled = this.busy;
-    for (const bm of FEEL_BOOKMARK_OPTIONS) {
-      const opt = document.createElement("option");
-      opt.value = bm.id;
-      opt.textContent = tr(bm.label, bm.labelEn);
-      if (bm.id === this.selectedBookmarkId) opt.selected = true;
-      bmSelect.appendChild(opt);
-    }
-    bmSelect.addEventListener("change", () => {
-      this.selectedBookmarkId = bmSelect.value;
-      this.lastResult = null;
-      this.comparisonBasis = null;
-      this.render();
+    const select = (key: string, caption: string, items: readonly { id: string; name: string }[], selected: string,
+      choose: (value: string) => void) => {
+      const label = document.createElement("label");
+      label.className = "pm-ux-field";
+      label.textContent = caption;
+      const input = document.createElement("select");
+      input.className = "text-field pm-ux-select";
+      input.dataset.feelControl = key;
+      input.disabled = this.busy;
+      for (const item of items) {
+        const option = document.createElement("option");
+        option.value = item.id;
+        option.textContent = item.name;
+        option.selected = item.id === selected;
+        input.appendChild(option);
+      }
+      input.addEventListener("change", () => {
+        if (!isCurrent(input)) return;
+        choose(input.value);
+        this.clearResult();
+        this.render();
+      });
+      label.append(input);
+      controls.append(label);
+    };
+    select("param", tr("调整项", "Parameter"), specs.map(s => ({
+      id: s.key, name: localizeTuningSpecLabel(s, getActiveWorkbenchLocale()),
+    })), spec.key, key => {
+      const next = specs.find(s => s.key === key);
+      if (next) {
+        this.selectedParamKey = key;
+        this.variantBValue = suggestVariantB(next, this.getCurrentValue(next));
+      }
     });
-    bmLabel.append(bmSpan, bmSelect);
-
-    // Parameter select
-    const paramLabel = document.createElement("label");
-    paramLabel.className = "pm-ux-field";
-    const paramSpan = document.createElement("span");
-    paramSpan.textContent = tr("声明手感参数", "Feel Parameter");
-    const paramSelect = document.createElement("select");
-    paramSelect.className = "text-field pm-ux-select";
-    paramSelect.dataset.feelControl = "param";
-    paramSelect.disabled = this.busy;
-    for (const item of specs) {
-      const opt = document.createElement("option");
-      opt.value = item.key;
-      opt.textContent = `${localizeTuningSpecLabel(item, getActiveWorkbenchLocale())} (${item.key})`;
-      if (item.key === spec.key) opt.selected = true;
-      paramSelect.appendChild(opt);
+    if (options.length) {
+      select("bookmark", tr("固定示例", "Fixed example"),
+        options.map(b => ({ id: b.id, name: tr(b.label, b.labelEn) })),
+        this.selectedBookmarkId, id => { this.selectedBookmarkId = id; });
     }
-    paramSelect.addEventListener("change", () => {
-      this.selectedParamKey = paramSelect.value;
-      const nextSpec = specs.find((s) => s.key === paramSelect.value) ?? specs[0]!;
-      this.variantBValue = suggestVariantB(nextSpec, this.getCurrentValue(nextSpec));
-      this.lastResult = null;
-      this.render();
-    });
-    paramLabel.append(paramSpan, paramSelect);
 
-    controls.append(bmLabel, paramLabel);
-
-    // A vs B numeric row
-    const abRow = document.createElement("div");
-    abRow.className = "pm-feel-ab-variants";
-
+    const row = document.createElement("div");
+    row.className = "pm-feel-ab-variants";
     const boxA = document.createElement("div");
     boxA.className = "pm-feel-variant-box";
-    const labelA = document.createElement("span");
-    labelA.className = "pm-feel-variant-tag";
-    labelA.textContent = tr("A 组 · 当前值", "Variant A · Current");
-    const valueAEl = document.createElement("strong");
-    valueAEl.dataset.feelVariantA = spec.key;
-    valueAEl.textContent = `${valA}${spec.unit ? ` ${spec.unit}` : ""}`;
-    boxA.append(labelA, valueAEl);
-
-    const boxB = document.createElement("div");
-    boxB.className = "pm-feel-variant-box is-b";
-    const labelB = document.createElement("span");
-    labelB.className = "pm-feel-variant-tag";
-    labelB.textContent = tr("B 组 · 对比值", "Variant B · Compare");
-    const inputB = document.createElement("input");
-    inputB.type = "number";
-    inputB.className = "text-field pm-feel-b-input";
-    inputB.dataset.feelControl = "variant-b";
-    inputB.min = String(spec.min);
-    inputB.max = String(spec.max);
-    inputB.step = String(spec.step);
-    inputB.value = this.variantBValue === null ? "" : String(this.variantBValue);
-    inputB.disabled = this.busy;
-    inputB.addEventListener("input", () => {
-      const n = inputB.value === "" ? NaN : Number(inputB.value);
-      this.variantBValue = Number.isFinite(n) ? n : null;
-      this.lastResult = null;
-      this.comparisonBasis = null;
-      adoptBtn.disabled = true;
+    boxA.textContent = tr("当前值", "Current");
+    const valueA = document.createElement("strong");
+    valueA.dataset.feelVariantA = spec.key;
+    valueA.textContent = `${current}${spec.unit ? " " + spec.unit : ""}`;
+    boxA.append(valueA);
+    const boxB = document.createElement("label");
+    boxB.className = "pm-feel-variant-box";
+    boxB.textContent = tr("试改为", "Try");
+    const input = document.createElement("input");
+    input.type = "number";
+    input.className = "text-field pm-feel-b-input";
+    input.dataset.feelControl = "variant-b";
+    input.min = String(spec.min);
+    input.max = String(spec.max);
+    input.step = String(spec.step);
+    input.value = this.variantBValue === null ? "" : String(this.variantBValue);
+    input.disabled = this.busy;
+    input.addEventListener("input", () => {
+      if (!isCurrent(input)) return;
+      const value = input.value === "" ? NaN : Number(input.value);
+      this.variantBValue = Number.isFinite(value) ? value : null;
+      this.clearResult();
       root.querySelector?.(".pm-feel-ab-result")?.remove();
+      root.querySelector?.(".pm-ux-alert")?.remove();
     });
-    boxB.append(labelB, inputB);
-
-    abRow.append(boxA, boxB);
-
-    const actionRow = document.createElement("div");
-    actionRow.className = "pm-feel-ab-actions";
-
-    const runBtn = document.createElement("button");
-    runBtn.type = "button";
-    runBtn.className = "primary-btn";
-    runBtn.dataset.feelAction = "run";
-    runBtn.disabled = this.busy || !this.opts.creatorSession.canEditLive();
-    runBtn.textContent = this.busy ? tr("重放对比中…", "Replaying…") : tr("无墙钟重放对比", "Run Replay Compare");
-    runBtn.addEventListener("click", () => {
-      void this.runComparison();
-    });
-
-    const adoptBtn = document.createElement("button");
-    adoptBtn.type = "button";
-    adoptBtn.className = "outline-btn";
-    adoptBtn.dataset.feelAction = "adopt";
-    adoptBtn.disabled = this.busy || !this.currentComparison();
-    adoptBtn.textContent = tr("采用 B 组参数（⌘Z 可撤销）", "Adopt Variant B (⌘Z to undo)");
-    adoptBtn.addEventListener("click", () => {
-      void this.adoptVariantB();
-    });
-
-    actionRow.append(runBtn, adoptBtn);
-
-    root.append(head, sub, controls, abRow, actionRow);
-
-    if (this.errorText) {
-      const err = document.createElement("div");
-      err.className = "pm-ux-alert is-fail";
-      err.textContent = this.errorText;
-      root.appendChild(err);
+    boxB.append(input);
+    row.append(boxA, boxB);
+    const actions = document.createElement("div");
+    actions.className = "pm-feel-ab-actions";
+    const button = (action: string, text: string, fn: () => void, primary = false) => {
+      const el = document.createElement("button");
+      el.type = "button";
+      el.className = primary ? "primary-btn" : "outline-btn";
+      el.dataset.feelAction = action;
+      el.textContent = text;
+      el.disabled = this.busy || !this.opts.creatorSession.canEditLive();
+      el.addEventListener("click", () => {
+        if (!el.disabled && isCurrent(el)) fn();
+      });
+      actions.append(el);
+    };
+    button("adopt", tr("试改", "Try"), () => {
+      if (this.lastResult) {
+        void this.adoptVariantB();
+        return;
+      }
+      const basis = this.readBasis();
+      if (basis) void this.apply(basis);
+    }, !trial);
+    if (trial) {
+      button("restore", tr(`还原到 ${trial.a}`, `Restore ${trial.a}`), () => void this.apply(trial, trial.operationId));
     }
-
-    if (this.lastResult && (this.busy || this.currentComparison())) {
+    if (this.opts.onPlay) button("play", tr("继续玩", "Keep playing"), this.opts.onPlay, Boolean(trial));
+    if (options.length) button("run", tr("对比示例", "Compare example"), () => void this.runComparison());
+    root.append(head, sub, controls, row, actions);
+    if (options.length) {
+      const hint = document.createElement("p");
+      hint.className = "pm-studio-muted";
+      hint.textContent = tr("示例使用固定输入，不会重放你的操作。", "This is a fixed example. It does not replay your session.");
+      root.append(hint);
+    }
+    if (this.errorText) {
+      const error = document.createElement("div");
+      error.className = "pm-ux-alert is-fail";
+      error.textContent = this.errorText;
+      root.append(error);
+    }
+    if (this.lastResult && this.currentComparison()) {
       const resBox = document.createElement("div");
       resBox.className = "pm-feel-ab-result";
       resBox.dataset.bookmarkId = this.lastResult.bookmarkId;
 
       const summaryLine = document.createElement("div");
       summaryLine.className = "pm-feel-ab-summary";
-      summaryLine.textContent = this.lastResult.summaryZh;
+      summaryLine.textContent = this.lastResult.metrics.length === 0
+        ? tr("这个示例没有可比较的指标。", "No metrics available for this example.")
+        : this.lastResult.metrics.every(metric => metric.delta === 0)
+          ? tr("这段示例的指标没有变化。", "No metric changed in this example.")
+          : tr("固定示例的对比结果", "Fixed example results");
       resBox.appendChild(summaryLine);
 
       const table = document.createElement("table");
       table.className = "pm-feel-metrics-table";
       const thead = document.createElement("thead");
       const hRow = document.createElement("tr");
-      for (const h of [tr("手感指标", "Metric"), tr("A 组", "Variant A"), tr("B 组", "Variant B"), tr("变化 Δ", "Delta Δ")]) {
+      for (const h of [tr("指标", "Metric"), tr("当前", "Now"), tr("试改", "Trial"), "Δ"]) {
         const th = document.createElement("th");
         th.textContent = h;
         hRow.appendChild(th);
@@ -400,10 +459,11 @@ export class FeelABPanel {
       for (const m of this.lastResult.metrics) {
         const tr = document.createElement("tr");
         tr.dataset.metricKey = m.key;
-        const unitSuffix = m.unit ? ` ${m.unit}` : "";
+        const unit = m.unit === "步" && isEnLocale() ? "moves" : m.unit;
+        const unitSuffix = unit ? ` ${unit}` : "";
 
         const tdName = document.createElement("td");
-        tdName.textContent = m.labelZh;
+        tdName.textContent = isEnLocale() ? (METRIC_NAMES[m.key] ?? "Metric") : m.labelZh;
 
         const tdA = document.createElement("td");
         tdA.textContent = `${m.valueA}${unitSuffix}`;
@@ -422,7 +482,7 @@ export class FeelABPanel {
         tbody.appendChild(tr);
       }
       table.appendChild(tbody);
-      resBox.appendChild(table);
+      if (this.lastResult.metrics.length) resBox.appendChild(table);
       root.appendChild(resBox);
     }
   }

@@ -147,6 +147,30 @@ describe("home-lobby recents cover validation and cache refresh", () => {
     expect(isValidHomeCoverDataUrl("javascript:alert(1)")).toBe(false);
   });
 
+  it("hides empty recents but preserves All Projects for missing folders", () => {
+    vi.stubGlobal("document", { createElement: (tag: string) => new FakeElement(tag) });
+    const section = new FakeElement("section");
+    const list = new FakeElement("div");
+    const projects: ManagedProjectSummary[] = [];
+    const recents = createHomeRecentsController({
+      sectionEl: section as unknown as HTMLElement,
+      listEl: list as unknown as HTMLElement,
+      getSurface: () => "home",
+      getLocale: () => "en-US",
+      getManagedProjects: () => projects,
+      canLoadCovers: () => false,
+      listHomeCovers: async () => [],
+      onOpenProject: vi.fn(),
+    });
+    recents.render();
+    expect(section.classList.contains("hidden")).toBe(true);
+    projects.push(makeProject({ missing: true }));
+    recents.render();
+    expect(section.classList.contains("hidden")).toBe(false);
+    expect(list.classList.contains("hidden")).toBe(true);
+    recents.dispose();
+  });
+
   it("renders webp data URLs and bundled ./media/ covers on recent cards while keeping blank projects on procedural art", async () => {
     vi.useFakeTimers();
     vi.stubGlobal("document", { createElement: (tag: string) => new FakeElement(tag) });

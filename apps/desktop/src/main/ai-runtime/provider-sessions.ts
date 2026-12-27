@@ -1,3 +1,4 @@
+import { authorStudy, isAuthorStudyPath } from "@pressmake/core/authoring";
 import { LocalCasStore, createRestrictedWorkspaceOps, mediaPermissionDigest, permittedStageModel, stageModelPlan,
   type MediaJobJournal, type PaidMediaAuthorization } from "@pressmake/core";
 import { executeUnifiedHostTool, generateModel3dWithJournal, resumeModel3dWithJournal,
@@ -1355,6 +1356,13 @@ export async function runDesktopAgentTurn(
     const wireMusicCallback = audioProviders.music && mediaCaps.musicAvailable && musicIntent.allowed;
 
     const noticeScope = params.request.attemptId;
+    // Opt in through the existing image tool, never by dispatching from the Host.
+    const study = stageRouting?.stage === "bootstrap-playable" && routing?.jobId && params.request.baseRevision === 0 &&
+      params.request.authorStudyAvailable && !params.request.repairFeedback && !params.request.userAttachments?.length && params.request.creatorMessage &&
+      resolvedStageTarget?.assignment.capabilities.multimodalVision && mediaCaps.imageAvailable &&
+      !blocked.includes("image") && routing.mediaBudgetAvailable === true &&
+      routing.deepCreationBudget?.maxCostUsd === undefined && toolSurface === "unified" && playtestCandidate
+      ? authorStudy(mediaPolicy, params.request.attemptId, params.request.creatorMessage) : undefined;
     const hostToolCallbacks: UnifiedHostToolCallbacks & {
       authorizeProceduralAudio: (kind: AudioCapability) => void;
       audioProviders: typeof audioProviders;
@@ -1413,12 +1421,14 @@ export async function runDesktopAgentTurn(
         },
       } : {}),
       mediaOperationScope: token ?? params.request.attemptId,
+      ...(study ? { authorStudy: study } : {}),
       getMediaCollectionOptions: (kind, operationId) =>
         host.getOrOpenMediaJobJournal().getJobByOperationId(params.project.projectId, kind, operationId)?.collectionOptions ?? null,
       drainMediaReadyNotices: () =>
         host.backgroundMediaJobs.drainNotices({
           projectId: params.project.projectId,
         }).filter(notice => {
+          if (isAuthorStudyPath(notice.outputPath)) return false;
           if (mediaBlocked(mediaPolicy, notice.kind, { provider: notice.provider, slot: notice.outputPath })) return false;
           if (notice.kind !== "model3d") return true;
           if (stageRouting) return scope ? lookup(notice.operationId)?.job.jobId === notice.jobId : currentModels.has(notice.operationId);
@@ -1723,6 +1733,11 @@ export async function runDesktopAgentTurn(
     ], systemPrefix);
     const effectiveSystemPrompt = [
       guidance.text, pendingMediaContext,
+      study && isExecuteMode
+        ? 'Only if composition is critical and generation is authorized, use pressmake_asset generate_image once with outputPath "' +
+          study.outputPath + '", waitSeconds 0 and prompt describing the key action from the ' + study.viewport +
+          ' gameplay camera. Optional study only. Continue building immediately. playtest_candidate collects it when ready.'
+        : "",
       globalInstructions?.trim() ? `[Global Creator Custom Instructions]\n${globalInstructions}` : "",
     ].filter(Boolean).join("\n\n");
     const { mediaScope: _mediaScope, ...stageDetails } = params.request.stageRouting ?? {};

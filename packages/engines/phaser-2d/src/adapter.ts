@@ -275,6 +275,7 @@ const GAME_SDK_IMPORTS = new Set([
   `${GAME_SDK_PACKAGE}/multiplayer`,
   `${GAME_SDK_PACKAGE}/testing`,
   `${GAME_SDK_PACKAGE}/ui-surface`,
+  `${GAME_SDK_PACKAGE}/recent-play`,
   `${GAME_SDK_PACKAGE}/voxa-play`,
 ]);
 const ENGINE_RUNTIME_DIST_BY_IMPORT: Readonly<Record<string, string>> = {

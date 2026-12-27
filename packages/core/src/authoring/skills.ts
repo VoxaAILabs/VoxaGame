@@ -29,6 +29,7 @@ export function selectAuthoringSkills(input: {
   prompt: string;
   engineId: StudioEngineId;
   skeletonId: string;
+  hasDesignFile?: boolean;
   archetypeId?: string;
   skills: readonly string[];
   turn: "create" | "edit" | "repair";
@@ -51,6 +52,9 @@ export function selectAuthoringSkills(input: {
     return !skill.disableModelInvocation || explicit.includes(id) ? [skill] : [];
   });
   const summaries = automaticBriefs(selected, explicit, input.turn, new Set());
+  if (input.hasDesignFile === false && summaries.has("game-studio")) {
+    summaries.set("game-studio", "Read the brief and available source first. Respect permissions. Check input, visible consequences and reset. Report unverified work.");
+  }
   const references = selectMatchingReferences(selected, {
     matchText: referenceMatchText({
       prompt: input.turn === "create" ? input.prompt + " first-playable" : input.prompt,

@@ -95,6 +95,11 @@ body{margin:0;background:var(--vs-bg);color:var(--vs-text);font:14px var(--vs-fo
 .vs-tile:hover img{transform:scale(1.02)}
 .vs-tile strong{display:block;margin-top:9px;font-size:16px;font-weight:600}
 .vs-tile small{margin-top:2px}
+.vs-try-tile{min-width:0;position:relative}
+.vs-try-tile .vs-tile{width:100%}
+.vs-try-tile .vs-art:before{content:"▶";position:absolute;z-index:1;bottom:10px;left:10px;background:#12151cbd;color:white;display:grid;place-items:center;width:33px;height:32px;border-radius:8px;font-size:14px;padding-left:2px}
+.vs-try-tile .vs-use-template{padding:7px 0;font-size:12px;color:var(--vs-muted);text-decoration:underline;text-underline-offset:3px}
+.vs-try-tile .vs-use-template:hover{color:var(--vs-text)}
 .vs-message{font-size:14px;line-height:1.65;margin-bottom:10px}
 .vs-body,.vs-check-details{white-space:pre-wrap}
 .vs-user{max-width:85%;width:fit-content;margin:30px 0 24px auto;padding:11px 16px;background:var(--vs-bubble);border-radius:16px}

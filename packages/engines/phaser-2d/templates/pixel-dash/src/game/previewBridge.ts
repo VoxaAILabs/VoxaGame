@@ -1,3 +1,4 @@
+import { handleStageRetry, type StageRetry } from "@pressmake/game-sdk/recent-play";
 import {
   createStageDirectEditBridge,
   pickStageObjectsAt,
@@ -24,6 +25,7 @@ interface BridgeHandshakeMeta {
 }
 
 export interface BridgeControllerDeps {
+  recent?: StageRetry;
   sim: PixelDashSim;
   specs: readonly TuningSpecLike[];
   isReady?: () => boolean;
@@ -130,6 +132,7 @@ export function initDormantPreviewBridge(deps: BridgeControllerDeps): () => void
   });
 
   const stopPort = () => {
+    deps.recent?.connect(false);
     if (readyTimer !== undefined) { window.clearTimeout(readyTimer); readyTimer = undefined; }
     if (projectionTimer !== undefined) { window.clearInterval(projectionTimer); projectionTimer = undefined; }
     if (activePort) { try { activePort.onmessage = null; activePort.close(); } catch {} activePort = null; }
@@ -155,7 +158,7 @@ export function initDormantPreviewBridge(deps: BridgeControllerDeps): () => void
     ].join(":");
     if (!force && key === lastSentKey) return;
     lastSentKey = key;
-    activePort.postMessage({ ...proj, selectedObjectId });
+    activePort.postMessage({ ...proj, selectedObjectId, recentTake: deps.recent?.take() });
   };
 
   void fetch("./__pm_bridge_nonce", { credentials: "omit", cache: "no-store" })
@@ -182,6 +185,10 @@ export function initDormantPreviewBridge(deps: BridgeControllerDeps): () => void
           const withReq = reqId ? { reqId } : {};
 
           if (bridge.handleTuningMessage(msg, port)) return;
+          if (handleStageRetry(msg, port, deps.recent, deps.sim.state, bridge.getAppliedRevision())) {
+            emitProjection(true);
+            return;
+          }
           if (msg.type === "pm:bridge:patch_object") {
             const objectId = typeof msg.objectId === "string" ? msg.objectId : "";
             const resPatch = bridge.applyObjectPatch(objectId, (msg.patch ?? {}) as Record<string, unknown>);
@@ -280,6 +287,7 @@ export function initDormantPreviewBridge(deps: BridgeControllerDeps): () => void
           if (deps.isReady && !deps.isReady()) { readyTimer = window.setTimeout(announceReady, 30); return; }
           readyTimer = undefined;
           ready = true;
+          deps.recent?.connect(true);
           port.postMessage({
             type: "pm:bridge:ready",
             protocolVersion: 1,

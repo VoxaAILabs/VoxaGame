@@ -3304,6 +3304,39 @@ export class CloudPublishPanel {
 
     wrap.append(heading, sub);
 
+    const note = document.createElement("p");
+    note.className = "pm-pub-signin-p";
+    const prefixSpan = document.createElement("span");
+    prefixSpan.textContent = t("pmCloud.auth.lanTipPrefix");
+    const offline = document.createElement("button");
+    offline.type = "button";
+    offline.className = "pm-pub-tip-link";
+    offline.dataset.cloudAction = "open-offline-export";
+    offline.textContent = t("pmCloud.seg.export");
+    offline.addEventListener("click", () => this.setMode("self-host"));
+    const separator = document.createElement("span");
+    separator.textContent = " · ";
+    note.append(prefixSpan, offline, separator);
+    if (typeof this.opts.onOpenLanShare === "function") {
+      const lanBtn = document.createElement("button");
+      lanBtn.type = "button";
+      lanBtn.className = "pm-pub-tip-link";
+      lanBtn.dataset.cloudAction = "open-lan-share";
+      lanBtn.textContent = t("pmCloud.auth.lanTipLink");
+      lanBtn.addEventListener("click", () => {
+        this.opts.onOpenLanShare?.();
+      });
+      note.appendChild(lanBtn);
+    } else {
+      const linkSpan = document.createElement("span");
+      linkSpan.textContent = t("pmCloud.auth.lanTipLink");
+      note.appendChild(linkSpan);
+    }
+    const suffixSpan = document.createElement("span");
+    suffixSpan.textContent = t("pmCloud.auth.lanTipSuffix");
+    note.appendChild(suffixSpan);
+    wrap.appendChild(note);
+
     if (this.pendingLogin) {
       const pending = document.createElement("div");
       pending.className = "pm-pub-pending-inline";
@@ -3466,34 +3499,6 @@ export class CloudPublishPanel {
       errEl.textContent = this.authError;
       wrap.appendChild(errEl);
     }
-
-    const foot = document.createElement("div");
-    foot.className = "pm-pub-foot is-start";
-    const note = document.createElement("p");
-    note.className = "pm-pub-note";
-    const prefixSpan = document.createElement("span");
-    prefixSpan.textContent = t("pmCloud.auth.lanTipPrefix");
-    note.appendChild(prefixSpan);
-    if (typeof this.opts.onOpenLanShare === "function") {
-      const lanBtn = document.createElement("button");
-      lanBtn.type = "button";
-      lanBtn.className = "pm-pub-tip-link";
-      lanBtn.dataset.cloudAction = "open-lan-share";
-      lanBtn.textContent = t("pmCloud.auth.lanTipLink");
-      lanBtn.addEventListener("click", () => {
-        this.opts.onOpenLanShare?.();
-      });
-      note.appendChild(lanBtn);
-    } else {
-      const linkSpan = document.createElement("span");
-      linkSpan.textContent = t("pmCloud.auth.lanTipLink");
-      note.appendChild(linkSpan);
-    }
-    const suffixSpan = document.createElement("span");
-    suffixSpan.textContent = t("pmCloud.auth.lanTipSuffix");
-    note.appendChild(suffixSpan);
-    foot.appendChild(note);
-    wrap.appendChild(foot);
 
     return wrap;
   }
@@ -3733,7 +3738,9 @@ export class CloudPublishPanel {
       ? t("pmCloud.form.preparingBtn")
       : this.publishBusy
         ? t("pmCloud.form.publishingBtn")
-        : t(isUpdateTarget ? "pmCloud.form.publishUpdateBtn" : "pmCloud.form.publishGameBtn");
+        : this.visibility === "public"
+          ? t("pmCloud.form.visPublicTitle")
+          : t(isUpdateTarget ? "pmCloud.form.publishUpdateBtn" : "pmCloud.form.publishGameBtn");
     btnPublish.addEventListener("click", () => {
       void this.handlePrimaryPublishClick();
     });
@@ -4269,8 +4276,8 @@ export class CloudPublishPanel {
 
     const visLabel =
       summary.visibility === "public"
-        ? t("pmCloud.form.visPublicTitle")
-        : t("pmCloud.form.visUnlistedTitle");
+        ? t("pmCloud.form.publicTitle")
+        : t("pmCloud.form.unlistedTitle");
     const statusText = document.createElement("span");
     statusText.dataset.cloudResultVisibility = summary.visibility;
     statusText.dataset.cloudResultVersion = String(summary.version);

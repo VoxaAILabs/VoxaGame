@@ -449,7 +449,7 @@ interface Item95Phase1Report {
     workspaceDir: string;
     expectedName: string;
   };
-  keylessWithImageProject: {
+  cancelledImageProject: {
     projectId: string;
     workspaceDir: string;
     expectedPrompt: string;
@@ -475,8 +475,8 @@ interface Item95Phase2Report {
   reopenedTopNameMatches: boolean;
   reopenedDocumentTitleMatches: boolean;
   reopenedNativeTitleMatches: boolean;
-  keylessImageRestoredAcrossRestart: boolean;
-  keylessPromptRestoredAcrossRestart: boolean;
+  cancelledImageRestoredAcrossRestart: boolean;
+  cancelledPromptRestoredAcrossRestart: boolean;
   zeroAutoAiCallsAfterReopen: boolean;
 }
 
@@ -523,19 +523,27 @@ async function readMarkerProjectJson(workspaceDir: string): Promise<{ projectId?
   }
 }
 
-async function measureInstantEntryInWindow(
-  win: BrowserWindow,
-  opts: {
-    label: string;
-    prompt: string;
-    expectedTitle: string;
-    returnHomeFirst: boolean;
-    submitWithEnter?: boolean;
-    attachPngBase64?: string;
-    attachFileName?: string;
-    previousProjectId?: string | null;
-  },
-): Promise<{
+interface HomeSubmission {
+  label: string;
+  prompt: string;
+  expectedTitle: string;
+  returnHomeFirst: boolean;
+  submitWithEnter?: boolean;
+  cancelHandoff?: boolean;
+  attachPngBase64?: string;
+  attachFileName?: string;
+  previousProjectId?: string | null;
+}
+
+async function measureInstantEntryInWindow(win: BrowserWindow, opts: HomeSubmission) {
+  const entry = await submitItem95Home(win, opts, false);
+  if (!entry) throw new Error("Expected a new project after explicit submit");
+  return entry;
+}
+
+async function submitItem95Home(
+  win: BrowserWindow, opts: HomeSubmission, expectSettings: boolean,
+): Promise<null | {
   workspaceMs: number;
   projectId: string;
   projectSessionId: string;
@@ -547,6 +555,7 @@ async function measureInstantEntryInWindow(
   win.focus();
   const inputPoint = (await win.webContents.executeJavaScript(`(async () => {
     const opts = ${JSON.stringify(opts)};
+    const expectSettings = ${expectSettings};
     const appWin = document.getElementById("appWindow");
     if (opts.returnHomeFirst && appWin?.getAttribute("data-surface") !== "home") {
       document.getElementById("btn-rail-home")?.click();
@@ -667,7 +676,15 @@ async function measureInstantEntryInWindow(
           lastError,
         });
       };
+      // Observe the actual workspace handoff before the first asynchronous turn.
+      const cancel = new MutationObserver(() => {
+        if (appWin?.getAttribute("data-surface") !== "workspace") return;
+        cancel.disconnect();
+        document.getElementById("btn-cancel-turn")?.click();
+      });
+      if (opts.cancelHandoff) cancel.observe(appWin, { attributes: true, attributeFilter: ["data-surface"] });
       const cleanup = () => {
+        cancel.disconnect();
         clearTimeout(trustedInputTimeout);
         if (workspacePaintTimeout !== null) clearTimeout(workspacePaintTimeout);
         if (workspaceFrame !== null) cancelAnimationFrame(workspaceFrame);
@@ -701,6 +718,21 @@ async function measureInstantEntryInWindow(
         const pollFrame = () => {
           if (settled) return;
           rafCount += 1;
+          if (expectSettings) {
+            if (document.getElementById("ai-settings-modal")?.classList.contains("open")) {
+              const images = document.querySelectorAll("#home-attachments-slot .composer-att-chip img");
+              if (!formSubmitFired || appWin?.dataset.surface !== "home" || input.value !== opts.prompt ||
+                  images.length !== (opts.attachPngBase64 ? 1 : 0) ||
+                  (opts.attachPngBase64 && images[0].src !== "data:image/png;base64," + opts.attachPngBase64)) {
+                fail("Disconnected submission changed the Home draft:");
+                return;
+              }
+              succeed({ disconnected: true });
+              return;
+            }
+            workspaceFrame = requestAnimationFrame(pollFrame);
+            return;
+          }
           const ws = document.getElementById("creator-workspace");
           const topName = document.getElementById("top-project-name")?.textContent?.trim();
           const chatRect = document.querySelector("#creator-workspace .chat-pane")?.getBoundingClientRect();
@@ -772,7 +804,12 @@ async function measureInstantEntryInWindow(
     return await win.webContents.executeJavaScript(`(async () => {
       const pendingFrame = window.__pmItem95WorkspaceFrame;
       delete window.__pmItem95WorkspaceFrame;
-      const { ms: workspaceMs, identity } = await pendingFrame;
+      const { ms: workspaceMs, identity, disconnected } = await pendingFrame;
+      if (disconnected) {
+        document.getElementById("btn-close-ai-modal").click();
+        if ((await window.pressmakeDesktop.listManagedProjects()).length) throw new Error("Unexpected disconnected project");
+        return null;
+      }
       const snap = await window.pressmakeDesktop.getProjectState();
       if (!snap) throw new Error("Expected active project snapshot after instant workspace paint");
       if (snap.project.projectId !== identity.id || snap.projectSessionId !== identity.sessionId ||
@@ -890,7 +927,7 @@ async function runItem95Phase1Smoke(params: PackagedSmokeVerificationParams): Pr
   }) as typeof params.worker.call;
   params.aiRuntime.runAgentTurn = async (turn) => {
     agentTurnCalls += 1;
-    throw new Error(`Unexpected keyless runAgentTurn before connected sample (attempt=${turn.request.attemptId})`);
+    throw new Error(`Unexpected runAgentTurn before live sample (attempt=${turn.request.attemptId})`);
   };
 
   let persistHandle: { win: BrowserWindow; sess: Session; dispose: () => Promise<void> } | null = null;
@@ -900,127 +937,19 @@ async function runItem95Phase1Smoke(params: PackagedSmokeVerificationParams): Pr
     const pngBase64 = makeSmokePng(4, 4, [220, 48, 38]).toString("base64");
     const samples: Item95TimingSample[] = [];
 
-    // Sample 1: Cold keyless 2D
-    const s1 = await measureInstantEntryInWindow(win, {
-      label: "cold-keyless-2d",
-      prompt: "做一个 2D 像素风霓虹屋顶跳跃游戏",
-      expectedTitle: "2D 像素风霓虹屋顶跳跃游戏",
-      returnHomeFirst: false,
-    });
-    samples.push({
-      label: "cold-keyless-2d",
-      tier: "cold",
-      connected: false,
-      hasImage: false,
-      engineId: s1.engineId,
-      workspaceMs: s1.workspaceMs,
-      projectId: s1.projectId,
-      workspaceDir: s1.workspaceDir,
-      name: s1.name,
-    });
-
-    // Sample 2: Warm keyless F1 3D (after previous project)
-    const s2 = await measureInstantEntryInWindow(win, {
-      label: "warm-keyless-f1-3d",
-      prompt: "帮我做个写实f1赛车游戏",
-      expectedTitle: "写实 F1 赛车游戏",
-      submitWithEnter: true,
-      returnHomeFirst: true,
-      previousProjectId: s1.projectId,
-    });
-    samples.push({
-      label: "warm-keyless-f1-3d",
-      tier: "after_previous",
-      connected: false,
-      hasImage: false,
-      engineId: s2.engineId,
-      workspaceMs: s2.workspaceMs,
-      projectId: s2.projectId,
-      workspaceDir: s2.workspaceDir,
-      name: s2.name,
-    });
-
-    // Sample 3: Warm keyless 2D with real PNG attachment (persisted to IDB for Phase 2 restart verification)
-    const keylessImgPrompt = "做一个 2D 海岛送货冒险游戏";
-    const s3 = await measureInstantEntryInWindow(win, {
-      label: "warm-keyless-2d-image",
-      prompt: keylessImgPrompt,
-      expectedTitle: "2D 海岛送货冒险游戏",
-      returnHomeFirst: true,
-      attachPngBase64: pngBase64,
-      attachFileName: "item95-keyless-ref.png",
-      previousProjectId: s2.projectId,
-    });
-    const keylessImgState = (await win.webContents.executeJavaScript(`(async () => {
-      const deadline = Date.now() + 4000;
-      let ready = false;
-      while (Date.now() < deadline) {
-        const chip = document.querySelector("#composer-attachments-row .composer-att-chip");
-        const rawDrafts = localStorage.getItem("pressmake.instantOriginalDrafts.v2");
-        const parsed = rawDrafts ? JSON.parse(rawDrafts) : null;
-        const matched = parsed?.records?.find?.((r) => r.projectId === ${JSON.stringify(s3.projectId)});
-        if (chip && matched && matched.attachmentState === "ready") {
-          ready = true;
-          break;
-        }
-        await new Promise((r) => setTimeout(r, 25));
+    const homePrompt = "做一个 2D 像素风霓虹屋顶跳跃游戏";
+    if (process.env.PRESSMAKE_SMOKE_ITEM95_PHASE === "home") {
+      for (const withImage of [false, true]) {
+        const result = await submitItem95Home(win, {
+          label: withImage ? "disconnected-enter" : "disconnected-click",
+          prompt: homePrompt, expectedTitle: "", returnHomeFirst: false, submitWithEnter: withImage,
+          ...(withImage ? { attachPngBase64: pngBase64, attachFileName: "home-ref.png" } : {}),
+        }, true);
+        if (result || enhancePromptCalls || agentTurnCalls) throw new Error("Unexpected disconnected submission");
       }
-      return {
-        ready,
-        composerValue: document.getElementById("composer-input")?.value ?? "",
-        chipCount: document.querySelectorAll("#composer-attachments-row .composer-att-chip").length,
-      };
-    })()`)) as { ready: boolean; composerValue: string; chipCount: number };
-    samples.push({
-      label: "warm-keyless-2d-image",
-      tier: "after_previous",
-      connected: false,
-      hasImage: true,
-      engineId: s3.engineId,
-      workspaceMs: s3.workspaceMs,
-      projectId: s3.projectId,
-      workspaceDir: s3.workspaceDir,
-      name: s3.name,
-    });
-
-    // Sample 4 & 5: Additional warm after-previous-project samples (2D & 3D)
-    const s4 = await measureInstantEntryInWindow(win, {
-      label: "warm-keyless-2d-2",
-      prompt: "做一个横版像素跑酷游戏",
-      expectedTitle: "横版像素跑酷游戏",
-      returnHomeFirst: true,
-      previousProjectId: s3.projectId,
-    });
-    samples.push({
-      label: "warm-keyless-2d-2",
-      tier: "warm",
-      connected: false,
-      hasImage: false,
-      engineId: s4.engineId,
-      workspaceMs: s4.workspaceMs,
-      projectId: s4.projectId,
-      workspaceDir: s4.workspaceDir,
-      name: s4.name,
-    });
-
-    const s5 = await measureInstantEntryInWindow(win, {
-      label: "warm-keyless-3d-2",
-      prompt: "做一个 3D 雪山滑雪竞速游戏",
-      expectedTitle: "3D 雪山滑雪竞速游戏",
-      returnHomeFirst: true,
-      previousProjectId: s4.projectId,
-    });
-    samples.push({
-      label: "warm-keyless-3d-2",
-      tier: "warm",
-      connected: false,
-      hasImage: false,
-      engineId: s5.engineId,
-      workspaceMs: s5.workspaceMs,
-      projectId: s5.projectId,
-      workspaceDir: s5.workspaceDir,
-      name: s5.name,
-    });
+      if (outPath) await writeFile(outPath, JSON.stringify({ ok: true, enhancePromptCalls, agentTurnCalls }));
+      return;
+    }
 
     // Configure local BYOK credentials + reload workbench so isAiReady() is genuinely true without external network!
     await win.webContents.executeJavaScript(`(async () => {
@@ -1042,6 +971,164 @@ async function runItem95Phase1Smoke(params: PackagedSmokeVerificationParams): Pr
       });
       await window.pressmakeDesktop.closeProject();
     })()`);
+    await win.loadURL(`${WORKBENCH_ORIGIN}/index.html`);
+    await waitForWorkbenchReady(win);
+
+    // Neither restart nor connecting may submit a saved idea. Restore it using the visible Home action.
+    await win.webContents.executeJavaScript(`(async () => {
+      const recovery = document.querySelector('#welcome-original-recovery[data-recovery-stage="awaiting_connection"]');
+      const restore = recovery?.querySelector('[data-welcome-recovery-action="restore_input"]');
+      if (!restore?.getClientRects().length) throw new Error("No saved Home idea after restart");
+      restore.click();
+      const end = Date.now() + 4000;
+      while (Date.now() < end) {
+        const images = document.querySelectorAll("#home-attachments-slot .composer-att-chip img");
+        if (document.getElementById("inp-welcome-hero-idea").value === ${JSON.stringify(homePrompt)} &&
+            images.length === 1 && images[0].src === ${JSON.stringify("data:image/png;base64," + pngBase64)}) {
+          if ((await window.pressmakeDesktop.listManagedProjects()).length) throw new Error("Project created without submit");
+          return;
+        }
+        await new Promise(r => setTimeout(r, 25));
+      }
+      throw new Error("Home text or image missing after restart");
+    })()`);
+    if (enhancePromptCalls || agentTurnCalls) throw new Error("Connecting or restoring submitted the Home draft");
+
+    // Sample 1: Cold connected 2D, cancelled before the first turn
+    const s1 = await measureInstantEntryInWindow(win, {
+      cancelHandoff: true,
+      label: "cold-cancelled-2d",
+      prompt: homePrompt,
+      expectedTitle: "2D 像素风霓虹屋顶跳跃游戏",
+      returnHomeFirst: false,
+    });
+    await win.webContents.executeJavaScript(`(() => {
+      const drafts = JSON.parse(localStorage.getItem("pressmake.instantOriginalDrafts.v2") || "{}").records || [];
+      if (drafts.some(d => d.state === "awaiting_connection") ||
+          !drafts.some(d => d.projectId === ${JSON.stringify(s1.projectId)} && d.rawPrompt === ${JSON.stringify(homePrompt)})) {
+        throw new Error("Home draft was not transferred to the new project");
+      }
+    })()`);
+    samples.push({
+      label: "cold-cancelled-2d",
+      tier: "cold",
+      connected: true,
+      hasImage: true,
+      engineId: s1.engineId,
+      workspaceMs: s1.workspaceMs,
+      projectId: s1.projectId,
+      workspaceDir: s1.workspaceDir,
+      name: s1.name,
+    });
+
+    // Sample 2: Warm connected F1 3D (after previous project)
+    const s2 = await measureInstantEntryInWindow(win, {
+      cancelHandoff: true,
+      label: "warm-cancelled-f1-3d",
+      prompt: "帮我做个写实f1赛车游戏",
+      expectedTitle: "写实 F1 赛车游戏",
+      submitWithEnter: true,
+      returnHomeFirst: true,
+      previousProjectId: s1.projectId,
+    });
+    samples.push({
+      label: "warm-cancelled-f1-3d",
+      tier: "after_previous",
+      connected: true,
+      hasImage: false,
+      engineId: s2.engineId,
+      workspaceMs: s2.workspaceMs,
+      projectId: s2.projectId,
+      workspaceDir: s2.workspaceDir,
+      name: s2.name,
+    });
+
+    // Sample 3: Warm connected 2D with real PNG attachment (persisted to IDB for Phase 2 restart verification)
+    const cancelledImgPrompt = "做一个 2D 海岛送货冒险游戏";
+    const s3 = await measureInstantEntryInWindow(win, {
+      cancelHandoff: true,
+      label: "warm-cancelled-2d-image",
+      prompt: cancelledImgPrompt,
+      expectedTitle: "2D 海岛送货冒险游戏",
+      returnHomeFirst: true,
+      attachPngBase64: pngBase64,
+      attachFileName: "item95-cancelled-ref.png",
+      previousProjectId: s2.projectId,
+    });
+    const cancelledImgState = (await win.webContents.executeJavaScript(`(async () => {
+      const deadline = Date.now() + 4000;
+      let ready = false;
+      while (Date.now() < deadline) {
+        const chip = document.querySelector("#composer-attachments-row .composer-att-chip");
+        const rawDrafts = localStorage.getItem("pressmake.instantOriginalDrafts.v2");
+        const parsed = rawDrafts ? JSON.parse(rawDrafts) : null;
+        const matched = parsed?.records?.find?.((r) => r.projectId === ${JSON.stringify(s3.projectId)});
+        if (chip && matched && matched.attachmentState === "ready") {
+          ready = true;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      return {
+        ready,
+        composerValue: document.getElementById("composer-input")?.value ?? "",
+        chipCount: document.querySelectorAll("#composer-attachments-row .composer-att-chip").length,
+      };
+    })()`)) as { ready: boolean; composerValue: string; chipCount: number };
+    samples.push({
+      label: "warm-cancelled-2d-image",
+      tier: "after_previous",
+      connected: true,
+      hasImage: true,
+      engineId: s3.engineId,
+      workspaceMs: s3.workspaceMs,
+      projectId: s3.projectId,
+      workspaceDir: s3.workspaceDir,
+      name: s3.name,
+    });
+
+    // Sample 4 & 5: Additional warm after-previous-project samples (2D & 3D)
+    const s4 = await measureInstantEntryInWindow(win, {
+      cancelHandoff: true,
+      label: "warm-cancelled-2d-2",
+      prompt: "做一个横版像素跑酷游戏",
+      expectedTitle: "横版像素跑酷游戏",
+      returnHomeFirst: true,
+      previousProjectId: s3.projectId,
+    });
+    samples.push({
+      label: "warm-cancelled-2d-2",
+      tier: "warm",
+      connected: true,
+      hasImage: false,
+      engineId: s4.engineId,
+      workspaceMs: s4.workspaceMs,
+      projectId: s4.projectId,
+      workspaceDir: s4.workspaceDir,
+      name: s4.name,
+    });
+
+    const s5 = await measureInstantEntryInWindow(win, {
+      cancelHandoff: true,
+      label: "warm-cancelled-3d-2",
+      prompt: "做一个 3D 雪山滑雪竞速游戏",
+      expectedTitle: "3D 雪山滑雪竞速游戏",
+      returnHomeFirst: true,
+      previousProjectId: s4.projectId,
+    });
+    samples.push({
+      label: "warm-cancelled-3d-2",
+      tier: "warm",
+      connected: true,
+      hasImage: false,
+      engineId: s5.engineId,
+      workspaceMs: s5.workspaceMs,
+      projectId: s5.projectId,
+      workspaceDir: s5.workspaceDir,
+      name: s5.name,
+    });
+
+    await win.webContents.executeJavaScript("window.pressmakeDesktop.closeProject()");
     await win.loadURL(`${WORKBENCH_ORIGIN}/index.html`);
     await waitForWorkbenchReady(win);
 
@@ -1289,13 +1376,13 @@ async function runItem95Phase1Smoke(params: PackagedSmokeVerificationParams): Pr
         workspaceDir: s1.workspaceDir,
         expectedName: inactiveNewName,
       },
-      keylessWithImageProject: {
+      cancelledImageProject: {
         projectId: s3.projectId,
         workspaceDir: s3.workspaceDir,
-        expectedPrompt: keylessImgPrompt,
+        expectedPrompt: cancelledImgPrompt,
         expectedName: s3.name,
         composerAttachmentRestoredInPhase1:
-          keylessImgState.ready && keylessImgState.composerValue === keylessImgPrompt && keylessImgState.chipCount === 1,
+          cancelledImgState.ready && cancelledImgState.composerValue === cancelledImgPrompt && cancelledImgState.chipCount === 1,
       },
     };
     if (outPath) {
@@ -1418,10 +1505,10 @@ async function runItem95Phase2Smoke(params: PackagedSmokeVerificationParams): Pr
     };
     const reopenedNativeTitleMatches = await waitForNativeWindowTitle(win, expectedTitle, 2000);
 
-    // Also reopen the keyless-with-image v0 project across process restart and verify IDB PNG attachment recovery!
-    const keylessReopen = (await win.webContents.executeJavaScript(`(async () => {
-      const targetDir = ${JSON.stringify(phase1.keylessWithImageProject.workspaceDir)};
-      const expectedPrompt = ${JSON.stringify(phase1.keylessWithImageProject.expectedPrompt)};
+    // Also reopen the cancelled image v0 project across process restart and verify IDB PNG attachment recovery!
+    const cancelledReopen = (await win.webContents.executeJavaScript(`(async () => {
+      const targetDir = ${JSON.stringify(phase1.cancelledImageProject.workspaceDir)};
+      const expectedPrompt = ${JSON.stringify(phase1.cancelledImageProject.expectedPrompt)};
       window.__PM_WORKBENCH_TEST__?.openProjectsHub?.();
       const deadline = Date.now() + 5000;
       let card = null;
@@ -1431,7 +1518,7 @@ async function runItem95Phase2Smoke(params: PackagedSmokeVerificationParams): Pr
         if (card) break;
         await new Promise((r) => setTimeout(r, 30));
       }
-      if (!card) throw new Error("Keyless-with-image project card not found after restart");
+      if (!card) throw new Error("Cancelled image project card not found after restart");
       const openBtn =
         card.querySelector('button[data-hub-action="open"]') ||
         card.querySelector("button.proj-open-btn") ||
@@ -1440,7 +1527,7 @@ async function runItem95Phase2Smoke(params: PackagedSmokeVerificationParams): Pr
           return text === "打开" || text === "Open" || text === "继续编辑" || text === "Continue";
         });
       if (!(openBtn instanceof HTMLButtonElement)) {
-        throw new Error("Open button missing on keyless-with-image Hub card");
+        throw new Error("Open button missing on cancelled image Hub card");
       }
       openBtn.click();
       const restoreDeadline = Date.now() + 5000;
@@ -1475,8 +1562,8 @@ async function runItem95Phase2Smoke(params: PackagedSmokeVerificationParams): Pr
       ),
       ...uiReopen,
       reopenedNativeTitleMatches,
-      keylessImageRestoredAcrossRestart: keylessReopen.imageRestored,
-      keylessPromptRestoredAcrossRestart: keylessReopen.promptRestored,
+      cancelledImageRestoredAcrossRestart: cancelledReopen.imageRestored,
+      cancelledPromptRestoredAcrossRestart: cancelledReopen.promptRestored,
       zeroAutoAiCallsAfterReopen: bootEnhanceCalls === 0 && bootAgentTurnCalls === 0,
     };
     if (outPath) {
@@ -1499,7 +1586,7 @@ async function runItem95Phase2Smoke(params: PackagedSmokeVerificationParams): Pr
 
 async function spawnItem95SmokeChild(opts: {
   isPackaged: boolean;
-  phase: "phase1" | "phase2";
+  phase: "home" | "phase1" | "phase2";
   userDataDir: string;
   projectsRoot: string;
   reportPath: string;
@@ -1554,7 +1641,7 @@ async function spawnItem95SmokeChild(opts: {
 export async function runPackagedSmokeVerification(
   params: PackagedSmokeVerificationParams,
 ): Promise<void> {
-  if (process.env.PRESSMAKE_SMOKE_ITEM95_PHASE === "phase1") {
+  if (process.env.PRESSMAKE_SMOKE_ITEM95_PHASE === "phase1" || process.env.PRESSMAKE_SMOKE_ITEM95_PHASE === "home") {
     await runItem95Phase1Smoke(params);
     return;
   }
@@ -3389,6 +3476,18 @@ export async function runPackagedSmokeVerification(
       mkdir(item95UserData, { recursive: true }),
       mkdir(item95Projects, { recursive: true }),
     ]);
+    const homeOut = path.join(item95Root, "home-report.json");
+    const homeExit = await spawnItem95SmokeChild({
+      isPackaged: params.isPackaged,
+      phase: "home",
+      userDataDir: item95UserData,
+      projectsRoot: item95Projects,
+      reportPath: homeOut,
+    });
+    const homeReport = JSON.parse(await readFile(homeOut, "utf8"));
+    if (homeExit !== 0 || !homeReport.ok || homeReport.enhancePromptCalls !== 0 || homeReport.agentTurnCalls !== 0) {
+      throw new Error(`Item 95 disconnected Home failed (exit=${homeExit}): ${homeReport.error ?? "unexpected dispatch"}`);
+    }
     const phase1Exit = await spawnItem95SmokeChild({
       isPackaged: params.isPackaged,
       phase: "phase1",
@@ -3439,10 +3538,11 @@ export async function runPackagedSmokeVerification(
       phase2Report.reopenedTopNameMatches &&
       phase2Report.reopenedDocumentTitleMatches &&
       phase2Report.reopenedNativeTitleMatches &&
-      phase2Report.keylessImageRestoredAcrossRestart &&
-      phase2Report.keylessPromptRestoredAcrossRestart &&
+      phase2Report.cancelledImageRestoredAcrossRestart &&
+      phase2Report.cancelledPromptRestoredAcrossRestart &&
       phase2Report.zeroAutoAiCallsAfterReopen;
     const item95Summary = {
+      disconnectedHome: homeReport,
       samples: phase1Report.samples.map((s) => ({
         label: s.label,
         tier: s.tier,
@@ -3458,7 +3558,7 @@ export async function runPackagedSmokeVerification(
       agentTurnCalls: phase1Report.agentTurnCalls,
       receivedAttachmentNames: phase1Report.receivedAttachmentNames,
       f1RoutingOk,
-      keylessPhase1Ok: phase1Report.keylessWithImageProject.composerAttachmentRestoredInPhase1,
+      cancelledPhase1Ok: phase1Report.cancelledImageProject.composerAttachmentRestoredInPhase1,
       activeRenameChecks: phase1Report.activeRenameChecks,
       inactiveRenameChecks: phase1Report.inactiveRenameChecks,
       phase2Report,
@@ -3471,7 +3571,7 @@ export async function runPackagedSmokeVerification(
         phase1Report.enhancePromptCalls === 0 &&
         phase1Report.agentTurnCalls === 1 &&
         phase1Report.receivedAttachmentNames.includes("item95-connected-ref.png") &&
-        phase1Report.keylessWithImageProject.composerAttachmentRestoredInPhase1 &&
+        phase1Report.cancelledImageProject.composerAttachmentRestoredInPhase1 &&
         activeRenameAllOk &&
         inactiveRenameAllOk &&
         phase2AllOk,
