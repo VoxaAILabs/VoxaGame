@@ -3654,6 +3654,9 @@ export function createPreviewStage(context: PreviewStageContext) {
     });
     request.preview = preview;
     if (preview.projectSessionId !== request.projectSessionId || !canMount()) return null;
+    // A formal replacement can be declined until navigation starts. The mount
+    // itself advances the generation, so this predicate must run only once.
+    if (!request.settleCandidate && request.canSwap?.() === false) return null;
 
     const deferStageCommit = Boolean(request.deferStageCommit || request.settleCandidate || request.isLiveGrowth);
     if (!deferStageCommit) {

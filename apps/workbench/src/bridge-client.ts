@@ -1,5 +1,5 @@
 import type { CloudOriginConfigInput } from "@pressmake/cloud-contract";
-import { StagePatchAckSchema } from "@pressmake/protocol";
+import { PlayActionSchema, PlayReadingsSchema, StagePatchAckSchema, type PlayMoment } from "@pressmake/protocol";
 import {
   isOnTuningStepGrid,
   type EditCommandApplyPolicy,
@@ -441,6 +441,34 @@ export class PreviewBridgeClient {
   private lastProjection: BridgeStageProjectionSnapshot | null = null;
   private objectListIncomplete = false;
   private supportsPointEditFrame = false;
+  private tuningReadback = false;
+  private playListener?: ((gesture: Pick<PlayMoment, "action" | "from" | "to">,
+    before: StageProjectionSnapshot, after: StageProjectionSnapshot, duration: number, elapsed: number,
+    startValues?: (number | boolean | null)[], endValues?: (number | boolean | null)[]) => void) | undefined;
+
+  observePlay(listener: NonNullable<PreviewBridgeClient["playListener"]>, slots: string[]): () => void {
+    if (this.mode !== "connected" || this.activeOriginKind !== "desktop_local" || !this.port) return () => {};
+    const port = this.port;
+    this.playListener = listener;
+    port.postMessage({ type: "pm:bridge:observe_play", enabled: true, slots });
+    return () => {
+      if (this.playListener !== listener || port !== this.port) return;
+      this.playListener = undefined;
+      port.postMessage({ type: "pm:bridge:observe_play", enabled: false });
+    };
+  }
+
+  supportsTuningReadback() { return this.tuningReadback; }
+
+  async readTuning() {
+    if (!this.tuningReadback) return null;
+    const result = await this.callPort({ type: "pm:bridge:read_tuning" });
+    if (result?.type !== "pm:bridge:tuning_state") return null;
+    const frame = parseStageProjectionSnapshot(result.frame);
+    const tuning = parseTuningRecord(result.tuning, this.tuningSpecs, true);
+    if (!frame || !hasCompleteStageObjectList(frame) || !tuning) return null;
+    return { frame, tuning, operationId: result.operationId };
+  }
   private pending = new Map<string, PendingRpc>();
   private reqCounter = 0;
   private connectSeq = 0;
@@ -600,6 +628,7 @@ export class PreviewBridgeClient {
           }
           this.port = channel.port1;
           this.supportsPointEditFrame = msg.pointEditFrame === true;
+          this.tuningReadback = msg.tuningReadback === true;
           channel.port1.onmessage = (portEv: MessageEvent) => {
             if (mySeq !== this.connectSeq) {
               closeChannel();
@@ -648,6 +677,20 @@ export class PreviewBridgeClient {
     const msg = ev.data as Record<string, unknown> | null;
     if (!msg || typeof msg !== "object" || Array.isArray(msg)) return;
 
+    if (msg.type === "pm:bridge:play_action" && this.playListener) {
+      const action = PlayActionSchema.safeParse(msg.gesture);
+      const before = msg.before as Record<string, unknown> | undefined;
+      const after = msg.after as Record<string, unknown> | undefined;
+      const a = parseStageProjectionSnapshot(before?.frame), b = parseStageProjectionSnapshot(after?.frame);
+      if (action.success && a && b && hasCompleteStageObjectList(a) && hasCompleteStageObjectList(b) &&
+          typeof msg.elapsed === "number" && Number.isSafeInteger(msg.elapsed) && msg.elapsed > 0 && msg.elapsed < 1500 &&
+          typeof msg.duration === "number" && Number.isSafeInteger(msg.duration) && msg.duration >= 0 && msg.duration <= 1500) {
+        const pre = PlayReadingsSchema.safeParse(before?.readings);
+        const post = PlayReadingsSchema.safeParse(after?.readings);
+        this.playListener(action.data, a, b, msg.duration, msg.elapsed, pre.data, post.data);
+      }
+      return;
+    }
     if (msg.type === "pm:bridge:projection") {
       const snap = parseStageProjectionSnapshot(msg);
       this.objectListIncomplete = !snap || snap.objectListIncomplete === true;
@@ -899,7 +942,12 @@ export class PreviewBridgeClient {
 
   private clearActivePort(): void {
     this.cancelConnectWait?.();
+    if (this.playListener && this.port) {
+      this.port.postMessage({ type: "pm:bridge:observe_play", enabled: false });
+    }
+    this.playListener = undefined;
     this.supportsPointEditFrame = false;
+    this.tuningReadback = false;
     for (const [, p] of this.pending) {
       clearTimeout(p.timer);
       p.reject(new Error("Bridge disconnected"));

@@ -1019,6 +1019,25 @@ describe("Lane F — Workbench browser-safe local-path sanitization & streaming 
       expect.objectContaining({ gameplayRepair: { projectSessionId: snap.projectSessionId, progress: newer }, disableAutoRetry: true }));
   });
 
+  it("offers a local retest only for an eligible current repair and never forwards its quote as instructions", async () => {
+    setActiveWorkbenchLocale("zh-CN");
+    const { stream, snap, chatScroll, runAiAgentTurn } = createResultFixture();
+    const progress = {
+      jobId: "repair", depthMode: "deep-aaa" as const, terminal: true, paused: false, resumable: false,
+      hasOwner: false, bestRevision: 1, casVersion: snap.pointers.casVersion, elapsedMs: 100, estimatedCostUsd: 0,
+      activeAssetJobs: [], stageReceipts: [], unmetRequirements: [],
+      gameplayRepair: { baselineRevision: 1, sourceRev: "c".repeat(64), quote: "untrusted", localRetest: true as const },
+    };
+    await stream.settleRevision(progress);
+    const button = chatScroll.querySelectorAll("button").find(el => el.dataset.action === "repair-gameplay")!;
+    expect(button.textContent).toBe("在本机重测并保存修复稿");
+    expect(runAiAgentTurn).not.toHaveBeenCalled();
+    button.click();
+    button.click();
+    expect(runAiAgentTurn).toHaveBeenCalledExactlyOnceWith("在本机重测并保存修复稿",
+      expect.objectContaining({ applyVerifiedRepair: true, disableAutoRetry: true }));
+  });
+
   it("separates a blocked author from permission to publish and binds retry to the failed run", async () => {
     setActiveWorkbenchLocale("zh-CN");
     const { stream, chatScroll, snap, getRevisionEvidence, getShareSummary, resumeDeepCreation } = createResultFixture();

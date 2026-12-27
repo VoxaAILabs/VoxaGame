@@ -935,6 +935,7 @@ export interface PressMakeDesktopBridge extends Partial<PressMakeCloudDesktopBri
     projectId: string;
     projectSessionId?: string;
     command: EditCommandInput;
+    stageBase?: { revision: number; casVersion: number; artifactDigestHex: string };
   }): Promise<DispatchEditCommandResponse>;
   ackStageRevision?(req: {
     projectId: string;
@@ -945,6 +946,7 @@ export interface PressMakeDesktopBridge extends Partial<PressMakeCloudDesktopBri
     operationId?: string;
     entityId?: string;
     appliedProps?: Record<string, EditPatchValue>;
+    tuningReadback?: Record<string, number | boolean>;
     applyPolicy?: EditCommandApplyPolicy;
     error?: string;
   }): Promise<{ accepted: boolean; reason?: string; ack: StagePatchAck; snapshot: CreatorSessionSnapshot }>;
@@ -1086,7 +1088,9 @@ export interface PressMakeDesktopBridge extends Partial<PressMakeCloudDesktopBri
     selectedObject?: StableObjectRef;
     stageScreenshotDataUrl?: string;
     userAttachments?: UserPromptImageAttachment[];
+    playMoment?: import("@pressmake/protocol").PlayMoment;
     gameplayRepairSourceRev?: string;
+    applyVerifiedRepair?: true;
     resumeFromCandidateSourceRev?: string;
     resumeCandidateBaseline?: FailedCandidateBaseline;
     resumeFailureContext?: {

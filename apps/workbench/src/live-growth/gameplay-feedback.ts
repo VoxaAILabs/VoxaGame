@@ -1,8 +1,29 @@
 import { isLoopbackBaseUrl } from "../ai-config.js";
 import { summarizeGameplayRule, type AiSettings, type LiveStageProgressSnapshot, type PlaytestEvidence,
   type RevisionRecord } from "@pressmake/protocol";
-import type { StudioProjectSnapshot } from "../types.js";
+import type { PressMakeDesktopBridge, StudioProjectSnapshot } from "../types.js";
 import { tr } from "../i18n/runtime-locale.js";
+
+export function localRepairLabel() {
+  return tr("在本机重测并保存修复稿", "Retest and save the repair locally");
+}
+
+// Older hosts omit this capability. Never infer it from the quote or button.
+export function supportsLocalRetest(candidate: LiveStageProgressSnapshot["gameplayRepair"]) {
+  return !!candidate && "localRetest" in candidate && candidate.localRetest === true;
+}
+
+export function buildLocalRetest(snap: StudioProjectSnapshot, progress: LiveStageProgressSnapshot, turnToken: string):
+    Parameters<PressMakeDesktopBridge["submitAgentTurn"]>[0] | undefined {
+  const candidate = gameplayCandidate(snap, progress);
+  if (!candidate || !supportsLocalRetest(candidate) || !snap.pointers.previewRev) return;
+  return {
+    projectId: snap.project.projectId, projectSessionId: snap.projectSessionId,
+    prompt: localRepairLabel(), expectedRevision: snap.pointers.previewRev, expectedCasVersion: snap.pointers.casVersion,
+    gameplayRepairSourceRev: candidate.sourceRev, applyVerifiedRepair: true, turnToken,
+    verificationTrack: "full_gate", maxAiRepairRounds: 0,
+  };
+}
 
 export function gameplayFeedback(rev: RevisionRecord, evidence?: PlaytestEvidence) {
   if (!evidence?.gameplayRuleCheck || rev.evidenceId !== evidence.evidenceId ||

@@ -198,7 +198,17 @@ export async function dispatchEditCommandOp(
   bridge.assertMatchingProjectId(ctx, req.projectId, req.projectSessionId);
   const session = bridge.requireCreatorSession();
   assertSessionHealthyForWrite(session);
-  return session.dispatchEditCommand(req.command);
+  const base = req.stageBase;
+  if (!base) return session.dispatchEditCommand(req.command);
+  return session.dispatchEditCommand(req.command, () => {
+    bridge.assertNotClosing(ctx);
+    bridge.assertWritable(ctx);
+    const current = ctx.ledger.getProjectSyncState(req.projectId);
+    const rev = current?.previewRev === base.revision && current.casVersion === base.casVersion
+      ? ctx.ledger.getRevision(req.projectId, base.revision) : null;
+    return !!req.projectSessionId && ctx === bridge.requireProject() && session === bridge.requireCreatorSession() &&
+      rev?.artifactDigestHex === base.artifactDigestHex && rev.sourceRev === session.getBaseSourceRev();
+  });
 }
 
 export async function ackStageRevisionOp(
