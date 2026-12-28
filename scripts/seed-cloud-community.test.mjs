@@ -238,7 +238,7 @@ async function startMockSeedCloudServer({ expectedToken, failUnauthorizedWithEch
   };
 }
 
-test("selects exactly 5 cloud-publishable flagship templates (2 Phaser + 3 Three.js), retains 9 in-app static flagships including alpine-drift, excludes blank/godot-4/alpine-drift from web seeding, and validates metadata", () => {
+test("selects five community seeds independently of the desktop template catalog and validates metadata", () => {
   const templates = selectOfficialSeedTemplates();
   assert.equal(templates.length, 5);
   assert.deepEqual(

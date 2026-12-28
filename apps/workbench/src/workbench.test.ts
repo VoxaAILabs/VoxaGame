@@ -1557,6 +1557,8 @@ describe("@pressmake/workbench M5R — Capability-driven Providers Registry, Def
       "atelier-chronometer",
       "breakwater-ops",
       "open-world-racing",
+      "basalt-cove",
+      "citrus-circuit",
     ]);
     const godotTemplates = resolveTemplatesForEngine([], "godot-4");
     expect(godotTemplates.map((t) => t.skeletonId)).toEqual(["lantern-hopper", "puzzle-room-3d", "forward-plus-3d"]);
