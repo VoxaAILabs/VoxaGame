@@ -31,7 +31,7 @@ const V = T.Vector3,
   A = "./assets/",
   N = DSL as Record<string, any>;
 const loader = new GLTFLoader();
-async function unpack(file: string, packed: boolean) {
+export async function unpack(file: string, packed: boolean) {
   if (!packed) {
     const r = await fetch(A + file);
     if (!r.ok) throw Error(file);

@@ -9,6 +9,7 @@ import { Run, route, course } from "./trail";
 import { registerSceneProbe, unregisterSceneProbe, renderSceneFrame } from "@pressmake/three-runtime";
 import * as T from "three/webgpu";
 import { Spindrift, Sound } from "./effects";
+import { compactCoast, softwareRasterizer } from "./compact";
 import { lab } from "./coast";
 import { Drive, clamp, dt } from "./physics";
 import { Ocean, clock } from "./sea";
@@ -71,26 +72,29 @@ async function boot() {
     requiredLimits: capacity >= 24 ? { maxSampledTexturesPerShaderStage: 24 } : {},
     powerPreference: "high-performance",
     antialias: true,
-    forceWebGL: fallback || capacity < 24,
+    forceWebGL: fallback || capacity < 24 || device?.info?.isFallbackAdapter === true,
   });
   await renderer.init();
   const gpu = !!(renderer.backend as any).isWebGPUBackend;
-  renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = T.PCFShadowMap;
   renderer.toneMapping = T.AgXToneMapping;
   renderer.toneMappingExposure = 1.06;
   const sources = await fetch("./assets/PROVENANCE.json").then(r => r.json());
   const assets = new Set<string>(sources.files.map((file: { path: string }) => file.path));
-  const { bed, world, maps, arch, pool, sky, terrainY, hull, profile, pose, key, focus, anchors, waymarks } =
-    await lab(renderer, gpu, assets);
+  const compact = !gpu && assets.has("assets/drive-delta.u8z") && softwareRasterizer(renderer);
+  renderer.shadowMap.enabled = !compact;
+  const detail = compact ? undefined : await lab(renderer, gpu, assets);
+  const { world, maps, terrainY, hull, profile, pose, key, anchors, waymarks } = detail ?? await compactCoast();
   const trail = course(world, terrainY, maps, anchors);
   let race = new Run();
-  const ocean = new Ocean(pool, sky, maps);
-  inlandWater(ocean, bed, sky, maps);
-  lacquer(ocean, world, sky);
-
-  const sprayFX = new Spindrift(ocean, pool, sky, maps),
-    audio = new Sound();
+  const pool = detail?.pool;
+  const ocean = detail ? new Ocean(detail.pool, detail.sky, maps) : undefined;
+  if (ocean && detail) {
+    inlandWater(ocean, detail.bed, detail.sky, maps);
+    lacquer(ocean, world, detail.sky);
+  }
+  const sprayFX = ocean && detail ? new Spindrift(ocean, detail.pool, detail.sky, maps) : undefined;
+  const audio = new Sound();
 
   const camera = new T.PerspectiveCamera(48, 1, 0.16, 5400);
   camera.layers.enable(1);
@@ -104,9 +108,9 @@ async function boot() {
     getHeroObject: () => world.getObjectByName("Chassis"),
     getLighting: () => ({
       backend: gpu ? "webgpu" : "webgl2",
-      iblSource: world.environment?.name || "wasteland_clouds_puresky",
+      iblSource: world.environment?.name || (compact ? "none" : "wasteland_clouds_puresky"),
       bloomEnabled: false,
-      shadowMapSize: key.shadow.mapSize.x,
+      shadowMapSize: compact ? 0 : key.shadow.mapSize.x,
     }),
   });
   root.replaceChildren(canvas);
@@ -216,7 +220,7 @@ async function boot() {
   }
   let play: ReturnType<typeof createVoxaPlayRuntime> | undefined;
   const gyro = new Stabilizer();
-  let density = params.get("dpr") === "2" ? 2 : 1;
+  let density = compact ? 0.5 : params.get("dpr") === "2" ? 2 : 1;
   function resize() {
     const w = root.clientWidth,
       h = root.clientHeight;
@@ -224,7 +228,7 @@ async function boot() {
     camera.updateProjectionMatrix();
     renderer.setPixelRatio(density);
     renderer.setSize(w, h);
-    ocean.resize(w * density, h * density);
+    ocean?.resize(w * density, h * density);
   }
   resize();
   const on = (target: EventTarget, type: string, fn: (e: any) => void) =>
@@ -241,7 +245,7 @@ async function boot() {
     }
   }
   function reset(next = seed, auto = true) {
-    ocean.cinema?.dof();
+    ocean?.cinema?.dof();
     seed = next;
     tick = time = accum = 0;
     last = performance.now();
@@ -254,7 +258,7 @@ async function boot() {
     rebase();
     race = new Run();
     trail.reset();
-    pool.reset();
+    pool?.reset();
     snap = true;
     pan.setScalar(0);
     angle = 0.43;
@@ -263,7 +267,7 @@ async function boot() {
 
     mode = 0;
     spray.length = 0;
-    sprayFX.reset();
+    sprayFX?.reset();
 
     audio.reset();
     if (auto) start();
@@ -467,9 +471,9 @@ async function boot() {
     const view = visuals.render(accum);
     clock.value = time;
     // The particle integrator uses the same render-space source as the bow wave.
-    sprayFX.tick(view, spray, playing ? delta : 0);
-    pool.update(delta, view, spray);
-    pose(view);
+    sprayFX?.tick(view, spray, playing ? delta : 0);
+    pool?.update(delta, view, spray);
+    pose(view, time);
     trail.pose(view, time);
     waymarks.visible = race.active && !race.finish;
     audio.update(view, time);
@@ -615,16 +619,16 @@ async function boot() {
     camera.lookAt(aim);
     if (snap) motion.reset();
     motion.apply(camera, pos, delta);
-    if (ocean.cinema) ocean.cinema.filmVisible = hud.hidden;
+    if (ocean?.cinema) ocean.cinema.filmVisible = hud.hidden;
     gyro.apply(camera, delta, snap, pos, car.q.toArray(), car.v, view.speed, time, mode === 2);
     rigChanged = false;
     camera.updateProjectionMatrix();
-    focus(camera);
-    sprayFX.pose(camera);
+    detail?.focus(camera);
+    sprayFX?.pose(camera);
     snap = false;
     // Initialize both transparent pipelines on their actual render targets.
     // The empty buffers still have zero area on this first frame.
-    if (!ready) {
+    if (!ready && sprayFX) {
       for (const part of [sprayFX.drops, sprayFX.clouds]) {
         part.visible = true;
         part.count = 0;
@@ -632,7 +636,9 @@ async function boot() {
     }
     // Upload every tile and material once before handing over control. Newly visible
     // terrain no longer triggers first-use uploads on the first camera cut.
-    if (!ready) {
+    if (!ocean) {
+      void renderSceneFrame(probe, () => renderer.render(world, camera));
+    } else if (!ready) {
       const warm: T.Object3D[] = [];
       // First use of the winch otherwise compiles wire, steel and shadow
       // variants in the middle of the approach. Submit hidden objects outside
@@ -734,12 +740,12 @@ async function boot() {
     events.abort();
     bridge.dispose();
     unregisterSceneProbe(probe);
-    sprayFX.drops.material.map?.dispose();
-    pool.dispose();
+    sprayFX?.drops.material.map?.dispose();
+    pool?.dispose();
     clearDeck();
     audio.close();
     world.environment?.dispose();
-    for (const scene of [world, ocean.scene])
+    for (const scene of ocean ? [world, ocean.scene] : [world])
       scene.traverse((o) => {
         if (o instanceof T.Mesh) {
           if (o instanceof T.InstancedMesh) o.dispose();
@@ -748,11 +754,11 @@ async function boot() {
         }
       });
     key.shadow.dispose();
-    ocean.cinema?.dispose();
-    ocean.mirror.dispose();
-    ocean.bottom.dispose();
-    arch.dispose();
-    sky.dispose();
+    ocean?.cinema?.dispose();
+    ocean?.mirror.dispose();
+    ocean?.bottom.dispose();
+    detail?.arch.dispose();
+    detail?.sky.dispose();
     for (const a of Object.values(maps)) a.dispose();
     renderer.dispose();
     root.replaceChildren();
@@ -785,7 +791,7 @@ async function boot() {
         onTeardown: dispose,
       },
     });
-  audio.prepare();
+  if (!muted) audio.prepare();
   frame(0);
   // The first submission warms the materials and shadow resources. Do not
   // advance player time by the amount spent compiling the initial frame.
@@ -818,8 +824,8 @@ async function boot() {
       film: Object.freeze({
         solveTrack,
         dof: (focusM = 1, aperture = 0) => {
-          if (!ocean.cinema && aperture) throw Error("Film optics require WebGPU");
-          ocean.cinema?.dof(focusM, aperture);
+          if (!ocean?.cinema && aperture) throw Error("Film optics require WebGPU");
+          ocean?.cinema?.dof(focusM, aperture);
         },
         read: () => gyro.sample(camera),
         // Smooth swept clearance query for authoring a path before shooting.
@@ -831,7 +837,7 @@ async function boot() {
           return margin + Math.log(sum) / 7;
         },
         direct: (fn?: Director, omega?: number, snap?: boolean) => {
-          if (!fn) ocean.cinema?.dof();
+          if (!fn) ocean?.cinema?.dof();
           gyro.set(fn, omega, snap);
         },
         scale: (factor: 1 | 2) => {
