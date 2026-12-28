@@ -46,6 +46,14 @@ export function playableCheckRule(surface: "unified" | "legacy") {
 }
 
 export const BOOTSTRAP_HEADER = "Phase 1 — playable_draft";
+export function bootstrapPlayableHeader(engineId: string): string {
+  return [
+    BOOTSTRAP_HEADER,
+    engineId === "three-3d"
+      ? "Wire the creator’s defining action into the running scene first. Make a small complete loop with desktop and touch controls, a visible consequence and a way to try again. Use simple readable geometry while detailed assets are pending. Keep this build runnable as you refine it."
+      : "",
+  ].filter(Boolean).join("\n");
+}
 export const ASSET_PRIORITY = "Prioritize assets by screen coverage, close interaction risk and impact on the experience. Keep controls responsive during loading.";
 
 const preview = "Offer an interactive preview early.";

@@ -40,7 +40,7 @@ import {
 } from "@pressmake/agent";
 import {
   LOCAL_3D_RESPONSE_LIMIT_BYTES,
-  BOOTSTRAP_HEADER,
+  bootstrapPlayableHeader,
   Model3dGenerationRequestSchema, mediaDecision, CreationTimer, type StageModelScope,
   blockedMediaKinds,
   bootstrapRules,
@@ -1723,7 +1723,7 @@ export async function runDesktopAgentTurn(
       : [{ source: "director" as const, id: "stage.context", text: stageContext }];
     const check = playableCheckRule(toolSurface);
     const systemPrefix = stageRouting?.stage === "bootstrap-playable" &&
-      params.request.userPrompt.startsWith(BOOTSTRAP_HEADER + "\n" + check.text + "\n")
+      params.request.userPrompt.startsWith(bootstrapPlayableHeader(params.project.engineId) + "\n" + check.text + "\n")
       ? params.request.systemPrompt.replace("\n" + check.text, "") : params.request.systemPrompt;
     const guidance = renderCreationRules([
       ...stageRules,
