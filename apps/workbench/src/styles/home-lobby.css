@@ -615,6 +615,7 @@ html[data-ui-mode="creator"] #appWindow[data-surface="workspace"][data-active-ta
 }
 .pm-visual video { opacity: 0; transition: opacity .24s; }
 .pm-visual video.live { opacity: 1; }
+.pm-visual[data-feature="citrus-circuit"] :is(img, video) { object-position: 52% 35%; }
 .pm-visual[data-feature="unbound-nightline"] img { transform: scale(1.28) translate(6%, -10%); object-position: center 61%; }
 .pm-visual[data-feature="pixel-dash"] img { transform: scale(1.32) translateX(6%); object-position: center 61%; }
 .pm-visual[data-feature="reedlight-post"] img { transform: scale(1.17) translateX(6%); object-position: center 61%; }
