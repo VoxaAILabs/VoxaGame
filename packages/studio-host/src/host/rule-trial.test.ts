@@ -6,7 +6,7 @@ import { StudioHost } from "../host.js";
 import { createDeterministicStudioSession } from "../project-lifecycle.js";
 import { makePassingPlaytest } from "../session/handoff-playtest.fixture.js";
 
-it.each(["pass", "fail"])("trials the sealed edit, returns to the original and verifies without a second author (%s)", async verdict => {
+it.each(["pass", "fail", "reset"])("trials the sealed edit, returns to the original and verifies without a second author (%s)", async verdict => {
   const root = await mkdtemp(join(tmpdir(), "rule-trial-"));
   const playtest = makePassingPlaytest();
   const replay = playtest.run.bind(playtest);
@@ -94,6 +94,16 @@ it.each(["pass", "fail"])("trials the sealed edit, returns to the original and v
     expect(verify).toHaveBeenCalledTimes(count);
     const confirm = { ...edit, ...ids, resumeFromCandidateSourceRev: candidateSourceRev,
       resumeCandidateBaseline: baseline, authorizedRuleChangeIds: result.violatedRuleIds! };
+    if (verdict === "reset") {
+      await host.resetChatSession(ids);
+      expect((await host.getChatHistory(ids)).pendingRuleChange).toBeUndefined();
+      expect(await host.settleDraftPreview({ ...ids, draftGeneration: again.draftGeneration, accept: true })).toBe(false);
+      await expect(host.startDraftPreview(request)).rejects.toThrow();
+      expect(await host.submitAgentTurn(confirm)).toMatchObject({ committed: false, errorCode: "STALE_FAILURE_CANDIDATE" });
+      expect(verify).toHaveBeenCalledTimes(count);
+      expect((await host.getProjectState()).pointers).toEqual(waiting.pointers);
+      return;
+    }
     if (verdict === "fail") verify.mockImplementationOnce(async p => ({
       ...await replay(p), promotable: false, verificationLevel: "failed",
     }));
