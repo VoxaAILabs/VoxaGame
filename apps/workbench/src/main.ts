@@ -1225,9 +1225,9 @@ function startWorkbench(): void {
     dom.btnChatNew.disabled = chatOpsDisabled;
     versionHistory.syncPill();
     const quickDisabled = projectState.projectSwitching || turnState.isBootstrapping;
-    for (const card of dom.welcomeQuickTemplates.querySelectorAll<HTMLButtonElement>("[data-quick-skeleton], [data-remix-action]")) {
-      card.disabled = quickDisabled;
-    }
+    dom.homePlay.disabled = quickDisabled;
+    dom.homeRemix.disabled = quickDisabled;
+    dom.homeContinue.disabled = quickDisabled;
     dom.btnWelcomeHeroCreate.disabled = quickDisabled;
     dom.btnStageTitle.disabled = !currentPreview;
     dom.stagePane.dataset.hasPreview = String(!!currentPreview);

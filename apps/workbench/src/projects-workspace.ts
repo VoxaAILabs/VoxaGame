@@ -25,9 +25,7 @@ import {
 import { el } from "./dom.js";
 import {
   bindHomeFooterExternalLink,
-  bindHomeInspirationChips,
   createHomeRecentsController,
-  getHomeInspirationPrompt,
 } from "./home-lobby.js";
 import {
   engineDisplayName,
@@ -62,13 +60,7 @@ import {
   resolveProjectCoverUrl,
   resolveTemplateCoverImage,
 } from "./rail-templates-craft/index.js";
-import {
-  buildWelcomeRemixCards,
-  countSelectableTemplates,
-  renderWelcomeRemixFilters,
-  renderWelcomeRemixGallery,
-  type WelcomeRemixFilter,
-} from "./welcome-remix.js";
+import { createHomeShowcase, FIRST_FEATURE } from "./welcome-remix.js";
 import {
   AI_SETTINGS_UPDATED_EVENT,
   getPendingAiSettingsWrite,
@@ -212,7 +204,6 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
     newProjNameEdited: false,
     newProjUseCustomDir: false,
     newProjCustomDir: "",
-    welcomeRemixFilter: "all" as WelcomeRemixFilter,
   };
 
   function isGodotVisible(): boolean {
@@ -999,6 +990,8 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
     }
   }
 
+  let showcase: ReturnType<typeof createHomeShowcase> | undefined;
+
   function syncWelcomeHeroIdeaPlaceholder(): void {
     const input = dom.inpWelcomeHeroIdea;
     if (!input || input.value) return;
@@ -1006,9 +999,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
       input.placeholder = I18N_DICTIONARIES[currentLocale()]["home.heroPlaceholder"];
       return;
     }
-    const locale = currentLocale();
-    const example = getHomeInspirationPrompt("kart", locale);
-    input.placeholder = locale === "en-US" ? `Example: ${example}` : `例如，${example}`;
+    input.placeholder = showcase?.idea() ?? FIRST_FEATURE[currentLocale()][2];
   }
 
   function handleInstantRecoveryAction(
@@ -1206,6 +1197,9 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
   }
 
   const homeRecents = createHomeRecentsController({
+    ...(dom?.homeResume && {
+      resume: { container: dom.homeResume, button: dom.homeContinue, name: dom.homeResumeName },
+    }),
     sectionEl: dom?.welcomeRecents,
     listEl: dom?.welcomeRecentsList,
     getSurface,
@@ -2071,56 +2065,9 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
   }
 
   function updateWelcomeTemplateCount(): void {
-    const count = countSelectableTemplates(projectState.engineCatalog, isGodotVisible());
-    const isEn = currentLocale() === "en-US";
-    dom.btnWelcomeStart.textContent = isEn ? `All ${count} ›` : `全部 ${count} 套 ›`;
-  }
-
-  function renderWelcomeRemixGalleryView(): void {
-    const godotVisible = isGodotVisible();
-    const locale = currentLocale();
-    if (!godotVisible && localState.welcomeRemixFilter === "godot-4") {
-      localState.welcomeRemixFilter = "all";
-    }
-    renderWelcomeRemixFilters(
-      dom.welcomeRemixFilters,
-      localState.welcomeRemixFilter,
-      godotVisible,
-      (nextFilter) => {
-        if (localState.welcomeRemixFilter === nextFilter) return;
-        localState.welcomeRemixFilter = nextFilter;
-        renderWelcomeRemixGalleryView();
-      },
-      { locale },
-    );
-    const cards = buildWelcomeRemixCards({
-      catalog: projectState.engineCatalog,
-      godotEnabled: godotVisible,
-      filter: localState.welcomeRemixFilter,
-      locale,
-    });
-    const disabled = projectState.projectSwitching || turnState.isBootstrapping;
-    renderWelcomeRemixGallery(dom.welcomeQuickTemplates, cards, {
-      disabled,
-      locale,
-      onPlay: (card) => {
-        void startZeroKeyQuickStart({
-          engineId: card.engineId,
-          skeletonId: card.skeletonId,
-          name: resolveLocalizedTemplateName(card, currentLocale()),
-          ...(card.initialPrompt ? { initialPrompt: card.initialPrompt } : {}),
-        });
-      },
-      onRemix: (card) => {
-        void startZeroKeyQuickStart({
-          engineId: card.engineId,
-          skeletonId: card.skeletonId,
-          name: resolveLocalizedTemplateName(card, currentLocale()),
-          remixPrompt: card.remixPrompt,
-          ...(card.initialPrompt ? { initialPrompt: card.initialPrompt } : {}),
-        });
-      },
-    });
+    const count = availableEngines().reduce((n, engine) =>
+      n + selectableTemplatesForEngine(projectState.engineCatalog, engine.engineId).length, 0);
+    dom.btnWelcomeStart.title = currentLocale() === "en-US" ? `All ${count} templates` : `全部 ${count} 套模板`;
   }
 
   function availableEngines(): readonly StudioEngineCatalogItem[] {
@@ -3827,7 +3774,11 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
                             : snap.project.engineId === "three-3d"
                     ? `${displayedName}（${tplMeta?.nameZh ?? "Three.js 3D 项目"}）已启动！`
                     : `${displayedName} 试玩草稿已启动！`);
-    context.stream.addNote("agent", label, snap.pointers.previewRev !== null ? {} : {
+    const guide = snap.project.skeletonId === "citrus-circuit"
+      ? tr(`${displayedName} · ← / → 转向，按住空格漂移，松开加速。点「调手感」更换卡丁车涂装。`,
+        `${displayedName} · Steer with ← / →. Hold Space to drift and release to boost. Open Tuning to change kart paint.`)
+      : label;
+    context.stream.addNote("agent", guide, snap.pointers.previewRev !== null ? {} : {
       subtext: tr("可直接试玩。保存改动或生成发布版本时会运行自动验收。",
         "Play now. Checks run when you save changes or build a release."),
     });
@@ -3840,12 +3791,11 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
     context.stream.renderStream();
   }
 
-  async function startZeroKeyQuickStart(opts?: {
-    name?: string;
-    engineId?: "phaser-2d" | "three-3d" | "godot-4";
-    skeletonId?: string;
-    remixPrompt?: string;
-    initialPrompt?: string;
+  async function startZeroKeyQuickStart(opts: {
+    name: string;
+    engineId: "phaser-2d" | "three-3d";
+    skeletonId: string;
+    remix: boolean;
   }): Promise<void> {
     if (shell.isAnyWriteRunning() || projectState.projectSwitching) return;
     cancelWelcomePreparation();
@@ -3862,30 +3812,23 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
       turnState.activeTurnPhase = "准备试玩舞台";
       shell.updateStatusChrome();
 
-      const engineId = opts?.engineId ?? "phaser-2d";
-      const skeletonId = opts?.skeletonId ?? defaultSkeleton(engineId);
-      const pilotInitialPrompt = skeletonId === LOCAL_HARBOR_POST_SKELETON_ID
-        ? (opts?.initialPrompt?.trim() || getHarborPilotInitialPrompt(currentLocale()))
-        : undefined;
-      const defaultName = getDefaultNewProjectName(engineId, "template", skeletonId);
-      const useFastTemplateV1 = isFastTemplateBaselineSkeleton(engineId, skeletonId);
+      const { name, engineId, skeletonId } = opts;
       const snap = await desktop.createManagedProject({
-        name: opts?.name ?? defaultName,
+        name,
         engineId,
         skeletonId,
-        ...(pilotInitialPrompt ? { initialPrompt: pilotInitialPrompt } : {}),
         autoBootstrapV1: false,
-        ...(useFastTemplateV1 ? { bootstrapMode: "template_fast" as const } : {}),
+        bootstrapMode: "template_fast",
       });
       projectState.projectSwitching = false;
       const claimForeground = shell.getSurfaceNavGen?.() === navGen;
-      await activateNewProjectSnapshot(snap, opts?.remixPrompt, undefined, undefined, undefined, claimForeground);
-      if (opts?.remixPrompt && getSurface() === "workspace" && projectState.snapshot?.projectSessionId === snap.projectSessionId &&
-          !projectState.projectSwitching && dom.composerInput.value === opts.remixPrompt) {
-        context.turns.setComposerPromptText?.(opts.remixPrompt, true);
-        shell.showToast(context.settings.isAiReady()
-          ? tr("已填入改编灵感，按 Enter 发送。", "Remix idea ready. Press Enter to send.")
-          : tr("改编灵感已填入，连接 AI 后再发送。", "Remix idea ready. Connect AI to send it."), 3400);
+      await activateNewProjectSnapshot(snap, undefined, undefined, undefined, undefined, claimForeground);
+      // Leave a later navigation or project switch alone while the preview is mounting.
+      if (opts.remix && claimForeground && getSurface() === "workspace" && shellState.activeTab === "game" &&
+          projectState.snapshot?.projectSessionId === snap.projectSessionId && !projectState.projectSwitching) {
+        shell.setActiveTab("tuning");
+        const paint = dom.fullTuneList.querySelector<HTMLElement>('[data-choice-key="kartPaint"] button[aria-pressed="true"]');
+        paint?.focus();
       }
     } catch (err) {
       projectState.projectSwitching = false;
@@ -4242,20 +4185,28 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
     dom.btnWelcomeSeeAll.addEventListener("click", () => openProjectsHub());
     dom.btnHomeTemplates?.addEventListener("click", () => void openNewProjectModal(undefined, "template"));
     dom.btnHomeNewGame?.addEventListener("click", () => {
-      dom.welcomeOverlay.dataset.writing = "true";
+      showcase?.pause();
       dom.welcomeOverlay.scrollTop = 0;
       dom.inpWelcomeHeroIdea.focus();
     });
-    bindHomeInspirationChips({
-      container: dom.homeInspoRow,
-      inputEl: dom.inpWelcomeHeroIdea,
-      getLocale: currentLocale,
-      onBeforeFill: () => cancelWelcomePreparation("input"),
-      onDraftPresent: () => shell.showToast(tr(
-        "已保留你的创意。清空输入框后可以填入示例。",
-        "Your idea is safe. Clear the input to try an example.",
-      ), 2600),
-    });
+    if (dom.homeInspoRow) {
+      showcase = createHomeShowcase({
+        overlay: dom.welcomeOverlay,
+        grid: dom.welcomeQuickTemplates,
+        input: dom.inpWelcomeHeroIdea,
+        getLocale: currentLocale,
+        getSurface,
+        hasDraft: () => Boolean(welcomeOriginal.getDraft() || welcomeOriginal.getLatestInstantDraft() ||
+          context.turns.getDraftAttachments?.("home").length || context.turns.isReadingDraftAttachments?.("home")),
+        syncPlaceholder: syncWelcomeHeroIdeaPlaceholder,
+        showToast: message => shell.showToast(message, 2600),
+        start: (game, name, remix) => void startZeroKeyQuickStart({ ...game, name, remix }),
+      });
+      for (const trigger of [dom.btnWelcomeStart, dom.btnWelcomeSeeAll, dom.btnWelcomeOpen, dom.btnHomeTemplates,
+        dom.btnRailAiSettings, dom.btnComposerAi, dom.btnComposerAttach, dom.homeContinue]) {
+        trigger.addEventListener("click", () => showcase?.pause());
+      }
+    }
     bindHomeFooterExternalLink({
       linkEl:
         typeof document !== "undefined" && typeof document.getElementById === "function"
@@ -4264,6 +4215,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
       desktop,
     });
     context.turns.setOnHomeAttachmentsChanged?.(() => {
+      showcase?.pause();
       if (homeDraftId && !restoringWelcomeDraft) {
         const bound = welcomeOriginal.getInstantDrafts().find(item => item.creationId === homeDraftId);
         if (bound?.state === "awaiting_connection" && (bound.attachmentCount ?? 0) >
@@ -4297,8 +4249,13 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
       const observedInput = dom.inpWelcomeHeroIdea?.value.trim() ?? "";
       const rawIdea = opts?.instantDraft?.rawPrompt ?? opts?.draft?.rawPrompt ?? observedInput;
       if (!rawIdea) {
+        if (!opts && showcase && !dom.inpWelcomeHeroIdea.value && !context.turns.getDraftAttachments?.("home").length &&
+            !welcomeOriginal.getDraft() && !welcomeOriginal.getLatestInstantDraft()) {
+          showcase.useIdea();
+          return;
+        }
         dom.inpWelcomeHeroIdea?.focus();
-        shell.showToast(tr("先写下你的游戏想法，或点击下方游戏直接试玩。", "Describe your idea or click a game below to play."), 2800);
+        shell.showToast(tr("先写下你的游戏想法，或点击开玩直接试玩。", "Describe your idea or choose Play to try a game."), 2800);
         return;
       }
       const style: ArtRecipeFamilyId | null = opts?.instantDraft
@@ -5029,7 +4986,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
       welcomeOriginal.render();
       syncWelcomeHeroIdeaPlaceholder();
       updateWelcomeTemplateCount();
-      renderWelcomeRemixGalleryView();
+      showcase?.render();
       renderWelcomeRecents();
       renderRail();
       if (dom.newProjectModal.classList.contains("open")) {
@@ -5089,15 +5046,6 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
       e.preventDefault();
       if (!welcomeImeComposing && !welcomeImeEnter) void handleWelcomeHeroSubmit();
     });
-    for (const card of dom.welcomeQuickTemplates.querySelectorAll<HTMLButtonElement>("[data-quick-skeleton]")) {
-      card.addEventListener("click", () => {
-        const engineId = (card.dataset.quickEngine as "phaser-2d" | "three-3d" | "godot-4" | undefined) ?? "phaser-2d";
-        const skeletonId = card.dataset.quickSkeleton ?? "pixel-dash";
-        const name = card.dataset.quickName ?? getDefaultNewProjectName(engineId, "template", skeletonId);
-        const remixPrompt = card.dataset.remixPrompt;
-        void startZeroKeyQuickStart({ engineId, skeletonId, name, ...(remixPrompt ? { remixPrompt } : {}) });
-      });
-    }
     for (const chip of dom.blankIdeaChips.querySelectorAll<HTMLButtonElement>("[data-blank-idea]")) {
       chip.addEventListener("click", () => {
         const idea = chip.dataset.blankIdea?.trim();
@@ -5325,15 +5273,15 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
   function enterHomeSurface(): void {
     if (dom.welcomeOverlay) {
       dom.welcomeOverlay.scrollTop = 0;
-      if (dom.welcomeOverlay.dataset) delete dom.welcomeOverlay.dataset.writing;
     }
     const activeSnap = projectState.snapshot;
     if (activeSnap) {
       invalidateHomeCover(activeSnap.workspaceDir, activeSnap.project.projectId);
     }
-    renderWelcomeRemixGalleryView();
+    showcase?.render();
     welcomeOriginal.refreshRecoveryView();
     syncWelcomeHeroIdeaPlaceholder();
+    showcase?.onSurfaceChange("home");
     homeRecents.onSurfaceChange("home");
     if (!context.settings.isAiReady()) {
       void context.settings.refreshOnboardingCapabilities?.().catch(() => {});
@@ -5347,7 +5295,10 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
     cancelWelcomePreparation,
     closeWelcome,
     enterHomeSurface,
-    onHomeSurfaceChange: (surface: WorkbenchSurface) => homeRecents.onSurfaceChange(surface),
+    onHomeSurfaceChange: (surface: WorkbenchSurface) => {
+      showcase?.onSurfaceChange(surface);
+      homeRecents.onSurfaceChange(surface);
+    },
     invalidateHomeCover,
     closeNewProjectModal,
     refreshNewProjectModalLocale,
@@ -5365,6 +5316,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
         clearTimeout(titlebarFeedbackTimer);
         titlebarFeedbackTimer = null;
       }
+      showcase?.dispose();
       homeRecents.dispose();
       welcomeOriginal.dispose();
     },
@@ -5390,12 +5342,12 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
     refreshSnapshot,
     refreshStorageUsage,
     updateWelcomeTemplateCount,
-    renderWelcomeRemixGallery: renderWelcomeRemixGalleryView,
+    renderWelcomeRemixGallery: () => showcase?.render(),
     refreshLocaleUi: () => {
       welcomeOriginal.render();
       syncWelcomeHeroIdeaPlaceholder();
       updateWelcomeTemplateCount();
-      renderWelcomeRemixGalleryView();
+      showcase?.render();
       renderWelcomeRecents();
       renderRail();
       if (dom.newProjectModal.classList.contains("open")) {

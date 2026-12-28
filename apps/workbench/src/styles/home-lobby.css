@@ -105,35 +105,49 @@
 
 /* ---------- 3. Frameless title bar (reserve native window controls) ---------- */
 #appWindow[data-surface="home"] {
-  --hl-titlebar-h: clamp(54px, 7.55vh, 68px);
+  --hl-titlebar-h: clamp(58px, 4.6vw, 76px);
+  --hl-edge: clamp(36px, 5.42vw, 112px);
+  --hl-nav-gap: clamp(24px, 2.6vw, 54px);
+  --hl-nav-size: clamp(14px, 1.08vw, 19px);
+  --hl-rgb: 16 17 19;
+  --hl-placeholder: #b9bac1;
+  --hl-form-border: #ffffff30;
+  --hl-focus: #ffffff65;
   --hl-cta-bg: #ffda43;
   --hl-cta-hover: #ffe46c;
-  --hl-cta-ink: #201800;
+  --hl-cta-ink: #19160b;
   --hl-accent: #ffda43;
 }
 #appWindow[data-surface="home"][data-theme="dark"] {
   --hl-bg: #101113;
-  --hl-ink-2: #c5c6cd;
-  --hl-ink-3: #a0a2ab;
-  --hl-surface: linear-gradient(104deg, #28292e, #25262a);
+  --hl-ink: #f8f8f9;
+  --hl-ink-2: #c9cbd0;
+  --hl-ink-3: #a7a8b0;
+  --hl-surface: linear-gradient(110deg, #28292cf8, #26272aeb);
 }
 #appWindow[data-surface="home"][data-theme="light"] {
-  --hl-accent: #9a6200;
+  --hl-rgb: 246 245 242;
+  --hl-placeholder: #62636b;
+  --hl-form-border: #14151a30;
+  --hl-focus: #14151a80;
+  --hl-ink-2: #54545a;
+  --hl-accent: #916000;
   --hl-ink-3: #66656a;
 }
 #appWindow[data-surface="home"] > #workbench-titlebar.titlebar {
   background: var(--hl-bg);
   border-bottom: 0;
-  padding-inline: 3.15vw;
+  padding-inline: var(--hl-edge);
+  box-shadow: 0 1px var(--hl-line);
 }
 #appWindow[data-surface="home"] #tb-brand-group { gap: 10px; }
-#appWindow[data-surface="home"] #tb-brand-group img { width: 33px; height: 33px; }
-#appWindow[data-surface="home"] #tb-brand-label { font-size: 21px; font-weight: 730; letter-spacing: -.72px; }
-#appWindow[data-surface="home"] #btn-welcome-open { font-size: 14px; gap: 9px; }
+#appWindow[data-surface="home"] #tb-brand-group img { width: clamp(31px, 2.5vw, 45px); height: auto; }
+#appWindow[data-surface="home"] #tb-brand-label { font-size: clamp(20px, 1.64vw, 30px); font-weight: 745; letter-spacing: -.05em; }
+#appWindow[data-surface="home"] #btn-welcome-open { font-size: clamp(13px, 1vw, 18px); font-weight: 400; gap: 9px; }
 #appWindow[data-surface="home"] #tb-settings-slot { border-left: 1px solid var(--hl-line-strong); padding-left: 14px; }
 #appWindow[data-surface="home"] #workbench-titlebar svg { width: 17px; height: 17px; }
 .home-nav-action { display: none; }
-#appWindow[data-surface="home"] #workbench-titlebar .tb-center { gap: clamp(12px, 2vw, 30px); }
+#appWindow[data-surface="home"] #workbench-titlebar .tb-center { gap: var(--hl-nav-gap); }
 #appWindow[data-surface="home"] #workspace-mode-seg.pm-workspace-seg { display: contents; }
 #appWindow[data-surface="home"] #nav-mode-community { order: 1; }
 #appWindow[data-surface="home"] #workbench-titlebar #workspace-mode-seg .pm-workspace-seg-btn,
@@ -142,8 +156,9 @@
   align-items: center;
   position: relative;
   height: 38px;
-  padding: 0 4px;
-  font: 520 14px var(--hl-font);
+  padding: 0;
+  font: 570 var(--hl-nav-size) var(--hl-font);
+  letter-spacing: -.018em;
   color: var(--hl-ink-3);
   white-space: nowrap;
   background: none;
@@ -155,7 +170,7 @@
 #appWindow[data-surface="home"] #workspace-mode-seg .is-active::after {
   content: "";
   position: absolute;
-  inset: auto calc(50% - 10px) 0;
+  inset: auto calc(50% - 13.5px) 0;
   height: 2px;
   background: var(--hl-accent);
 }
@@ -181,7 +196,7 @@
 }
 
 #appWindow[data-platform="darwin"] > #workbench-titlebar.titlebar {
-  padding-left: 80px;
+  padding-left: max(80px, var(--hl-edge, 0px));
 }
 
 #appWindow[data-platform="win32"] > #workbench-titlebar.titlebar {
@@ -506,7 +521,7 @@ html[data-ui-mode="creator"] #appWindow[data-surface="workspace"][data-active-ta
   display: block;
 }
 
-/* ---------- 5. Original creation and sample illustration ---------- */
+/* ---------- 5. Home composition ---------- */
 
 #appWindow > #welcome-overlay.home-lobby-surface {
   position: relative;
@@ -524,416 +539,380 @@ html[data-ui-mode="creator"] #appWindow[data-surface="workspace"][data-active-ta
 }
 
 #appWindow #welcome-overlay .pm-lobby {
-  --hero-height: clamp(308px, 52vh, min(560px, 39vw));
-  --lobby-width: min(88vw, 1280px);
   display: flex;
   flex-direction: column;
-  width: var(--lobby-width);
   min-height: 100%;
-  margin: 0 auto;
+  font: 15px/1.45 var(--hl-font);
 }
-#appWindow #welcome-overlay .pm-hero {
+
+#welcome-overlay {
+  & [hidden] { display: none !important; }
+  & :is(h2, .pm-hero-title) { font-weight: 650; letter-spacing: -.035em; line-height: 1.2; }
+  & :where(.pm-feature, .pm-home-resume, .pm-section, .pm-composer-foot, #home-cinema) button {
+    cursor: pointer;
+    background: none;
+    border: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    white-space: nowrap;
+    color: inherit;
+    font: inherit;
+    letter-spacing: inherit;
+    gap: 8px;
+    padding: 0;
+    transition: background .18s, color .18s, transform .18s;
+  }
+  & :where(.pm-feature, .pm-home-resume, .pm-section, .pm-composer-foot, #home-cinema) button:disabled {
+    opacity: .55;
+    cursor: default;
+  }
+  & :is(button, a):focus-visible { outline: 2px solid var(--hl-accent); outline-offset: 3px; }
+  & :is(.pm-feature, .pm-home-resume, .pm-section, .pm-composer-foot) svg {
+    width: 1.16em;
+    height: 1.16em;
+    flex: none;
+  }
+}
+
+.pm-hero {
   position: relative;
-  display: flex;
-  align-items: center;
-  min-height: var(--hero-height);
-  margin-bottom: clamp(12px, 1.65vw, 27px);
-}
-.pm-home-brief {
-  z-index: 1;
-  width: 54%;
-  margin: 20px 0 6px;
-}
-#appWindow #welcome-overlay .pm-hero-title {
-  width: fit-content;
-  margin: 0 0 26px;
-  font-size: clamp(32px, 3.18vw, 52px);
-  font-weight: 660;
-  letter-spacing: -.04em;
-  line-height: 1.25;
-  color: var(--hl-ink);
-}
-#appWindow #welcome-overlay .pm-hero-title:lang(zh) {
-  background: linear-gradient(to left, var(--hl-accent) .95em, var(--hl-ink) .95em);
-  background-clip: text;
-  color: transparent;
-}
-#appWindow #welcome-overlay .pm-hero-title:lang(en) {
-  font-size: clamp(29px, 2.86vw, 47px);
-  text-wrap: balance;
-}
-.pm-kart-scene {
-  position: absolute;
-  inset: 0 calc(50% - 50vw) 0 0;
-  overflow: clip visible;
-  pointer-events: none;
-}
-#appWindow .pm-kart {
-  position: absolute;
-  pointer-events: auto;
-  left: calc(var(--lobby-width) * .52);
-  top: 50%;
-  width: calc(var(--lobby-width) * .51);
-  height: var(--hero-height);
-  transform: translateY(-50%);
   isolation: isolate;
-  padding: 0;
-  border: 0;
-  background: none;
   display: flex;
-  justify-content: center;
   align-items: center;
+  flex: 1 0 auto;
+  min-height: min(35vw, 55vh);
+  max-height: 44vw;
+  padding: 24px var(--hl-edge) calc(24px + 1vw);
 }
-.pm-kart img {
-  height: 104%;
-  max-width: 112%;
-  object-fit: contain;
-  pointer-events: none;
-  filter: drop-shadow(0 22px 18px #08060640);
-}
-.pm-kart::before, .pm-kart::after, .pm-speed-lines {
-  content: "";
+
+/* Let a long brief, attachments or recovery actions grow the page. */
+.pm-hero:has(.welcome-original-recovery:not(.hidden), .welcome-original-status:not(.hidden),
+  .composer-attachments-row:not(.hidden), textarea:not(:placeholder-shown)) { max-height: none; }
+
+.pm-panorama {
   position: absolute;
+  inset: 0;
+  overflow: hidden;
   pointer-events: none;
-}
-.pm-kart::before {
-  inset: -18% -21% -12% -20%;
-  background: radial-gradient(ellipse 46% 55% at 57% 53%, #f19f2530, #fa7c0a0e 52%, transparent 95%);
-  z-index: -3;
-}
-.pm-kart::after {
-  right: -25%;
-  top: 9%;
-  width: 73%;
-  height: 74%;
-  transform: skew(-27deg, -11deg);
-  background: repeating-conic-gradient(#f5bd5b 0% 25%, transparent 0% 50%) center / 80px 80px;
-  opacity: .155;
-  mask-image: radial-gradient(ellipse 68% 50% at 33% 47%, black 0%, transparent 98%);
-  z-index: -2;
-}
-.pm-speed-lines {
-  inset: 5% -28% -6% -11%;
-  background: url("../home-art/wind.svg") center / 100% 100% no-repeat;
   z-index: -1;
 }
-.pm-kart-caption {
+.pm-visual {
   position: absolute;
-  bottom: 4%;
-  right: 5%;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 8px;
-  font-size: 12px;
-  color: var(--hl-ink-2);
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--hl-bg) 70%, transparent);
+  inset: 0 0 0 29%;
+  mask-image: linear-gradient(90deg, transparent 1%, #00000009 14%, #00000029 25%, #000000ad 39%, #000 56%);
 }
-.pm-kart:is(:hover, :focus-visible) .pm-kart-caption { color: var(--hl-accent); }
-.pm-idea-note {
-  padding-top: 8px;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  min-height: 38px;
+.pm-visual[data-feature="citrus-circuit"] {
+  mask-image: linear-gradient(90deg, transparent 1%, #00000009 15%, #0000001a 24%, #000000a6 36%, #000 51%);
 }
-#welcome-overlay:not([data-needs-ai]) #home-create-note { display: none; }
-#appWindow #home-create-note {
-  margin: 0;
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--hl-ink-3);
+.pm-visual :is(img, video) {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 51% 45%;
+}
+.pm-visual video { opacity: 0; transition: opacity .24s; }
+.pm-visual video.live { opacity: 1; }
+.pm-visual[data-feature="unbound-nightline"] img { transform: scale(1.28) translate(6%, -10%); object-position: center 61%; }
+.pm-visual[data-feature="pixel-dash"] img { transform: scale(1.32) translateX(6%); object-position: center 61%; }
+.pm-visual[data-feature="reedlight-post"] img { transform: scale(1.17) translateX(6%); object-position: center 61%; }
+.pm-visual[data-feature="basalt"] img { object-position: center 66%; }
+.pm-visual[data-feature="basalt"] video { object-position: center 52%; }
+.pm-panorama::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(0deg, var(--hl-bg), rgb(var(--hl-rgb) / .89) 6%, rgb(var(--hl-rgb) / .48) 17%, rgb(var(--hl-rgb) / .06) 32%, transparent 49%),
+    linear-gradient(180deg, #0a0b0d38, transparent 21%);
 }
 
-#appWindow #welcome-overlay #welcome-hero-form.pm-composer {
+.pm-home-brief {
+  z-index: 1;
+  width: min(44.1vw, 920px);
+  flex: none;
+}
+#welcome-overlay .pm-hero-title {
+  font-size: clamp(34px, 3.72vw, 78px);
+  letter-spacing: -.048em;
+  line-height: 1.08;
+  font-weight: 680;
+  margin-bottom: clamp(23px, 2vw, 44px);
+}
+.pm-question { color: var(--hl-accent); }
+
+#welcome-hero-form {
   position: relative;
   display: flex;
   flex-direction: column;
-  background: var(--hl-surface);
-  border-radius: 18px;
-  border: 1px solid var(--hl-line);
-  box-shadow: 0 1px 2px #0002;
-  padding: 19px 15px 14px 12px;
-  text-align: left;
-  transition: border-color 180ms ease, box-shadow 180ms ease;
-}
-
-#appWindow[data-theme="light"] #welcome-overlay #welcome-hero-form.pm-composer {
-  box-shadow: 0 10px 28px rgba(18, 22, 30, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.9);
-}
-
-#appWindow #welcome-overlay #welcome-hero-form.pm-composer:focus-within {
-  border-color: rgba(255, 255, 255, 0.24);
-  box-shadow: 0 14px 38px rgba(0, 0, 0, 0.45), 0 0 0 3px rgba(255, 255, 255, 0.05);
-}
-
-#appWindow[data-theme="light"] #welcome-overlay #welcome-hero-form.pm-composer:focus-within {
-  border-color: rgba(18, 22, 30, 0.28);
-  box-shadow: 0 12px 32px rgba(18, 22, 30, 0.1), 0 0 0 3px rgba(18, 22, 30, 0.05);
-}
-
-#appWindow #welcome-overlay #welcome-hero-form.is-drag-over {
-  border-color: rgba(255, 255, 255, 0.34);
-  box-shadow: 0 14px 38px rgba(0, 0, 0, 0.45), 0 0 0 3px rgba(255, 255, 255, 0.09);
-}
-
-#appWindow #welcome-overlay .pm-home-attachments-slot {
-  display: block;
-}
-
-#appWindow #welcome-overlay .pm-home-attachments-slot .composer-attachments-row:not(.hidden) {
-  margin-bottom: 10px;
-}
-
-#appWindow #welcome-overlay #inp-welcome-hero-idea.pm-composer-input {
   width: 100%;
-  min-height: 80px;
-  max-height: 180px;
-  border: 0;
-  outline: none;
+  border-radius: clamp(16px, 1.48vw, 26px);
+  padding: clamp(17px, 1.42vw, 27px) clamp(16px, 1.3vw, 26px) clamp(13px, 1.06vw, 19px);
+  background: var(--hl-surface);
+  border: 1px solid var(--hl-form-border);
+  box-shadow: 0 16px 32px #0002, 0 2px 4px #0001, inset 0 1px #ffffff05;
+  transition: border-color .2s;
+}
+#welcome-hero-form:focus-within { border-color: var(--hl-focus); }
+#welcome-hero-form.is-drag-over { border-color: var(--hl-accent); }
+#home-attachments-slot .composer-attachments-row:not(.hidden) { margin-bottom: 10px; }
+#inp-welcome-hero-idea {
+  display: block;
   resize: none;
-  background: transparent;
-  color: var(--hl-ink);
-  font-family: inherit;
-  font-size: clamp(16px, 1.15vw, 19px);
-  line-height: 1.62;
-  padding: 0 8px;
+  outline: none;
   box-shadow: none;
-}
-
-#appWindow #welcome-overlay #inp-welcome-hero-idea.pm-composer-input::placeholder {
-  color: var(--hl-ink-2);
-}
-
-#appWindow #welcome-overlay .pm-composer-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin-top: 15px;
-  flex-wrap: wrap;
-}
-
-#appWindow #welcome-overlay #home-composer-tools-slot.pm-composer-tools {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex-wrap: wrap;
-  min-width: 0;
-  flex: 1 1 0;
-}
-
-/* Shared Tool Nodes Styled Calmly Inside Home Composer (Zero Heavy Nested Borders) */
-#appWindow #home-composer-tools-slot #btn-composer-attach.composer-attach-btn {
-  order: -1;
-  width: auto;
-  height: 30px;
-  padding: 0 9px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--hl-ink-2);
-  font-family: inherit;
-  font-size: 12px;
-  font-weight: 500;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  transition: background 140ms ease, color 140ms ease;
-}
-
-#appWindow #home-composer-tools-slot #btn-composer-attach.composer-attach-btn:hover {
-  background: rgba(255, 255, 255, 0.07);
-  color: var(--hl-ink);
-}
-
-#appWindow[data-theme="light"] #home-composer-tools-slot #btn-composer-attach.composer-attach-btn:hover {
-  background: rgba(18, 22, 30, 0.06);
-}
-
-#appWindow #home-composer-tools-slot .pm-attach-label {
-  display: inline;
-  white-space: nowrap;
-}
-
-#appWindow #home-composer-tools-slot #btn-composer-ai.composer-ai-btn.pm-model-pill {
-  height: 30px;
-  padding: 0 9px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--hl-ink-2);
-  font-size: 12px;
-  font-weight: 500;
-  gap: 6px;
-  max-width: 280px;
-}
-
-#appWindow #home-composer-tools-slot #btn-composer-ai.composer-ai-btn.pm-model-pill:hover,
-#appWindow #home-composer-tools-slot #btn-composer-ai.composer-ai-btn.pm-model-pill.open {
-  background: rgba(255, 255, 255, 0.07);
-  color: var(--hl-ink);
-}
-
-#appWindow[data-theme="light"] #home-composer-tools-slot #btn-composer-ai.composer-ai-btn.pm-model-pill:hover,
-#appWindow[data-theme="light"] #home-composer-tools-slot #btn-composer-ai.composer-ai-btn.pm-model-pill.open {
-  background: rgba(18, 22, 30, 0.06);
-}
-
-#appWindow #home-composer-tools-slot #btn-composer-ai .pm-model-pill-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 14px;
-  height: 14px;
-  color: rgba(255, 255, 255, 0.48);
-  flex-shrink: 0;
-  transition: color 140ms ease;
-}
-
-#appWindow #home-composer-tools-slot #btn-composer-ai .pm-model-pill-icon.hidden {
-  display: none;
-}
-
-#appWindow #home-composer-tools-slot #btn-composer-ai:hover .pm-model-pill-icon,
-#appWindow #home-composer-tools-slot #btn-composer-ai.open .pm-model-pill-icon {
-  color: rgba(255, 255, 255, 0.72);
-}
-
-#appWindow #home-composer-tools-slot #btn-composer-ai .pm-model-pill-name {
-  color: rgba(255, 255, 255, 0.82);
-  font-weight: 500;
-}
-
-#appWindow #home-composer-tools-slot #btn-composer-ai:hover .pm-model-pill-name,
-#appWindow #home-composer-tools-slot #btn-composer-ai.open .pm-model-pill-name {
-  color: rgba(255, 255, 255, 0.94);
-}
-
-#appWindow #home-composer-tools-slot #btn-composer-ai.is-disconnected .pm-model-pill-name {
-  color: rgba(255, 255, 255, 0.56);
-}
-
-#appWindow #home-composer-tools-slot #btn-composer-ai .pm-model-pill-effort,
-#appWindow #home-composer-tools-slot #btn-composer-ai .pm-model-pill-speed {
-  color: rgba(255, 255, 255, 0.48);
-  font-size: 11px;
-  font-weight: 450;
-}
-
-#appWindow #home-composer-tools-slot #btn-composer-ai .composer-ai-caret {
-  color: rgba(255, 255, 255, 0.42);
-}
-
-#appWindow[data-theme="light"] #home-composer-tools-slot #btn-composer-ai .pm-model-pill-icon {
-  color: rgba(22, 23, 26, 0.48);
-}
-
-#appWindow[data-theme="light"] #home-composer-tools-slot #btn-composer-ai .pm-model-pill-name {
-  color: rgba(22, 23, 26, 0.84);
-}
-
-#appWindow[data-theme="light"] #home-composer-tools-slot #btn-composer-ai.is-disconnected .pm-model-pill-name {
-  color: rgba(22, 23, 26, 0.56);
-}
-
-#appWindow[data-theme="light"] #home-composer-tools-slot #btn-composer-ai .pm-model-pill-effort,
-#appWindow[data-theme="light"] #home-composer-tools-slot #btn-composer-ai .pm-model-pill-speed,
-#appWindow[data-theme="light"] #home-composer-tools-slot #btn-composer-ai .composer-ai-caret {
-  color: rgba(22, 23, 26, 0.46);
-}
-
-/* Status dot permanently retired from model selector trigger (Apple Craft neutral typography) */
-#appWindow #home-composer-tools-slot #btn-composer-ai.composer-ai-btn.pm-model-pill #composer-ai-dot {
-  display: none !important;
-}
-
-/* Primary creation action */
-#appWindow #welcome-overlay #btn-welcome-hero-create.pm-send-btn {
-  border: 0;
-  background: var(--hl-cta-bg);
-  color: var(--hl-cta-ink);
-  font-family: inherit;
-  font-size: 14px;
-  font-weight: 640;
-  height: 40px;
-  padding: 0 17px;
-  border-radius: 11px;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  flex-shrink: 0;
-  transition: transform 150ms var(--hl-ease), background 150ms ease, opacity 150ms ease;
-}
-
-#appWindow #welcome-overlay #btn-welcome-hero-create.pm-send-btn:hover:not(:disabled) {
-  background: var(--hl-cta-hover);
-  transform: scale(1.022);
-}
-
-#appWindow #welcome-overlay #btn-welcome-hero-create.pm-send-btn:disabled {
-  opacity: 0.48;
-  cursor: not-allowed;
-  transform: none;
-}
-
-/* R5-A Status & Recovery inside Hero */
-#appWindow #welcome-overlay #welcome-original-status:not(.hidden) {
-  margin-top: 12px;
-  text-align: left;
-  border-radius: 12px;
-}
-
-#appWindow #welcome-overlay #welcome-original-recovery:not(.hidden) {
-  margin-top: 12px;
-  text-align: left;
-  border-radius: 12px;
-}
-
-#appWindow #welcome-overlay .pm-inspo-chip:not([hidden]) {
-  display: inline-flex;
-  align-items: center;
-  padding: 0 8px;
-  gap: 6px;
-  height: 30px;
-  border: 0;
-  border-radius: 8px;
+  overflow: auto;
   background: none;
+  border: none;
+  padding: 0 3px;
+  width: 100%;
+  height: clamp(66px, 5.56vw, 112px);
+  min-height: clamp(66px, 5.56vw, 112px);
+  color: inherit;
+  letter-spacing: -.01em;
+  font: 400 clamp(16px, 1.23vw, 23px)/1.62 var(--hl-font);
+  caret-color: var(--hl-accent);
+}
+#inp-welcome-hero-idea::placeholder { color: var(--hl-placeholder); opacity: 1; }
+
+.pm-composer-foot, #home-composer-tools-slot {
+  display: flex;
+  align-items: center;
+  gap: clamp(12px, 1.35vw, 25px);
+  min-width: 0;
+}
+.pm-composer-foot {
+  margin-top: 16px;
   color: var(--hl-ink-2);
-  font-size: 13px;
-  font-weight: 500;
-  white-space: nowrap;
+  font-size: clamp(13px, 1.01vw, 18px);
+  letter-spacing: -.015em;
 }
-#appWindow #welcome-overlay .pm-inspo-chip:is(:hover,:focus-visible) {
-  color: var(--hl-ink);
-  background: var(--hl-line);
-}
-#appWindow #welcome-overlay .pm-inspo-chip[hidden],
-#appWindow #welcome-overlay #home-inspo-row:has(textarea:placeholder-shown) [data-home-inspo="clear"] { display: none; }
-#appWindow #home-composer-tools-slot #btn-composer-attach.composer-attach-btn,
-#appWindow #home-composer-tools-slot #btn-composer-ai.composer-ai-btn.pm-model-pill {
-  font-size: 13px;
-  max-width: 100%;
+#appWindow #home-composer-tools-slot {
+  & button { gap: 7px; height: 32px; width: auto; flex-shrink: 0; }
+  & button:hover { color: var(--hl-ink); }
+  & #btn-composer-attach { order: -1; }
+  & .pm-attach-label { display: inline; }
+  & #btn-composer-ai { flex-shrink: 1; }
+  & .pm-model-pill-name { color: var(--hl-ink); }
+  & :is(.pm-model-pill-icon, .composer-ai-caret, .pm-model-pill-effort, .pm-model-pill-speed) { color: var(--hl-ink-3); }
 }
 
-/* ---------- 6. Borderless Sections & 16:9 Artwork Galleries ---------- */
-#appWindow #welcome-overlay .pm-section {
-  margin-bottom: 24px;
+#welcome-overlay {
+  & :is(#btn-welcome-hero-create, #home-play, #home-remix) {
+    border-radius: 11px;
+    font-weight: 590;
+    font-size: clamp(14px, 1.06vw, 20px);
+    height: clamp(38px, 3vw, 56px);
+    padding-inline: clamp(16px, 1.35vw, 24px);
+    letter-spacing: -.01em;
+    flex: none;
+  }
+  & #btn-welcome-hero-create {
+    margin-left: auto;
+    gap: 10px;
+    color: var(--hl-cta-ink);
+    background: var(--hl-cta-bg);
+  }
+  & #btn-welcome-hero-create:hover:not(:disabled) { background: var(--hl-cta-hover); }
+  & :is(#welcome-original-status, #welcome-original-recovery):not(.hidden) {
+    margin-top: 12px;
+    text-align: left;
+    border-radius: 12px;
+    font-size: 13px;
+  }
 }
-#appWindow #welcome-overlay .pm-lobby-footer {
-  order: 4;
+
+#home-resume {
   display: flex;
   gap: 12px;
+  margin-top: 18px;
+  font-size: clamp(13px, 1vw, 18px);
+}
+#welcome-overlay #home-resume button {
+  flex: none;
+  border: 1px solid var(--hl-form-border);
+  background: var(--hl-surface);
+  padding: 8px 14px;
+  border-radius: 10px;
+}
+#welcome-overlay #home-resume button:hover { border-color: var(--hl-focus); }
+#welcome-overlay #home-resume #btn-home-continue {
+  flex: 0 1 auto;
+  min-width: 0;
+  color: var(--hl-accent);
+}
+#home-resume-name {
+  color: var(--hl-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 550;
+}
+
+.pm-feature, .pm-caption, .pm-feature-actions { display: flex; align-items: center; }
+.pm-feature {
+  position: absolute;
+  right: var(--hl-edge);
+  bottom: clamp(17px, 1.55vw, 36px);
+  gap: clamp(18px, 2.3vw, 45px);
+  color: white;
+}
+.pm-caption { gap: 15px; }
+#home-category {
+  color: #e0e1e6;
+  font-size: clamp(11px, .82vw, 15px);
+  font-weight: 540;
+  letter-spacing: .005em;
+  display: block;
+  margin-bottom: 2px;
+}
+#home-feature-name { font-size: clamp(21px, 1.65vw, 32px); }
+.pm-feature-actions { gap: 10px; }
+#welcome-overlay #home-motion {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: #14151a48;
+  border: 1px solid #ffffff38;
+  font-size: 13px;
+}
+#welcome-overlay #home-motion:hover { background: #ffffff22; }
+#home-motion.playing .pm-replay, #home-motion:not(.playing) .pm-pause,
+#home-remix.film .pm-fork, #home-remix:not(.film) .pm-use-idea { display: none; }
+#welcome-overlay #home-play { background: #fafafa; color: #141518; }
+#welcome-overlay #home-play svg { width: 14px; }
+#welcome-overlay #home-play:hover { background: #f1f1f1; box-shadow: 0 0 16px #ffffff24; }
+#welcome-overlay #home-remix {
+  box-shadow: inset 0 0 0 1px #ffffff38;
+  background: #e3e7f018;
+  backdrop-filter: blur(18px);
+}
+#welcome-overlay #home-remix:hover { background: #ffffff29; }
+[data-theme="light"] .pm-feature { color: #16171a; }
+[data-theme="light"] #home-category { color: #343539; }
+[data-theme="light"] #welcome-overlay #home-play { background: #1b1c1f; color: white; }
+[data-theme="light"] #welcome-overlay #home-remix {
+  background: #ffffffa8;
+  box-shadow: inset 0 0 0 1px #14151a55;
+}
+
+#home-cinema {
+  margin: auto;
+  border: 0;
+  border-radius: 14px;
+  color: white;
+  background: #101113;
+  width: min(92vw, 150vh);
+}
+#home-cinema::backdrop { background: #000c; }
+#home-cinema div { display: flex; justify-content: space-between; align-items: center; padding: 6px 16px; }
+#welcome-overlay #home-cinema button { width: 34px; height: 34px; font-size: 24px; }
+#home-cinema video { display: block; width: 100%; max-height: 82vh; aspect-ratio: 16/9; }
+
+/* Inspiration shelf and recent projects */
+.pm-section { padding: 1.2vw var(--hl-edge) 0; }
+.pm-sec-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  margin-bottom: clamp(14px, 1.21vw, 23px);
+}
+.pm-section h2 { font-size: clamp(21px, 1.6vw, 32px); }
+#welcome-overlay .pm-more-link { color: var(--hl-ink-2); gap: 4px; font-size: clamp(13px, 1.02vw, 18px); }
+#welcome-overlay .pm-more-link:hover { color: var(--hl-ink); }
+.pm-grid-4 {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: clamp(13px, 1.48vw, 30px);
+}
+#welcome-overlay :is(.pm-home-tile, .pm-recent-card) {
+  min-width: 0;
+  display: block;
+  text-align: left;
+  border-radius: 0;
+  overflow: visible;
+}
+#welcome-overlay :is(.pm-home-tile, .pm-recent-card):hover { background: none; box-shadow: none; }
+.pm-thumb, .pm-recent-art {
+  display: block;
+  position: relative;
+  isolation: isolate;
+  border-radius: clamp(10px, .93vw, 17px);
+  overflow: hidden;
+  aspect-ratio: 16/9;
+  background: #202125;
+}
+.pm-thumb::after, .pm-recent-art::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  box-shadow: inset 0 0 0 1px var(--hl-line);
+  border-radius: inherit;
+}
+.pm-thumb img, .pm-recent-cover-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  transition: transform .45s;
+}
+.pm-home-tile:hover img, .pm-recent-card:hover img { transform: scale(1.045); }
+.pm-tile-caption, #welcome-overlay .welcome-recent-meta {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+  margin-top: 11px;
+  overflow: hidden;
+}
+.pm-tile-caption b, #welcome-overlay .welcome-recent-name {
+  font-size: clamp(15px, 1.21vw, 21px);
+  font-weight: 590;
+  color: var(--hl-ink);
+  letter-spacing: -.022em;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.pm-tile-caption small, #welcome-overlay .welcome-recent-sub {
+  color: var(--hl-ink-3);
+  font-size: clamp(11.5px, .938vw, 17px);
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.pm-tile-arrow, #welcome-overlay .pm-card-actions {
+  position: absolute;
+  bottom: 10px;
+  right: 10px;
+  background: #111217b8;
+  backdrop-filter: blur(14px);
+  color: white;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  z-index: 1;
+  opacity: 0;
+  transition: opacity .18s;
+}
+.pm-home-tile:is(:hover, :focus-visible) .pm-tile-arrow,
+#welcome-overlay .pm-recent-card:is(:hover, :focus-visible) .pm-card-actions { opacity: 1; }
+#welcome-recents:has(#welcome-recents-list.hidden) { display: none; }
+#welcome-recents { padding-top: 32px; }
+#home-recents-heading { margin-bottom: 16px; }
+#welcome-overlay .pm-card-actions { width: auto; padding: 0 12px; border-radius: 17px; font-size: 13px; }
+#welcome-overlay .welcome-recent-meta { flex-direction: column; gap: 3px; align-items: stretch; }
+
+.pm-lobby-footer {
+  padding: 1.42vw var(--hl-edge) .85vw;
+  display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   margin-top: auto;
-  min-height: 68px;
-  padding-bottom: 8px;
-  font-size: 12px;
+  font-size: clamp(12px, .91vw, 16px);
   color: var(--hl-ink-3);
+  letter-spacing: -.01em;
 }
 .pm-lobby-footer-link {
   display: inline-flex;
@@ -957,295 +936,6 @@ html[data-ui-mode="creator"] #appWindow[data-surface="workspace"][data-active-ta
   color: var(--hl-ink);
   text-decoration: underline;
   text-underline-offset: 3px;
-}
-
-#appWindow #welcome-overlay .pm-sec-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 16px;
-}
-
-#appWindow #welcome-overlay .pm-sec-title {
-  margin: 0;
-  font-size: 20px;
-  font-weight: 620;
-  letter-spacing: -.02em;
-  color: var(--hl-ink);
-}
-
-#appWindow #welcome-overlay .pm-sec-controls {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-}
-
-#appWindow #welcome-overlay .pm-filter-strip.welcome-remix-filters {
-  display: inline-flex;
-  align-items: center;
-  gap: 12px;
-  font-size: 12px;
-}
-
-#appWindow #welcome-overlay .welcome-remix-filter-pill.pm-filter-link {
-  border: 0;
-  background: transparent;
-  height: auto;
-  padding: 6px 4px;
-  border-radius: 0;
-  color: var(--hl-ink-3);
-  font-family: inherit;
-  font-size: 13px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: color 140ms ease;
-}
-
-#appWindow #welcome-overlay .welcome-remix-filter-pill.pm-filter-link:hover {
-  background: transparent;
-  color: var(--hl-ink-2);
-}
-
-#appWindow #welcome-overlay .welcome-remix-filter-pill.pm-filter-link.active,
-#appWindow #welcome-overlay .welcome-remix-filter-pill.pm-filter-link.is-active {
-  background: transparent;
-  color: var(--hl-ink);
-  font-weight: 560;
-}
-
-#appWindow #welcome-overlay .pm-more-link {
-  border: 0;
-  background: transparent;
-  color: var(--hl-ink-2);
-  font-family: inherit;
-  font-size: 13px;
-  font-weight: 500;
-  cursor: pointer;
-  padding: 2px 0;
-  transition: color 140ms ease;
-  white-space: nowrap;
-}
-
-#appWindow #welcome-overlay .pm-more-link:hover {
-  color: var(--hl-ink);
-}
-
-/* Featured templates and recent projects */
-#appWindow #welcome-overlay #welcome-quick-templates.welcome-remix-grid,
-#appWindow #welcome-overlay #welcome-recents-list.pm-grid-4 {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  column-gap: 20px;
-  row-gap: 32px;
-}
-
-#appWindow #welcome-overlay #welcome-recents-list.hidden {
-  display: none;
-}
-
-/* Borderless Card Base (Templates & Recents) */
-#appWindow #welcome-overlay .welcome-remix-card.welcome-quick-card,
-#appWindow #welcome-overlay .welcome-recent-item.pm-recent-card {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  justify-content: flex-start;
-  gap: 0;
-  padding: 0;
-  margin: 0;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
-  text-align: left;
-  cursor: pointer;
-  overflow: visible;
-  min-width: 0;
-}
-
-#appWindow #welcome-overlay .welcome-remix-card.welcome-quick-card:hover,
-#appWindow #welcome-overlay .welcome-recent-item.pm-recent-card:hover {
-  background: transparent;
-  box-shadow: none;
-  transform: none;
-}
-
-/* 16:9 Full-Bleed Art Container */
-#appWindow #welcome-overlay .welcome-remix-media.pm-arcade-cover,
-#appWindow #welcome-overlay .pm-recent-art {
-  position: relative;
-  width: 100%;
-  aspect-ratio: 16 / 9;
-  border-radius: 13px;
-  overflow: hidden;
-  border: 0;
-  background: #171a22;
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08), 0 2px 4px rgba(0, 0, 0, 0.12);
-  transition: transform 200ms var(--hl-ease), box-shadow 200ms ease;
-}
-
-#appWindow[data-theme="light"] #welcome-overlay .welcome-remix-media.pm-arcade-cover,
-#appWindow[data-theme="light"] #welcome-overlay .pm-recent-art {
-  background: #e9e8e3;
-  box-shadow: inset 0 0 0 1px rgba(18, 22, 30, 0.08), 0 8px 20px rgba(18, 22, 30, 0.09);
-}
-
-#appWindow #welcome-overlay .welcome-remix-media.pm-arcade-cover::after,
-#appWindow #welcome-overlay .pm-recent-art::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: 11px;
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
-  pointer-events: none;
-  z-index: 2;
-}
-
-#appWindow[data-theme="light"] #welcome-overlay .welcome-remix-media.pm-arcade-cover::after,
-#appWindow[data-theme="light"] #welcome-overlay .pm-recent-art::after {
-  box-shadow: inset 0 0 0 1px rgba(18, 22, 30, 0.08);
-}
-
-#appWindow #welcome-overlay .welcome-remix-card:hover .welcome-remix-media.pm-arcade-cover,
-#appWindow #welcome-overlay .welcome-remix-card:focus-within .welcome-remix-media.pm-arcade-cover,
-#appWindow #welcome-overlay .welcome-recent-item:hover .pm-recent-art,
-#appWindow #welcome-overlay .welcome-recent-item:focus-visible .pm-recent-art,
-#appWindow #welcome-overlay .welcome-recent-item:focus-within .pm-recent-art {
-  transform: scale(1.02);
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.16), 0 16px 34px rgba(0, 0, 0, 0.48);
-}
-
-#appWindow[data-theme="light"] #welcome-overlay .welcome-remix-card:hover .welcome-remix-media.pm-arcade-cover,
-#appWindow[data-theme="light"] #welcome-overlay .welcome-remix-card:focus-within .welcome-remix-media.pm-arcade-cover,
-#appWindow[data-theme="light"] #welcome-overlay .welcome-recent-item:hover .pm-recent-art,
-#appWindow[data-theme="light"] #welcome-overlay .welcome-recent-item:focus-visible .pm-recent-art {
-  box-shadow: inset 0 0 0 1px rgba(18, 22, 30, 0.16), 0 14px 28px rgba(18, 22, 30, 0.15);
-}
-
-#appWindow #welcome-overlay .welcome-remix-thumb,
-#appWindow #welcome-overlay .pm-recent-cover-img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
-}
-
-/* Template actions also need to work without a hover gesture. */
-#appWindow #welcome-overlay .welcome-recent-item:first-child .pm-card-actions,
-#appWindow #welcome-overlay .welcome-remix-card .pm-card-actions {
-  opacity: 1;
-  transform: none;
-}
-#appWindow #welcome-overlay .welcome-remix-card .pm-glass-pill {
-  background: rgba(14, 15, 19, .78);
-  color: #fff;
-  min-height: 26px;
-}
-
-#appWindow #welcome-overlay .pm-card-actions {
-  position: absolute;
-  right: 10px;
-  bottom: 10px;
-  z-index: 3;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  opacity: 0;
-  transform: translateY(3px);
-  transition: opacity 180ms ease, transform 180ms ease;
-}
-
-#appWindow #welcome-overlay .welcome-remix-card:hover .pm-card-actions,
-#appWindow #welcome-overlay .welcome-remix-card:focus-within .pm-card-actions,
-#appWindow #welcome-overlay .welcome-recent-item:hover .pm-card-actions,
-#appWindow #welcome-overlay .welcome-recent-item:focus-visible .pm-card-actions,
-#appWindow #welcome-overlay .welcome-recent-item:focus-within .pm-card-actions {
-  opacity: 1;
-  transform: translateY(0);
-}
-
-#appWindow #welcome-overlay .pm-glass-pill {
-  appearance: none;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  background: var(--hl-glass-pill);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  color: rgba(255, 255, 255, 0.94);
-  font-family: inherit;
-  font-size: 11px;
-  font-weight: 500;
-  line-height: 1;
-  padding: 5.5px 10px;
-  border-radius: 999px;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background 140ms ease, border-color 140ms ease;
-}
-
-#appWindow #welcome-overlay .pm-glass-pill:hover:not(:disabled) {
-  background: var(--hl-glass-pill-hover);
-  border-color: rgba(255, 255, 255, 0.28);
-  color: #ffffff;
-}
-
-#appWindow #welcome-overlay .pm-glass-pill.pm-remix-pill {
-  background: rgba(18, 20, 26, 0.56);
-  color: rgba(255, 255, 255, 0.84);
-}
-
-#appWindow #welcome-overlay .pm-glass-pill.pm-remix-pill:hover:not(:disabled) {
-  background: var(--hl-glass-pill-hover);
-  color: #ffffff;
-}
-
-/* Below-Canvas Calm Metadata */
-#appWindow #welcome-overlay .pm-card-meta,
-#appWindow #welcome-overlay .welcome-remix-body.pm-card-meta,
-#appWindow #welcome-overlay .welcome-recent-meta.pm-card-meta {
-  padding: 12px 0 0;
-  display: flex;
-  flex-direction: row;
-  align-items: baseline;
-  text-align: left;
-  width: 100%;
-  gap: 10px;
-  min-width: 0;
-}
-
-#appWindow #welcome-overlay .pm-card-title,
-#appWindow #welcome-overlay .welcome-recent-name {
-  font-size: 16px;
-  font-weight: 600;
-  flex-shrink: 0;
-  max-width: 100%;
-  line-height: 1.35;
-  color: var(--hl-ink);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-#appWindow #welcome-overlay .pm-card-sub,
-#appWindow #welcome-overlay .welcome-recent-sub {
-  font-size: 13px;
-  line-height: 1.35;
-  color: var(--hl-ink-2);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-/* English project titles and tuning hints both need their own line on four-column shelves. */
-#appWindow #welcome-overlay .welcome-remix-body.pm-card-meta:lang(en) {
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 3px;
-}
-#appWindow #welcome-overlay .welcome-remix-tag.pm-card-sub {
-  min-width: 0;
-  max-width: 100%;
 }
 
 /* ---------- 7. Procedural Atmospheric Art for Coverless Recents (No Monograms) ---------- */
@@ -1316,124 +1006,6 @@ html[data-ui-mode="creator"] #appWindow[data-surface="workspace"][data-active-ta
   --proc-ridge: rgba(148, 163, 184, 0.14);
 }
 
-/* The first available project uses the same verified cover and open handler as the recent grid. */
-#appWindow #welcome-recents { order: 2; }
-#appWindow #welcome-recents:has(#welcome-recents-list.hidden),
-#appWindow #btn-home-new-game { display: none; }
-#appWindow #home-recents-heading { margin-bottom: 16px; }
-#appWindow #welcome-overlay .welcome-recent-meta.pm-card-meta {
-  flex-direction: column;
-  gap: 3px;
-}
-
-/* Never cover an active brief, its attachments, or recovery actions with the resume panel. */
-html[data-ui-mode="creator"] #appWindow #welcome-overlay:not([data-writing]):not(:has(
-  #inp-welcome-hero-idea:not(:placeholder-shown),
-  #composer-attachments-row:not(.hidden),
-  #welcome-original-status:not(.hidden),
-  #welcome-original-recovery:not(.hidden)
-)) .pm-lobby:has(#welcome-recents:not(.hidden) #welcome-recents-list:not(.hidden)) {
-  --resume-left: clamp(24px, 3vw, 48px);
-  --resume-btn: 116px;
-
-  & .pm-hero, & .pm-recent-card:not(:first-child) { display: none; }
-  & #welcome-recents {
-    position: relative;
-    order: -1;
-    margin: 26px 0 40px;
-    background: #1c1d21;
-    border-radius: 20px;
-  }
-  & #home-recents-heading {
-    position: absolute;
-    left: var(--resume-left);
-    top: calc(50% - 95px);
-    z-index: 3;
-    pointer-events: none;
-    font-size: 13px;
-    color: #c1c2c9;
-  }
-  & #welcome-recents-list { display: block; }
-  & .pm-recent-card:first-child {
-    position: relative;
-    width: 100%;
-    height: calc(var(--hero-height) - 42px);
-    min-height: 260px;
-    overflow: hidden;
-    border-radius: 20px;
-  }
-  & .pm-recent-art {
-    isolation: isolate;
-    position: absolute;
-    inset: 0;
-    width: 100%;
-    height: 100%;
-    aspect-ratio: auto;
-    border-radius: inherit;
-    transform: none;
-    box-shadow: none;
-    background: #1c1d21;
-  }
-  & .pm-recent-art::after {
-    background: linear-gradient(90deg, #1c1d21 20%, #1c1d21dc 33%, #1c1d2144 60%, transparent 78%);
-    box-shadow: none;
-  }
-  & .pm-recent-cover-img { margin-left: 20%; width: 80%; }
-  & .pm-recent-card:is(:hover, :focus-visible) .pm-recent-art { transform: none; }
-  & .welcome-recent-meta {
-    position: absolute;
-    top: calc(50% - 64px);
-    left: var(--resume-left);
-    width: min(52%, 580px);
-    gap: 14px;
-    padding: 0;
-  }
-  & .welcome-recent-name {
-    font-size: clamp(30px, 3.18vw, 48px);
-    font-weight: 660;
-    letter-spacing: -.035em;
-    color: #fff;
-    text-shadow: 0 1px 10px #0007;
-  }
-  & .welcome-recent-sub {
-    color: #d3d4db;
-    font-size: 14px;
-  }
-  & .pm-recent-card .pm-card-actions {
-    inset: calc(50% + 55px) auto auto var(--resume-left);
-    transform: none;
-  }
-  & .pm-recent-card .pm-glass-pill, & #btn-home-new-game {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 9px;
-    height: 42px;
-    width: var(--resume-btn);
-    border-radius: 10px;
-    border: none;
-    font: 620 14px var(--hl-font);
-    color: var(--hl-cta-ink);
-    background: var(--hl-cta-bg);
-  }
-  & .pm-recent-card .pm-glass-pill::before {
-    content: "";
-    border: solid transparent;
-    border-width: 7px 0 7px 11px;
-    border-left-color: currentColor;
-  }
-  & .pm-recent-card:hover .pm-glass-pill { background: var(--hl-cta-hover); }
-  & #btn-home-new-game {
-    z-index: 3;
-    position: absolute;
-    inset: calc(50% + 55px) auto auto calc(var(--resume-left) + var(--resume-btn) + 10px);
-    background: #45464bdb;
-    color: #fff;
-    backdrop-filter: blur(16px);
-  }
-  & #btn-home-new-game:hover { background: #58595f; }
-}
-
 /* ---------- 8. Settings Migrated Controls (Appearance & Help) ---------- */
 #appWindow #settings-appearance-card .pm-settings-inline-row,
 #appWindow #settings-help-card .pm-settings-inline-row {
@@ -1454,34 +1026,6 @@ html[data-ui-mode="creator"] #appWindow #welcome-overlay:not([data-writing]):not
 /* ---------- 9. Model Switcher Popover in Home Lobby ---------- */
 #appWindow[data-surface="home"] #model-switcher-popover.model-switcher-popover {
   z-index: 220;
-}
-
-/* ---------- 10. Focus Rings, Reduced Motion & Responsive Breakpoints ---------- */
-#appWindow #welcome-overlay .welcome-recent-item:focus-visible,
-#appWindow #welcome-overlay .pm-inspo-chip:focus-visible,
-#appWindow #welcome-overlay .pm-more-link:focus-visible,
-#appWindow #welcome-overlay .pm-filter-link:focus-visible,
-#appWindow #welcome-overlay .pm-send-btn:focus-visible,
-#appWindow #welcome-overlay .pm-glass-pill:focus-visible,
-#appWindow #welcome-overlay .pm-lobby-footer-link:focus-visible {
-  outline: 2px solid var(--pm-switch-on, #3b82f6);
-  outline-offset: 2px;
-}
-
-@media (max-width: 1020px) {
-  #appWindow #welcome-overlay .pm-lobby { --lobby-width: 92vw; }
-  .pm-home-brief { width: 57%; }
-  #appWindow .pm-kart { left: calc(var(--lobby-width) * .57); width: calc(var(--lobby-width) * .48); }
-  #appWindow #tb-brand-label { display: none; }
-  .pm-kart-caption { bottom: 0; right: 10%; }
-  #appWindow #welcome-overlay .pm-composer-foot { gap: 4px; }
-  #appWindow #welcome-overlay #btn-welcome-hero-create.pm-send-btn { padding: 0 12px; }
-  #appWindow #welcome-overlay #welcome-quick-templates.welcome-remix-grid,
-  #appWindow #welcome-overlay #welcome-recents-list.pm-grid-4 {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    column-gap: 20px;
-    row-gap: 32px;
-  }
 }
 
 #appWindow #tb-ws-left #verBtn {
@@ -1505,78 +1049,93 @@ html[data-ui-mode="creator"] #appWindow #welcome-overlay:not([data-writing]):not
   }
 }
 
-@media (max-width: 880px) {
-  #appWindow[data-surface="home"] #workbench-titlebar .tb-center { gap: 8px; }
-  #appWindow[data-surface="home"] #btn-welcome-open span,
-  #appWindow #welcome-overlay [data-home-inspo="next"] span,
-  #appWindow #home-composer-tools-slot .pm-attach-label { display: none; }
-  #appWindow[data-surface="home"] #tb-settings-slot { padding-left: 0; border: none; }
-  .pm-kart-caption { font-size: 11px; }
+/* Keep native window controls and all four navigation destinations reachable. */
+@media (min-aspect-ratio: 17/10) and (min-width: 1100px) {
+  .pm-thumb { aspect-ratio: 2.03; }
 }
-@media (max-width: 740px) {
+@media (max-width: 1190px) {
+  #appWindow[data-surface="home"] { --hl-edge: 4vw; --hl-nav-gap: 22px; }
+  .pm-home-brief { width: 47%; }
+  #appWindow #home-composer-tools-slot { gap: 14px; }
+  #appWindow #home-composer-tools-slot button { gap: 5px; }
+  #appWindow #home-composer-tools-slot :is(.pm-model-pill-speed, .pm-model-pill-effort, .pm-model-pill-icon) { display: none; }
+  #welcome-overlay :is(#btn-welcome-hero-create, #home-play, #home-remix) { padding-inline: 15px; }
+  .pm-feature { gap: 20px; }
+  .pm-caption { gap: 11px; }
+}
+@media (max-width: 1060px) {
+  #appWindow[data-surface="home"] #btn-welcome-open span { display: none; }
+  #appWindow[data-surface="home"] #tb-settings-slot { border: none; padding-left: 0; }
+  #appWindow #home-composer-tools-slot, .pm-composer-foot { gap: 12px; }
+  .pm-home-brief { width: 49.5%; }
+  .pm-hero { min-height: 36vw; max-height: 55vw; }
+  .pm-feature { bottom: 13px; }
+  .pm-caption { gap: 10px; }
+  .pm-section { padding-top: 8px; }
+  .pm-sec-head { margin-bottom: 10px; }
+  .pm-tile-caption { display: block; margin-top: 6px; }
+  .pm-tile-caption :is(small, b) { display: block; }
+  .pm-lobby-footer { padding-block: 18px 16px; }
+}
+@media (max-width: 935px) {
+  #appWindow[data-surface="home"] { --hl-nav-gap: 15px; }
+  #appWindow[data-surface="home"] #tb-brand-label { display: none; }
+  #appWindow #home-composer-tools-slot .pm-attach-label { display: none; }
+  .pm-home-brief { width: 50%; }
+  .pm-feature { gap: 14px; }
+  #home-feature-name { font-size: 19px; }
+  #welcome-overlay :is(#btn-welcome-hero-create, #home-play, #home-remix) { padding-inline: 11px; }
+}
+@media (max-width: 785px) {
+  #appWindow[data-surface="home"] { --hl-nav-gap: 12px; --hl-nav-size: 13px; }
   #appWindow[data-surface="home"] #workbench-titlebar.titlebar { grid-template-columns: 1fr auto; }
   #appWindow[data-surface="home"] #workbench-titlebar .tb-left { display: none; }
   #appWindow[data-surface="home"] #workbench-titlebar .tb-center { justify-self: start; }
-  #appWindow[data-surface="home"] #workbench-titlebar #workspace-mode-seg .pm-workspace-seg-btn,
-  #appWindow[data-surface="home"] .home-nav-action { font-size: 12px; }
-  #appWindow #welcome-overlay .pm-hero { min-height: 0; padding-top: 16px; }
-  .pm-home-brief { width: 100%; margin: 0; }
-  .pm-kart-scene {
-    inset: 0 0 auto auto;
-    overflow: visible;
-    width: 100px;
-    height: 76px;
-    z-index: 2;
+  .pm-hero {
+    display: block;
+    max-height: none;
+    min-height: 0;
+    padding-block: calc(65vw + 14px) 14px;
   }
-  #appWindow .pm-kart { inset: 0; width: 100%; height: 100%; transform: none; }
-  .pm-kart::after, .pm-speed-lines { display: none; }
-  .pm-kart img { height: 90%; }
-  .pm-kart-caption { bottom: 5px; right: 100%; padding: 2px; background: transparent; white-space: nowrap; }
-  #appWindow #welcome-overlay .pm-hero-title { max-width: calc(100% - 100px); margin-bottom: 34px; }
-  #appWindow #welcome-overlay .pm-hero-title:lang(en) { font-size: 24px; }
-  #appWindow #welcome-overlay .welcome-remix-body.pm-card-meta { flex-wrap: wrap; gap: 2px 8px; }
+  .pm-panorama { height: 65vw; }
+  .pm-visual, .pm-visual[data-feature="citrus-circuit"] { inset: 0; mask-image: none; }
+  .pm-visual[data-feature="pixel-dash"] img { transform: scale(1.27) translateX(3%); }
+  .pm-panorama::after { background: linear-gradient(transparent 48%, rgb(var(--hl-rgb) / .32) 64%, var(--hl-bg) 97%); }
+  .pm-home-brief { width: 100%; }
+  .pm-feature { inset: calc(65vw - 49px) var(--hl-edge) auto; justify-content: space-between; gap: 8px; }
+  .pm-caption { gap: 9px; }
+  #home-feature-name { font-size: 18px; }
+  #home-category { font-size: 11px; margin: 0; }
+  #welcome-overlay :is(#home-play, #home-remix) { font-size: 13px; height: 34px; border-radius: 8px; gap: 6px; }
+  .pm-feature-actions { gap: 6px; }
+  #welcome-overlay .pm-hero-title { font-size: clamp(27px, 6.5vw, 38px); margin-bottom: 16px; }
+  .pm-grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 17px 12px; }
+  .pm-composer-foot { margin-top: 6px; }
+  .pm-lobby-footer { font-size: 11px; }
+  .pm-section h2 { font-size: 19px; }
+  #welcome-hero-form { padding: 14px; }
+  #inp-welcome-hero-idea { font-size: 15px; height: 78px; min-height: 78px; }
 }
-@media (max-width: 680px) {
-  #appWindow > #workbench-titlebar.titlebar {
-    padding: 0 12px;
-    gap: 6px;
-  }
-
-  #appWindow[data-platform="darwin"] > #workbench-titlebar.titlebar {
-    padding-left: 74px;
-  }
-
-  #appWindow #welcome-overlay .pm-hero-title { font-size: 29px; }
-  #appWindow #welcome-overlay .pm-sec-head { flex-wrap: wrap; row-gap: 6px; }
+@media (max-width: 620px) {
+  #appWindow[data-surface="home"] { --hl-nav-size: 12px; --hl-nav-gap: 9px; }
+  #appWindow[data-surface="home"] #workbench-titlebar.titlebar { column-gap: 4px; }
+  #appWindow[data-surface="home"] #workbench-titlebar .tb-right { gap: 0; }
+  #appWindow[data-surface="home"] #btn-welcome-open { padding-inline: 5px; }
 }
-@media (max-height: 680px) and (min-width: 741px) {
-  #appWindow #welcome-overlay .pm-hero-title { margin-bottom: 14px; }
-}
-
 @media (max-width: 520px) {
-  #appWindow #welcome-overlay #welcome-quick-templates.welcome-remix-grid,
-  #appWindow #welcome-overlay #welcome-recents-list.pm-grid-4 {
-    grid-template-columns: 1fr;
-    row-gap: 22px;
-  }
+  #appWindow[data-surface="home"] #workbench-titlebar.titlebar { grid-template-columns: minmax(0,1fr) auto; }
+  #appWindow[data-surface="home"] #workbench-titlebar .tb-center { width: 100%; justify-content: start; overflow-x: auto; }
+  #appWindow #home-composer-tools-slot .pm-inspo-chip span, #welcome-overlay .pm-feature-actions svg { display: none; }
+  #welcome-overlay :is(#home-play, #home-remix) { padding-inline: 9px; }
+  #home-feature-name { font-size: 16px; }
+  .pm-caption { gap: 6px; }
+  .pm-lobby-footer { flex-wrap: wrap; }
+  .pm-tile-caption b { font-size: 14px; }
+  #welcome-overlay #home-resume button { padding-inline: 9px; }
 }
-
 @media (prefers-reduced-motion: reduce) {
-  #appWindow #welcome-overlay .welcome-remix-media.pm-arcade-cover,
-  #appWindow #welcome-overlay .pm-recent-art,
-  #appWindow #welcome-overlay .pm-card-actions,
-  #appWindow #welcome-overlay .pm-send-btn,
-  #appWindow #welcome-overlay #welcome-hero-form.pm-composer,
-  #appWindow #workspace-mode-seg .pm-workspace-seg-btn {
-    transition: none !important;
-  }
-
-  #appWindow #welcome-overlay .welcome-remix-card:hover .welcome-remix-media.pm-arcade-cover,
-  #appWindow #welcome-overlay .welcome-remix-card:focus-within .welcome-remix-media.pm-arcade-cover,
-  #appWindow #welcome-overlay .welcome-recent-item:hover .pm-recent-art,
-  #appWindow #welcome-overlay .welcome-recent-item:focus-visible .pm-recent-art {
-    transform: none !important;
-  }
+  #welcome-overlay *, #appWindow #workspace-mode-seg .pm-workspace-seg-btn { transition: none !important; }
+  .pm-home-tile:hover img, .pm-recent-card:hover img { transform: none; }
 }
 
 /* ---------- 7. Item 95: Titlebar Inline Project Rename & Hub Rename Feedback ---------- */
