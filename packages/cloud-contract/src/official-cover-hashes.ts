@@ -8,5 +8,5 @@ export const officialCoverHashes = Object.freeze({
   "reedlight-post": "1678efc965d6a380d975eb1afe018efde3c9e4f70331e0fa22f5add552757af7",
   "gate-rush": "71dc7b0a0445aa0e1a8f1b7b2b0132c8a86f80d88339f6bd49aca3248ed3262f",
   "pixel-dash": "9d5fe44302ab56b2f7db530716781f299227ae3b3696a28e491eda72361c4be6",
-  "basalt-cove": "90d93a20246d6321150d7bc6a59c4ff5aa7af10db61a6e65020f2b03c8714840"
+  "basalt-cove": "15f88cfaa9e928c0a9c7e43a275e792e40dc5c37efd5c1f406009e1873923662"
 });
