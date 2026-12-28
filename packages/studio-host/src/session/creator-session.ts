@@ -111,6 +111,7 @@ interface UndoStackEntry extends CreatorSessionDraftStep {
   readonly audioAfter?: AudioReceipt;
   readonly unmaterializedUiSkinSlots?: readonly string[];
   readonly skinUndoBaseline?: { readonly sourceRev: string; readonly dirty: boolean };
+  readonly paramBaseline?: { readonly sourceRev: string; readonly sealedRevision: number; readonly dirty: boolean };
 }
 
 interface VerifiedUiSkinEdit {
@@ -2132,6 +2133,7 @@ export class CreatorSession {
       return { result, snapshot: opts.deferPersistence ? this.buildWorkingSnapshot() : this.getSnapshot() };
     }
 
+    const paramBaseline = opts.recordHistory ? this.paramBaseline(cmd) : undefined;
     const skinUndoBaseline = cmd.target.kind === "ui_skin"
       ? { sourceRev: this.baseSourceRev, dirty: this.dirty }
       : undefined;
@@ -2181,6 +2183,7 @@ export class CreatorSession {
         cmd.coalesceKey &&
         top &&
         top.inverseCommand.expectedDocumentRevision > this.sealedDocumentRevision &&
+        paramBaseline?.dirty !== false &&
         top.coalesceKey === cmd.coalesceKey &&
         top.targetKey === targetKey
       ) {
@@ -2190,6 +2193,7 @@ export class CreatorSession {
         this.undoStack[this.undoStack.length - 1] = {
           coalesceKey: cmd.coalesceKey,
           targetKey,
+          ...(top.paramBaseline ? { paramBaseline: top.paramBaseline } : {}),
           forwardCommand: EditCommandSchema.parse({
             ...normalizedForward,
             patch: mergedForwardPatch,
@@ -2212,6 +2216,7 @@ export class CreatorSession {
           ...(audioAfter ? { audioAfter } : {}),
           ...(opts.unmaterializedUiSkinSlots?.length ? { unmaterializedUiSkinSlots: opts.unmaterializedUiSkinSlots } : {}),
           ...(skinUndoBaseline ? { skinUndoBaseline } : {}),
+          ...(paramBaseline ? { paramBaseline } : {}),
         });
         if (this.undoStack.length > MAX_UNDO_ENTRIES) {
           this.undoStack.splice(0, this.undoStack.length - MAX_UNDO_ENTRIES);
@@ -2247,11 +2252,43 @@ export class CreatorSession {
   hasUnsealedEdits(): boolean {
     // Older draft-only checkpoints could clear dirty while leaving a live edit.
     const snap = this.getSnapshot();
-    const view = snap.documentView;
-    return snap.dirty || !!snap.entityPatchOverlay || canonicalJson(view.values) !== canonicalJson(this.baseConfig.values) ||
+    return snap.dirty || !!snap.entityPatchOverlay || this.differsFromBase(snap.documentView);
+  }
+
+  private differsFromBase(view: EditableDocumentView): boolean {
+    return canonicalJson(view.values) !== canonicalJson(this.baseConfig.values) ||
       view.artRecipeId !== this.baseDocument.artRecipeId ||
       canonicalJson(view.assetSlots) !== canonicalJson(this.baseDocument.assetSlots) ||
       canonicalJson(view.uiSkinDescriptors ?? null) !== canonicalJson(this.baseDocument.uiSkinDescriptors ?? null);
+  }
+
+  private paramBaseline(cmd: EditCommand) {
+    if (cmd.target.kind !== "param") return;
+    return { sourceRev: this.baseSourceRev, sealedRevision: this.sealedDocumentRevision, dirty: this.dirty };
+  }
+
+  // Each stack stores the state to return to. A save may keep the same source
+  // hash, and a redo can itself return to the saved side of an edit.
+  private reverseParamStep(entry: UndoStackEntry, before: UndoStackEntry["paramBaseline"]): UndoStackEntry {
+    if (!before) return entry;
+    const baseline = entry.paramBaseline;
+    if (baseline?.sourceRev === this.baseSourceRev && baseline.sealedRevision === this.sealedDocumentRevision) {
+      // Applying the inverse also writes mirrored tuning props. Drop only
+      // mirrors restored to their base value, leaving other overrides intact.
+      for (const entity of this.documentView.entities) {
+        const overlay = this.entityPatchOverlay[entity.entityId];
+        if (!overlay) continue;
+        for (const key of entity.tuningKeys) {
+          if (Object.hasOwn(entry.forwardCommand.patch, key) && entity.editableProps.some(prop => prop.key === key) &&
+              Object.is(overlay[key], this.baseConfig.values[key])) {
+            delete overlay[key];
+          }
+        }
+        if (!Object.keys(overlay).length) delete this.entityPatchOverlay[entity.entityId];
+      }
+      this.dirty = baseline.dirty || Object.keys(this.entityPatchOverlay).length > 0 || this.differsFromBase(this.documentView);
+    }
+    return { ...entry, paramBaseline: before };
   }
 
   restoreCheckpoint(req: RestoreCreatorCheckpointRequest, load: () => Promise<CheckpointEdit[]>): Promise<CreatorSessionSnapshot> {
@@ -2380,6 +2417,7 @@ export class CreatorSession {
       return this.reject(opId, "NO_OP", "Nothing to undo", "unknown");
     }
     if (entry.checkpoint) return this.moveCheckpoint(entry, true, opId);
+    const before = this.paramBaseline(entry.forwardCommand);
     const commandToRun: EditCommand = EditCommandSchema.parse({
       ...entry.inverseCommand,
       operationId: opId,
@@ -2398,7 +2436,7 @@ export class CreatorSession {
       this.undoStack.push(entry);
       return { ...outcome, snapshot: this.getSnapshot() };
     }
-    this.redoStack.push(entry);
+    this.redoStack.push(this.reverseParamStep(entry, before));
     if (entry.skinUndoBaseline?.sourceRev === this.baseSourceRev) this.dirty = entry.skinUndoBaseline.dirty;
     await this.persistAtomic();
     this.emitSnapshot();
@@ -2435,6 +2473,7 @@ export class CreatorSession {
       return this.reject(opId, "NO_OP", "Nothing to redo", "unknown");
     }
     if (entry.checkpoint) return this.moveCheckpoint(entry, false, opId);
+    const before = this.paramBaseline(entry.forwardCommand);
     const commandToRun: EditCommand = EditCommandSchema.parse({
       ...entry.forwardCommand,
       operationId: opId,
@@ -2452,7 +2491,7 @@ export class CreatorSession {
       this.redoStack.push(entry);
       return { ...outcome, snapshot: this.getSnapshot() };
     }
-    this.undoStack.push({ ...entry, inverseCommand: outcome.result.inverseCommand ?? entry.inverseCommand });
+    this.undoStack.push({ ...this.reverseParamStep(entry, before), inverseCommand: outcome.result.inverseCommand ?? entry.inverseCommand });
     await this.persistAtomic();
     this.emitSnapshot();
     return {
