@@ -8,6 +8,11 @@
   "fit": "contain",
   "inputCapabilities": [
     {
+      "devices": ["touch"],
+      "touchPoints": 1,
+      "gestures": ["tap", "hold"]
+    },
+    {
       "devices": [
         "touch"
       ],

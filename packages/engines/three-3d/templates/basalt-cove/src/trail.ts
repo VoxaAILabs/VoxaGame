@@ -1,3 +1,4 @@
+import type { CoveCopy } from "./locale";
 import * as DSL from "three/tsl";
 const N = DSL as Record<string, any>;
 import * as T from "three/webgpu";
@@ -38,15 +39,6 @@ export const route = [
   [-49, 59],
 ];
 const gates = [2, 7, 12, 17, 19, 23, 30];
-const names = [
-  "Arch narrows",
-  "North reef",
-  "Shingle spit",
-  "East ford",
-  "Cape ridge",
-  "South ford",
-  "Overlook",
-];
 const targets = [7, 20, 31, 41, 52, 68, 89];
 const key = "basalt-cove-trail";
 export class Run {
@@ -104,7 +96,7 @@ export class Run {
     }
     return true;
   }
-  label(d: Drive) {
+  label(d: Drive, copy: CoveCopy) {
     const k = this.current,
       t = this.elapsed(d);
     const delta = (this.diff >= 0 ? "+" : "") + this.diff.toFixed(1) + "s";
@@ -112,25 +104,25 @@ export class Run {
       p = d.car.p;
     const m = Math.hypot(p.x - x, p.z - z);
     const sign = d.recovery
-      ? "RIGHTING"
+      ? copy.righting
       : d.tilt > 1.31
-        ? "F  RIGHT TRUCK"
+        ? copy.recover
         : d.anchor
-          ? "CABLE  " + (d.tension / 1000).toFixed(1) + " kN"
+          ? copy.cable + "  " + (d.tension / 1000).toFixed(1) + " kN"
           : d.depth > 0.87
-            ? "INTAKE  /  BACK OUT"
+            ? copy.intake
             : p.x > 39 && p.z > -49 && p.z < -6 && !d.low
-              ? "L   4L  ·  Q   WINCH"
+              ? copy.lowRange
               : d.low
-                ? "LOW  /  LOCKED"
+                ? copy.locked
                 : "";
-    if (!this.active) return "FREE ROAM   ·   T  Trail run\n" + sign;
-    if (this.demo) return "DEMO    " + names[k] + "   " + Math.round(m) + " m\n" + sign;
+    if (!this.active) return copy.free.toUpperCase() + "   ·   T  " + copy.trial + "\n" + sign;
+    if (this.demo) return copy.demo.toUpperCase() + "    " + copy.gates[k] + "   " + Math.round(m) + " m\n" + sign;
     if (this.finish)
       return (
-        (this.diff < 0 ? "NEW BEST   " : "FINISH   ") +
+        (this.diff < 0 ? copy.best : copy.finish) + "   " +
         t.toFixed(2) +
-        " s    PB " +
+        " s    " + copy.personal + " " +
         this.record[6].toFixed(2) +
         "\n" +
         Math.round(this.max) +
@@ -138,24 +130,24 @@ export class Run {
         Math.round(this.depth) +
         " cm   +" +
         Math.round(this.climb) +
-        "°    T   Retry"
+        "°    T   " + copy.retry
       );
     const f = new V(0, 0, -1).applyQuaternion(d.car.q);
     const turn = Math.atan2((x - p.x) * f.z - (z - p.z) * f.x, (x - p.x) * f.x + (z - p.z) * f.z);
     const heading = Math.abs(turn) < 0.17 ? "↑" : Math.abs(turn) > 2.43 ? "↶" : turn > 0 ? "↖" : "↗";
     const line =
       k > 0 && t - this.splits[k - 1] < 3.4
-        ? "SPLIT  " +
+        ? copy.split + "  " +
           this.splits[k - 1].toFixed(2) +
           " s   " +
           delta +
-          (this.record.length ? "  PB" : "  PAR")
+          "  " + (this.record.length ? copy.personal : copy.target)
         : sign;
     return (
       "0" +
       (k + 1) +
       " / 07   " +
-      names[k] +
+      copy.gates[k] +
       "  " +
       heading +
       " " +

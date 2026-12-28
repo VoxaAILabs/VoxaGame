@@ -1798,6 +1798,9 @@ export class Three3DEngineAdapter implements EngineAdapter {
         { id: "mobile", width: 390, height: 844, isMobile: true, hasTouch: true },
       ],
       bootTimeoutMs: 30_000,
+      // Preserve the coastal project's independent visual review. Dense instanced
+      // shingle is diagnostic, and formal delivery still needs a reviewed capture.
+      ...(project.skeletonId === "basalt-cove" ? { visualGateMode: "visual-review-v2" as const } : {}),
       requiresWebGL:
         project.skeletonId === "blank" ||
         isDrivingDemo ||
