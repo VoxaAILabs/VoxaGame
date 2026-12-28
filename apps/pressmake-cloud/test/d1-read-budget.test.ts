@@ -49,6 +49,12 @@ it("bounds ledger visits for both the existing release check and the pre-migrati
     expect(historyVisits).toBe(297 * 662);
     expect(measure(guard)).toBe(594);
     db.exec(migration);
+    for (const query of [
+      "SELECT count(*) FROM studio_operations WHERE job_id=?",
+      "SELECT operation_id FROM studio_operations WHERE job_id=? ORDER BY rowid",
+    ]) {
+      expect(plan(db, query)).toEqual([expect.stringMatching(/SEARCH studio_operations USING .*studio_operations_by_job/)]);
+    }
     expect(plan(db, unpinned).join("\n")).toMatch(/studio_ledger_operation \(account_id=\? AND operation_id=\?\)/);
     const indexedVisits = measure(unpinned);
     expect(indexedVisits).toBeLessThanOrEqual(662);

@@ -3,6 +3,10 @@
 -- the entire account for each operation. Include corrections for FK lookups.
 CREATE INDEX studio_ledger_operation ON studio_ledger(account_id, operation_id);
 
+-- Job status checks and review history filter by job without a status.
+-- studio_reconcile starts with status and cannot seek directly by job.
+CREATE INDEX studio_operations_by_job ON studio_operations(job_id);
+
 -- One due-time range covers both fresh work and expired leases. Keep finished
 -- jobs and cancelled work out of the polling index.
 CREATE INDEX studio_job_due ON studio_jobs(
