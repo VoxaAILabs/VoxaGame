@@ -36,6 +36,11 @@ def signed(x, n):
     return copysign(abs(x) ** n, x)
 
 
+def smooth(lo, hi, value):
+    t = max(0, min(1, (value - lo) / (hi - lo)))
+    return t * t * (3 - 2 * t)
+
+
 def axis(p):
     return (p[0], -p[2], p[1])
 
@@ -88,10 +93,10 @@ class Surface:
 
         self.patch(pos, color, m, n, True)
 
-    def groom(self, pos, shade, count, size, flow):
+    def groom(self, pos, shade, count, size, flow, span=(0.045, 0.955)):
         """Swept guard hairs. Transfer the underlying skin normal for a soft continuous coat."""
         for _ in range(count):
-            u, v = rand(0.001, 0.999), rand(0.045, 0.955)
+            u, v = rand(0.001, 0.999), rand(*span)
             p = V(pos(u, v))
             a = (V(pos(u + 0.0003, v)) - p).normalized()
             b = (V(pos(u, v + 0.0003)) - p).normalized()
@@ -163,6 +168,9 @@ def driver(i):
         a, b = (u - 0.5) * tau, (v - 0.5) * pi
         y = 0.498 * sin(b)
         width = 0.585 + 0.099 * bell((y + 0.126) / 0.145) - 0.042 * y
+        if dog:
+            # Fill the masseter and soften the jaw under the muzzle.
+            width = 0.59 + 0.074 * bell((y + 0.153) / 0.205)
         x = width * sin(a) * cos(b) * scale
         z = -0.53 * cos(a) * cos(b)
         front = max(0, cos(a))
@@ -172,6 +180,9 @@ def driver(i):
             + 0.057 * bell((y + 0.194) / 0.145) * bell((abs(x) - 0.265) / 0.14)
             + 0.043 * bell((y - 0.165) / 0.108) * bell((abs(x) - 0.206) / 0.157)
         )
+        if dog:
+            z -= 0.116 * front * bell((abs(x) - 0.29) / 0.184) * bell((y + 0.177) / 0.145)
+            y -= 0.048 * front * bell((abs(x) - 0.187) / 0.21) * bell((y + 0.295) / 0.132)
         y -= 0.039 * bell(x / 0.25) * bell((y + 0.355) / 0.115) * front
         return (x, y + pivot[1], z + pivot[2])
 
@@ -189,12 +200,20 @@ def driver(i):
                     base = dark * (0.81 + 0.56 * x)
         else:
             base = ochre.lerp(dark, 0.18 + 0.14 * max(0, y))
-            if z < -0.3 and bell((x - 0.196) / 0.061) * bell((y - 0.154) / 0.056) > 0.36:
-                base = ivory
+            if z < -0.26:
+                brow = bell((x - 0.206) / 0.071) * bell((y - 0.134 + 0.2 * (x - 0.206)) / 0.048)
+                base = base.lerp(ivory, 0.79 * brow)
+            if dog:
+                cream = smooth(-0.06, 0.045, -0.018 - y + 0.016 * cos(x * 14)) * smooth(0.16, -0.21, z)
+                return (
+                    base.lerp(ivory, cream)
+                    * (0.735 + 0.23 * smooth(-0.5, -0.13, y))
+                    * (0.76 + 0.24 * strand)
+                )
         if z < 0.09 and y < -0.054 - 0.174 * min(1, x * 3.8) + 0.128 * max(0, x - 0.36) + (
             0.121 if not hero else 0
         ):
-            base = ivory * (0.71 + 0.24 * bell(x / 0.25))
+            base = ivory * (0.78 + 0.21 * bell(x / 0.29))
         return base * strand * (0.58 + 0.42 * min(1, (y + 0.52) * 3.8))
 
     face.patch(head, colors, 112 if hero else 60, 66 if hero else 38)
@@ -204,7 +223,7 @@ def driver(i):
         breadth = min(1, abs(x) * 2.1)
         return (
             (x * 2, 0.23 + 1.5 * y + 0.16 * sin(x * 26 + y * 16), 0.92),
-            0.24 + 1.06 * breadth**2 + 0.42 * max(0, y),
+            (0.21 + 0.91 * breadth**2 + 0.42 * max(0, y)) * (0.59 if dog else 1),
         )
 
     tufts.groom(head, colors, 25600 if hero else 4100, 0.077, comb)
@@ -234,23 +253,43 @@ def driver(i):
 
         ears.patch(ear, lining, 44, 25)
         tufts.groom(ear, lining, 1700 if hero else 440, 0.063, lambda p, u, v: ((s * 0.29, 1, 0.38), 1))
-        cx = s * (0.214 if hero else 0.193)
+        # Concentric corneal rings resolve both the pupil and the limbus.
+        # Matching caps keep the upper lid attached to the globe at every pose.
+        cx = s * (0.212 if hero else 0.192)
+        cy = 2.009 if hero else 2.004
+        rx, ry = (0.109, 0.098) if hero else (0.088, 0.082)
+        rz = 0.089 if hero else 0.079
 
-        # One corneal surface. The graduated iris is embedded in the eye,
-        # eliminating intersections between the pupil, iris and sclera.
+        def globe(x, y):
+            depth = sqrt(max(0, 1 - x * x - y * y))
+            return cx + rx * x, cy + ry * y, -0.594 - rz * depth
+
         def cornea(u, v, p):
-            dx = (p[0] - cx + s * 0.01) / 0.089
-            dy = (p[1] - 2.017) / 0.089
-            r = sqrt(dx * dx + dy * dy)
-            if r > 0.97:
-                return rgb(0x2A1914)
-            if r < 0.708:
-                return rgb(0x100B0E)
-            return rgb(0xC77634) * (0.41 + 0.28 * cos(42 * r) + 0.34 * max(0, -dy) + rand(0, 0.18))
+            # The radius is the spoke-independent UV coordinate on the dome.
+            t = v
+            iris = rgb(0x733728).lerp(rgb(0xDB9C60), 0.46 * bell((t - 0.695) / 0.094))
+            iris *= 0.25 + 0.75 * smooth(0.43, -0.73, t * sin(u * tau))
+            iris = rgb(0x100C10).lerp(iris, smooth(0.516, 0.597, t))
+            return iris.lerp(rgb(0x25171A), smooth(0.713, 0.868, t))
 
-        eye.cushion(cornea, (cx, 2.013, -0.596), (0.109, 0.101, 0.091), 0, 1, 52)
-        lights.cushion(0xFFF8EB, (cx + 0.009, 2.048, -0.683), (0.014, 0.016, 0.008), m=12)
-        lights.cushion(0xACCBEA, (cx - 0.034, 1.979, -0.677), (0.006, 0.006, 0.005), m=10)
+        eye.patch(lambda u, v: globe(v * cos(u * tau), v * sin(u * tau)), cornea, 64, 32, True)
+
+        def upper(t, f=0):
+            a = pi * (t - 0.5)
+            x = sin(a)
+            level = 0.487 + 0.249 * s * x if hero else 0.678 + 0.031 * s * x
+            y = max(0, cos(a)) * (level + (1 - level) * f)
+            px, py, pz = globe(x, y)
+            return px, py, pz - 0.005 - 0.006 * sin(pi * f)
+
+        detail.patch(
+            upper, lambda u, v, p: rgb(0x4F3123 if hero else 0xA45429) * (0.37 + 0.59 * v), 40, 9
+        )
+        detail.rail(0x241415, upper, lambda t: 0.003 + 0.006 * max(0, sin(t * pi)) ** 0.5, 36, 8)
+        # Small wet reflections sit just below the lash line.
+        for x, y, r, col in [(0.234, 0.151, 0.013, 0xFFF1D6), (-0.32, -0.36, 0.0048, 0x91BEDF)]:
+            px, py, pz = globe(x, y)
+            lights.cushion(col, (px, py, pz - 0.003), (r, r * 0.91, r * 0.55), m=14)
         if hero:
             for row in range(3):
                 detail.rail(
@@ -271,12 +310,28 @@ def driver(i):
 
     def smile(v):
         t = 2 * v - 1
-        return (0.24 * t, 1.679 + 0.065 * t * t - 0.023 * t + 0.008 * sin(6 * t), -0.72 + 0.196 * t * t)
+        return (0.234 * t, 1.683 + 0.064 * t * t - 0.030 * t + 0.008 * sin(6 * t), -0.72 + 0.196 * t * t)
 
-    detail.rail(0x321915, smile, lambda v: 0.0086 * sin(max(0, min(1, v)) * pi) ** 0.36, 34)
+    if not dog:
+        detail.rail(0x321915, smile, lambda v: 0.009 * sin(max(0, min(1, v)) * pi) ** 0.36, 38)
+        if hero:
+            # Soft raised corner on the camera side of the smile.
+            detail.cushion(0x46271C, smile(0.036), (0.013, 0.008, 0.007), -0.49, m=12)
     if dog:
-        detail.cushion(0x381416, (0, 1.69, -0.724), (0.138, 0.08, 0.032))
-        detail.cushion(0xF17779, (0, 1.658, -0.742), (0.08, 0.04, 0.028))
+
+        def grin(u, v):
+            t = 2 * u - 1
+            lip = 1.728 + 0.065 * t * t - 0.015 * bell(t / 0.22)
+            return (
+                0.198 * t,
+                lip - 0.122 * max(0, 1 - t * t) ** 1.2 * (1 - v),
+                -0.782 + 0.059 * t * t + 0.015 * (1 - v),
+            )
+
+        detail.patch(grin, lambda u, v, p: rgb(0x501822) * (0.33 + 0.87 * (1 - v)), 40, 12)
+        detail.rail(0x371318, lambda t: grin(t, 1), lambda t: 0.012 * max(0, sin(t * pi)) ** 0.4, 34)
+        detail.cushion(0xEF727B, (0, 1.636, -0.776), (0.09, 0.047, 0.021), m=28)
+        detail.rail(0xC55562, lambda t: (0, 1.644 + 0.031 * t, -0.798 + 0.011 * t), 0.003, 6)
     if hero:
         goggles(pivot, detail)
     outfit(i, ochre, dark, ivory)
@@ -285,29 +340,24 @@ def driver(i):
 def goggles(pivot, hide):
     silver = Surface("Beading", "Nickel", pivot)
     glass = Surface("Visors", "Glass", pivot)
-    hide.rail(
-        0x492922,
-        lambda v: (0.62 * sin(tau * v), 2.084 + 0.07 * cos(tau * v), 0.468 * cos(tau * v) - 0.066),
-        0.069,
-        72,
-        12,
-        (0, 1, 0),
-    )
+
+    # Wide flat leather tape following the skull, with rounded turned edges.
+    def strap(u, v):
+        a, b = (v - 0.5) * 4.836, u * tau
+        seam = 0.015 * signed(cos(b), 0.48)
+        return (
+            (0.592 + seam) * sin(a),
+            2.102 + 0.031 * cos(a) + 0.058 * signed(sin(b), 0.56),
+            (0.534 + seam) * cos(a) - 0.08,
+        )
+
+    hide.patch(strap, lambda u, v, p: rgb(0x583A2E) * (0.74 + 0.2 * cos(u * tau)), 16, 116)
+    for side in (-1, 1):
+        hide.rail(0x9F7456, lambda t: strap(0.108 * side, t), 0.003, 96, 5, guide=(0, 1, 0))
     for h in (-1, 1):
-        silver.rail(0xBB8752, lambda v: (0.11 * h, 2.091 + 0.125 * v, 0.482), 0.013, 4)
-        silver.rail(0xBF9458, lambda v: (0.22 * v - 0.11, 2.154 + 0.062 * h, 0.482), 0.013, 8)
-        for j in range(11):
-            hide.rail(
-                0xD9AB7B,
-                lambda v: (
-                    h * (0.156 + 0.031 * j + 0.02 * v),
-                    2.19,
-                    0.45 - 0.76 * (0.156 + 0.031 * j + 0.02 * v) ** 2,
-                ),
-                0.003,
-                2,
-                4,
-            )
+        silver.rail(0xBB8752, lambda v: (0.102 * h, 2.06 + 0.146 * v, 0.483), 0.012, 4)
+        silver.rail(0xBF9458, lambda v: (0.204 * v - 0.102, 2.133 + 0.068 * h, 0.483), 0.012, 8)
+        hide.rail(0x492D21, lambda v: (0.475 * h, 2.066 + 0.108 * v, -0.459), 0.038, 6, 8)
 
         def frame(v, r=1, d=0):
             a = tau * v
@@ -348,22 +398,27 @@ def outfit(i, ochre, dark, ivory):
 
     coat.patch(torso, flank, 46, 24)
     tufts.groom(torso, flank, 3500 if hero else 680, 0.083, lambda p, u, v: ((p[0], -1, 0.55), 1))
-    for s in [-1, 1]:
-        # Padded seat back and rolled piping around the driver.
-        suede.cushion(0x302329, (s * 0.37, 0.774, 0.504), (0.148, 0.414, 0.159), -0.1 * s, 0.67)
-        suede.rail(
-            0x684034,
-            lambda v: (s * (0.438 - 0.09 * v), 0.781 + 0.394 * v, 0.43 + 0.102 * v * v),
-            0.016,
-            18,
+
+    # Wrap the seat and its piping around the driver's back as one panel.
+    # Its lower hem stays inside the rear cowl, clear of the bodywork lip.
+    def seat(u, v):
+        a = (u - 0.5) * pi
+        return (
+            0.433 * sin(a),
+            0.674 + v * (0.237 + 0.187 * cos(a)),
+            0.183 + (0.374 + 0.064 * v) * cos(a),
         )
+
+    suede.patch(seat, lambda u, v, p: rgb(0x3D2723) * (0.72 + 0.27 * v), 52, 12, True)
+    suede.rail(0x7D4B33, lambda t: seat(t, 1), 0.021, 56, 8, (0, 1, 0))
+    for s in [-1, 1]:
 
         def haunch(u, v):
             a, b = tau * u, pi * (v - 0.5)
             return (
-                s * (0.39 + 0.064 * v) + 0.147 * cos(b) * sin(a),
-                0.696 + 0.295 * sin(b),
-                0.117 - 0.389 * cos(b) * cos(a) - 0.131 * v,
+                s * (0.323 + 0.016 * v) + 0.117 * cos(b) * sin(a),
+                0.721 + 0.271 * sin(b),
+                0.139 - 0.298 * cos(b) * cos(a) - 0.105 * v,
             )
 
         def thigh(u, v, p):
@@ -371,7 +426,7 @@ def outfit(i, ochre, dark, ivory):
 
         coat.patch(haunch, thigh, 32, 24)
         tufts.groom(
-            haunch, thigh, 2300 if hero else 430, 0.065, lambda p, u, v: ((0.4 * s, -0.76, -0.67), 1)
+            haunch, thigh, 2300 if hero else 430, 0.044, lambda p, u, v: ((0.16 * s, -0.76, -0.67), 1)
         )
 
         def arm(u, v):
@@ -391,17 +446,36 @@ def outfit(i, ochre, dark, ivory):
             0.079,
             lambda p, u, v: ((s, -0.56, 0.33), 1),
         )
-        tint = 0x624135 if hero else 0xE4C9A4
-        suede.cushion(tint, (s * 0.318, 1.205, -0.444), (0.113, 0.118, 0.122), s * 0.31)
-        for k in range(3):
-            suede.cushion(
-                tint,
-                (s * (0.316 - 0.018 * k), 1.173 + k * 0.052, -0.539),
-                (0.09, 0.038, 0.055),
-                s * 0.44,
-                m=16,
+
+        # Short pile continues from the wrist over each folded digit.
+        def paw(center, radii, tilt, amount, length):
+            def skin(u, v):
+                a, b = tau * u, pi * (v - 0.5)
+                x, y = radii[0] * sin(a) * cos(b), radii[1] * sin(b)
+                return (
+                    center[0] + x * cos(tilt) - y * sin(tilt),
+                    center[1] + y * cos(tilt) + x * sin(tilt),
+                    center[2] - radii[2] * cos(a) * cos(b),
+                )
+
+            def tint(u, v, p):
+                return rgb(0x6F4A3C if hero else 0xEAC9A0) * (0.46 + 0.56 * v + 0.2 * sin(tau * u))
+
+            coat.patch(skin, tint, 22, 14)
+            tufts.groom(
+                skin, tint, amount if hero else amount // 5, length, lambda p, u, v: ((s, -0.64, 0.76), 1)
             )
-        suede.cushion(tint, (s * 0.242, 1.23, -0.499), (0.056, 0.078, 0.047), s * 0.49, m=16)
+
+        paw((s * 0.323, 1.205, -0.444), (0.111, 0.126, 0.121), s * 0.31, 1050, 0.042)
+        for k in range(3):
+            paw(
+                (s * (0.316 - 0.018 * k), 1.173 + k * 0.052, -0.539),
+                (0.089, 0.036, 0.054),
+                s * 0.44,
+                520,
+                0.027,
+            )
+        paw((s * 0.242, 1.23, -0.499), (0.055, 0.077, 0.046), s * 0.49, 230, 0.019)
         spokes.rail(0x9A8779, lambda v: (s * v * 0.299, 1.133 + 0.048 * v, -0.513), 0.031, 5)
     rim.rail(
         0x21191B,
@@ -412,17 +486,22 @@ def outfit(i, ochre, dark, ivory):
     )
     spokes.cushion(0xB1A195, (0, 1.133, -0.503), (0.094, 0.09, 0.052))
     rim.cushion(0x21181A, (0, 1.133, -0.54), (0.079, 0.073, 0.047))
-    for j in range(4):
+    for j in range(2 if i == 3 else 4):
 
         def folds(u, v):
             a, b = u * tau, v * tau
-            r = 0.403 + 0.039 * sin(b) + 0.021 * sin(4 * a + b) + 0.012 * cos(7 * a - 2 * b + j)
+            r = (
+                (0.381 if i == 3 else 0.403)
+                + 0.038 * sin(b)
+                + 0.021 * sin(4 * a + b)
+                + 0.012 * cos(7 * a - 2 * b + j)
+            )
             return (
                 sin(a) * r,
-                1.422
+                (1.411 if i == 3 else 1.422)
                 + 0.042 * j
                 + 0.058 * cos(b)
-                - 0.132 * max(0, cos(a)) ** 4
+                - (0.034 if i == 3 else 0.132) * max(0, cos(a)) ** 4
                 + 0.047 * sin(2 * a + j * 0.54),
                 -0.011 - r * cos(a),
             )
@@ -444,14 +523,17 @@ def outfit(i, ochre, dark, ivory):
         )
 
     def rings(u, v, p):
-        t = v + 0.018 * sin(7 * tau * u + 5 * v)
+        t = v + 0.017 * sin(7 * tau * u + 5 * v) * (1 - smooth(0.81, 0.93, v))
         if hero:
-            return (dark * 0.56 if cos(t * 7.6 * pi) > 0.056 else ochre.lerp(ivory, 0.32)) * (
-                0.37 + 0.54 * v
-            )
+            # Dissolve the stripe boundary before the pole. Every longitude
+            # must agree on one colour at the end of the brush.
+            stripe = smooth(-0.21, 0.29, cos(t * 7.6 * pi)) * (1 - smooth(0.881, 0.933, v))
+            return ochre.lerp(ivory, 0.36).lerp(dark * 0.51, stripe) * (0.39 + 0.55 * v)
         return ivory if t > 0.61 or i == 1 else ochre
 
     tail.patch(plume, rings, 44, 51)
+    if hero:
+        fringe.groom(plume, rings, 1750, 0.072, lambda p, u, v: ((-0.42, 0.54, 0.93), 1), (0.889, 0.998))
     fringe.groom(plume, rings, 8600 if hero else 1080, 0.094, lambda p, u, v: ((-0.4, 0.95, 0.47), 1))
 
 
@@ -537,7 +619,17 @@ def car():
                 0x9F7358, (side * 0.93, 0.409 + 0.014 * j, -0.314 + 0.193 * j), (0.01, 0.014, 0.013), m=10
             )
         paint.cushion(0xF8C6A4, (side * 0.524, 0.501, 0.175), (0.059, 0.239, 0.709), m=40, exponent=0.55)
-        black.cushion(0x2A2320, (side * 0.489, 0.602, 0.27), (0.071, 0.271, 0.667), m=36, exponent=0.61)
+        # Stop the lining inside the rolled lip, behind the dash. The outer
+        # shoulder cannot intersect the enamel even at full steering lock.
+        black.cushion(0x382421, (side * 0.457, 0.561, 0.339), (0.043, 0.189, 0.502), m=36, exponent=0.55)
+        paint.rail(
+            0xF7B077,
+            lambda t: (side * 0.519, 0.692 + 0.046 * sin(pi * t), -0.226 + 0.87 * t),
+            0.026,
+            24,
+            10,
+            (0, 1, 0),
+        )
         for j in range(4):
             black.rail(
                 0x231B1D,

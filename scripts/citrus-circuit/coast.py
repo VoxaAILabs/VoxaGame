@@ -5,7 +5,7 @@ from pathlib import Path
 from random import Random
 
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFilter
 
 OUT = Path(__file__).resolve().parents[2] / "packages/engines/three-3d/templates/citrus-circuit/assets"
 OUT.mkdir(exist_ok=True)
@@ -22,29 +22,29 @@ def bough():
         end = (x + size * cos(a), y + size * sin(a))
         draw.line([(x, y), end], fill=(119, 88, 53, 255), width=1 + depth * 2)
         if depth:
-            for i in range(7):
-                q = 0.27 + i * 0.121
+            for i in range(5):
+                q = 0.32 + i * 0.162
                 t = (1 if i % 2 else -1) * rand(0.32, 1.025) * (1.34 - q)
                 twig(
                     x + q * (end[0] - x), y + q * (end[1] - y), a + t, size * rand(0.38, 0.592), depth - 1
                 )
         else:
-            for j in range(26):
+            for j in range(16):
                 q = rand(0.05, 1.04)
                 t = a + rand(-1, 1) * (1.2 - q * 0.65)
-                length = rand(0.51, 1.48) * size
+                length = rand(0.38, 1.28) * size
                 light = rand(0.49, 1.12) * (0.66 + 0.37 * q) * (0.82 + (0.75 - y / 1024) * 0.38)
                 color = tuple(int(c * light) for c in (174, 192, 79))
                 sx, sy = x + q * size * cos(a), y + q * size * sin(a)
                 draw.line(
                     [(sx, sy), (sx + length * cos(t), sy + length * sin(t))],
                     fill=color + (255,),
-                    width=random.choice([2, 3, 4]),
+                    width=random.choice([1, 2, 2, 3]),
                 )
 
     for j in range(9):
         twig(509, 920, -pi / 2 + (j - 4) * 0.228, rand(254, 334) * (1 - abs(j - 4) * 0.063), 3)
-    im.save(OUT / "pinea.webp", quality=95, method=6)
+    im.filter(ImageFilter.GaussianBlur(.53)).save(OUT / "pinea.webp", quality=95, method=6)
 
 
 def stone():

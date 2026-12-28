@@ -203,6 +203,10 @@ function sampleTerrainHeightFromRel(x: number, z: number, rel: TrackRelation): n
     const coveDrop = smoothstep(10.0, 23.5, rel.dist)
     const rockyShelf = (nMacro - 0.48) * 1.6 + (nDetail - 0.5) * 0.65
     height = rel.roadY - 0.16 - seawallDrop * (2.65 - rockyShelf * 0.55) - coveDrop * 5.2
+    // A high road can otherwise project its elevation out to sea all the
+    // way to the atlas edge. Blend to the seabed before adding the reefs.
+    const offshore = smoothstep(13.5, 26.5, rel.dist)
+    height += offshore * (SEA_LEVEL - 5.4 + rockyShelf - height)
   }
 
   for (const islet of ISLETS) {
@@ -248,6 +252,7 @@ function sampleTerrainHeightFromRel(x: number, z: number, rel: TrackRelation): n
 }
 
 export interface TerrainHandle {
+  markReef(x: number, z: number, radius: number): void
   update(time: number, camPos: T.Vector3): void
   dispose(): void
 }
@@ -260,8 +265,8 @@ export function buildIslandAndSea(scene: T.Scene, textures: CitrusTextures): Ter
   const maxX = 240
   const minZ = -118
   const maxZ = 108
-  const segX = 152
-  const segZ = 118
+  const segX = 228
+  const segZ = 177
   const cols = segX + 1
   const rows = segZ + 1
   const vCount = cols * rows
@@ -310,9 +315,9 @@ export function buildIslandAndSea(scene: T.Scene, textures: CitrusTextures): Ter
 
   // Authentic sun-baked Golden-Hour Mediterranean coastal hillside palette (olive/sage/ochre — ZERO neon green!)
   const col = new T.Color()
-  const cGrassSun = new T.Color(0x5c7538)
-  const cGrassWarm = new T.Color(0x9a8646)
-  const cGrassLush = new T.Color(0x314e2c)
+  const cGrassSun = new T.Color(0x839041)
+  const cGrassWarm = new T.Color(0xc09a4c)
+  const cGrassLush = new T.Color(0x364d24)
   const cPathStone = new T.Color(0xe2d4b8)
   const cOrchardSoil = new T.Color(0xbd9562)
   const cSand = new T.Color(0xe6c894)
@@ -332,7 +337,7 @@ export function buildIslandAndSea(scene: T.Scene, textures: CitrusTextures): Ter
       const warmSlope = fbm2(x * 0.075 - 3.7, z * 0.075 + 14.1)
 
       col.copy(cGrassLush).lerp(cGrassSun, clamp01(patch * 1.12))
-      col.lerp(cGrassWarm, smoothstep(0.38, 0.74, warmSlope) * 0.58)
+      col.lerp(cGrassWarm, smoothstep(0.52, 0.84, warmSlope) * 0.61)
 
       if (relInside[k]) {
         const vergePath = 1 - smoothstep(7.2, 10.6, relDist[k])
@@ -341,13 +346,13 @@ export function buildIslandAndSea(scene: T.Scene, textures: CitrusTextures): Ter
         const pathMask = 1 - smoothstep(1.35, 3.0, pathDist)
         col.lerp(cPathStone, pathMask * 0.86)
         const piazzaMask = 1 - smoothstep(10.5, 13.8, Math.hypot(x - 76, z + 18))
-        col.lerp(cPathStone, piazzaMask * 0.90)
+        col.lerp(cPathStone, piazzaMask * 0.9)
       }
 
-      const shoreMask = 1 - smoothstep(SEA_LEVEL + 0.15, SEA_LEVEL + 1.50, y)
-      const wetMask = 1 - smoothstep(SEA_LEVEL - 0.30, SEA_LEVEL + 0.45, y)
+      const shoreMask = 1 - smoothstep(SEA_LEVEL + 0.15, SEA_LEVEL + 1.5, y)
+      const wetMask = 1 - smoothstep(SEA_LEVEL - 0.3, SEA_LEVEL + 0.45, y)
       col.lerp(cSand, shoreMask * 0.88)
-      col.lerp(cWetSand, wetMask * 0.50)
+      col.lerp(cWetSand, wetMask * 0.5)
 
       // Stratified warm sandstone/limestone rock exposed aggressively on coastal cliffs & steep slopes
       const rockSlope = 1 - smoothstep(0.58, 0.86, ny)
@@ -375,8 +380,9 @@ export function buildIslandAndSea(scene: T.Scene, textures: CitrusTextures): Ter
     metalness: 0.0,
     vertexColors: true,
   })
-  terrainMat.customProgramCacheKey = () => 'citrus-terrain-golden-v3'
+  terrainMat.customProgramCacheKey = () => 'citrus-terrain-karst-v4'
   terrainMat.onBeforeCompile = (shader) => {
+    shader.uniforms.uKarst = { value: textures.karst }
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
@@ -397,6 +403,7 @@ export function buildIslandAndSea(scene: T.Scene, textures: CitrusTextures): Ter
         `#include <common>
         varying vec3 vTerrWorldPos;
         varying vec3 vTerrWorldNorm;
+        uniform sampler2D uKarst;
         float tHash(vec2 p){
           p = fract(p * vec2(127.1, 311.7));
           p += dot(p, p + 34.5);
@@ -419,13 +426,22 @@ export function buildIslandAndSea(scene: T.Scene, textures: CitrusTextures): Ter
         float m1 = tNoise(vTerrWorldPos.xz * 0.036);
         float m2 = tNoise(vTerrWorldPos.xz * 0.14 + vec2(9.2, 4.7));
         float m3 = tNoise(vTerrWorldPos.xz * 0.45 - vec2(3.1, 12.4));
-        float cliff = 1.0 - smoothstep(0.58, 0.86, vTerrWorldNorm.y);
+        vec3 slopeN = normalize(vTerrWorldNorm);
+        float cliff = 1.0 - smoothstep(.48,.853,slopeN.y);
+        vec3 weights = pow(abs(slopeN),vec3(4.));
+        weights /= dot(weights,vec3(1.))+.00001;
+        vec3 rockUV = vTerrWorldPos * .114;
+        vec3 bedding = texture2D(uKarst,rockUV.zy).rgb*weights.x +
+                       texture2D(uKarst,rockUV.xz).rgb*weights.y +
+                       texture2D(uKarst,rockUV.xy).rgb*weights.z;
+        diffuseColor.rgb = mix(diffuseColor.rgb, bedding*vec3(.591,.506,.358),cliff);
+
         float strata = sin(vTerrWorldPos.y * 3.8 + m1 * 4.8 + m2 * 1.6) * 0.5 + 0.5;
-        float grassVar = 0.86 + m1 * 0.20 + (m2 - 0.5) * 0.16 + (m3 - 0.5) * 0.08;
+        float grassVar = .81 + m1*.25 + (m2-.5)*.39 + (m3-.5)*.18;
         vec3 sunMeadow = mix(vec3(0.84, 0.96, 0.84), vec3(1.12, 1.02, 0.80), m1);
         vec3 rockBand = mix(vec3(0.72, 0.66, 0.64), vec3(1.12, 1.02, 0.88), strata);
         diffuseColor.rgb *= mix(sunMeadow * grassVar, rockBand * (0.92 + m2 * 0.16), cliff);
-        float splash = 1.0 - smoothstep(${(SEA_LEVEL - 0.10).toFixed(2)}, ${(SEA_LEVEL + 0.65).toFixed(2)}, vTerrWorldPos.y);
+        float splash = 1.0 - smoothstep(${(SEA_LEVEL - 0.1).toFixed(2)}, ${(SEA_LEVEL + 0.65).toFixed(2)}, vTerrWorldPos.y);
         diffuseColor.rgb *= mix(1.0, 0.66, splash * 0.72);`,
       )
       .replace(
@@ -448,8 +464,9 @@ export function buildIslandAndSea(scene: T.Scene, textures: CitrusTextures): Ter
     const enc = clamp01((heights[k] - SEA_LEVEL) / 10 + 0.5)
     const b = Math.round(enc * 255)
     heightData[k * 4] = b
-    heightData[k * 4 + 1] = b
-    heightData[k * 4 + 2] = b
+    // The shelf extends beyond the narrow band of terrain above -5 m.
+    heightData[k * 4 + 1] = Math.round(255 * (1 - smoothstep(12, 49, relDist[k])))
+    heightData[k * 4 + 2] = 0
     heightData[k * 4 + 3] = 255
   }
   const shoreMap = new T.DataTexture(heightData, cols, rows, T.RGBAFormat)
@@ -459,6 +476,24 @@ export function buildIslandAndSea(scene: T.Scene, textures: CitrusTextures): Ter
   shoreMap.wrapT = T.ClampToEdgeWrapping
   shoreMap.needsUpdate = true
   disposables.push(shoreMap)
+
+  // Scenery registers waterline rocks before the first draw. Encode
+  // distance to their feet in the blue channel of the shared shore atlas.
+  function markReef(x: number, z: number, radius: number) {
+    const dx = (maxX - minX) / segX,
+      dz = (maxZ - minZ) / segZ
+    const reach = radius + 6.5
+    const startX = Math.max(0, Math.floor((x - reach - minX) / dx))
+    const startZ = Math.max(0, Math.floor((z - reach - minZ) / dz))
+    const endX = Math.min(segX, Math.ceil((x + reach - minX) / dx))
+    const endZ = Math.min(segZ, Math.ceil((z + reach - minZ) / dz))
+    for (let i = startZ; i <= endZ; i++)
+      for (let j = startX; j <= endX; j++) {
+        const d = Math.hypot(minX + j * dx - x, minZ + i * dz - z) - radius
+        const b = (i * cols + j) * 4 + 2
+        heightData[b] = Math.max(heightData[b], Math.round(255 * clamp01((6.5 - d) / 9)))
+      }
+  }
 
   // --- 3. Infinite-Horizon Golden-Hour Mediterranean Ocean (Emerald Shallows -> Deep Teal + Golden Sun Glitter!) ---
   const seaGeo = new T.CircleGeometry(2200, 96)
@@ -537,9 +572,11 @@ export function buildIslandAndSea(scene: T.Scene, textures: CitrusTextures): Ter
           smoothstep(0.0, 0.09, 1.0 - suv.x) *
           smoothstep(0.0, 0.09, suv.y) *
           smoothstep(0.0, 0.09, 1.0 - suv.y);
-        float shoreEnc = mix(0.02, texture2D(uShoreMap, clamp(suv, 0.0, 1.0)).r, edgeMask);
-        float elevDiff = (shoreEnc - 0.5) * 10.0;
-        float depth = max(0.0, -elevDiff);
+        vec2 atlas = vec2(textureSize(uShoreMap,0));
+        vec2 sampleUv = (clamp(suv,0.,1.)*(atlas-1.)+.5)/atlas;
+        vec3 coast = mix(vec3(.02,0.,0.),texture2D(uShoreMap,sampleUv).rgb,edgeMask);
+        float depth = max(0.,(.5-coast.r)*10.);
+        float reefDist = 6.5 - 9.*coast.b;
 
         float eps = mix(0.16, 1.25, clamp(dist / 260.0, 0.0, 1.0));
         float hC = waveHeight(p, uTime);
@@ -548,14 +585,17 @@ export function buildIslandAndSea(scene: T.Scene, textures: CitrusTextures): Ter
         float chop = mix(0.24, 0.08, clamp(dist / 280.0, 0.0, 1.0));
         vec3 N = normalize(vec3((hC - hX) / eps * chop, 1.0, (hC - hZ) / eps * chop));
 
-        // Rich golden-hour Mediterranean teal-sapphire ocean (NO bright noon cyan halo in overview!)
-        vec3 cShallow = vec3(0.06, 0.37, 0.42);
-        vec3 cMid = vec3(0.035, 0.373, 0.404);
-        vec3 cDeep = vec3(0.021, 0.246, 0.359);
-        float shallowMask = exp(-depth * 0.72);
-        float midMask = exp(-depth * 0.16);
-        vec3 waterBody = mix(cDeep, cMid, midMask);
-        waterBody = mix(waterBody, cShallow, shallowMask * 0.86);
+        // Shelf and shoals have independent controls. A low frequency
+        // field breaks up the contour before the fine wave normals arrive.
+        float tide = wNoise(p*.038+vec2(3.5,1.2))*.62+wNoise(p*.092)*.38;
+        float shallows = max(exp(-depth*.96),1.-smoothstep(.24,5.4,reefDist+(tide-.5)*4.2));
+        float shelf = clamp(coast.g*(.56+.56*tide)+.43*shallows,0.,1.);
+        vec3 deep = vec3(.008,.052,.191)*(.72+.62*tide);
+        vec3 mid = vec3(.012,.25,.382)*(.66+.72*tide);
+        vec3 waterBody = mix(deep,mid,shelf);
+        float shallowMask = shallows;
+        waterBody = mix(waterBody,vec3(.051,.391,.366),shallowMask*.68);
+        waterBody += vec3(.004,.114,.106)*(1.-elevCam);
 
         // Warm golden-hour shallow translucency + rich sunlit wave crest scatter
         float caustic = wNoise(p * 1.1 + vec2(uTime * 0.5, -uTime * 0.4));
@@ -568,7 +608,7 @@ export function buildIslandAndSea(scene: T.Scene, textures: CitrusTextures): Ter
         vec3 R = reflect(-V, N);
         vec3 zenithRef = mix(vec3(0.14, 0.34, 0.56), vec3(0.28, 0.34, 0.44), elevCam * 0.55);
         vec3 skyRef = mix(horizonCol, zenithRef, clamp(R.y * 1.45, 0.0, 1.0));
-        vec3 col = mix(waterBody, skyRef, clamp(fresnel * 0.258 + elevCam * 0.08, 0.0, 0.84));
+        vec3 col = mix(waterBody, skyRef, clamp(fresnel * .272 + elevCam*.019, 0.0, 0.84));
 
         // Broad shimmering low-sun golden-amber glitter path + organic noise-broken sunset shimmer across western sea in overview!
         vec3 H = normalize(L + V);
@@ -579,9 +619,15 @@ export function buildIslandAndSea(scene: T.Scene, textures: CitrusTextures): Ter
         float specDiamond = pow(max(0.0, dot(Nglint, H)), 280.0) * 2.85 * smoothstep(0.42, 0.76, sp2);
         float specPath = pow(max(0.0, dot(N, H)), 12.0) * 0.52;
         float overviewNoise = wNoise(p * 0.045 + vec2(3.1, -2.2)) * 0.55 + wNoise(p * 0.14 + vec2(-1.7, 4.3)) * 0.45;
-        float overviewSunBand = elevCam * (1.-smoothstep(-160.0, 130.0, p.x * 0.78 + p.y * 0.58)) * (0.14 + 0.18 * overviewNoise);
-        col += vec3(1.18, 0.82, 0.40) * (specTight + specPath*.45) + vec3(1.60, 1.28, 0.80) * specDiamond;
-        col += vec3(0.98, 0.62, 0.28) * overviewSunBand;
+        // The overview looks west along the reflected solar azimuth.
+        // A narrow hot core scatters into successively broader broken bands.
+        float axial = max(0.,dot(rayHz,sunHz));
+        float glints = smoothstep(.68,.87,sp1*.62+sp2*.38);
+        float broad = pow(axial,10.)*(.038+.145*overviewNoise);
+        float path = pow(axial,88.)*(.071+.536*overviewNoise*overviewNoise+1.22*glints);
+        float ribbon = pow(axial,226.)*(.14+2.24*glints);
+        col += vec3(1.18,.82,.40)*(specTight+specPath*.45) + vec3(1.60,1.28,.80)*specDiamond;
+        col += vec3(1.,.621,.241)*elevCam*(broad+path+ribbon)*smoothstep(45.,169.,dist);
 
         // Organic broken wispy shoreline surf foam (breaks up uniform rings so zero artificial cyan island outline!)
         float fn1 = wNoise(p * 0.48 + vec2(uTime * 0.32, -uTime * 0.24));
@@ -593,9 +639,11 @@ export function buildIslandAndSea(scene: T.Scene, textures: CitrusTextures): Ter
         float ripplePhase = fract(dWarp * 0.65 - uTime * 0.30);
         float rippleRing = smoothstep(0.08, 0.16, ripplePhase) * (1.0 - smoothstep(0.20, 0.30, ripplePhase));
         float outerFoam = rippleRing * (1.0 - smoothstep(0.25, 1.35, depth)) * smoothstep(0.42, 0.70, lace) * patchBreak * 0.68;
-        float skerry = abs(length(p - vec2(${ISLETS[0].x.toFixed(1)},${ISLETS[0].z.toFixed(1)})) - 17.2 + 1.7*sp1);
-        float breakers = (1.-smoothstep(0.,2.3,skerry)) * smoothstep(.23,.76,sp2 + .22*sp1);
-        float foam = clamp(innerFoam + outerFoam + breakers, 0.0, 0.88);
+        float surfDist = min(depth*1.84,reefDist)+(lace-.5)*1.12;
+        float surge = sin(surfDist*3.21+uTime*1.53+fn1*3.2);
+        float reefFoam = (1.-smoothstep(.2,3.88,surfDist))*smoothstep(.28,.64,lace)*
+                          (.32+.68*patchBreak)*(.35+.65*smoothstep(-.4,.61,surge));
+        float foam = clamp(innerFoam + outerFoam + reefFoam, 0., .89);
         vec3 foamCol = mix(vec3(0.88, 0.91, 0.94), vec3(1.0, 0.90, 0.76), clamp(sunAz * 0.65 + 0.15, 0.0, 1.0));
         col = mix(col, foamCol, foam);
 
@@ -676,7 +724,7 @@ export function buildIslandAndSea(scene: T.Scene, textures: CitrusTextures): Ter
         float heightTint = smoothstep(1.,28.,aboveSea);
         litCol *= (.69 + .28*heightTint);
         vec3 col = mix(litCol, horizonCol, haze);
-        float baseAlpha = smoothstep(-1.0, 1.6, aboveSea)*(1.-.56*elevCam);
+        float baseAlpha = smoothstep(.16,3.8+elevCam*16.,aboveSea)*(1.-.74*elevCam);
         gl_FragColor = vec4(col, baseAlpha);
       }
     `,
@@ -684,8 +732,8 @@ export function buildIslandAndSea(scene: T.Scene, textures: CitrusTextures): Ter
   disposables.push(islandMat)
 
   for (const isl of distantIslands) {
-    const segU = 44
-    const segV = 18
+    const segU = 96
+    const segV = 34
     const ip: number[] = []
     const ii: number[] = []
     for (let iv = 0; iv <= segV; iv++) {
@@ -693,7 +741,7 @@ export function buildIslandAndSea(scene: T.Scene, textures: CitrusTextures): Ter
       const radScale = 1 - vt
       for (let iu = 0; iu <= segU; iu++) {
         const a = (iu / segU) * Math.PI * 2
-        const coastWarp = 0.80 + 0.30 * fbm2(Math.cos(a) * 2.2 + isl.x * 0.01, Math.sin(a) * 2.2 + isl.z * 0.01)
+        const coastWarp = 0.8 + 0.3 * fbm2(Math.cos(a) * 2.2 + isl.x * 0.01, Math.sin(a) * 2.2 + isl.z * 0.01)
         const lx = Math.cos(a) * isl.rx * radScale * coastWarp
         const lz = Math.sin(a) * isl.rz * radScale * coastWarp
         const wx = isl.x + lx * Math.cos(isl.rot) - lz * Math.sin(isl.rot)
@@ -701,9 +749,16 @@ export function buildIslandAndSea(scene: T.Scene, textures: CitrusTextures): Ter
         const n = fbm2(wx * 0.011 + 3.1, wz * 0.011 - 2.4)
         // Asymmetric multi-peak Amalfi coastal mountain ridge silhouette (replaces single smooth cone!)
         const ridged = 1.0 - Math.abs(fbm2(wx * 0.018 - 5.2, wz * 0.018 + 4.8) * 2.0 - 1.0)
-        const twinCrest = 0.64 + 0.36 * Math.cos(lx * 0.026 - 0.7) + 0.22 * Math.sin(lx * 0.058 + 1.4)
-        const ridge = Math.pow(Math.sin(vt * Math.PI * 0.5), 1.18)
-        const y = iv === 0 ? SEA_LEVEL - 9.5 : SEA_LEVEL - 1.2 + isl.h * ridge * (0.34 + ridged * 0.52 + n * 0.20) * twinCrest
+        const twinCrest =
+          0.66 +
+          0.17 * Math.cos(lx * 0.026 - 0.7) +
+          0.124 * Math.sin(lx * 0.058 + 1.4) +
+          0.127 * Math.cos(lz * 0.049 + lx * 0.04)
+        const ridge = Math.pow(Math.sin(vt * Math.PI * 0.5), 0.89)
+        const y =
+          iv === 0
+            ? SEA_LEVEL - 9.5
+            : SEA_LEVEL - 1.2 + isl.h * ridge * (0.38 + ridged * 0.37 + n * 0.24) * twinCrest
         ip.push(wx, y, wz)
       }
     }
@@ -727,6 +782,7 @@ export function buildIslandAndSea(scene: T.Scene, textures: CitrusTextures): Ter
   }
 
   return {
+    markReef,
     update(time: number, camPos: T.Vector3) {
       seaMat.uniforms.uTime.value = time
       seaMesh.position.x = camPos.x

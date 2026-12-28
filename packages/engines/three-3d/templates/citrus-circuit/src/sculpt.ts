@@ -502,7 +502,7 @@ export function sculpt(id = 0) {
   // ============================================================================
   // 2. DYNAMIC FLOWING SPLIT RED FABRIC SCARF (`bandanna` node animated in view.ts)
   // ============================================================================
-  node('bandanna', -0.30, 1.43, 0.22)
+  if (!shiba) node('bandanna', -0.30, 1.43, 0.22)
   curMat = MAT_CLOTH
   if (hero) {
     // Sculpted, thick waving split double-tail crimson cloth scarf clearly diverging into two wind-whipped ribbons!
@@ -532,8 +532,8 @@ export function sculpt(id = 0) {
         true,
       )
     }
-  } else {
-    // Short scarf tails stay clear of the rear axle on the other three rigs.
+  } else if (!shiba) {
+    // Shiba wears only the close-fitting fabric collar from the GLB.
     shell(
       (_u, v) => (v < 0.18 ? silkDark : silk),
       10,

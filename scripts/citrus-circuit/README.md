@@ -34,3 +34,18 @@ The two coast textures drive triplanar rock, wall relief and leaf cutouts.
 
 Use the actual template build to review material response, silhouettes, contact
 and animation. An unlit GLB viewer omits the game materials and rig.
+
+## Driver and environment details
+
+The eye domes use concentric rings to keep the amber transition independent
+of the polar angle. Conforming lid surfaces and two small wet highlights sit
+on each dome. The same brush direction drives the wrist and the short pile
+over each finger. The tail loses its angular stripe variation near the tip,
+where a separate set of guard hairs covers the cap. Check the tail in chase
+view as well as the driver's face in the menu after each bake.
+
+The Shiba wears only a fitted collar. Other drivers share a runtime weave
+normal between their baked collars and the deforming scarf ribbons. Keep the
+nozzle pivots in view.ts aligned with the exhaust outlets in sculpt.ts.
+The coast generator also creates the fine pine sprays. Scenery registers the
+waterline footprint of each rock in the shore texture before the first draw.

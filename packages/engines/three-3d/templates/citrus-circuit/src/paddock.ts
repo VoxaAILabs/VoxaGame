@@ -31,6 +31,33 @@ function coat(extra: T.MeshStandardMaterialParameters) {
   return mat
 }
 
+// Alternating warp and weft. A mipmapped tangent normal keeps individual
+// threads from scintillating at chase distance. Both meshes use the same tile.
+function weave() {
+  const size = 128
+  const pixels = new Uint8Array(size * size * 4)
+  for (let y = 0; y < size; y++)
+    for (let x = 0; x < size; x++) {
+      const i = (y * size + x) * 4
+      const u = (x * Math.PI) / 4,
+        v = (y * Math.PI) / 4
+      const warp = 0.5 + 0.5 * Math.sin(0.5 * u) * Math.sin(0.5 * v)
+      pixels[i] = 128 + 76 * Math.cos(u) * warp
+      pixels[i + 1] = 128 + 76 * Math.cos(v) * (1 - warp)
+      pixels[i + 2] = 236
+      pixels[i + 3] = 255
+    }
+  const tile = new T.DataTexture(pixels, size, size)
+  tile.wrapS = tile.wrapT = T.RepeatWrapping
+  tile.magFilter = T.LinearFilter
+  tile.minFilter = T.LinearMipmapLinearFilter
+  tile.generateMipmaps = true
+  tile.repeat.set(10, 1)
+  tile.anisotropy = 4
+  tile.needsUpdate = true
+  return tile
+}
+
 export type Paddock = Awaited<ReturnType<typeof loadPaddock>>
 
 export async function loadPaddock() {
@@ -48,6 +75,16 @@ export async function loadPaddock() {
   map.colorSpace = T.SRGBColorSpace
   const standard = (roughness: number, metalness = 0) =>
     new T.MeshStandardMaterial({ vertexColors: true, roughness, metalness, side: T.DoubleSide })
+  const threads = weave()
+  const cloth = new T.MeshStandardMaterial({
+    normalMap: threads,
+    normalScale: new T.Vector2(0.56, 0.56),
+    roughness: 0.96,
+    envMapIntensity: 0.34,
+    side: T.DoubleSide,
+    color: 0xeaccbd,
+    vertexColors: true,
+  })
   const materials: Record<string, T.Material> = {
     Face: coat({
       map,
@@ -63,7 +100,7 @@ export async function loadPaddock() {
     Hide: standard(0.5),
     Spark: new T.MeshBasicMaterial({ vertexColors: true }),
     Lacquer: standard(0.175, 0.09),
-    Silk: standard(0.78),
+    Silk: cloth,
     Glass: new T.MeshPhysicalMaterial({
       vertexColors: true,
       color: 0x5397bd,
@@ -102,6 +139,7 @@ export async function loadPaddock() {
     meshes.set(item.name, item)
   })
   return {
+    cloth,
     attach(rig: T.Group, id: number) {
       function add(name: string, parent: T.Object3D = rig) {
         const source = meshes.get(name)
@@ -129,10 +167,10 @@ export async function loadPaddock() {
       const paint = new T.MeshPhysicalMaterial({
         color: [0xff8205, 0x0b7be0, 0xdf2e52, 0x1d8e46][id],
         vertexColors: true,
-        metalness: 0.12,
-        roughness: 0.285,
+        metalness: 0.258,
+        roughness: 0.244,
         clearcoat: 1,
-        clearcoatRoughness: 0.248,
+        clearcoatRoughness: 0.144,
       })
       // Reflect a low warm strip along the rolled shoulder and a cooler
       // sky band on top. Keep flakes fixed to the pressed metal in motion.
@@ -149,12 +187,16 @@ export async function loadPaddock() {
            float flake = fract(dot(seed,seed.zxy+13.21))-.5;
            float grain = 1. - smoothstep(.003,.015,length(fwidth(vPanel)));
            float rim = pow(1.-clamp(dot(normal,normalize(vViewPosition)),0.,1.),2.);
-           float strip = ray.x-.36*ray.y+.27;
-           float gloss = exp(-strip*strip*25.);
+           float strip = ray.x-.48*ray.y+.346;
+           float gloss = exp(-strip*strip*46.);
            float lip = exp(-68.*pow(abs(ray.y-.39),2.));
-           float base = .41+.59*smoothstep(.18,.74,vPanel.y);
-           outgoingLight *= (base+.242*gloss) * (1.+grain*flake*.145);
-           outgoingLight += vec3(1.,.71,.42)*gloss*(.187+.375*rim) + vec3(.14,.15,.172)*lip*rim;
+           float base = .39+.52*smoothstep(.17,.84,vPanel.y);
+           float orange = smoothstep(.85,.99,diffuse.r)*smoothstep(.11,.2,diffuse.g);
+           float grit = grain*(1.-smoothstep(.15,.64,vPanel.y))*smoothstep(.12,.54,flake);
+           vec3 copper = mix(vec3(1.),vec3(1.01,.616,.401),orange);
+           outgoingLight *= copper * (base+.205*gloss) * (1.+grain*flake*.263);
+           outgoingLight += vec3(1.,.54,.125)*gloss*(.203+.29*rim);
+           outgoingLight += vec3(.18,.163,.139)*lip*rim + vec3(.105,.063,.051)*grit;
            #include <opaque_fragment>`,
           )
       }
@@ -165,7 +207,7 @@ export async function loadPaddock() {
     dispose() {
       for (const m of meshes.values()) m.geometry.dispose()
       for (const mat of Object.values(materials)) mat.dispose()
-      for (const t of [map, normalMap, packed]) t.dispose()
+      for (const t of [map, normalMap, packed, threads]) t.dispose()
     },
   }
 }

@@ -1,7 +1,7 @@
 import type { CoastMaps } from './textures'
 import type { Paddock } from './paddock'
 import * as T from 'three'
-import { trails } from './trails'
+import { makeSmokeTexture, trails } from './trails'
 import { sculpt, finishes } from './sculpt'
 import { canvasTexture, coast, meshData } from './coast'
 import { SUN_DIRECTION } from './atmosphere'
@@ -11,17 +11,16 @@ import { pos, heading, bend, clamp, Race } from './race'
 const { PI, sin, cos, min, abs } = Math
 const up = new T.Vector3(0, 1, 0)
 
-function createKartMaterial(side: T.Side, isFurPart: boolean): T.MeshPhysicalMaterial {
+function createKartMaterial(): T.MeshPhysicalMaterial {
   const mat = new T.MeshPhysicalMaterial({
     vertexColors: true,
     roughness: 1.0,
     metalness: 1.0,
     clearcoat: 1.0,
     clearcoatRoughness: 0.05,
-    envMapIntensity: isFurPart ? 0.28 : 0.74,
-    side,
+    envMapIntensity: 0.74,
   })
-  mat.customProgramCacheKey = () => `citrus-kart-golden-nanolize-v6-${side}-${isFurPart ? 1 : 0}`
+  mat.customProgramCacheKey = () => 'citrus-running-gear-v7'
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uSunDir = { value: SUN_DIRECTION.clone() }
     shader.vertexShader = shader.vertexShader
@@ -48,23 +47,23 @@ function createKartMaterial(side: T.Side, isFurPart: boolean): T.MeshPhysicalMat
         varying vec3 vMatParams;
         varying vec3 vLocalPos;
         varying vec3 vWorldNorm;
-        float furHash(vec3 p) {
+        float alloyHash(vec3 p) {
           p = fract(p * vec3(443.897, 441.423, 437.195));
           p += dot(p, p.yzx + 19.19);
           return fract((p.x + p.y) * p.z);
         }
-        float furNoise(vec3 p) {
+        float alloyNoise(vec3 p) {
           vec3 i = floor(p);
           vec3 f = fract(p);
           f = f * f * (3.0 - 2.0 * f);
-          float n000 = furHash(i);
-          float n100 = furHash(i + vec3(1.0, 0.0, 0.0));
-          float n010 = furHash(i + vec3(0.0, 1.0, 0.0));
-          float n110 = furHash(i + vec3(1.0, 1.0, 0.0));
-          float n001 = furHash(i + vec3(0.0, 0.0, 1.0));
-          float n101 = furHash(i + vec3(1.0, 0.0, 1.0));
-          float n011 = furHash(i + vec3(0.0, 1.0, 1.0));
-          float n111 = furHash(i + vec3(1.0, 1.0, 1.0));
+          float n000 = alloyHash(i);
+          float n100 = alloyHash(i + vec3(1.0, 0.0, 0.0));
+          float n010 = alloyHash(i + vec3(0.0, 1.0, 0.0));
+          float n110 = alloyHash(i + vec3(1.0, 1.0, 0.0));
+          float n001 = alloyHash(i + vec3(0.0, 0.0, 1.0));
+          float n101 = alloyHash(i + vec3(1.0, 0.0, 1.0));
+          float n011 = alloyHash(i + vec3(0.0, 1.0, 1.0));
+          float n111 = alloyHash(i + vec3(1.0, 1.0, 1.0));
           return mix(
             mix(mix(n000, n100, f.x), mix(n010, n110, f.x), f.y),
             mix(mix(n001, n101, f.x), mix(n011, n111, f.x), f.y),
@@ -75,43 +74,29 @@ function createKartMaterial(side: T.Side, isFurPart: boolean): T.MeshPhysicalMat
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
-        // Preserve deep fiery metallic candy-orange lacquer with automotive metallic flake & tactile fur-strand breakup!
+        // Preserve deep fiery metallic candy-orange lacquer with automotive metallic flake.
         float lumaC = dot(diffuseColor.rgb, vec3(0.2126, 0.7152, 0.0722));
         float isNeutral = smoothstep(0.68, 0.94, min(diffuseColor.r, min(diffuseColor.g, diffuseColor.b)));
         float satBoost = (1.0 - isNeutral) * mix(0.10, 0.24, smoothstep(0.4, 0.9, vMatParams.z));
         diffuseColor.rgb = max(vec3(0.0), mix(vec3(lumaC), diffuseColor.rgb, 1.0 + satBoost));
         // Layer 1+2 metallic candy-lacquer flake, deep rich burnt-orange copper saturation & subtle lower-skirt wear!
         float isLacquer = smoothstep(0.75, 0.98, vMatParams.z) * (1.0 - step(0.5, vMatParams.y));
-        float flake = furNoise(vLocalPos * 96.0);
+        float flake = alloyNoise(vLocalPos * 96.0);
         if (isLacquer * (1.0 - isNeutral) > 0.5) {
           diffuseColor.rgb = pow(max(diffuseColor.rgb, vec3(0.001)), vec3(1.22)) * (0.94 + (flake - 0.5) * 0.14);
         }
         // Subtle lower-chassis road grit scuffing below y = 0.34m
         float lowerWear = (1.0 - smoothstep(0.24, 0.42, vLocalPos.y)) * (1.0 - step(0.85, vMatParams.x));
         diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 0.84 + vec3(0.03, 0.025, 0.02), lowerWear * 0.35);
-        // Silky velvety Pixar fur-strand tonal sheen (zero coarse burlap/popcorn blotches!)
-        float isFurVert = step(0.87, vMatParams.x) * (1.0 - step(0.01, vMatParams.y)) * (1.0 - step(0.01, vMatParams.z));
-        if (isFurVert > 0.5) {
-          vec3 strandCoord = vec3(vLocalPos.x * 78.0, vLocalPos.y * 34.0, vLocalPos.z * 78.0);
-          float strand1 = furNoise(strandCoord);
-          float strand2 = furNoise(strandCoord * 2.1 + vec3(7.1, 3.3, 11.7));
-          float strand = strand1 * 0.65 + strand2 * 0.35;
-          diffuseColor.rgb *= mix(0.92, 1.07, strand);
-        }`,
+`,
       )
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
         roughnessFactor = clamp(vMatParams.x, 0.06, 0.96);
-        float furRoughMask = step(0.87, vMatParams.x) * (1.0 - step(0.01, vMatParams.y));
-        float roughVar = furNoise(vec3(vLocalPos.x * 56.0, vLocalPos.y * 28.0, vLocalPos.z * 56.0)) - 0.5;
-        if (furRoughMask > 0.5) {
-          roughnessFactor = clamp(roughnessFactor + roughVar * 0.09, 0.82, 0.95);
-        } else {
-          // Real 3-layer roughness variation across metallic paint, brushed steel, rubber & leather!
-          float lowerGrit = (1.0 - smoothstep(0.24, 0.42, vLocalPos.y)) * 0.14;
-          roughnessFactor = clamp(roughnessFactor + roughVar * 0.14 + lowerGrit, 0.06, 0.96);
-        }`,
+        float roughVar = alloyNoise(vec3(vLocalPos.x * 56.0, vLocalPos.y * 28.0, vLocalPos.z * 56.0)) - 0.5;
+        float lowerGrit = (1.0 - smoothstep(0.24, 0.42, vLocalPos.y)) * 0.14;
+        roughnessFactor = clamp(roughnessFactor + roughVar * 0.14 + lowerGrit, 0.06, 0.96);`,
       )
       .replace(
         '#include <metalnessmap_fragment>',
@@ -130,23 +115,9 @@ function createKartMaterial(side: T.Side, isFurPart: boolean): T.MeshPhysicalMat
         vec3 sunW = normalize(uSunDir);
         float ndv = clamp(dot(normal, viewDir), 0.0, 1.0);
         float sunSide = clamp(dot(wN, sunW) * 0.5 + 0.5, 0.0, 1.0);
-        float furMask = step(0.87, vMatParams.x) * (1.0 - step(0.01, vMatParams.y)) * (1.0 - step(0.01, vMatParams.z));
-        if (furMask > 0.5 || ${isFurPart ? 'true' : 'false'}) {
-          // Plush velvety Pixar anisotropic fur sheen + smooth warm golden-hour backlight rim!
-          float furRim = smoothstep(0.32, 0.94, 1.0 - ndv);
-          float hotEdge = pow(1.0 - ndv, 3.2);
-          float strandSheen = 0.88 + 0.24 * furNoise(vec3(vLocalPos.x * 74.0, vLocalPos.y * 32.0, vLocalPos.z * 74.0));
-          float upBoost = 0.58 + 0.42 * clamp(wN.y * 0.5 + 0.5, 0.0, 1.0);
-          vec3 warmRim = vec3(1.18, 0.72, 0.28) * (0.34 + 0.72 * sunSide) * upBoost;
-          vec3 coolRim = vec3(0.28, 0.44, 0.62) * (1.0 - sunSide) * 0.22;
-          outgoingLight += (warmRim * (furRim * 0.34 + hotEdge * 0.24) + coolRim * furRim) * strandSheen;
-          outgoingLight += diffuseColor.rgb * vec3(0.22, 0.14, 0.08) * (0.30 + 0.70 * sunSide) * 0.16;
-        } else {
-          // Crisp golden-hour Fresnel rim along metallic lacquer fenders, chrome bezels & bronze rims
-          float edge = pow(1.0 - ndv, 3.8);
-          vec3 rimCol = mix(vec3(0.20, 0.32, 0.48), vec3(0.98, 0.66, 0.28), sunSide);
-          outgoingLight += edge * rimCol * (0.18 + 0.20 * vMatParams.z);
-        }
+        float edge = pow(1.0 - ndv, 3.8);
+        vec3 rimCol = mix(vec3(0.20, 0.32, 0.48), vec3(0.98, 0.66, 0.28), sunSide);
+        outgoingLight += edge * rimCol * (0.18 + 0.20 * vMatParams.z);
         #include <opaque_fragment>`,
       )
   }
@@ -313,125 +284,98 @@ function createPlanarConvexLensGeo(radius: number, depth: number, rings = 10, se
   return geo
 }
 
-// Create 3-layer feathered volumetric golden-white -> tangerine-orange exhaust jet flames!
-function createUpsweptExhaustFlames(parent: T.Group, scaleMult = 1.0, seed = 0) {
+// Integrate density along the view ray inside a small local volume at
+// each outlet. Only the box footprint incurs the sampling cost.
+function createUpsweptExhaustFlames(parent: T.Group, scale: number, seed: number) {
   const group = new T.Group()
   parent.add(group)
-  const nozzles: T.Group[] = []
-  const disposables: Array<{ dispose(): void }> = []
-
-  // Soft vertical fire-tongue alpha gradient texture (feathers cleanly to 0 at tip, zero stiff solid cone!)
-  const flameTex = canvasTexture(64, 128, (c) => {
-    c.clearRect(0, 0, 64, 128)
-    const g = c.createLinearGradient(0, 128, 0, 0)
-    g.addColorStop(0.0, 'rgba(255,255,245,0.0)')
-    g.addColorStop(0.10, 'rgba(255,255,245,1.0)')
-    g.addColorStop(0.45, 'rgba(255,240,210,0.92)')
-    g.addColorStop(0.76, 'rgba(255,215,150,0.42)')
-    g.addColorStop(1.0, 'rgba(255,180,80,0.0)')
-    c.fillStyle = g
-    c.fillRect(0, 0, 64, 128)
-    // Subtle vertical plasma streak ribbons
-    for (let k = 0; k < 12; k++) {
-      const x = (k + 0.5) * (64 / 12)
-      const sg = c.createLinearGradient(x, 124, x, 10)
-      sg.addColorStop(0.0, 'rgba(255,255,255,0.28)')
-      sg.addColorStop(0.55, 'rgba(255,245,215,0.22)')
-      sg.addColorStop(1.0, 'rgba(255,220,160,0.0)')
-      c.fillStyle = sg
-      c.fillRect(x - 2, 10, 4, 114)
-    }
+  const geometry = new T.BoxGeometry(0.58, 1.16, 0.58).translate(0, 0.58, 0)
+  const material = new T.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    uniforms: { uTime: { value: 0 } },
+    vertexShader: /* glsl */ `
+      varying vec3 entry;
+      varying vec3 eye;
+      void main() {
+        entry = position;
+        eye = (inverse(modelMatrix)*vec4(cameraPosition,1.)).xyz;
+        gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      varying vec3 entry;
+      varying vec3 eye;
+      uniform float uTime;
+      void main() {
+        vec3 ray = normalize(entry-eye);
+        // The exit plane can be parallel to a component of the view ray.
+        vec3 side = mix(vec3(-1.),vec3(1.),step(vec3(0.),ray));
+        vec3 offset = vec3(.29,.58,.29) + side*(vec3(0.,.58,0.)-entry);
+        vec3 travel = offset / max(abs(ray),vec3(1.e-5));
+        float stepLength = max(0.,min(travel.x,min(travel.y,travel.z))) / 18.;
+        vec3 sum = vec3(0.);
+        float opacity = 0.;
+        for (int i=0; i<18; i++) {
+          vec3 p = entry + ray*(float(i)+.5)*stepLength;
+          float h = p.y;
+          float shift = 13.*h - 12.*uTime;
+          vec2 jet = p.xz + h*vec2(.046*sin(shift),.038*cos(shift*.79));
+          float wave = sin(jet.x*52.+shift)*cos(jet.y*43.-shift*.64);
+          float radius = .079 + .106*smoothstep(.0,.26,h) - .155*smoothstep(.23,1.08,h);
+          float d = length(jet) / max(.02,radius);
+          float noise = wave*.29 + .124*sin(50.*h+jet.y*66.-uTime*28.);
+          float fuel = 1.03 - d + noise*smoothstep(.03,.52,h);
+          float amount = smoothstep(-.18,.86,fuel) * smoothstep(.0,.057,h)
+                         * (1.-smoothstep(.57,1.1,h-.26*noise));
+          float heat = fuel*.61 + .51 - h*.81;
+          vec3 tint = mix(vec3(1.14,.11,.002),vec3(2.28,.59,.019),smoothstep(.12,.64,heat));
+          tint = mix(tint,vec3(5.1,3.7,1.79),smoothstep(.58,.88,heat));
+          float alpha = (1.-opacity)*(1.-exp(-amount*stepLength*15.));
+          sum += alpha*tint;
+          opacity += alpha;
+        }
+        gl_FragColor = vec4(sum/max(opacity,.001),opacity);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }
+    `,
   })
-  flameTex.wrapS = T.RepeatWrapping
-  flameTex.wrapT = T.ClampToEdgeWrapping
-  disposables.push(flameTex)
-
-  // Dynamic jagged multi-tongue roaring flame geometry
-  const flameProfile = [
-    new T.Vector2(0.056, 0.0),
-    new T.Vector2(0.122, 0.12),
-    new T.Vector2(0.146, 0.28),
-    new T.Vector2(0.112, 0.48),
-    new T.Vector2(0.068, 0.70),
-    new T.Vector2(0.024, 0.89),
-    new T.Vector2(0.0, 1.0),
-  ]
-  const flameGeo = new T.LatheGeometry(flameProfile, 29)
-  const fp = flameGeo.getAttribute('position')
-  for (let k = 0; k < fp.count; k++) {
-    const x = fp.getX(k)
-    const y = fp.getY(k)
-    const z = fp.getZ(k)
-    const a = Math.atan2(z, x)
-    const tongue = 1 + 0.52 * sin(a * 5 + y * 7.2 + seed) * clamp(y * 2, 0, 1)
-    fp.setXYZ(k, x * tongue + .055*y*sin(9*y), y*(1+.26*sin(7*a+y*3)), z * tongue + .073*y*cos(7*y))
-  }
-  flameGeo.computeVertexNormals()
-  disposables.push(flameGeo)
-
-  // Golden-amber -> white-hot volumetric HDR palette (ZERO pink/magenta tint!)
-  const layers = [
-    { color: new T.Color(2.55, 1.08, 0.14), sx: 1.52, sy: 0.92, sz: 1.52, opacity: 0.56, additive: true },
-    { color: new T.Color(3.35, 1.92, 0.30), sx: 1.04, sy: 0.72, sz: 1.04, opacity: 0.88, additive: true },
-    { color: new T.Color(4.20, 3.88, 2.55), sx: 0.58, sy: 0.46, sz: 0.58, opacity: 0.98, additive: true },
-  ]
-  const mats = layers.map(
-    (l) =>
-      new T.MeshBasicMaterial({
-        map: flameTex,
-        color: l.color,
-        transparent: true,
-        opacity: l.opacity,
-        blending: l.additive ? T.AdditiveBlending : T.NormalBlending,
-        depthWrite: false,
-        side: T.DoubleSide,
-        toneMapped: false,
-      }),
-  )
-  disposables.push(...mats)
-
-  const upAxis = new T.Vector3(0, 1, 0)
-  for (const sgn of [-1, 1]) {
-    const dir = new T.Vector3(sgn * 0.06, 0.17, 0.23).normalize()
-    const mouth = new T.Group()
-    mouth.name = sgn < 0 ? 'exhaust-port' : 'exhaust-starboard'
-    mouth.position.set(sgn * 0.802, 0.962, 1.482)
-    mouth.quaternion.setFromUnitVectors(upAxis, dir)
+  const axis = new T.Vector3(0, 1, 0)
+  const nozzles = [-1, 1].map((side) => {
+    const mouth = new T.Mesh(geometry, material)
+    mouth.name = side < 0 ? 'exhaust-port' : 'exhaust-starboard'
+    mouth.position.set(side * 0.802, 0.962, 1.482)
+    mouth.quaternion.setFromUnitVectors(axis, new T.Vector3(side * 0.06, 0.17, 0.23).normalize())
+    mouth.rotateY(side * 1.22)
+    mouth.renderOrder = 4
     group.add(mouth)
-    nozzles.push(mouth)
-
-    layers.forEach((l, j) => {
-      const fire = new T.Mesh(flameGeo, mats[j])
-      fire.scale.set(l.sx * scaleMult, l.sy * scaleMult, l.sz * scaleMult)
-      fire.position.y = 0.034 + j * 0.02
-      fire.rotation.y = j * 1.1 + sgn * 0.6 + seed
-      mouth.add(fire)
-    })
-  }
-
+    return mouth
+  })
   return {
-    group,
-    nozzles,
     update(visible: boolean, reach: number, time: number, reduced: boolean) {
       group.visible = visible && reach > 0.02
       if (!group.visible) return
-      nozzles.forEach((m, j) => {
-        // Natural left/right pulse asymmetry so twin exhausts never look like identical static candles!
-        const sideBias = j === 0 ? 1.08 : 0.84
+      material.uniforms.uTime.value = reduced ? seed : time + seed
+      nozzles.forEach((mouth, j) => {
+        const bias = j === 0 ? 1.08 : 0.84
         const phase = seed + j * 4.3
-        const flicker = reduced ? sideBias : sideBias * (1 + 0.16 * sin(time * (44 + j * 7) + phase) + 0.08 * cos(time * 73 + phase))
-        const radPulse = reduced ? 1 : 0.90 + 0.14 * sin(time * 36 + phase * 1.7)
-        m.scale.set(radPulse * .68, Math.max(0.16, reach * flicker), radPulse * .68)
+        const flicker = reduced
+          ? bias
+          : bias * (1 + 0.13 * sin(time * (44 + j * 7) + phase) + 0.07 * cos(time * 73 + phase))
+        const radius = scale * (reduced ? 1 : 0.94 + 0.084 * sin(time * 36 + phase * 1.7))
+        mouth.scale.set(radius, scale * Math.max(0.16, reach * flicker), radius)
       })
     },
     dispose() {
-      for (const d of disposables) d.dispose()
+      geometry.dispose()
+      material.dispose()
       parent.remove(group)
     },
   }
 }
 
-function parts(scene: T.Scene, id: number, shadow: T.Texture, paddock: Paddock) {
+function parts(scene: T.Scene, id: number, shadow: T.Texture, smoke: T.Texture, paddock: Paddock) {
   const root = new T.Group()
   root.name = ['raccoon', 'rabbit', 'fox', 'shiba'][id]
   const rig = new T.Group()
@@ -442,10 +386,8 @@ function parts(scene: T.Scene, id: number, shadow: T.Texture, paddock: Paddock) 
   const painters: ((finish: number[][]) => void)[] = []
   const disposables: Array<{ dispose(): void }> = []
 
-  const matSolid = createKartMaterial(T.FrontSide, false)
-  const matCloth = createKartMaterial(T.DoubleSide, true)
-  matCloth.color.setHex(0xc6a5a0)
-  disposables.push(matSolid, matCloth)
+  const matSolid = createKartMaterial()
+  disposables.push(matSolid)
 
   for (const b of sculpt(id)) {
     const g = meshData(b.p, b.n, b.c, b.i, b.m)
@@ -461,7 +403,13 @@ function parts(scene: T.Scene, id: number, shadow: T.Texture, paddock: Paddock) 
         colors.needsUpdate = true
       })
     }
-    const mat = b.name === 'bandanna' ? matCloth : matSolid
+    // Use rest-space UVs so the weave follows the moving streamers.
+    if (b.name === 'bandanna') {
+      const uv = []
+      for (let n = 0; n < b.p.length; n += 3) uv.push(b.p[n + 2] * 0.45, b.p[n + 1] * 4.5)
+      g.setAttribute('uv', new T.Float32BufferAttribute(uv, 2))
+    }
+    const mat = b.name === 'bandanna' ? paddock.cloth : matSolid
     const m = new T.Mesh(g, mat)
     m.position.set(b.pivot[0], b.pivot[1], b.pivot[2])
     m.name = b.name
@@ -482,9 +430,9 @@ function parts(scene: T.Scene, id: number, shadow: T.Texture, paddock: Paddock) 
     c.clearRect(0, 0, 128, 128)
     const g = c.createRadialGradient(64, 64, 3, 64, 64, 62)
     g.addColorStop(0.0, '#fffff6')
-    g.addColorStop(0.24, '#fff1bc')
-    g.addColorStop(0.56, '#ebb454')
-    g.addColorStop(0.84, '#9a6b2e')
+    g.addColorStop(0.24, '#fffcf2')
+    g.addColorStop(0.56, '#ffe5ab')
+    g.addColorStop(0.84, '#b28b54')
     g.addColorStop(1.0, '#4a361e')
     c.fillStyle = g
     c.fillRect(0, 0, 128, 128)
@@ -516,9 +464,9 @@ function parts(scene: T.Scene, id: number, shadow: T.Texture, paddock: Paddock) 
     map: bulbTex,
     emissiveMap: bulbTex,
     color: 0xfff6dc,
-    emissive: 0xffd472,
-    emissiveIntensity: 1.85,
-    roughness: 0.10,
+    emissive: 0xffeabf,
+    emissiveIntensity: 3.42,
+    roughness: 0.1,
     metalness: 0.06,
     toneMapped: false,
   })
@@ -557,7 +505,7 @@ function parts(scene: T.Scene, id: number, shadow: T.Texture, paddock: Paddock) 
     depthWrite: false,
   })
   const windscreen = new T.Mesh(wsGeo, wsMat)
-  windscreen.position.set(0, 0.965, -.793)
+  windscreen.position.set(0, 0.965, -0.793)
   windscreen.renderOrder = 2
   rig.add(windscreen)
 
@@ -567,7 +515,7 @@ function parts(scene: T.Scene, id: number, shadow: T.Texture, paddock: Paddock) 
     const uNorm = (k / 16) * 2 - 1
     const x = uNorm * 0.33 * 0.85
     const y = 0.965 + 0.145 - uNorm * uNorm * 0.068
-    const z = -.793 + uNorm * uNorm * 0.165 + 0.165
+    const z = -0.793 + uNorm * uNorm * 0.165 + 0.165
     wsRimPts.push(new T.Vector3(x, y, z))
   }
   const wsRimCurve = new T.CatmullRomCurve3(wsRimPts)
@@ -588,39 +536,20 @@ function parts(scene: T.Scene, id: number, shadow: T.Texture, paddock: Paddock) 
   painters.push(finish => driver.paint.color.fromArray(finish[0]))
 
   // Upswept exhaust flames for every kart (hero roars on boost & glows on fast drift; rivals glow during race!)
-  const flames = createUpsweptExhaustFlames(rig, id === 0 ? 1.0 : 0.80, id * 2.13)
+  const flames = createUpsweptExhaustFlames(rig, id === 0 ? 1.0 : 0.8, id * 2.13)
 
   // Rival warm sunlit wispy coastal dust trail (broad overlapping wisps, ZERO countable dots, hidden on idle start grid!)
   let rivalDust: T.Group | null = null
   const rivalDustSprites: T.Sprite[] = []
   if (id !== 0) {
-    const rDustTex = canvasTexture(128, 128, (c) => {
-      c.clearRect(0, 0, 128, 128)
-      const lobes: readonly [number, number, number, number][] = [
-        [64, 64, 38, 0.22],
-        [46, 56, 30, 0.18],
-        [82, 58, 28, 0.16],
-        [58, 44, 26, 0.15],
-        [72, 76, 26, 0.14],
-        [44, 72, 24, 0.12],
-      ]
-      for (const [lx, ly, lr, a] of lobes) {
-        const g = c.createRadialGradient(lx, ly, 2, lx, ly, lr)
-        g.addColorStop(0.0, `rgba(255,238,210,${a})`)
-        g.addColorStop(0.55, `rgba(242,216,184,${a * 0.42})`)
-        g.addColorStop(1.0, 'rgba(228,200,172,0)')
-        c.fillStyle = g
-        c.fillRect(0, 0, 128, 128)
-      }
-    })
-    disposables.push(rDustTex)
     rivalDust = new T.Group()
     root.add(rivalDust)
     for (let k = 0; k < 12; k++) {
       const spMat = new T.SpriteMaterial({
-        map: rDustTex,
+        map: smoke,
         transparent: true,
         opacity: 0.24,
+        color: new T.Color(1.37, 0.905, 0.525),
         depthWrite: false,
       })
       disposables.push(spMat)
@@ -630,8 +559,8 @@ function parts(scene: T.Scene, id: number, shadow: T.Texture, paddock: Paddock) 
     }
   }
 
-  const cloth = nodes.bandanna.geometry.getAttribute('position') as T.BufferAttribute
-  const rest = cloth.array.slice()
+  const cloth = nodes.bandanna?.geometry.getAttribute('position') as T.BufferAttribute | undefined
+  const rest = cloth?.array.slice()
 
   // Grounded contact AO skirt (tight 4-wheel contact ovals matching wide stance + chassis underbelly shadow)
   const underGeo = new T.PlaneGeometry(3.36, 3.78)
@@ -671,10 +600,10 @@ function parts(scene: T.Scene, id: number, shadow: T.Texture, paddock: Paddock) 
     ) {
       const flutter = reduced ? 0 : 1
       rig.position.y = 0.002 + 0.007 * sin(t * 23) * min(1, v * 0.1) * flutter
-      driver.helm.rotation.z = -steer * .25
+      driver.helm.rotation.z = -steer * 0.25
       nodes.head.rotation.set(
         -0.03 + 0.032 * sin(t * 3.9) * flutter,
-        forceHeroPose ? .073 : front ? 0.28 + 0.055 * sin(t * 2.1) * flutter : yaw * 0.29,
+        forceHeroPose ? 0.073 : front ? 0.28 + 0.055 * sin(t * 2.1) * flutter : yaw * 0.29,
         forceHeroPose ? -0.172 : -0.08 * sin(t * 2.2) * Number(front) * flutter + yaw * 0.22,
       )
       if (nodes.tail) {
@@ -684,26 +613,21 @@ function parts(scene: T.Scene, id: number, shadow: T.Texture, paddock: Paddock) 
           0.06,
         )
       }
-      // Dynamic split red cloth scarf streaming cleanly high & outward against the cerulean sky!
-      nodes.bandanna.rotation.y = forceHeroPose ? -0.042 : front ? 0.21 : -0.12 + yaw * 0.36
-      nodes.bandanna.position.set(-0.30, 1.45, 0.18)
-      nodes.bandanna.rotation.x = forceHeroPose ? -0.097 : front ? -0.047 : -0.04 - jet * 0.10
-      nodes.bandanna.scale.set(1, 1, forceHeroPose ? 0.84 : front ? 0.96 : 1.0)
-      for (let k = 0; k < cloth.count; k++) {
-        const z = rest[k * 3 + 2]
-        const waveSpeed = forceHeroPose ? 18 : 9 + v * 0.46
-        cloth.setY(
-          k,
-          rest[k * 3 + 1] + flutter * z * (0.072 - 0.021 * jet) * sin(z * 5.2 - t * waveSpeed),
-        )
-        cloth.setX(
-          k,
-          rest[k * 3] + flutter * z * 0.036 * cos(z * 4.4 - t * (waveSpeed * 0.85)),
-        )
-        cloth.setZ(k, z * (1 + jet * 0.32))
+      if (cloth && rest) {
+        nodes.bandanna.rotation.y = forceHeroPose ? -0.042 : front ? 0.21 : -0.12 + yaw * 0.36
+        nodes.bandanna.position.set(-0.3, 1.45, 0.18)
+        nodes.bandanna.rotation.x = forceHeroPose ? -0.097 : front ? -0.047 : -0.04 - jet * 0.1
+        nodes.bandanna.scale.set(1, 1, forceHeroPose ? 0.84 : front ? 0.96 : 1.0)
+        for (let k = 0; k < cloth.count; k++) {
+          const z = rest[k * 3 + 2]
+          const waveSpeed = forceHeroPose ? 18 : 9 + v * 0.46
+          cloth.setY(k, rest[k * 3 + 1] + flutter * z * (0.072 - 0.021 * jet) * sin(z * 5.2 - t * waveSpeed))
+          cloth.setX(k, rest[k * 3] + flutter * z * 0.036 * cos(z * 4.4 - t * (waveSpeed * 0.85)))
+          cloth.setZ(k, z * (1 + jet * 0.32))
+        }
+        cloth.needsUpdate = true
+        nodes.bandanna.geometry.computeVertexNormals()
       }
-      cloth.needsUpdate = true
-      nodes.bandanna.geometry.computeVertexNormals()
       for (const k of wheel) {
         const frontWheel = k.startsWith('wheel_f')
         const steerAngle = forceHeroPose
@@ -727,15 +651,15 @@ function parts(scene: T.Scene, id: number, shadow: T.Texture, paddock: Paddock) 
             const side = k % 2 === 0 ? -1 : 1
             const sp = rivalDustSprites[k]
             sp.position.set(
-              side * (0.98 + f * 0.52) + sin(k * 2.1 + t * 2.4) * 0.18,
-              0.24 + f * 0.85,
-              1.05 + f * 3.1,
+              side * (1.08 + f * 0.66) + sin(k * 2.1 + t * 2.4) * 0.24,
+              0.18 + f * 0.63 + 0.18 * sin(6.28 * f + 3.6 * k),
+              0.87 + f * 2.62,
             )
             const env = Math.sin(f * PI)
-            const sc = 0.85 + f * 1.45
+            const sc = 0.94 + f * 2.25
             sp.scale.setScalar(sc)
             const sm = sp.material as T.SpriteMaterial
-            sm.opacity = env * (1 - f * 0.35) * 0.28
+            sm.opacity = env * (1 - f * 0.35) * (forceHeroPose ? 0.53 : 0.245)
             sm.rotation = k * 1.1 + f * 1.2
           }
         }
@@ -807,9 +731,10 @@ export function stage(ctx: any, r: Race, banner: string, paddock: Paddock, coast
     }
   })
 
-  const karts = [0, 1, 2, 3].map((id) => parts(scene, id, shadow, paddock))
+  const smoke = makeSmokeTexture()
+  const karts = [0, 1, 2, 3].map((id) => parts(scene, id, shadow, smoke, paddock))
   const hero = karts[0]
-  const trackMarks = trails(scene, hero.root, r)
+  const trackMarks = trails(scene, hero.root, r, smoke)
   ctx.setFocalObject(hero.rig)
 
   const exhaust = new T.Group()
@@ -853,9 +778,9 @@ export function stage(ctx: any, r: Race, banner: string, paddock: Paddock, coast
     camera.fov = 52
     camera.near = 0.5
     camera.far = 2600
-    camera.position.set(-57, 111, 118)
+    camera.position.set(214, 142, 116)
     camera.updateProjectionMatrix()
-    camera.lookAt(68, 2, -12)
+    camera.lookAt(82, 2, -12)
     updateCoast(1.2, camera.position, hero.root.position, false, false)
     postFx.update(0, false)
     renderer.render(scene, camera)
@@ -1146,6 +1071,7 @@ export function stage(ctx: any, r: Race, banner: string, paddock: Paddock, coast
       updateSparks.dispose()
       for (const k of karts) k.dispose()
       paddock.dispose()
+      smoke.dispose()
       shadow.dispose()
       paper.dispose()
       for (const m of confMats) m.dispose()

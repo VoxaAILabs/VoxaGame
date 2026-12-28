@@ -38,7 +38,7 @@ export function coast(scene: T.Scene, renderer: T.WebGLRenderer, title: string, 
   const atmosphere = createAtmosphere(scene, renderer)
   const terrain = buildIslandAndSea(scene, textures)
   const road = buildTrackAndRoadside(scene, textures)
-  const scenery = buildMediterraneanScenery(scene, textures, title, canvasTexture)
+  const scenery = buildMediterraneanScenery(scene, textures, title, canvasTexture, terrain.markReef)
 
   return {
     updateCoast(time: number, camPos: T.Vector3, heroFocus: T.Vector3, front: boolean, reduced: boolean) {
