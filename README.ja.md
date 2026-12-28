@@ -11,7 +11,7 @@
 
 <p>
   <a href="https://play.bigsmart.cc/create?play=pixel-dash&amp;lang=en-US"><strong>デモを遊ぶ（英語）↗</strong></a> &nbsp;·&nbsp;
-  <a href="https://github.com/VoxaAILabs/VoxaGame/releases/download/v0.3.10/VoxaGame-0.3.10-mac-arm64.dmg">Mac 版をダウンロード（Apple シリコン）· DMG v0.3.10</a> &nbsp;·&nbsp;
+  <a href="https://github.com/VoxaAILabs/VoxaGame/releases/download/v0.3.10/VoxaGame-0.3.10-mac-arm64.dmg">Mac 版をダウンロード（Apple シリコン） DMG v0.3.10</a> &nbsp;·&nbsp;
   <a href="https://voxa3d.ai/voxagame/"><strong>公式サイト ↗</strong></a>
 </p>
 
@@ -51,7 +51,7 @@
 ## ライブワークベンチ
 
 <p align="center">
-  <img src="./docs/assets/readme/workbench-en.jpg" alt="VoxaGame macOS ワークベンチで Basalt Cove を実機テストプレイしながら、検証済み v2 の AI 編集とチューニングを確認" width="100%" />
+  <img src="./docs/assets/readme/workbench-en.webp" alt="VoxaGame macOS ワークベンチで Basalt Cove を実機テストプレイしながら、検証済み v2 の AI 編集とチューニングを確認" width="100%" />
 </p>
 
 <p align="center"><em>物理挙動やライティングの調整を言葉で伝え、デスクトップ＆タッチ両対応の自動検証を経て、ステージ上で手触りをリアルタイムに追い込めます。</em></p>
@@ -146,7 +146,7 @@
 <table>
   <tr>
     <td width="50%" valign="top">
-      <img src="./docs/assets/readme/feature-home-en.jpg" alt="ライトモードの VoxaGame ホーム画面 — Basalt Cove とフラッグシップ 3D テンプレート" width="100%" /><br />
+      <img src="./docs/assets/readme/feature-home-en.webp" alt="ライトモードの VoxaGame ホーム画面 — Basalt Cove とフラッグシップ 3D テンプレート" width="100%" /><br />
       <strong>ワールド選び、またはひと言からスタート</strong><br />
       <sub>ダーク／ライト両テーマ対応。ホームから好きな 3D ワールドをアレンジしたり、参考画像を添えてオリジナル作品を作ったり、前回の制作をワンクリックで再開できます。</sub>
     </td>

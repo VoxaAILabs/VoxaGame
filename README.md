@@ -11,7 +11,7 @@ Open-source, local-first AI studio for creating playable 3D and 2D games.</p>
 
 <p>
   <a href="https://play.bigsmart.cc/create?play=pixel-dash&amp;lang=en-US"><strong>Play a demo ↗</strong></a> &nbsp;·&nbsp;
-  <a href="https://github.com/VoxaAILabs/VoxaGame/releases/download/v0.3.10/VoxaGame-0.3.10-mac-arm64.dmg">Download for Mac (Apple Silicon) · DMG v0.3.10</a> &nbsp;·&nbsp;
+  <a href="https://github.com/VoxaAILabs/VoxaGame/releases/download/v0.3.10/VoxaGame-0.3.10-mac-arm64.dmg">Download for Mac (Apple Silicon) — DMG v0.3.10</a> &nbsp;·&nbsp;
   <a href="https://voxa3d.ai/voxagame/"><strong>Website ↗</strong></a>
 </p>
 
@@ -51,7 +51,7 @@ Open-source, local-first AI studio for creating playable 3D and 2D games.</p>
 ## Live Studio Workbench
 
 <p align="center">
-  <img src="./docs/assets/readme/workbench-en.jpg" alt="Basalt Cove running live in the VoxaGame macOS Workbench with a verified v2 AI revision and live tuning controls" width="100%" />
+  <img src="./docs/assets/readme/workbench-en.webp" alt="Basalt Cove running live in the VoxaGame macOS Workbench with a verified v2 AI revision and live tuning controls" width="100%" />
 </p>
 
 <p align="center"><em>Describe a physics or lighting change, verify it automatically on desktop and touch, then tune the feel live on stage.</em></p>
@@ -146,7 +146,7 @@ Play and remix 10 Three.js 3D worlds and 2 Phaser 2D games out of the box in the
 <table>
   <tr>
     <td width="50%" valign="top">
-      <img src="./docs/assets/readme/feature-home-en.jpg" alt="VoxaGame Light Mode Home showcasing Basalt Cove and flagship 3D templates" width="100%" /><br />
+      <img src="./docs/assets/readme/feature-home-en.webp" alt="VoxaGame Light Mode Home showcasing Basalt Cove and flagship 3D templates" width="100%" /><br />
       <strong>Start with a world or a single sentence</strong><br />
       <sub>Jump into any flagship world in Dark or Light mode, attach a reference image, or resume your latest project with one click.</sub>
     </td>

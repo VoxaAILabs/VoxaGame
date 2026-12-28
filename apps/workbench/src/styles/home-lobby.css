@@ -78,6 +78,11 @@
 
 #appWindow[data-surface="home"] > #welcome-overlay:not([hidden]) {
   display: block;
+  scrollbar-width: none;
+}
+
+#appWindow #welcome-overlay::-webkit-scrollbar {
+  display: none;
 }
 
 #appWindow[data-surface="home"] > #creator-workspace,

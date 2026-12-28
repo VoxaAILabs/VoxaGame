@@ -11,7 +11,7 @@
 
 <p>
   <a href="https://play.bigsmart.cc/create?play=pixel-dash&amp;lang=zh-CN"><strong>在线试玩 ↗</strong></a> &nbsp;·&nbsp;
-  <a href="https://github.com/VoxaAILabs/VoxaGame/releases/download/v0.3.10/VoxaGame-0.3.10-mac-arm64.dmg">下载 Mac 版（Apple 芯片）· DMG v0.3.10</a> &nbsp;·&nbsp;
+  <a href="https://github.com/VoxaAILabs/VoxaGame/releases/download/v0.3.10/VoxaGame-0.3.10-mac-arm64.dmg">下载 Mac 版（Apple 芯片） DMG v0.3.10</a> &nbsp;·&nbsp;
   <a href="https://voxa3d.ai/voxagame/?lang=zh-CN"><strong>官网 ↗</strong></a>
 </p>
 
@@ -51,7 +51,7 @@
 ## 实时创作工作台
 
 <p align="center">
-  <img src="./docs/assets/readme/workbench-zh.jpg" alt="《玄武岩海湾》在 VoxaGame macOS 工作台实时运行，右侧显示已通过双端验证的 v2 修订与手感滑条" width="100%" />
+  <img src="./docs/assets/readme/workbench-zh.webp" alt="《玄武岩海湾》在 VoxaGame macOS 工作台实时运行，右侧显示已通过双端验证的 v2 修订与手感滑条" width="100%" />
 </p>
 
 <p align="center"><em>一句话提出物理或光影改动，经过桌面与触控双端自动验收后，在舞台实时微调手感。</em></p>
@@ -146,7 +146,7 @@
 <table>
   <tr>
     <td width="50%" valign="top">
-      <img src="./docs/assets/readme/feature-home-zh.jpg" alt="VoxaGame 浅色主题首页展示《玄武岩海湾》与旗舰 3D 模板" width="100%" /><br />
+      <img src="./docs/assets/readme/feature-home-zh.webp" alt="VoxaGame 浅色主题首页展示《玄武岩海湾》与旗舰 3D 模板" width="100%" /><br />
       <strong>从一个世界或一句话开始</strong><br />
       <sub>深浅双色主题无缝切换，从首页任选旗舰作品改编，附上参考图从零原创，或一键继续最近项目。</sub>
     </td>
