@@ -118,43 +118,51 @@ export function trails(scene: T.Scene, root: T.Group, r: Race) {
 
   const ribbons = [createTireRibbon(), createTireRibbon()]
 
-  // Multi-lobe organic billowing coastal tire smoke puff with generous pure-zero outer border!
+  // Organic multi-octave tattered coastal smoke wisp (soft feathered irregular cloud, ZERO countable round dots!)
   const smokeTex = canvasTexture(128, 128, (c) => {
     c.clearRect(0, 0, 128, 128)
     const lobes: readonly [number, number, number, number][] = [
-      [64, 64, 34, 0.56],
-      [50, 56, 26, 0.44],
-      [78, 58, 25, 0.42],
-      [62, 48, 24, 0.40],
-      [56, 74, 24, 0.36],
-      [74, 72, 22, 0.34],
+      [64, 64, 34, 0.24],
+      [44, 56, 28, 0.19],
+      [84, 58, 28, 0.18],
+      [58, 42, 26, 0.17],
+      [74, 46, 24, 0.16],
+      [52, 78, 26, 0.16],
+      [76, 76, 25, 0.15],
+      [36, 68, 20, 0.12],
+      [90, 68, 20, 0.12],
+      [62, 86, 20, 0.11],
+      [64, 34, 18, 0.11],
+      [46, 46, 22, 0.14],
     ]
     for (const [lx, ly, lr, alpha] of lobes) {
       const g = c.createRadialGradient(lx, ly, 2, lx, ly, lr)
-      // Golden-hour warm sunlit cream-apricot core fading into soft warm-mist edge
-      g.addColorStop(0.0, `rgba(255,238,210,${alpha})`)
-      g.addColorStop(0.48, `rgba(244,218,186,${alpha * 0.48})`)
-      g.addColorStop(0.84, `rgba(222,200,180,${alpha * 0.08})`)
+      // Golden-hour warm sunlit cream-apricot core fading cleanly to pure transparent outer veil
+      g.addColorStop(0.0, `rgba(255,240,214,${alpha})`)
+      g.addColorStop(0.50, `rgba(244,220,190,${alpha * 0.42})`)
+      g.addColorStop(0.84, `rgba(226,204,182,${alpha * 0.08})`)
       g.addColorStop(1.0, 'rgba(220,198,178,0)')
       c.fillStyle = g
       c.fillRect(0, 0, 128, 128)
     }
   })
 
-  // Billowing camera-facing tire smoke sprites trailing behind both rear tires during drift & boost!
-  const smokeCount = 32
-  const smokeMat = new T.SpriteMaterial({
-    map: smokeTex,
-    transparent: true,
-    opacity: 0.48,
-    depthWrite: false,
-    color: new T.Color(0xffe7c6),
-  })
+  // Billowing camera-facing tire smoke sprites with per-puff smooth opacity fading (broad overlapping wispy plumes!)
+  const smokeCount = 28
   const smokeGroup = new T.Group()
   root.add(smokeGroup)
   const smokeSprites: T.Sprite[] = []
+  const smokeMats: T.SpriteMaterial[] = []
   for (let k = 0; k < smokeCount; k++) {
-    const sp = new T.Sprite(smokeMat)
+    const sm = new T.SpriteMaterial({
+      map: smokeTex,
+      transparent: true,
+      opacity: 0.28,
+      depthWrite: false,
+      color: new T.Color(0xffe9ca),
+    })
+    smokeMats.push(sm)
+    const sp = new T.Sprite(sm)
     sp.renderOrder = 3
     smokeGroup.add(sp)
     smokeSprites.push(sp)
@@ -263,25 +271,27 @@ export function trails(scene: T.Scene, root: T.Group, r: Race) {
     const showSmoke = showFx && !reduced && (activeDrift || activeJet > 0.25 || (r.wide && r.player.v > 8))
     smokeGroup.visible = showSmoke
     if (showSmoke) {
+      const maxOp = forceHeroEffects ? 0.38 : activeDrift ? 0.34 : 0.22
       for (let k = 0; k < smokeCount; k++) {
         const sp = smokeSprites[k]
-        const f = (k / smokeCount + time * 1.45) % 1
+        const sm = smokeMats[k]
+        const f = (k / smokeCount + time * 1.18) % 1
         const side = k % 2 === 0 ? -1 : 1
-        const driftPush = forceHeroEffects ? -0.45 : (r.drifting || 0) * -0.32
-        const swirlX = Math.sin(k * 2.3 + time * 3.0) * 0.22
-        const riseY = 0.20 + f * 0.92 + Math.sin(f * Math.PI) * 0.24
-        const backZ = 0.92 + f * 3.35
+        const driftPush = forceHeroEffects ? -0.42 : (r.drifting || 0) * -0.32
+        const swirlX = Math.sin(k * 2.3 + time * 2.6) * 0.28
+        const riseY = 0.22 + f * 1.05 + Math.sin(f * Math.PI) * 0.26
+        const backZ = 0.90 + f * 3.65
         sp.position.set(
-          side * (1.06 + f * 0.56) + swirlX + driftPush * f,
+          side * (1.04 + f * 0.62) + swirlX + driftPush * f,
           riseY,
           backZ,
         )
-        const envelope = Math.sin(f * Math.PI)
-        const sc = envelope * (0.68 + f * 1.48) * (activeDrift ? 1.15 : 0.78)
-        sp.scale.setScalar(Math.max(0.02, sc))
-        sp.material.rotation = k * 0.9 + f * 1.4
+        const envelope = Math.pow(Math.sin(f * Math.PI), 1.25)
+        const sc = (0.95 + f * 1.65) * (activeDrift ? 1.16 : 0.85)
+        sp.scale.setScalar(sc)
+        sm.opacity = envelope * (1 - f * 0.38) * maxOp
+        sm.rotation = k * 1.17 + f * 1.35
       }
-      smokeMat.opacity = forceHeroEffects ? 0.52 : activeDrift ? 0.46 : 0.30
     }
 
     for (const rib of ribbons) rib.mesh.visible = !front && !r.final && r.clock > 0
@@ -298,7 +308,7 @@ export function trails(scene: T.Scene, root: T.Group, r: Race) {
       markTex.dispose()
       ribbonMat.dispose()
       smokeTex.dispose()
-      smokeMat.dispose()
+      for (const sm of smokeMats) sm.dispose()
       flares.dispose()
       haze.dispose()
     },

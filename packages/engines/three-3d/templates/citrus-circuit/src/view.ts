@@ -19,7 +19,7 @@ function createKartMaterial(side: T.Side, isFurPart: boolean): T.MeshPhysicalMat
     envMapIntensity: isFurPart ? 0.28 : 0.74,
     side,
   })
-  mat.customProgramCacheKey = () => `citrus-kart-golden-nanolize-v5-${side}-${isFurPart ? 1 : 0}`
+  mat.customProgramCacheKey = () => `citrus-kart-golden-nanolize-v6-${side}-${isFurPart ? 1 : 0}`
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uSunDir = { value: SUN_DIRECTION.clone() }
     shader.vertexShader = shader.vertexShader
@@ -87,30 +87,14 @@ function createKartMaterial(side: T.Side, isFurPart: boolean): T.MeshPhysicalMat
         // Subtle lower-chassis road grit scuffing below y = 0.34m
         float lowerWear = (1.0 - smoothstep(0.24, 0.42, vLocalPos.y)) * (1.0 - step(0.85, vMatParams.x));
         diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 0.84 + vec3(0.03, 0.025, 0.02), lowerWear * 0.35);
-        // Tactile directional fur-strand tonal breakup on all fur surfaces (zero smooth plastic spheres!)
+        // Silky velvety Pixar fur-strand tonal sheen (zero coarse burlap/popcorn blotches!)
         float isFurVert = step(0.87, vMatParams.x) * (1.0 - step(0.01, vMatParams.y)) * (1.0 - step(0.01, vMatParams.z));
         if (isFurVert > 0.5) {
-          vec3 strandCoord = vec3(vLocalPos.x * 52.0, vLocalPos.y * 20.0, vLocalPos.z * 52.0);
+          vec3 strandCoord = vec3(vLocalPos.x * 78.0, vLocalPos.y * 34.0, vLocalPos.z * 78.0);
           float strand1 = furNoise(strandCoord);
-          float strand2 = furNoise(strandCoord * 2.5 + vec3(7.1, 3.3, 11.7));
-          float strand = strand1 * 0.60 + strand2 * 0.40;
-          diffuseColor.rgb *= mix(0.76, 1.20, strand);
-        }`,
-      )
-      .replace(
-        '#include <normal_fragment_maps>',
-        `#include <normal_fragment_maps>
-        // Real screen-space derivative (dFdx/dFdy) directional fur-strand micro-bump & leather pebble grain!
-        float bumpFurMask = step(0.87, vMatParams.x) * (1.0 - step(0.01, vMatParams.y)) * (1.0 - step(0.01, vMatParams.z));
-        if (bumpFurMask > 0.5) {
-          vec3 sc = vec3(vLocalPos.x * 58.0, vLocalPos.y * 22.0, vLocalPos.z * 58.0);
-          float hFur = furNoise(sc) * 0.65 + furNoise(sc * 2.3 + vec3(4.1, 9.2, 2.7)) * 0.35;
-          vec3 dPosX = dFdx(vViewPosition);
-          vec3 dPosY = dFdy(vViewPosition);
-          float dHx = dFdx(hFur);
-          float dHy = dFdy(hFur);
-          vec3 surfGrad = normalize(cross(dPosY, normal) * dHx + cross(normal, dPosX) * dHy + vec3(1e-6));
-          normal = normalize(normal - surfGrad * 0.34);
+          float strand2 = furNoise(strandCoord * 2.1 + vec3(7.1, 3.3, 11.7));
+          float strand = strand1 * 0.65 + strand2 * 0.35;
+          diffuseColor.rgb *= mix(0.92, 1.07, strand);
         }`,
       )
       .replace(
@@ -118,9 +102,9 @@ function createKartMaterial(side: T.Side, isFurPart: boolean): T.MeshPhysicalMat
         `#include <roughnessmap_fragment>
         roughnessFactor = clamp(vMatParams.x, 0.06, 0.96);
         float furRoughMask = step(0.87, vMatParams.x) * (1.0 - step(0.01, vMatParams.y));
-        float roughVar = furNoise(vec3(vLocalPos.x * 48.0, vLocalPos.y * 22.0, vLocalPos.z * 48.0)) - 0.5;
+        float roughVar = furNoise(vec3(vLocalPos.x * 56.0, vLocalPos.y * 28.0, vLocalPos.z * 56.0)) - 0.5;
         if (furRoughMask > 0.5) {
-          roughnessFactor = clamp(roughnessFactor + roughVar * 0.20, 0.72, 0.98);
+          roughnessFactor = clamp(roughnessFactor + roughVar * 0.09, 0.82, 0.95);
         } else {
           // Real 3-layer roughness variation across metallic paint, brushed steel, rubber & leather!
           float lowerGrit = (1.0 - smoothstep(0.24, 0.42, vLocalPos.y)) * 0.14;
@@ -146,18 +130,19 @@ function createKartMaterial(side: T.Side, isFurPart: boolean): T.MeshPhysicalMat
         float sunSide = clamp(dot(wN, sunW) * 0.5 + 0.5, 0.0, 1.0);
         float furMask = step(0.87, vMatParams.x) * (1.0 - step(0.01, vMatParams.y)) * (1.0 - step(0.01, vMatParams.z));
         if (furMask > 0.5 || ${isFurPart ? 'true' : 'false'}) {
-          // Pixar tactile anisotropic fur sheen + crisp golden-hour backlight rim (rich dark contrast, zero chalky wash!)
-          float furFresnel = pow(1.0 - ndv, 2.55);
-          float strandSheen = 0.72 + 0.52 * furNoise(vec3(vLocalPos.x * 48.0, vLocalPos.y * 22.0, vLocalPos.z * 48.0));
-          float upBoost = 0.52 + 0.48 * clamp(wN.y * 0.5 + 0.5, 0.0, 1.0);
-          vec3 warmRim = vec3(1.12, 0.66, 0.24) * (0.28 + 0.78 * sunSide) * upBoost;
-          vec3 coolRim = vec3(0.18, 0.36, 0.58) * (1.0 - sunSide) * 0.26;
-          outgoingLight += (warmRim + coolRim) * furFresnel * strandSheen * 0.40;
-          outgoingLight += diffuseColor.rgb * vec3(0.24, 0.13, 0.06) * (0.25 + 0.75 * sunSide) * 0.14;
+          // Plush velvety Pixar anisotropic fur sheen + smooth warm golden-hour backlight rim!
+          float furRim = smoothstep(0.32, 0.94, 1.0 - ndv);
+          float hotEdge = pow(1.0 - ndv, 3.2);
+          float strandSheen = 0.88 + 0.24 * furNoise(vec3(vLocalPos.x * 74.0, vLocalPos.y * 32.0, vLocalPos.z * 74.0));
+          float upBoost = 0.58 + 0.42 * clamp(wN.y * 0.5 + 0.5, 0.0, 1.0);
+          vec3 warmRim = vec3(1.18, 0.72, 0.28) * (0.34 + 0.72 * sunSide) * upBoost;
+          vec3 coolRim = vec3(0.28, 0.44, 0.62) * (1.0 - sunSide) * 0.22;
+          outgoingLight += (warmRim * (furRim * 0.34 + hotEdge * 0.24) + coolRim * furRim) * strandSheen;
+          outgoingLight += diffuseColor.rgb * vec3(0.22, 0.14, 0.08) * (0.30 + 0.70 * sunSide) * 0.16;
         } else {
           // Crisp golden-hour Fresnel rim along metallic lacquer fenders, chrome bezels & bronze rims
-          float edge = pow(1.0 - ndv, 4.0);
-          vec3 rimCol = mix(vec3(0.12, 0.24, 0.40), vec3(0.96, 0.62, 0.26), sunSide);
+          float edge = pow(1.0 - ndv, 3.8);
+          vec3 rimCol = mix(vec3(0.20, 0.32, 0.48), vec3(0.98, 0.66, 0.28), sunSide);
           outgoingLight += edge * rimCol * (0.18 + 0.20 * vMatParams.z);
         }
         #include <opaque_fragment>`,
@@ -284,57 +269,127 @@ function createRacingDecals(id: number): {
   return { noseMesh, rearMesh, disposables: [tex, mat, noseGeo, rearGeo] }
 }
 
-// Create 3-layer HDR incandescent exhaust jet flames aligned straight along the upswept brushed-steel tailpipes!
-function createUpsweptExhaustFlames(parent: T.Group, scaleMult = 1.0) {
+// Build a smooth spherical-cap glass lens facing -Z with true planar XY UVs (ZERO polar UV spiral vortex!)
+function createPlanarConvexLensGeo(radius: number, depth: number, rings = 10, segs = 28): T.BufferGeometry {
+  const posArr: number[] = []
+  const uvArr: number[] = []
+  const idxArr: number[] = []
+  const maxAng = PI * 0.44
+  const sinMax = sin(maxAng)
+  const cosMax = cos(maxAng)
+  // Center apex vertex
+  posArr.push(0, 0, -depth)
+  uvArr.push(0.5, 0.5)
+  for (let ir = 1; ir <= rings; ir++) {
+    const theta = (ir / rings) * maxAng
+    const r = (sin(theta) / sinMax) * radius
+    const z = -depth * ((cos(theta) - cosMax) / (1 - cosMax))
+    for (let is = 0; is < segs; is++) {
+      const phi = (is / segs) * PI * 2
+      const x = cos(phi) * r
+      const y = sin(phi) * r
+      posArr.push(x, y, z)
+      uvArr.push(0.5 + x / (2 * radius), 0.5 + y / (2 * radius))
+    }
+  }
+  // Inner triangle fan (CCW viewed from -Z => outward normal points -Z)
+  for (let is = 0; is < segs; is++) {
+    const next = (is + 1) % segs
+    idxArr.push(0, 1 + next, 1 + is)
+  }
+  for (let ir = 1; ir < rings; ir++) {
+    const r0 = 1 + (ir - 1) * segs
+    const r1 = 1 + ir * segs
+    for (let is = 0; is < segs; is++) {
+      const next = (is + 1) % segs
+      idxArr.push(r0 + is, r0 + next, r1 + is, r0 + next, r1 + next, r1 + is)
+    }
+  }
+  const geo = new T.BufferGeometry()
+  geo.setAttribute('position', new T.Float32BufferAttribute(posArr, 3))
+  geo.setAttribute('uv', new T.Float32BufferAttribute(uvArr, 2))
+  geo.setIndex(idxArr)
+  geo.computeVertexNormals()
+  return geo
+}
+
+// Create 3-layer feathered volumetric golden-white -> tangerine-orange exhaust jet flames!
+function createUpsweptExhaustFlames(parent: T.Group, scaleMult = 1.0, seed = 0) {
   const group = new T.Group()
   parent.add(group)
   const nozzles: T.Group[] = []
   const disposables: Array<{ dispose(): void }> = []
 
-  // Dynamic jagged multi-tongue roaring flame geometry (organic fire burst, NOT a smooth candle cone!)
+  // Soft vertical fire-tongue alpha gradient texture (feathers cleanly to 0 at tip, zero stiff solid cone!)
+  const flameTex = canvasTexture(64, 128, (c) => {
+    c.clearRect(0, 0, 64, 128)
+    const g = c.createLinearGradient(0, 128, 0, 0)
+    g.addColorStop(0.0, 'rgba(255,255,245,0.0)')
+    g.addColorStop(0.10, 'rgba(255,255,245,1.0)')
+    g.addColorStop(0.45, 'rgba(255,240,210,0.92)')
+    g.addColorStop(0.76, 'rgba(255,215,150,0.42)')
+    g.addColorStop(1.0, 'rgba(255,180,80,0.0)')
+    c.fillStyle = g
+    c.fillRect(0, 0, 64, 128)
+    // Subtle vertical plasma streak ribbons
+    for (let k = 0; k < 12; k++) {
+      const x = (k + 0.5) * (64 / 12)
+      const sg = c.createLinearGradient(x, 124, x, 10)
+      sg.addColorStop(0.0, 'rgba(255,255,255,0.28)')
+      sg.addColorStop(0.55, 'rgba(255,245,215,0.22)')
+      sg.addColorStop(1.0, 'rgba(255,220,160,0.0)')
+      c.fillStyle = sg
+      c.fillRect(x - 2, 10, 4, 114)
+    }
+  })
+  flameTex.wrapS = T.RepeatWrapping
+  flameTex.wrapT = T.ClampToEdgeWrapping
+  disposables.push(flameTex)
+
+  // Dynamic jagged multi-tongue roaring flame geometry
   const flameProfile = [
     new T.Vector2(0.056, 0.0),
-    new T.Vector2(0.118, 0.10),
-    new T.Vector2(0.142, 0.26),
-    new T.Vector2(0.110, 0.44),
-    new T.Vector2(0.068, 0.66),
-    new T.Vector2(0.024, 0.86),
+    new T.Vector2(0.122, 0.12),
+    new T.Vector2(0.146, 0.28),
+    new T.Vector2(0.112, 0.48),
+    new T.Vector2(0.068, 0.70),
+    new T.Vector2(0.024, 0.89),
     new T.Vector2(0.0, 1.0),
   ]
-  const flameGeo = new T.LatheGeometry(flameProfile, 14)
+  const flameGeo = new T.LatheGeometry(flameProfile, 16)
   const fp = flameGeo.getAttribute('position')
   for (let k = 0; k < fp.count; k++) {
     const x = fp.getX(k)
     const y = fp.getY(k)
     const z = fp.getZ(k)
     const a = Math.atan2(z, x)
-    const tongue = 1 + 0.28 * sin(a * 5 + y * 9) * clamp(y * 1.6, 0, 1)
+    const tongue = 1 + 0.30 * sin(a * 5 + y * 9.5 + seed) * clamp(y * 1.5, 0, 1)
     fp.setXYZ(k, x * tongue, y, z * tongue)
   }
   flameGeo.computeVertexNormals()
   disposables.push(flameGeo)
 
-  // HDR colors > 1.5 trigger crisp selective UnrealBloomPass for explosive movie-grade jet tongues!
+  // Golden-amber -> white-hot volumetric HDR palette (ZERO pink/magenta tint!)
   const layers = [
-    { color: new T.Color(2.5, 0.62, 0.08), sx: 1.48, sy: 0.82, sz: 1.48, opacity: 0.56, additive: true },
-    { color: new T.Color(3.1, 1.38, 0.18), sx: 1.06, sy: 0.68, sz: 1.06, opacity: 0.90, additive: true },
-    { color: new T.Color(3.8, 3.4, 2.3), sx: 0.60, sy: 0.46, sz: 0.60, opacity: 1.0, additive: false },
+    { color: new T.Color(2.55, 1.08, 0.14), sx: 1.52, sy: 0.92, sz: 1.52, opacity: 0.56, additive: true },
+    { color: new T.Color(3.35, 1.92, 0.30), sx: 1.04, sy: 0.72, sz: 1.04, opacity: 0.88, additive: true },
+    { color: new T.Color(4.20, 3.88, 2.55), sx: 0.58, sy: 0.46, sz: 0.58, opacity: 0.98, additive: true },
   ]
   const mats = layers.map(
     (l) =>
       new T.MeshBasicMaterial({
+        map: flameTex,
         color: l.color,
-        transparent: l.opacity < 1.0,
+        transparent: true,
         opacity: l.opacity,
         blending: l.additive ? T.AdditiveBlending : T.NormalBlending,
-        depthWrite: !l.additive,
+        depthWrite: false,
+        side: T.DoubleSide,
         toneMapped: false,
       }),
   )
   disposables.push(...mats)
 
-  // Exact upswept exhaust direction vector matching sculpt.ts tailpipe tip:
-  // from [s*0.74, 0.79, 1.25] -> [s*0.80, 0.96, 1.48] => delta = [s*0.06, +0.17, +0.23]
   const upAxis = new T.Vector3(0, 1, 0)
   for (const sgn of [-1, 1]) {
     const dir = new T.Vector3(sgn * 0.06, 0.17, 0.23).normalize()
@@ -347,7 +402,8 @@ function createUpsweptExhaustFlames(parent: T.Group, scaleMult = 1.0) {
     layers.forEach((l, j) => {
       const fire = new T.Mesh(flameGeo, mats[j])
       fire.scale.set(l.sx * scaleMult, l.sy * scaleMult, l.sz * scaleMult)
-      fire.position.y = -0.02 + j * 0.02
+      fire.position.y = -0.02 + j * 0.015
+      fire.rotation.y = j * 1.1 + sgn * 0.6 + seed
       mouth.add(fire)
     })
   }
@@ -359,9 +415,12 @@ function createUpsweptExhaustFlames(parent: T.Group, scaleMult = 1.0) {
       group.visible = visible && reach > 0.02
       if (!group.visible) return
       nozzles.forEach((m, j) => {
-        const flicker = reduced ? 1 : 1 + 0.12 * sin(time * 47 + j * 3.7) + 0.06 * cos(time * 79 + j)
-        const radPulse = reduced ? 1 : 0.94 + 0.10 * sin(time * 38 + j * 2.1)
-        m.scale.set(radPulse, Math.max(0.18, reach * flicker), radPulse)
+        // Natural left/right pulse asymmetry so twin exhausts never look like identical static candles!
+        const sideBias = j === 0 ? 1.08 : 0.84
+        const phase = seed + j * 4.3
+        const flicker = reduced ? sideBias : sideBias * (1 + 0.16 * sin(time * (44 + j * 7) + phase) + 0.08 * cos(time * 73 + phase))
+        const radPulse = reduced ? 1 : 0.90 + 0.14 * sin(time * 36 + phase * 1.7)
+        m.scale.set(radPulse, Math.max(0.16, reach * flicker), radPulse)
       })
     },
     dispose() {
@@ -414,19 +473,19 @@ function parts(scene: T.Scene, id: number, shadow: T.Texture) {
   rig.add(decals.noseMesh, decals.rearMesh)
   disposables.push(...decals.disposables)
 
-  // Attach glowing twin vintage chrome-bezel headlight lenses with fluted optical Fresnel glass ribs & warm filament core!
+  // Attach glowing twin vintage chrome-bezel headlight lenses with PLANAR XY UVs (ZERO polar pinch vortex!)
   const bulbTex = canvasTexture(128, 128, (c) => {
     c.clearRect(0, 0, 128, 128)
-    const g = c.createRadialGradient(64, 64, 4, 64, 64, 62)
-    g.addColorStop(0.0, '#fffef2')
-    g.addColorStop(0.28, '#ffe9a8')
-    g.addColorStop(0.62, '#d89c42')
-    g.addColorStop(0.88, '#6e4c24')
-    g.addColorStop(1.0, '#3a2d20')
+    const g = c.createRadialGradient(64, 64, 3, 64, 64, 62)
+    g.addColorStop(0.0, '#fffff6')
+    g.addColorStop(0.24, '#fff1bc')
+    g.addColorStop(0.56, '#ebb454')
+    g.addColorStop(0.84, '#9a6b2e')
+    g.addColorStop(1.0, '#4a361e')
     c.fillStyle = g
     c.fillRect(0, 0, 128, 128)
-    // Vintage vertical glass lens fluting & concentric Fresnel reflector rings
-    c.strokeStyle = 'rgba(255, 245, 210, 0.28)'
+    // Vintage vertical glass lens fluting & crisp concentric Fresnel reflector rings (100% distortion-free!)
+    c.strokeStyle = 'rgba(255, 250, 224, 0.32)'
     c.lineWidth = 2
     for (let x = 14; x <= 114; x += 10) {
       c.beginPath()
@@ -434,52 +493,89 @@ function parts(scene: T.Scene, id: number, shadow: T.Texture) {
       c.lineTo(x, 122)
       c.stroke()
     }
-    c.strokeStyle = 'rgba(72, 46, 18, 0.30)'
-    for (const r of [24, 40, 54]) {
+    c.strokeStyle = 'rgba(92, 62, 22, 0.24)'
+    c.lineWidth = 1.6
+    for (const r of [20, 36, 50]) {
       c.beginPath()
       c.arc(64, 64, r, 0, PI * 2)
       c.stroke()
     }
+    // Crisp hot filament specular highlight slightly upper-left
+    const hg = c.createRadialGradient(54, 52, 1, 54, 52, 16)
+    hg.addColorStop(0.0, 'rgba(255,255,255,0.95)')
+    hg.addColorStop(1.0, 'rgba(255,250,220,0)')
+    c.fillStyle = hg
+    c.fillRect(36, 34, 36, 36)
   })
-  const bulbGeo = new T.SphereGeometry(0.118, 18, 12, 0, PI * 2, 0, PI * 0.58)
+  const bulbGeo = createPlanarConvexLensGeo(0.118, 0.044, 10, 28)
   const bulbMat = new T.MeshStandardMaterial({
     map: bulbTex,
     emissiveMap: bulbTex,
-    color: 0xfff5d8,
-    emissive: 0xffd270,
-    emissiveIntensity: 1.95,
-    roughness: 0.12,
-    metalness: 0.08,
+    color: 0xfff6dc,
+    emissive: 0xffd472,
+    emissiveIntensity: 1.85,
+    roughness: 0.10,
+    metalness: 0.06,
     toneMapped: false,
   })
   disposables.push(bulbTex, bulbGeo, bulbMat)
   for (const s of [-1, 1]) {
     const lens = new T.Mesh(bulbGeo, bulbMat)
-    lens.position.set(s * 0.565, 0.635, -1.192)
-    lens.rotation.set(-PI / 2, 0, s * 0.06)
-    lens.scale.set(1.0, 0.55, 1.0)
+    lens.position.set(s * 0.565, 0.635, -1.196)
+    lens.rotation.set(0, s * 0.06, 0)
     rig.add(lens)
   }
 
+  // Sleek compact dark-tinted curved mini aero cockpit windscreen ahead of steering wheel (matches reference.jpg!)
+  const wsGeo = new T.PlaneGeometry(0.70, 0.28, 16, 6)
+  const wp = wsGeo.getAttribute('position')
+  for (let k = 0; k < wp.count; k++) {
+    const x = wp.getX(k)
+    const y = wp.getY(k)
+    const uNorm = x / 0.35
+    const vNorm = (y + 0.14) / 0.28
+    const archY = y - uNorm * uNorm * 0.055 * vNorm
+    const curveZ = uNorm * uNorm * 0.155 + vNorm * 0.145
+    wp.setXYZ(k, x * (1 - 0.14 * vNorm), archY, curveZ)
+  }
+  wsGeo.computeVertexNormals()
+  const wsMat = new T.MeshPhysicalMaterial({
+    color: 0x0e1926,
+    transparent: true,
+    opacity: 0.74,
+    roughness: 0.04,
+    metalness: 0.16,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.02,
+    envMapIntensity: 2.0,
+    side: T.DoubleSide,
+    depthWrite: false,
+  })
+  const windscreen = new T.Mesh(wsGeo, wsMat)
+  windscreen.position.set(0, 0.96, -0.555)
+  windscreen.renderOrder = 2
+  rig.add(windscreen)
+  disposables.push(wsGeo, wsMat)
+
   // Hero Raccoon oversized vintage aviator goggle translucent convex sky-reflective blue glass lenses!
   if (id === 0 && nodes.head) {
-    const lensGeo = new T.SphereGeometry(0.215, 22, 16, 0, PI * 2, 0, PI * 0.52)
+    const lensGeo = createPlanarConvexLensGeo(0.212, 0.072, 10, 26)
     const lensMat = new T.MeshPhysicalMaterial({
-      color: 0x103c70,
+      color: 0x1e5c9c,
       transparent: true,
-      opacity: 0.56,
+      opacity: 0.34,
       roughness: 0.04,
-      metalness: 0.18,
+      metalness: 0.14,
       clearcoat: 1.0,
       clearcoatRoughness: 0.02,
-      envMapIntensity: 2.1,
+      envMapIntensity: 2.0,
       depthWrite: false,
     })
-    const specGeo = new T.SphereGeometry(0.055, 12, 8)
+    const specGeo = new T.SphereGeometry(0.052, 12, 8)
     const specMat = new T.MeshBasicMaterial({
-      color: new T.Color(1.15, 1.24, 1.32),
+      color: new T.Color(1.22, 1.30, 1.38),
       transparent: true,
-      opacity: 0.52,
+      opacity: 0.48,
       blending: T.AdditiveBlending,
       depthWrite: false,
     })
@@ -491,46 +587,57 @@ function parts(scene: T.Scene, id: number, shadow: T.Texture) {
       const yawG = -s * 0.25
       const gLens = new T.Mesh(lensGeo, lensMat)
       gLens.position.set(gx, gy, gz)
-      gLens.rotation.set(-PI / 2 + 0.04, yawG, 0, 'YXZ')
-      gLens.scale.set(1.06, 0.44, 0.88)
+      gLens.rotation.set(0.04, yawG, 0, 'YXZ')
+      gLens.scale.set(1.04, 0.86, 1.0)
       nodes.head.add(gLens)
 
       // Subtle crisp curved sky-reflection highlight arc on upper-left of each convex goggle lens
       const glint = new T.Mesh(specGeo, specMat)
-      glint.position.set(gx - 0.055, gy + 0.065, gz - 0.088)
-      glint.scale.set(1.4, 0.52, 0.35)
+      glint.position.set(gx - 0.055, gy + 0.065, gz - 0.075)
+      glint.scale.set(1.4, 0.50, 0.30)
       glint.rotation.set(0.25, yawG, 0.38)
       nodes.head.add(glint)
     }
   }
 
   // Upswept exhaust flames for every kart (hero roars on boost & glows on fast drift; rivals glow during race!)
-  const flames = createUpsweptExhaustFlames(rig, id === 0 ? 1.0 : 0.82)
+  const flames = createUpsweptExhaustFlames(rig, id === 0 ? 1.0 : 0.80, id * 2.13)
 
-  // Rival warm sunlit rear dust plume (gives #3 Shiba Inu authentic racing dust trail just like reference.jpg!)
+  // Rival warm sunlit wispy coastal dust trail (broad overlapping wisps, ZERO countable dots, hidden on idle start grid!)
   let rivalDust: T.Group | null = null
   const rivalDustSprites: T.Sprite[] = []
   if (id !== 0) {
-    const rDustTex = canvasTexture(64, 64, (c) => {
-      c.clearRect(0, 0, 64, 64)
-      const g = c.createRadialGradient(32, 32, 2, 32, 32, 24)
-      g.addColorStop(0.0, 'rgba(255,235,205,0.52)')
-      g.addColorStop(0.55, 'rgba(240,214,182,0.22)')
-      g.addColorStop(1.0, 'rgba(228,200,172,0)')
-      c.fillStyle = g
-      c.fillRect(0, 0, 64, 64)
+    const rDustTex = canvasTexture(128, 128, (c) => {
+      c.clearRect(0, 0, 128, 128)
+      const lobes: readonly [number, number, number, number][] = [
+        [64, 64, 38, 0.22],
+        [46, 56, 30, 0.18],
+        [82, 58, 28, 0.16],
+        [58, 44, 26, 0.15],
+        [72, 76, 26, 0.14],
+        [44, 72, 24, 0.12],
+      ]
+      for (const [lx, ly, lr, a] of lobes) {
+        const g = c.createRadialGradient(lx, ly, 2, lx, ly, lr)
+        g.addColorStop(0.0, `rgba(255,238,210,${a})`)
+        g.addColorStop(0.55, `rgba(242,216,184,${a * 0.42})`)
+        g.addColorStop(1.0, 'rgba(228,200,172,0)')
+        c.fillStyle = g
+        c.fillRect(0, 0, 128, 128)
+      }
     })
-    const rDustMat = new T.SpriteMaterial({
-      map: rDustTex,
-      transparent: true,
-      opacity: 0.42,
-      depthWrite: false,
-    })
-    disposables.push(rDustTex, rDustMat)
+    disposables.push(rDustTex)
     rivalDust = new T.Group()
     root.add(rivalDust)
-    for (let k = 0; k < 10; k++) {
-      const sp = new T.Sprite(rDustMat)
+    for (let k = 0; k < 12; k++) {
+      const spMat = new T.SpriteMaterial({
+        map: rDustTex,
+        transparent: true,
+        opacity: 0.24,
+        depthWrite: false,
+      })
+      disposables.push(spMat)
+      const sp = new T.Sprite(spMat)
       rivalDust.add(sp)
       rivalDustSprites.push(sp)
     }
@@ -589,11 +696,11 @@ function parts(scene: T.Scene, id: number, shadow: T.Texture) {
           0.06,
         )
       }
-      // Dynamic split red cloth scarf streaming cleanly up-and-back against the cerulean sky!
-      nodes.bandanna.rotation.y = forceHeroPose ? -0.18 : front ? 0.52 : -0.14 + yaw * 0.36
-      nodes.bandanna.position.set(-0.34, 1.43, 0.26)
-      nodes.bandanna.rotation.x = forceHeroPose ? 0.22 : front ? 0.08 : -0.04 - jet * 0.12
-      nodes.bandanna.scale.set(1, 1, forceHeroPose ? 1.15 : front ? 0.96 : 1.0)
+      // Dynamic split red cloth scarf streaming cleanly high & outward against the cerulean sky!
+      nodes.bandanna.rotation.y = forceHeroPose ? -0.16 : front ? 0.50 : -0.12 + yaw * 0.36
+      nodes.bandanna.position.set(-0.30, 1.43, 0.22)
+      nodes.bandanna.rotation.x = forceHeroPose ? 0.14 : front ? 0.06 : -0.04 - jet * 0.10
+      nodes.bandanna.scale.set(1, 1, forceHeroPose ? 1.12 : front ? 0.96 : 1.0)
       for (let k = 0; k < cloth.count; k++) {
         const z = rest[k * 3 + 2]
         const waveSpeed = forceHeroPose ? 18 : 9 + v * 0.46
@@ -611,9 +718,9 @@ function parts(scene: T.Scene, id: number, shadow: T.Texture) {
       for (const k of wheel) {
         const frontWheel = k.startsWith('wheel_f')
         const steerAngle = forceHeroPose
-          ? 0.44
+          ? -0.34
           : front
-            ? 0.22
+            ? -0.24
             : -steer * 0.34 - yaw * 0.52
         nodes[k].rotation.set(
           -spin / (frontWheel ? 0.375 : 0.445),
@@ -623,16 +730,24 @@ function parts(scene: T.Scene, id: number, shadow: T.Texture) {
         )
       }
       if (rivalDust) {
-        const showDust = (!front && v > 8 && !reduced) || forceHeroPose
+        const showDust = (!front && v > 10 && !reduced) || forceHeroPose
         rivalDust.visible = showDust
         if (showDust) {
           for (let k = 0; k < rivalDustSprites.length; k++) {
-            const f = (k / rivalDustSprites.length + t * 1.6) % 1
+            const f = (k / rivalDustSprites.length + t * 1.15) % 1
             const side = k % 2 === 0 ? -1 : 1
             const sp = rivalDustSprites[k]
-            sp.position.set(side * (1.02 + f * 0.42), 0.22 + f * 0.65, 1.05 + f * 2.8)
-            const sc = Math.sin(f * PI) * (0.55 + f * 1.15)
-            sp.scale.setScalar(Math.max(0.02, sc))
+            sp.position.set(
+              side * (0.98 + f * 0.52) + sin(k * 2.1 + t * 2.4) * 0.18,
+              0.24 + f * 0.85,
+              1.05 + f * 3.1,
+            )
+            const env = Math.sin(f * PI)
+            const sc = 0.85 + f * 1.45
+            sp.scale.setScalar(sc)
+            const sm = sp.material as T.SpriteMaterial
+            sm.opacity = env * (1 - f * 0.35) * 0.28
+            sm.rotation = k * 1.1 + f * 1.2
           }
         }
       }
@@ -787,7 +902,7 @@ export function stage(ctx: any, r: Race, banner: string) {
         model.root.rotation.set(slope, heading(shibaS) - 0.22, 0, 'YXZ')
         model.rig.rotation.z = 0.038
         model.animate(refTime, 25, 29, -0.22, 0.35, false, 0.72, false, true)
-        model.flames.update(true, 0.88, refTime + 0.4, false)
+        model.flames.update(true, 0.68, refTime + 1.37, false)
       } else {
         model.root.visible = false
       }
@@ -1085,22 +1200,32 @@ function createSparks(exhaust: T.Group) {
     if (!mesh.visible) return
     const boostMode = forceShow || !!r.boost
     for (let j = 0; j < count; j++) {
-      const speed = boostMode ? 2.85 : 2.35
-      const f = (j * 0.371 + t * speed) % 1
+      // Deterministic per-particle hash for organic randomized streak lengths, spray spread & ballistic bounce arcs!
+      const h1 = Math.abs(sin(j * 12.9898 + 1.23))
+      const h2 = Math.abs(sin(j * 78.233 + 4.56))
+      const h3 = Math.abs(sin(j * 37.719 + 9.12))
+      const speed = (boostMode ? 2.55 : 2.15) * (0.72 + h1 * 0.62)
+      const f = (j * 0.371 + h2 * 0.43 + t * speed) % 1
       const s = j % 2 ? 1 : -1
       const mag = boostMode ? 1.0 : 0.48 + 0.52 * r.charge
-      const fanOut = (0.28 + 1.05 * abs(sin(j * 1.9))) * f
-      const arcLift = sin(f * PI) * (0.14 + 0.72 * abs(sin(j * 2.7)))
-      // Anchor right at wide rear tire contact patches (x = ±1.06, z = 0.88) spraying dynamically backward & outward!
-      pose.position.set(
-        s * (1.02 + fanOut * (s < 0 ? 1.15 : 0.85)),
-        0.07 + arcLift + f * 0.22,
-        0.90 + f * (boostMode ? 3.55 : 2.55),
-      )
-      const fade = (1 - f) * mag * (reduced ? 0.55 : 1.0)
-      const streakLen = (j % 5 === 0 ? 0.68 : 0.42) * fade
-      pose.scale.set(0.022 * fade, 0.022 * fade, streakLen)
-      pose.rotation.set(-0.22 + 0.48 * cos(f * PI), s * (0.22 + 0.28 * abs(sin(j))), 0)
+      const vx = s * (0.35 + h2 * 1.45) * (s < 0 ? 1.18 : 0.88)
+      const vy0 = 0.65 + h3 * 1.65
+      const vz = (boostMode ? 2.9 : 2.1) * (0.75 + h1 * 0.65)
+      const grav = 2.65
+      let py = 0.06 + vy0 * f - 0.5 * grav * f * f
+      let dy = vy0 - grav * f
+      if (py < 0.04) {
+        py = 0.04 + Math.abs(py - 0.04) * 0.42
+        dy = Math.abs(dy) * 0.42
+      }
+      pose.position.set(s * 1.02 + vx * f, py, 0.90 + vz * f)
+      const fade = Math.pow(1 - f, 0.85) * mag * (reduced ? 0.55 : 1.0)
+      const streakLen = (0.24 + h3 * 0.54) * fade
+      const widthS = (0.015 + h1 * 0.014) * fade
+      pose.scale.set(widthS, widthS, streakLen)
+      const pitch = -Math.atan2(dy, vz)
+      const yawS = Math.atan2(vx, vz)
+      pose.rotation.set(pitch, yawS, 0, 'YXZ')
       pose.updateMatrix()
       const color = glow[!forceShow && r.charge < 0.35 && !power && !r.hit ? 3 : j % 3]
       for (let k = 0; k < vertices.count; k++) {

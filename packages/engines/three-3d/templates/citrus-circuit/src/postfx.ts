@@ -46,22 +46,21 @@ const GoldenHourCinemaShader = {
       col = clamp(col, vec3(0.0), vec3(24.0));
 
       // Filmic golden-hour split-tone grading in linear HDR space:
-      // Warm amber-gold lift in sunlit mid-highlights + deep cool Mediterranean teal-blue shadows (zero washed-out haze!).
+      // Warm golden-amber highlight sheen + luminous warm-neutral Riviera shadows (ZERO indigo shadow crush!).
       float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
-      float shadowMask = 1.0 - smoothstep(0.02, 0.28, luma);
-      float highMask = smoothstep(0.26, 1.15, luma);
-      vec3 shadowTint = vec3(0.92, 0.97, 1.08);
-      vec3 highlightTint = vec3(1.05, 1.00, 0.93);
-      col *= mix(vec3(1.0), shadowTint, shadowMask * 0.48);
-      col *= mix(vec3(1.0), highlightTint, highMask * 0.50);
+      float shadowMask = 1.0 - smoothstep(0.02, 0.30, luma);
+      float highMask = smoothstep(0.28, 1.15, luma);
+      vec3 shadowTint = vec3(0.97, 0.99, 1.035);
+      vec3 highlightTint = vec3(1.045, 1.002, 0.935);
+      col *= mix(vec3(1.0), shadowTint, shadowMask * 0.36);
+      col *= mix(vec3(1.0), highlightTint, highMask * 0.48);
 
-      // Gentle cinematic contrast around 0.18 middle grey + vivid saturation so fiery orange & turquoise pop!
-      col = max(vec3(0.0), (col - 0.16) * 1.07 + 0.16);
+      // Gentle chromatic vibrancy without crushing dark tarmac or shadow detail
       float lumaPost = dot(col, vec3(0.2126, 0.7152, 0.0722));
-      col = max(vec3(0.0), mix(vec3(lumaPost), col, 1.10));
+      col = max(vec3(0.0), mix(vec3(lumaPost), col, 1.05));
 
       // Gentle optical cinema lens vignette (keeps center crisp and frames the golden vista)
-      float vig = 1.0 - smoothstep(0.46, 0.98, dist) * (0.16 + boostFx * 0.05);
+      float vig = 1.0 - smoothstep(0.48, 1.00, dist) * (0.14 + boostFx * 0.05);
       col *= vig;
 
       gl_FragColor = vec4(col, 1.0);

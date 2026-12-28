@@ -3,7 +3,7 @@ import { pos, length } from './race'
 import { HORIZON_COLOR, HORIZON_SUN_COLOR, SUN_DIRECTION } from './atmosphere'
 import type { CitrusTextures } from './textures'
 
-export const SEA_LEVEL = -1.45
+export const SEA_LEVEL = -2.65
 
 interface TrackSample {
   x: number
@@ -31,10 +31,10 @@ for (let i = 0; i < SAMPLE_COUNT; i++) {
 const coveIslet1 = pos(122, -22, 0)
 const coveIslet2 = pos(296, -22, 0)
 export const ISLETS = [
-  { x: -4, z: -72, r: 14.2, topY: 5.5, sheer: true },
-  { x: 206, z: -50, r: 11.4, topY: 2.2, sheer: false },
-  { x: coveIslet1.x, z: coveIslet1.z, r: 10.4, topY: 1.1, sheer: false },
-  { x: coveIslet2.x, z: coveIslet2.z, r: 10.4, topY: 1.1, sheer: false },
+  { x: -10, z: -80, r: 14.8, topY: 5.4, sheer: true },
+  { x: 206, z: -50, r: 11.4, topY: 1.8, sheer: false },
+  { x: coveIslet1.x, z: coveIslet1.z, r: 10.4, topY: 0.8, sheer: false },
+  { x: coveIslet2.x, z: coveIslet2.z, r: 10.4, topY: 0.8, sheer: false },
 ] as const
 
 // Winding hillside cobblestone path polylines connecting village terraces up to the hilltop piazza (76, -18).
@@ -198,10 +198,10 @@ function sampleTerrainHeightFromRel(x: number, z: number, rel: TrackRelation): n
     const inlandY = baseVillageY + Math.max(sculptedHill, cliffShoulder) + (nDetail - 0.5) * 0.65 * Math.max(hillMask, cliffZone)
     height = roadRecess * (1 - edgeBlend) + (inlandY * (1 - crownFlat * 0.72) + crownTarget * (crownFlat * 0.72)) * edgeBlend
   } else {
-    const seawallDrop = smoothstep(7.05, 11.4, rel.dist)
-    const coveDrop = smoothstep(10.2, 24.5, rel.dist)
-    const rockyShelf = (nMacro - 0.48) * 1.8 + (nDetail - 0.5) * 0.72
-    height = rel.roadY - 0.16 - seawallDrop * (1.85 - rockyShelf * 0.55) - coveDrop * 4.5
+    const seawallDrop = smoothstep(7.05, 11.2, rel.dist)
+    const coveDrop = smoothstep(10.0, 23.5, rel.dist)
+    const rockyShelf = (nMacro - 0.48) * 1.6 + (nDetail - 0.5) * 0.65
+    height = rel.roadY - 0.16 - seawallDrop * (2.65 - rockyShelf * 0.55) - coveDrop * 5.2
   }
 
   for (const islet of ISLETS) {
@@ -209,37 +209,35 @@ function sampleTerrainHeightFromRel(x: number, z: number, rel: TrackRelation): n
     if (d < islet.r * 2.2) {
       const rockShape = islet.r * (0.88 + 0.22 * noise2(x * 0.15 + islet.x, z * 0.15 + islet.z))
       if (islet.sheer) {
-        // Dramatic sheer craggy coastal headland cliff promontory plunging straight into the sea!
-        const plateau = 1 - smoothstep(rockShape * 0.58, rockShape * 1.18, d)
+        const plateau = 1 - smoothstep(rockShape * 0.58, rockShape * 1.15, d)
         const cliffFoot = 1 - smoothstep(rockShape * 1.05, rockShape * 1.68, d)
         const cragNoise = (nDetail - 0.5) * 0.85 * (1 - plateau * 0.85)
-        const isletY = -5.6 + (islet.topY + 5.6) * Math.pow(plateau, 0.55) + cliffFoot * 1.3 + cragNoise
+        const isletY = -7.2 + (islet.topY + 7.2) * Math.pow(plateau, 0.52) + cliffFoot * 1.2 + cragNoise
         if (isletY > height) height = isletY
       } else {
         const t = 1 - smoothstep(rockShape * 0.48, rockShape * 1.65, d)
-        const isletY = -5.5 + (islet.topY + 5.5 + (nDetail - 0.5) * 0.5) * Math.pow(t, 0.78)
+        const isletY = -7.0 + (islet.topY + 7.0 + (nDetail - 0.5) * 0.5) * Math.pow(t, 0.78)
         if (isletY > height) height = isletY
       }
     }
   }
 
-  // Submerged reef shoals & rocky cove stacks (including iconic rocky sea stacks at the foot of the lighthouse headland!)
   const reefs: readonly [number, number, number, number][] = [
-    [-22, -62, 5.2, -0.15],
-    [13, -68, 5.4, -0.15],
-    [3, -55, 4.2, -0.25],
-    [-22, 10, 4.6, -0.45],
-    [-28, -36, 4.4, -0.55],
-    [32, -74, 5.2, -0.20],
-    [168, -88, 5.2, -0.35],
-    [194, -10, 4.6, -0.45],
-    [136, 36, 5.4, -0.35],
+    [-28, -70, 5.4, -1.25],
+    [8, -75, 5.4, -1.20],
+    [-4, -62, 4.4, -1.35],
+    [-22, 10, 4.6, -1.55],
+    [-28, -36, 4.4, -1.65],
+    [32, -74, 5.2, -1.30],
+    [168, -88, 5.2, -1.45],
+    [194, -10, 4.6, -1.55],
+    [136, 36, 5.4, -1.45],
   ]
   for (const [rx, rz, rr, rh] of reefs) {
     const d = Math.hypot(x - rx, z - rz)
     if (d < rr * 2.0) {
       const t = 1 - smoothstep(rr * 0.25, rr * 1.65, d)
-      const reefY = -5.2 + (rh + 5.2) * t
+      const reefY = -6.8 + (rh + 6.8) * t
       if (reefY > height) height = reefY
     }
   }
@@ -308,11 +306,11 @@ export function buildIslandAndSea(scene: T.Scene, textures: CitrusTextures): Ter
   terrainGeo.computeVertexNormals()
   const normAttr = terrainGeo.getAttribute('normal')
 
-  // Sun-baked Golden-Hour Mediterranean coastal hillside palette (deep olive scrub, warm golden-ochre limestone cliffs!)
+  // Authentic sun-baked Golden-Hour Mediterranean coastal hillside palette (olive/sage/ochre — ZERO neon green!)
   const col = new T.Color()
-  const cGrassSun = new T.Color(0x6b943c)
-  const cGrassWarm = new T.Color(0x9b8f48)
-  const cGrassLush = new T.Color(0x2f6435)
+  const cGrassSun = new T.Color(0x5c7538)
+  const cGrassWarm = new T.Color(0x9a8646)
+  const cGrassLush = new T.Color(0x314e2c)
   const cPathStone = new T.Color(0xe2d4b8)
   const cOrchardSoil = new T.Color(0xbd9562)
   const cSand = new T.Color(0xe6c894)
@@ -547,48 +545,49 @@ export function buildIslandAndSea(scene: T.Scene, textures: CitrusTextures): Ter
         float chop = mix(0.24, 0.08, clamp(dist / 280.0, 0.0, 1.0));
         vec3 N = normalize(vec3((hC - hX) / eps * chop, 1.0, (hC - hZ) / eps * chop));
 
-        // Translucent emerald-turquoise coastal shallows -> rich Mediterranean teal-cerulean -> deep twilight teal
-        vec3 cShallow = vec3(0.06, 0.56, 0.52);
-        vec3 cMid = vec3(0.03, 0.31, 0.47);
-        vec3 cDeep = vec3(0.02, 0.19, 0.36);
-        float shallowMask = exp(-depth * 0.58);
-        float midMask = exp(-depth * 0.14);
+        // Rich golden-hour Mediterranean teal-sapphire ocean (NO bright noon cyan halo in overview!)
+        vec3 cShallow = vec3(0.06, 0.37, 0.42);
+        vec3 cMid = vec3(0.03, 0.23, 0.37);
+        vec3 cDeep = vec3(0.02, 0.14, 0.29);
+        float shallowMask = exp(-depth * 0.72);
+        float midMask = exp(-depth * 0.16);
         vec3 waterBody = mix(cDeep, cMid, midMask);
-        waterBody = mix(waterBody, cShallow, shallowMask * 0.94);
+        waterBody = mix(waterBody, cShallow, shallowMask * 0.86);
 
-        // Warm golden-hour shallow sand translucency + back-scattered emerald wave crest glow
+        // Warm golden-hour shallow translucency + rich sunlit wave crest scatter
         float caustic = wNoise(p * 1.1 + vec2(uTime * 0.5, -uTime * 0.4));
-        waterBody += vec3(0.08, 0.22, 0.16) * (shallowMask * (0.35 + caustic * 0.65) * 0.48);
-        float sss = pow(max(0.0, dot(V, -L + N * 0.45)), 2.8) * 0.36 + max(0.0, hC) * 0.07;
-        waterBody += vec3(0.04, 0.24, 0.24) * sss;
+        waterBody += vec3(0.06, 0.14, 0.12) * (shallowMask * (0.35 + caustic * 0.65) * 0.36);
+        float sss = pow(max(0.0, dot(V, -L + N * 0.45)), 2.8) * 0.30 + max(0.0, hC) * 0.06;
+        waterBody += vec3(0.04, 0.18, 0.20) * sss;
 
-        // Golden-hour sky reflection via Fresnel
-        float fresnel = 0.04 + 0.96 * pow(1.0 - max(0.0, dot(N, V)), 4.2);
+        // Golden-hour sky reflection via Fresnel (catches warm apricot-gold reflections even in elevated 04-overview!)
+        float fresnel = 0.05 + 0.95 * pow(1.0 - max(0.0, dot(N, V)), 3.8);
         vec3 R = reflect(-V, N);
-        vec3 skyRef = mix(horizonCol, vec3(0.14, 0.36, 0.62), clamp(R.y * 1.5, 0.0, 1.0));
-        vec3 col = mix(waterBody, skyRef, clamp(fresnel * 0.72, 0.0, 0.84));
+        vec3 skyRef = mix(horizonCol, vec3(0.14, 0.34, 0.56), clamp(R.y * 1.4, 0.0, 1.0));
+        vec3 col = mix(waterBody, skyRef, clamp(fresnel * 0.74, 0.0, 0.86));
 
-        // Shimmering low-sun golden-amber glitter path across the Mediterranean waves (triggers crisp selective bloom!)
+        // Broad shimmering low-sun golden-amber glitter path across both chase bay & elevated overview sea!
         vec3 H = normalize(L + V);
-        float sp1 = wNoise(p * 1.75 + vec2(uTime * 1.1, -uTime * 0.8));
-        float sp2 = wNoise(p * 4.10 + vec2(-uTime * 1.35, uTime * 1.05));
-        vec3 Nglint = normalize(N + vec3((sp1 - 0.5) * 0.38, 0.0, (sp2 - 0.5) * 0.38));
-        float specTight = pow(max(0.0, dot(Nglint, H)), 90.0) * 1.85;
-        float specDiamond = pow(max(0.0, dot(Nglint, H)), 320.0) * 3.10 * smoothstep(0.40, 0.76, sp2);
-        float specPath = pow(max(0.0, dot(N, H)), 18.0) * 0.42;
-        col += vec3(1.15, 0.82, 0.40) * (specTight + specPath) + vec3(1.65, 1.32, 0.82) * specDiamond;
+        float sp1 = wNoise(p * 1.65 + vec2(uTime * 1.1, -uTime * 0.8));
+        float sp2 = wNoise(p * 3.90 + vec2(-uTime * 1.35, uTime * 1.05));
+        vec3 Nglint = normalize(N + vec3((sp1 - 0.5) * 0.40, 0.0, (sp2 - 0.5) * 0.40));
+        float specTight = pow(max(0.0, dot(Nglint, H)), 72.0) * 1.75;
+        float specDiamond = pow(max(0.0, dot(Nglint, H)), 280.0) * 2.85 * smoothstep(0.42, 0.76, sp2);
+        float specPath = pow(max(0.0, dot(N, H)), 12.0) * 0.52;
+        col += vec3(1.18, 0.82, 0.40) * (specTight + specPath) + vec3(1.60, 1.28, 0.80) * specDiamond;
 
-        // Crisp double-ring lacy white surf foam lapping rocky cliff promontories & sea stacks!
-        float fn1 = wNoise(p * 0.85 + vec2(uTime * 0.42, -uTime * 0.30));
-        float fn2 = wNoise(p * 2.60 + vec2(-uTime * 0.62, uTime * 0.54));
-        float lace = fn1 * 0.58 + fn2 * 0.42;
-        float dWarp = depth + (lace - 0.5) * 0.36;
-        float innerFoam = (1.0 - smoothstep(0.02, 0.38, dWarp)) * smoothstep(0.28, 0.50, lace + 0.16);
-        float ripplePhase = fract(dWarp * 0.72 - uTime * 0.34);
-        float rippleRing = smoothstep(0.06, 0.14, ripplePhase) * (1.0 - smoothstep(0.18, 0.28, ripplePhase));
-        float outerFoam = rippleRing * (1.0 - smoothstep(0.28, 1.55, depth)) * smoothstep(0.34, 0.58, lace) * 0.85;
-        float foam = clamp(innerFoam + outerFoam, 0.0, 0.94);
-        vec3 foamCol = mix(vec3(0.90, 0.95, 0.98), vec3(1.0, 0.92, 0.82), sunAz * 0.55);
+        // Organic broken wispy shoreline surf foam (breaks up uniform rings so zero artificial cyan island outline!)
+        float fn1 = wNoise(p * 0.48 + vec2(uTime * 0.32, -uTime * 0.24));
+        float fn2 = wNoise(p * 1.85 + vec2(-uTime * 0.54, uTime * 0.48));
+        float patchBreak = smoothstep(0.26, 0.72, wNoise(p * 0.16 + vec2(4.1, 7.3)));
+        float lace = fn1 * 0.55 + fn2 * 0.45;
+        float dWarp = depth + (lace - 0.5) * 0.55;
+        float innerFoam = (1.0 - smoothstep(0.02, 0.36, dWarp)) * smoothstep(0.32, 0.62, lace) * (0.45 + 0.55 * patchBreak);
+        float ripplePhase = fract(dWarp * 0.65 - uTime * 0.30);
+        float rippleRing = smoothstep(0.08, 0.16, ripplePhase) * (1.0 - smoothstep(0.20, 0.30, ripplePhase));
+        float outerFoam = rippleRing * (1.0 - smoothstep(0.25, 1.35, depth)) * smoothstep(0.42, 0.70, lace) * patchBreak * 0.68;
+        float foam = clamp(innerFoam + outerFoam, 0.0, 0.88);
+        vec3 foamCol = mix(vec3(0.88, 0.91, 0.94), vec3(1.0, 0.90, 0.76), clamp(sunAz * 0.65 + 0.15, 0.0, 1.0));
         col = mix(col, foamCol, foam);
 
         // Exact seamless horizon dissolve into golden-to-cerulean sky dome
@@ -687,10 +686,12 @@ export function buildIslandAndSea(scene: T.Scene, textures: CitrusTextures): Ter
         const lz = Math.sin(a) * isl.rz * radScale * coastWarp
         const wx = isl.x + lx * Math.cos(isl.rot) - lz * Math.sin(isl.rot)
         const wz = isl.z + lx * Math.sin(isl.rot) + lz * Math.cos(isl.rot)
-        const n = fbm2(wx * 0.0085 + 3.1, wz * 0.0085 - 2.4)
-        const peak2 = 0.5 + 0.5 * Math.sin(lx * 0.025 + isl.rot * 3.0)
-        const ridge = Math.pow(Math.sin(vt * Math.PI * 0.5), 1.42)
-        const y = iv === 0 ? SEA_LEVEL - 8.5 : SEA_LEVEL - 1.2 + isl.h * ridge * (0.56 + n * 0.44 + peak2 * 0.24)
+        const n = fbm2(wx * 0.011 + 3.1, wz * 0.011 - 2.4)
+        // Asymmetric multi-peak Amalfi coastal mountain ridge silhouette (replaces single smooth cone!)
+        const ridged = 1.0 - Math.abs(fbm2(wx * 0.018 - 5.2, wz * 0.018 + 4.8) * 2.0 - 1.0)
+        const twinCrest = 0.64 + 0.36 * Math.cos(lx * 0.026 - 0.7) + 0.22 * Math.sin(lx * 0.058 + 1.4)
+        const ridge = Math.pow(Math.sin(vt * Math.PI * 0.5), 1.18)
+        const y = iv === 0 ? SEA_LEVEL - 9.5 : SEA_LEVEL - 1.2 + isl.h * ridge * (0.34 + ridged * 0.52 + n * 0.20) * twinCrest
         ip.push(wx, y, wz)
       }
     }

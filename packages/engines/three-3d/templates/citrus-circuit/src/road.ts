@@ -218,7 +218,7 @@ export function buildTrackAndRoadside(scene: T.Scene, textures: CitrusTextures):
     const kBehind = bend(s - 6)
     const curveLoad = clamp01(max(abs(kNow), abs(kAhead) * 0.85, abs(kBehind) * 0.75) * 30)
     const apexSign = Math.sign(abs(kNow) >= abs(kAhead) ? kNow : kAhead)
-    const vCoord = (k * roadSegLen) / 7.5
+    const vCoord = (k * roadSegLen) / 3.8
 
     for (let j = 0; j < colsPerRow; j++) {
       const x = xs[j]
@@ -226,18 +226,18 @@ export function buildTrackAndRoadside(scene: T.Scene, textures: CitrusTextures):
       const pt = f.c.clone().addScaledVector(f.right, x).addScaledVector(f.up, camber)
       rp.push(pt.x, pt.y, pt.z)
       rn.push(f.up.x, f.up.y, f.up.z)
-      ruv.push(us[j], vCoord)
+      ruv.push(us[j] * 2.2, vCoord)
       rSkid.push(curveLoad, us[j], vCoord)
 
-      // Darker rubbered racing line around corner apexes + subtle warm sandstone edge dust
+      // Subtle corner apex rubber darkening + warm coastal shoulder dust feathering near curbs
       const isApexSide = apexSign !== 0 && Math.sign(x) === apexSign && abs(x) > 1.2 && abs(x) < 5.5
-      const rubberDark = curveLoad * (isApexSide ? 0.18 : 0.08)
-      const edgeDust = abs(x) > 5.25 ? 0.05 : 0
-      const baseTone = 0.96 - rubberDark + 0.016 * sin(s * 0.15 + x * 0.25)
+      const rubberDark = curveLoad * (isApexSide ? 0.14 : 0.06)
+      const edgeDust = abs(x) > 5.15 ? 0.08 : 0
+      const baseTone = 0.98 - rubberDark + 0.015 * sin(s * 0.15 + x * 0.25)
       rc.push(
-        clamp01(baseTone + edgeDust * 0.55),
-        clamp01(baseTone + edgeDust * 0.40),
-        clamp01(baseTone - edgeDust * 0.15),
+        clamp01(baseTone + edgeDust * 0.65),
+        clamp01(baseTone + edgeDust * 0.48),
+        clamp01(baseTone + edgeDust * 0.16),
       )
     }
   }
@@ -261,14 +261,14 @@ export function buildTrackAndRoadside(scene: T.Scene, textures: CitrusTextures):
   const roadMat = new T.MeshStandardMaterial({
     map: textures.asphalt.map,
     normalMap: textures.asphalt.normalMap,
-    normalScale: new T.Vector2(0.28, 0.28),
+    normalScale: new T.Vector2(0.82, 0.82),
     roughnessMap: textures.asphalt.roughnessMap,
     roughness: 0.90,
     metalness: 0.0,
-    envMapIntensity: 0.42,
+    envMapIntensity: 0.22,
     vertexColors: true,
   })
-  roadMat.customProgramCacheKey = () => 'citrus-asphalt-golden-nanolize-v5'
+  roadMat.customProgramCacheKey = () => 'citrus-asphalt-golden-pass2-v7'
   roadMat.onBeforeCompile = (shader) => {
     shader.uniforms.uSunDir = { value: SUN_DIRECTION.clone() }
     shader.vertexShader = shader.vertexShader
@@ -312,63 +312,56 @@ export function buildTrackAndRoadside(scene: T.Scene, textures: CitrusTextures):
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
-        // Rich dark mountain asphalt with refined fine mineral aggregate grit (anti-aliased, zero coarse speckles!)
-        float m1 = rNoise(vRoadWorldPos.xz * 0.055);
-        float m2 = rNoise(vRoadWorldPos.xz * 0.24 + vec2(5.2, 8.7));
-        float agg1 = rNoise(vRoadWorldPos.xz * 7.5 + vec2(3.1, 1.7));
-        float agg2 = rNoise(vRoadWorldPos.xz * 18.0 - vec2(7.4, 2.9));
-        float distFade = 1.0 - smoothstep(10.0, 46.0, length(cameraPosition - vRoadWorldPos));
-        float gritMix = mix(0.5, agg1 * 0.62 + agg2 * 0.38, distFade);
-        diffuseColor.rgb *= vec3(0.76, 0.77, 0.82) * (0.86 + m1 * 0.14 + (m2 - 0.5) * 0.08 + (gritMix - 0.5) * 0.12);
+        // Rich gritty coastal mountain tarmac + high-frequency mineral aggregate breakup!
+        float m1 = rNoise(vRoadWorldPos.xz * 0.075);
+        float m2 = rNoise(vRoadWorldPos.xz * 0.34 + vec2(5.2, 8.7));
+        float distFade = 1.0 - smoothstep(18.0, 68.0, length(cameraPosition - vRoadWorldPos));
+        float fine1 = rNoise(vRoadWorldPos.xz * 18.0 + vec2(3.1, 1.7));
+        float fine2 = rNoise(vRoadWorldPos.xz * 48.0 - vec2(7.4, 2.9));
+        float gritMix = mix(0.5, fine1 * 0.52 + fine2 * 0.48, distFade);
+        diffuseColor.rgb *= (0.88 + m1 * 0.14 + (m2 - 0.5) * 0.09 + (gritMix - 0.5) * 0.28);
 
-        // Pronounced sweeping multi-lane dark rubber drift & braking skid arcs sweeping cleanly through bends!
+        // Pronounced concentric sweeping multi-lane dark rubber drift & braking skid arcs (matches reference.jpg!)
         float curveLoad = clamp(vRoadMeta.x, 0.0, 1.0);
         float uL = vRoadMeta.y;
-        float vT = vRoadMeta.z;
-        float driftShift = sin(vT * 0.42) * 0.036;
-        float s1 = exp(-pow((uL - (0.19 + driftShift)) / 0.019, 2.0));
-        float s2 = exp(-pow((uL - (0.29 + driftShift)) / 0.017, 2.0));
-        float s3 = exp(-pow((uL - (0.43 - driftShift * 0.6)) / 0.022, 2.0));
-        float s4 = exp(-pow((uL - (0.57 + driftShift * 0.5)) / 0.020, 2.0));
-        float s5 = exp(-pow((uL - (0.70 - driftShift)) / 0.021, 2.0));
-        float s6 = exp(-pow((uL - (0.81 - driftShift)) / 0.018, 2.0));
-        float skNoise = 0.55 + 0.45 * rNoise(vec2(uL * 54.0, vT * 1.9));
-        float skidArcs = clamp((s1 + s2 + s3 * 0.88 + s4 * 0.88 + s5 + s6) * skNoise, 0.0, 1.0);
-        float skidAmt = skidArcs * mix(0.28, 0.76, smoothstep(0.06, 0.68, curveLoad));
-        diffuseColor.rgb *= (1.0 - skidAmt * 0.68);`,
-      )
-      .replace(
-        '#include <normal_fragment_maps>',
-        `#include <normal_fragment_maps>
-        // Refined distance-faded fine asphalt aggregate micro-bump (sleek Forza tarmac, zero coarse aliasing!)
-        float rDistFade = 1.0 - smoothstep(8.0, 36.0, length(cameraPosition - vRoadWorldPos));
-        if (rDistFade > 0.01) {
-          float hAgg = rNoise(vRoadWorldPos.xz * 9.5) * 0.65 + rNoise(vRoadWorldPos.xz * 21.0 + vec2(8.1, 4.3)) * 0.35;
-          vec3 rDx = dFdx(vViewPosition);
-          vec3 rDy = dFdy(vViewPosition);
-          vec3 rGrad = normalize(cross(rDy, normal) * dFdx(hAgg) + cross(normal, rDx) * dFdy(hAgg) + vec3(1e-6));
-          normal = normalize(normal - rGrad * (0.072 * rDistFade));
-        }`,
+        float vT = vRoadMeta.z * 0.5;
+        float driftShift = sin(vT * 0.38) * 0.042;
+        float s1 = exp(-pow((uL - (0.14 + driftShift)) / 0.017, 2.0));
+        float s2 = exp(-pow((uL - (0.22 + driftShift)) / 0.016, 2.0));
+        float s3 = exp(-pow((uL - (0.35 + driftShift * 0.6)) / 0.019, 2.0));
+        float s4 = exp(-pow((uL - (0.47 - driftShift * 0.4)) / 0.018, 2.0));
+        float s5 = exp(-pow((uL - (0.62 - driftShift * 0.7)) / 0.019, 2.0));
+        float s6 = exp(-pow((uL - (0.73 - driftShift)) / 0.017, 2.0));
+        float s7 = exp(-pow((uL - (0.83 - driftShift)) / 0.016, 2.0));
+        float skNoise = 0.62 + 0.38 * rNoise(vec2(uL * 64.0, vT * 2.4));
+        float skidArcs = clamp((s1 + s2 + s3 * 0.94 + s4 * 0.88 + s5 * 0.94 + s6 + s7) * skNoise, 0.0, 1.0);
+        float skidAmt = skidArcs * mix(0.38, 0.92, smoothstep(0.04, 0.58, curveLoad));
+        diffuseColor.rgb *= (1.0 - skidAmt * 0.64);
+
+        // Subtle lighter warm dusty coastal gravel feathering right beside inner & outer curbs
+        float shoulderDust = (1.0 - smoothstep(0.02, 0.11, min(uL, 1.0 - uL))) * (0.45 + 0.55 * m2);
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.38, 0.33, 0.27), shoulderDust * 0.32);`,
       )
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
-        // Dry granular mountain asphalt (0.76..0.96) with fine aggregate roughness breakup — ZERO buttery glare!
-        float cRoughVar = (rNoise(vRoadWorldPos.xz * 0.09) - 0.5) * 0.14 + (rNoise(vRoadWorldPos.xz * 18.0) - 0.5) * 0.12;
-        roughnessFactor = clamp(roughnessFactor + cRoughVar, 0.76, 0.96);`,
+        // Matte gritty tarmac (0.80..0.95) prevents pale grazing glare washout; worn rubber arcs sheen slightly smoother!
+        float cRoughVar = (rNoise(vRoadWorldPos.xz * 0.11) - 0.5) * 0.10;
+        float fineR = (rNoise(vRoadWorldPos.xz * 34.0) - 0.5) * 0.12;
+        roughnessFactor = clamp(roughnessFactor + cRoughVar + fineR, 0.78, 0.95);`,
       )
       .replace(
         '#include <opaque_fragment>',
-        `// Crisp granular golden-hour grazing sparkle across textured asphalt (keeps dark charcoal tarmac & skid marks readable!)
+        `// Subtle crisp pinpoint stone-aggregate sun sparkle (preserves dark gritty charcoal tarmac & skid arcs!)
         vec3 vDir = normalize(cameraPosition - vRoadWorldPos);
         vec3 sDir = normalize(uSunDir);
         vec3 hVec = normalize(vDir + sDir);
-        float sparkle = pow(rNoise(vRoadWorldPos.xz * 26.0), 2.2);
-        float graze = pow(1.0 - max(0.0, vDir.y), 3.0);
-        float roadGlint = pow(max(0.0, hVec.y), 24.0) * graze * (0.45 + 1.15 * sparkle);
-        float sunForward = pow(max(0.0, dot(normalize(vec3(-vDir.x, 0.0, -vDir.z)), normalize(vec3(sDir.x, 0.0, sDir.z)))), 2.2);
-        outgoingLight += vec3(1.0, 0.74, 0.38) * min(roadGlint, 0.32) * (0.04 + 0.10 * sunForward);
-        outgoingLight = min(outgoingLight, vec3(0.76, 0.66, 0.56));
+        float sparkle = pow(rNoise(vRoadWorldPos.xz * 52.0), 4.0);
+        float graze = pow(1.0 - max(0.0, vDir.y), 2.6);
+        float roadGlint = pow(max(0.0, hVec.y), 36.0) * graze * (0.12 + 1.45 * sparkle);
+        float sunForward = pow(max(0.0, dot(normalize(vec3(-vDir.x, 0.0, -vDir.z)), normalize(vec3(sDir.x, 0.0, sDir.z)))), 2.4);
+        outgoingLight += vec3(1.0, 0.78, 0.44) * min(roadGlint, 0.22) * (0.03 + 0.06 * sunForward);
+        outgoingLight = min(outgoingLight, vec3(0.76, 0.66, 0.54));
         #include <opaque_fragment>`,
       )
   }
@@ -464,6 +457,7 @@ export function buildTrackAndRoadside(scene: T.Scene, textures: CitrusTextures):
   const cIvory = new T.Color(0xebe1cc)
   const tmpCol = new T.Color()
 
+  // Cleanly omit raised seaward curb right across the twin-pillar harbor pier gateway so pedestrians/carts aren't blocked!
   buildTrackExtrusion(
     curbAcc,
     curbSteps,
@@ -480,6 +474,7 @@ export function buildTrackAndRoadside(scene: T.Scene, textures: CitrusTextures):
       tmpCol.multiplyScalar(0.96 + 0.04 * sin(step * 1.9) - scuff)
       return tmpCol
     },
+    (_step, s0) => s0 + (length / curbSteps) * 0.5 >= PIER_OPEN_MIN - 0.2 && s0 <= PIER_OPEN_MAX + 0.2,
   )
   buildTrackExtrusion(
     curbAcc,
@@ -520,15 +515,15 @@ export function buildTrackAndRoadside(scene: T.Scene, textures: CitrusTextures):
   const cDry = new T.Color(0xe6d6bc)
   const cCap = new T.Color(0xdfd0b6)
 
-  // Lower continuous seaward stone cliff embankment (sinks -3.15m into rocky coast — never floating!)
+  // Lower continuous seaward stone cliff embankment (sinks -4.8m deeply into coastal seabed — never floating!)
   buildTrackExtrusion(
     dryStoneAcc,
     wallSteps,
     [
-      { x: -8.50, y: -3.15, u: 0.0, shade: 0.68 },
-      { x: -7.98, y: 0.06, u: 0.92, shade: 0.92 },
-      { x: -7.06, y: 0.06, u: 1.24, shade: 0.96 },
-      { x: -7.10, y: -0.26, u: 1.38, shade: 0.80 },
+      { x: -8.65, y: -4.80, u: 0.0, shade: 0.58 },
+      { x: -7.98, y: 0.06, u: 1.10, shade: 0.90 },
+      { x: -7.06, y: 0.06, u: 1.42, shade: 0.96 },
+      { x: -7.10, y: -0.26, u: 1.56, shade: 0.78 },
     ],
     0.26,
     (step) => tmpCol.copy(cDry).multiplyScalar(0.94 + 0.07 * sin(step * 1.13)),
@@ -596,63 +591,46 @@ export function buildTrackAndRoadside(scene: T.Scene, textures: CitrusTextures):
     )
   }
 
-  // Hand-laid segmented weathered flat limestone capstone slabs crowning the rustic dry-stone walls!
-  const capStepLen = 1.65
-  const capCount = Math.floor(length / capStepLen)
-  const capTones = [0xe4d5ba, 0xd9c7a8, 0xeadcc2, 0xcfbe9f, 0xdfd0b4]
+  // Smooth continuous spline-following weathered limestone coping capstones crowning both dry-stone walls
+  // (ZERO jagged rectangular stair-stepping on curves — matches reference.jpg's smooth curved stone coping!)
+  const capSteps = Math.ceil(length / 1.4)
+  buildTrackExtrusion(
+    stoneCapAcc,
+    capSteps,
+    [
+      { x: 7.02, y: 0.70, u: 0.0, shade: 0.78 },
+      { x: 7.00, y: 0.85, u: 0.16, shade: 0.96 },
+      { x: 7.05, y: 0.87, u: 0.22, shade: 1.0 },
+      { x: 8.02, y: 0.87, u: 0.84, shade: 1.0 },
+      { x: 8.06, y: 0.84, u: 0.90, shade: 0.92 },
+      { x: 8.04, y: 0.70, u: 1.06, shade: 0.76 },
+    ],
+    0.34,
+    (step) => tmpCol.copy(cCap).multiplyScalar(0.94 + 0.06 * sin(step * 1.37)),
+  )
+  buildTrackExtrusion(
+    stoneCapAcc,
+    capSteps,
+    [
+      { x: -8.08, y: 0.62, u: 0.0, shade: 0.78 },
+      { x: -8.10, y: 0.76, u: 0.16, shade: 0.96 },
+      { x: -8.04, y: 0.78, u: 0.22, shade: 1.0 },
+      { x: -7.06, y: 0.78, u: 0.84, shade: 1.0 },
+      { x: -7.02, y: 0.75, u: 0.90, shade: 0.92 },
+      { x: -7.04, y: 0.62, u: 1.06, shade: 0.76 },
+    ],
+    0.34,
+    (step) => tmpCol.copy(cCap).multiplyScalar(0.94 + 0.06 * sin(step * 1.19 + 0.8)),
+    (_step, s0) =>
+      (s0 + (length / capSteps) * 0.5 >= PIER_OPEN_MIN - 0.15 && s0 <= PIER_OPEN_MAX + 0.15) ||
+      !isSeawardStoneParapet(s0 + (length / capSteps) * 0.5),
+  )
 
-  for (let k = 0; k < capCount; k++) {
-    const sMid = (k + 0.5) * capStepLen
-    // Inland dry-stone retaining wall capstones
-    const ptR = pos(sMid, 7.55, 0)
-    origin.makeRotationY(heading(sMid)).setPosition(ptR.x, ptR.y, ptR.z)
-    const capH = 0.14 + (rand() - 0.5) * 0.032
-    const capW = 0.98 + (rand() - 0.5) * 0.07
-    const capL = capStepLen - 0.055
-    const tiltZ = (rand() - 0.5) * 0.03
-    const tiltX = (rand() - 0.5) * 0.025
-    stampGeo(
-      stoneCapAcc,
-      unitBox,
-      origin,
-      capTones[k % capTones.length],
-      (rand() - 0.5) * 0.03,
-      0.72 + capH * 0.45,
-      0,
-      capW,
-      capH,
-      capL,
-      tiltZ,
-      tiltX,
-      (rand() - 0.5) * 0.03,
-      0.16,
-      0.48,
-    )
-
-    // Seaward stone overlook wall capstones (only where seaward stone parapet exists, clear of pier opening!)
-    if (isSeawardStoneParapet(sMid) && (sMid < PIER_OPEN_MIN - 0.3 || sMid > PIER_OPEN_MAX + 0.3)) {
-      const ptL = pos(sMid, -7.54, 0)
-      origin.makeRotationY(heading(sMid)).setPosition(ptL.x, ptL.y, ptL.z)
-      const sCapH = 0.135 + (rand() - 0.5) * 0.024
-      stampGeo(
-        stoneCapAcc,
-        unitBox,
-        origin,
-        capTones[(k + 2) % capTones.length],
-        0,
-        0.64 + sCapH * 0.45,
-        0,
-        1.00,
-        sCapH,
-        capStepLen - 0.05,
-        (rand() - 0.5) * 0.02,
-        (rand() - 0.5) * 0.02,
-        0,
-        0.15,
-        0.48,
-      )
-    }
-  }
+  // Flush limestone threshold paving connecting the tarmac seamlessly through the harbor pier gateway (zero curb blockage!)
+  const midPier = pos(PIER_CENTER_S, -7.56, 0)
+  origin.makeRotationY(heading(PIER_CENTER_S)).setPosition(midPier.x, midPier.y, midPier.z)
+  const openW = PIER_OPEN_MAX - PIER_OPEN_MIN - 0.82
+  stampGeo(stoneCapAcc, unitBox, origin, 0xe4d6be, 0.86, -0.055, 0, 1.48, 0.14, openW + 0.35, 0, 0, 0, 0.10, 0.5)
 
   // Carved stone gateway pillars flanking the EXACT pier opening + descending limestone stairway onto the timber jetty!
   for (const edgeS of [PIER_OPEN_MIN, PIER_OPEN_MAX]) {
@@ -661,9 +639,7 @@ export function buildTrackAndRoadside(scene: T.Scene, textures: CitrusTextures):
     stampGeo(dryStoneAcc, unitBox, origin, 0xe8dac2, 0, 0.58, 0, 0.80, 1.34, 0.80, 0, 0, 0, 0.16, 0.45)
     stampGeo(stoneCapAcc, unitBox, origin, 0xf2e7d2, 0, 1.30, 0, 0.94, 0.15, 0.94, 0, 0, 0, 0.08, 0.45)
   }
-  const midPier = pos(PIER_CENTER_S, -7.56, 0)
   origin.makeRotationY(heading(PIER_CENTER_S)).setPosition(midPier.x, midPier.y, midPier.z)
-  const openW = PIER_OPEN_MAX - PIER_OPEN_MIN - 0.82
   for (let st = 0; st < 3; st++) {
     const stepX = -0.34 - st * 0.48
     const stepY = 0.00 - st * 0.165
@@ -671,6 +647,22 @@ export function buildTrackAndRoadside(scene: T.Scene, textures: CitrusTextures):
   }
   for (const sideZ of [-1, 1]) {
     stampGeo(dryStoneAcc, unitBox, origin, 0xe2d2b8, -0.82, -0.18, sideZ * (openW * 0.5 + 0.08), 1.56, 0.42, 0.22, 0, 0, 0, 0.16, 0.4)
+  }
+
+  // Carved limestone terminal anchor piers at EVERY transition between seaward stone parapet & galvanized W-beam guardrail!
+  // Eliminates raw abrupt W-beam end cutoffs!
+  for (let k = 0; k < wallSteps; k++) {
+    const sCur = (k + 0.5) * WALL_SEG_LEN
+    const sNext = ((k + 1) % wallSteps + 0.5) * WALL_SEG_LEN
+    const curStone = isSeawardStoneParapet(sCur)
+    const nextStone = isSeawardStoneParapet(sNext)
+    if (curStone !== nextStone) {
+      const sEdge = (k + 1) * WALL_SEG_LEN
+      const tp = pos(sEdge, -7.52, 0)
+      origin.makeRotationY(heading(sEdge)).setPosition(tp.x, tp.y, tp.z)
+      stampGeo(dryStoneAcc, unitBox, origin, 0xe4d4ba, 0, 0.46, 0, 0.88, 1.04, 0.72, 0, 0, 0, 0.20, 0.42)
+      stampGeo(stoneCapAcc, unitBox, origin, 0xefe3cd, 0, 1.01, 0, 1.00, 0.13, 0.84, 0, 0, 0, 0.08, 0.42)
+    }
   }
 
   const dryStoneMat = applyWorldBreakup(

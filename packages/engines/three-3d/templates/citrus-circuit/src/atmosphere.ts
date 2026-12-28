@@ -66,16 +66,16 @@ function createMediterraneanIbl(renderer: T.WebGLRenderer): { envMap: T.Texture;
         g += mie * 0.88 + core * 1.08
         b += mie * 0.42 + core * 0.72
       } else {
-        // Turquoise-teal Mediterranean sea bounce seaward (-X/-Z) & warm golden sandstone cliff bounce inland (+X/+Z)
+        // Luminous warm-neutral Riviera sea & sunlit limestone bounce (prevents dark navy-black asphalt shadows!)
         const down = clamp01(-dir.y)
         const landMix = clamp01(dir.x * 0.55 + dir.z * 0.25 + 0.5)
-        const seaR = 0.08 + warmAz * 0.22
-        const seaG = 0.34 + warmAz * 0.14
-        const seaB = 0.46
-        const landR = 0.46
-        const landG = 0.33
-        const landB = 0.22
-        const fade = 0.84 - down * 0.42
+        const seaR = 0.24 + warmAz * 0.18
+        const seaG = 0.36 + warmAz * 0.12
+        const seaB = 0.44
+        const landR = 0.54
+        const landG = 0.46
+        const landB = 0.36
+        const fade = 0.90 - down * 0.34
         r = (seaR * (1 - landMix) + landR * landMix) * fade
         g = (seaG * (1 - landMix) + landG * landMix) * fade
         b = (seaB * (1 - landMix) + landB * landMix) * fade
@@ -252,41 +252,41 @@ export function createAtmosphere(scene: T.Scene, renderer: T.WebGLRenderer): Atm
 
   const ibl = createMediterraneanIbl(renderer)
   scene.environment = ibl.envMap
-  scene.environmentIntensity = 0.68
+  scene.environmentIntensity = 0.72
 
   // Warm golden-coastal atmospheric perspective (aerial depth across cliffs, village & lighthouse headland)
-  scene.fog = new T.FogExp2(FOG_COLOR.getHex(), 0.00175)
+  scene.fog = new T.FogExp2(FOG_COLOR.getHex(), 0.00165)
 
-  // Low golden late-afternoon Mediterranean sun casting long dramatic sculpting shadows & amber highlights
-  const sunLight = new T.DirectionalLight(0xffc674, 3.25)
+  // Low golden late-afternoon Mediterranean sun casting crisp soft-edged sculpting shadows (tightened 24m frustum eliminates jaggies!)
+  const sunLight = new T.DirectionalLight(0xffcf88, 2.95)
   sunLight.castShadow = true
   sunLight.shadow.mapSize.set(2048, 2048)
-  sunLight.shadow.bias = -0.00035
-  sunLight.shadow.normalBias = 0.028
-  const frustum = 36
+  sunLight.shadow.bias = -0.00024
+  sunLight.shadow.normalBias = 0.022
+  sunLight.shadow.radius = 2.8
+  const frustum = 24
   Object.assign(sunLight.shadow.camera, {
     left: -frustum,
     right: frustum,
     top: frustum,
     bottom: -frustum,
     near: 2,
-    far: 155,
+    far: 145,
   })
   scene.add(sunLight, sunLight.target)
 
-  // Cool luminous Mediterranean teal-azure hemisphere sky bounce + warm golden sandstone cliff/road bounce!
-  // Keeps every shadow side rich, painterly, and dimensional (never muddy grey or flat black!).
-  const hemiLight = new T.HemisphereLight(0x5faae6, 0x9c643c, 0.84)
+  // Luminous warm-neutral Riviera sky-ground hemisphere bounce so chase tarmac & cliff shadows NEVER crush to navy-black!
+  const hemiLight = new T.HemisphereLight(0x8ec4ea, 0x9c8872, 1.15)
   scene.add(hemiLight)
 
-  // Cool Mediterranean sea-sky fill light opposite the low golden sun for Pixar cool-shadow / warm-key modeling
-  const skyFill = new T.DirectionalLight(0x4c9ad8, 0.62)
-  skyFill.position.set(34, 18, 26)
+  // Balanced cool-neutral Riviera sea-sky fill opposite the sun (clean readable shadows without oversaturated indigo!)
+  const skyFill = new T.DirectionalLight(0x84b8dc, 0.64)
+  skyFill.position.set(34, 22, 26)
   scene.add(skyFill)
 
-  // Warm cliff/road grazing bounce fill gently lifting underside suspension & wheel-well detail
-  const bounceLight = new T.DirectionalLight(0xe89852, 0.28)
-  bounceLight.position.set(-14, 5, 22)
+  // Subtle warm limestone cliff/road grazing bounce lifting underbody suspension & tire tread detail
+  const bounceLight = new T.DirectionalLight(0xe8ad74, 0.36)
+  bounceLight.position.set(-14, 7, 22)
   scene.add(bounceLight)
 
   const sky = buildSkyDome()
