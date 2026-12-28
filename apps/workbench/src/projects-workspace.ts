@@ -3777,7 +3777,10 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
     const guide = snap.project.skeletonId === "citrus-circuit"
       ? tr(`${displayedName} · ← / → 转向，按住空格漂移，松开加速。点「调手感」更换卡丁车涂装。`,
         `${displayedName} · Steer with ← / →. Hold Space to drift and release to boost. Open Tuning to change kart paint.`)
-      : label;
+      : snap.project.skeletonId === "basalt-cove"
+        ? tr(`${displayedName} · 按 W 起步，A / D 转向，空格拉手刹。沿旗门开到海边，按 C 换视角。可在「调手感」里调整转向响应。`,
+          `${displayedName} · Press W to drive, A / D to steer and Space for the handbrake. Follow the flags to the sea. Press C to change views or open Tuning to adjust steering.`)
+        : label;
     context.stream.addNote("agent", guide, snap.pointers.previewRev !== null ? {} : {
       subtext: tr("可直接试玩。保存改动或生成发布版本时会运行自动验收。",
         "Play now. Checks run when you save changes or build a release."),
