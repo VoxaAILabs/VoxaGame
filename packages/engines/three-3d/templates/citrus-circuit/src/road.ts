@@ -1,5 +1,6 @@
 import * as T from 'three'
 import { pos, heading, bend, length, gate } from './race'
+import { SUN_DIRECTION } from './atmosphere'
 import { applyWorldBreakup, type CitrusTextures } from './textures'
 
 const { PI, abs, max, sin } = Math
@@ -182,21 +183,30 @@ export const PIER_OPEN_MIN = PIER_STEP_START * WALL_SEG_LEN
 export const PIER_OPEN_MAX = PIER_STEP_END * WALL_SEG_LEN
 export const PIER_CENTER_S = ((PIER_STEP_START + PIER_STEP_END) * 0.5) * WALL_SEG_LEN
 
+// Seaward coastal barrier style selector:
+// Curved weathered stone overlook walls at the harbor promenade (s < 20 or s > length - 14) and scenic headland overlooks
+// (s in [40..54] and [205..222]), seamlessly transitioning into galvanized steel W-beam highway guardrails along cliff bends!
+function isSeawardStoneParapet(s: number): boolean {
+  const m = ((s % length) + length) % length
+  return m < 20 || m > length - 14 || (m >= 68 && m <= 84) || (m >= 205 && m <= 222)
+}
+
 export function buildTrackAndRoadside(scene: T.Scene, textures: CitrusTextures): { dispose(): void } {
   const disposables: Array<{ dispose(): void }> = []
   const rand = makeRand(4721)
   const group = new T.Group()
   scene.add(group)
 
-  // --- 1. Clean Stylized-Realistic Coastal Racing Tarmac ---
-  const roadSteps = Math.ceil(length / 2.2)
+  // --- 1. Hero Golden-Hour Coastal Mountain Asphalt with Pronounced Sweeping Corner Rubber Skid Arcs ---
+  const roadSteps = Math.ceil(length / 2.0)
   const roadSegLen = length / roadSteps
-  const xs = [-6.22, -5.25, -2.85, 0, 2.85, 5.25, 6.22]
-  const us = [0.0, 0.08, 0.27, 0.5, 0.73, 0.92, 1.0]
+  const xs = [-6.22, -5.25, -3.20, -1.45, 0, 1.45, 3.20, 5.25, 6.22]
+  const us = [0.0, 0.08, 0.24, 0.38, 0.5, 0.62, 0.76, 0.92, 1.0]
   const rp: number[] = []
   const rn: number[] = []
   const rc: number[] = []
   const ruv: number[] = []
+  const rSkid: number[] = [] // [curveLoad, laneU, trackV] for sweeping multi-strand corner rubber drift arcs!
   const ri: number[] = []
   const colsPerRow = xs.length
 
@@ -205,9 +215,10 @@ export function buildTrackAndRoadside(scene: T.Scene, textures: CitrusTextures):
     const f = trackFrame(s)
     const kNow = bend(s)
     const kAhead = bend(s + 9)
-    const curveLoad = clamp01(max(abs(kNow), abs(kAhead) * 0.85) * 26)
+    const kBehind = bend(s - 6)
+    const curveLoad = clamp01(max(abs(kNow), abs(kAhead) * 0.85, abs(kBehind) * 0.75) * 30)
     const apexSign = Math.sign(abs(kNow) >= abs(kAhead) ? kNow : kAhead)
-    const vCoord = (k * roadSegLen) / 14.5
+    const vCoord = (k * roadSegLen) / 3.6
 
     for (let j = 0; j < colsPerRow; j++) {
       const x = xs[j]
@@ -215,17 +226,19 @@ export function buildTrackAndRoadside(scene: T.Scene, textures: CitrusTextures):
       const pt = f.c.clone().addScaledVector(f.right, x).addScaledVector(f.up, camber)
       rp.push(pt.x, pt.y, pt.z)
       rn.push(f.up.x, f.up.y, f.up.z)
-      ruv.push(us[j], vCoord)
+      // Exact 1:1 isotropic world-meter asphalt UV aspect ratio (12.44m / 3.6m = 3.45 -> ZERO washboard stretch!)
+      ruv.push(us[j] * 3.45, vCoord)
+      rSkid.push(curveLoad, us[j], vCoord)
 
-      // Subtle corner apex rubber darkening + gentle warm sunlit shoulder dust
-      const isApexSide = apexSign !== 0 && Math.sign(x) === apexSign && abs(x) > 1.8 && abs(x) < 5.6
-      const rubberDark = curveLoad * (isApexSide ? 0.12 : 0.05)
-      const edgeDust = abs(x) > 5.25 ? 0.055 : 0
-      const baseTone = 0.98 - rubberDark + 0.018 * sin(s * 0.15 + x * 0.25)
+      // Subtle corner apex rubber darkening + warm coastal shoulder dust feathering near curbs
+      const isApexSide = apexSign !== 0 && Math.sign(x) === apexSign && abs(x) > 1.2 && abs(x) < 5.5
+      const rubberDark = curveLoad * (isApexSide ? 0.14 : 0.06)
+      const edgeDust = abs(x) > 5.15 ? 0.08 : 0
+      const baseTone = 0.98 - rubberDark + 0.015 * sin(s * 0.15 + x * 0.25)
       rc.push(
-        clamp01(baseTone + edgeDust * 0.60),
-        clamp01(baseTone + edgeDust * 0.45),
-        clamp01(baseTone - edgeDust * 0.18),
+        clamp01(baseTone + edgeDust * 0.65),
+        clamp01(baseTone + edgeDust * 0.48),
+        clamp01(baseTone + edgeDust * 0.16),
       )
     }
   }
@@ -243,25 +256,125 @@ export function buildTrackAndRoadside(scene: T.Scene, textures: CitrusTextures):
   roadGeo.setAttribute('normal', new T.Float32BufferAttribute(rn, 3))
   roadGeo.setAttribute('color', new T.Float32BufferAttribute(rc, 3))
   roadGeo.setAttribute('uv', new T.Float32BufferAttribute(ruv, 2))
+  roadGeo.setAttribute('aRoadMeta', new T.Float32BufferAttribute(rSkid, 3))
   roadGeo.setIndex(ri)
-  const roadMat = applyWorldBreakup(
-    new T.MeshStandardMaterial({
-      map: textures.asphalt.map,
-      normalMap: textures.asphalt.normalMap,
-      normalScale: new T.Vector2(0.50, 0.50),
-      roughnessMap: textures.asphalt.roughnessMap,
-      roughness: 0.92,
-      metalness: 0.0,
-      vertexColors: true,
-    }),
-    { scale: 0.038, colorStrength: 0.065, roughStrength: 0.08, sunHighlightWarmth: 0.025 },
-  )
+
+  const roadMat = new T.MeshStandardMaterial({
+    map: textures.asphalt.map,
+    normalMap: textures.asphalt.normalMap,
+    normalScale: new T.Vector2(0.38, 0.38),
+    roughnessMap: textures.asphalt.roughnessMap,
+    roughness: 0.90,
+    metalness: 0.0,
+    envMapIntensity: 0.22,
+    vertexColors: true,
+  })
+  roadMat.customProgramCacheKey = () => 'citrus-asphalt-golden-pass3-v8'
+  roadMat.onBeforeCompile = (shader) => {
+    shader.uniforms.uSunDir = { value: SUN_DIRECTION.clone() }
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        attribute vec3 aRoadMeta;
+        varying vec3 vRoadWorldPos;
+        varying vec3 vRoadMeta;`,
+      )
+      .replace(
+        '#include <worldpos_vertex>',
+        `#include <worldpos_vertex>
+        vec4 rwp = modelMatrix * vec4(transformed, 1.0);
+        vRoadWorldPos = rwp.xyz;
+        vRoadMeta = aRoadMeta;`,
+      )
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform vec3 uSunDir;
+        varying vec3 vRoadWorldPos;
+        varying vec3 vRoadMeta;
+        float rHash(vec2 p){
+          p = fract(p * vec2(123.34, 456.21));
+          p += dot(p, p + 45.32);
+          return fract(p.x * p.y);
+        }
+        float rNoise(vec2 p){
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          f = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(rHash(i), rHash(i + vec2(1.0, 0.0)), f.x),
+            mix(rHash(i + vec2(0.0, 1.0)), rHash(i + vec2(1.0, 1.0)), f.x),
+            f.y
+          );
+        }`,
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        // Rich isotropic coastal mountain tarmac + high-frequency mineral aggregate breakup!
+        float m1 = rNoise(vRoadWorldPos.xz * 0.075);
+        float m2 = rNoise(vRoadWorldPos.xz * 0.34 + vec2(5.2, 8.7));
+        float distFade = 1.0 - smoothstep(18.0, 68.0, length(cameraPosition - vRoadWorldPos));
+        float fine1 = rNoise(vRoadWorldPos.xz * 18.0 + vec2(3.1, 1.7));
+        float fine2 = rNoise(vRoadWorldPos.xz * 48.0 - vec2(7.4, 2.9));
+        float gritMix = mix(0.5, fine1 * 0.52 + fine2 * 0.48, distFade);
+        diffuseColor.rgb *= (0.89 + m1 * 0.12 + (m2 - 0.5) * 0.08 + (gritMix - 0.5) * 0.24);
+
+        // Pronounced concentric sweeping dark rubber drift & braking skid arcs right along foreground apex curbs!
+        float curveLoad = clamp(vRoadMeta.x, 0.0, 1.0);
+        float uL = vRoadMeta.y;
+        float vT = vRoadMeta.z * 0.5;
+        float driftShift = sin(vT * 0.38) * 0.036;
+        float s0 = exp(-pow((uL - (0.095 + driftShift * 0.5)) / 0.015, 2.0));
+        float s1 = exp(-pow((uL - (0.155 + driftShift)) / 0.018, 2.0));
+        float s2 = exp(-pow((uL - (0.230 + driftShift)) / 0.017, 2.0));
+        float s3 = exp(-pow((uL - (0.350 + driftShift * 0.6)) / 0.019, 2.0));
+        float s4 = exp(-pow((uL - (0.475 - driftShift * 0.4)) / 0.018, 2.0));
+        float s5 = exp(-pow((uL - (0.625 - driftShift * 0.7)) / 0.019, 2.0));
+        float s6 = exp(-pow((uL - (0.745 - driftShift)) / 0.018, 2.0));
+        float s7 = exp(-pow((uL - (0.835 - driftShift)) / 0.016, 2.0));
+        float s8 = exp(-pow((uL - (0.905 - driftShift * 0.5)) / 0.015, 2.0));
+        float skNoise = 0.66 + 0.34 * rNoise(vec2(uL * 58.0, vT * 2.2));
+        float skidArcs = clamp((s0 * 0.95 + s1 * 1.12 + s2 * 1.08 + s3 * 0.95 + s4 * 0.88 + s5 * 0.95 + s6 * 1.10 + s7 * 1.12 + s8 * 0.95) * skNoise, 0.0, 1.0);
+        float skidAmt = skidArcs * mix(0.42, 0.96, smoothstep(0.03, 0.52, curveLoad));
+        diffuseColor.rgb *= (1.0 - skidAmt * 0.72);
+
+        // Subtle lighter warm dusty coastal gravel feathering right beside inner & outer curbs
+        float shoulderDust = (1.0 - smoothstep(0.018, 0.095, min(uL, 1.0 - uL))) * (0.45 + 0.55 * m2);
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.39, 0.34, 0.28), shoulderDust * 0.30);`,
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+        // Matte gritty tarmac (0.80..0.95) with subtly smoother worn dark rubber drift arcs!
+        float cRoughVar = (rNoise(vRoadWorldPos.xz * 0.11) - 0.5) * 0.10;
+        float fineR = (rNoise(vRoadWorldPos.xz * 34.0) - 0.5) * 0.11;
+        roughnessFactor = clamp(roughnessFactor + cRoughVar + fineR - skidAmt * 0.14, 0.66, 0.95);`,
+      )
+      .replace(
+        '#include <opaque_fragment>',
+        `// Subtle crisp pinpoint stone-aggregate sun sparkle (preserves dark gritty charcoal tarmac & skid arcs!)
+        vec3 vDir = normalize(cameraPosition - vRoadWorldPos);
+        vec3 sDir = normalize(uSunDir);
+        vec3 hVec = normalize(vDir + sDir);
+        float sparkle = pow(rNoise(vRoadWorldPos.xz * 52.0), 4.0);
+        float graze = pow(1.0 - max(0.0, vDir.y), 2.6);
+        float roadGlint = pow(max(0.0, hVec.y), 36.0) * graze * (0.12 + 1.45 * sparkle);
+        float sunForward = pow(max(0.0, dot(normalize(vec3(-vDir.x, 0.0, -vDir.z)), normalize(vec3(sDir.x, 0.0, sDir.z)))), 2.4);
+        outgoingLight += vec3(1.0, 0.78, 0.44) * min(roadGlint, 0.22) * (0.03 + 0.06 * sunForward);
+        outgoingLight = min(outgoingLight, vec3(0.76, 0.66, 0.54));
+        #include <opaque_fragment>`,
+      )
+  }
+
   const roadMesh = new T.Mesh(roadGeo, roadMat)
   roadMesh.receiveShadow = true
   group.add(roadMesh)
   disposables.push(roadGeo, roadMat)
 
-  // --- 2. Crisp Warm-Ivory Road Markings, Starting Grid Boxes & Checkered Finish Line ---
+  // --- 2. Crisp Weathered Road Edge Lines, Starting Grid & Checkered Finish Line ---
   const paintAcc = newAcc()
   const paintSteps = Math.ceil(length / 1.45)
   const paintSegLen = length / paintSteps
@@ -276,7 +389,7 @@ export function buildTrackAndRoadside(scene: T.Scene, textures: CitrusTextures):
       const f0 = trackFrame(s0)
       const f1 = trackFrame(s1)
       const base = paintAcc.p.length / 3
-      const wear = 0.91 + 0.07 * sin(s0 * 0.37 + x0)
+      const wear = 0.88 + 0.09 * sin(s0 * 0.41 + x0)
       const pts = [
         f0.c.clone().addScaledVector(f0.right, x0).addScaledVector(f0.up, y),
         f0.c.clone().addScaledVector(f0.right, x1).addScaledVector(f0.up, y),
@@ -293,9 +406,11 @@ export function buildTrackAndRoadside(scene: T.Scene, textures: CitrusTextures):
     }
   }
   for (const s of [-1, 1]) {
-    addFlatStrip(s > 0 ? 5.78 : -5.94, s > 0 ? 5.94 : -5.78, 0.014, 0xf2ede0, false)
-    addFlatStrip(s > 0 ? 2.55 : -2.67, s > 0 ? 2.67 : -2.55, 0.014, 0xf5eedb, true)
+    // Crisp continuous white coastal highway outer edge lines
+    addFlatStrip(s > 0 ? 5.76 : -5.94, s > 0 ? 5.94 : -5.76, 0.014, 0xeee8da, false)
   }
+  // Subtle coastal road center dashed line
+  addFlatStrip(-0.075, 0.075, 0.013, 0xe8e0ce, true)
 
   const gridSlots: readonly [number, number][] = [
     [0, 0],
@@ -308,9 +423,9 @@ export function buildTrackAndRoadside(scene: T.Scene, textures: CitrusTextures):
   for (const [gs, gx] of gridSlots) {
     const p = pos(gs, gx, 0.015)
     gridMat.makeRotationY(heading(gs)).setPosition(p.x, p.y, p.z)
-    stampGeo(paintAcc, unitBox, gridMat, 0xf2ecdd, 0, 0, -1.65, 2.25, 0.008, 0.16, 0, 0, 0, 0.03)
+    stampGeo(paintAcc, unitBox, gridMat, 0xeee6d6, 0, 0, -1.65, 2.25, 0.008, 0.16, 0, 0, 0, 0.03)
     for (const side of [-1, 1]) {
-      stampGeo(paintAcc, unitBox, gridMat, 0xf2ecdd, side * 1.12, 0, -0.95, 0.14, 0.008, 1.48, 0, 0, 0, 0.03)
+      stampGeo(paintAcc, unitBox, gridMat, 0xeee6d6, side * 1.12, 0, -0.95, 0.14, 0.008, 1.48, 0, 0, 0, 0.03)
     }
   }
   const gateP = pos(gate, 0, 0.016)
@@ -318,7 +433,7 @@ export function buildTrackAndRoadside(scene: T.Scene, textures: CitrusTextures):
   for (let j = -8; j < 8; j++) {
     for (let k = 0; k < 3; k++) {
       const isLight = (j + k) % 2 === 0
-      const wearCol = isLight ? 0xf4efe2 : 0x202b3e
+      const wearCol = isLight ? 0xf0eadb : 0x1e2432
       stampGeo(paintAcc, unitBox, gridMat, wearCol, 0.74 * (j + 0.5), 0, 0.74 * (k - 1), 0.74, 0.012, 0.74, 0, 0, 0, 0.03)
     }
   }
@@ -327,55 +442,57 @@ export function buildTrackAndRoadside(scene: T.Scene, textures: CitrusTextures):
     new T.MeshStandardMaterial({
       map: textures.stucco.map,
       normalMap: textures.asphalt.normalMap,
-      normalScale: new T.Vector2(0.22, 0.22),
+      normalScale: new T.Vector2(0.28, 0.28),
       roughnessMap: textures.stucco.roughnessMap,
-      roughness: 0.85,
+      roughness: 0.78,
       metalness: 0.0,
       vertexColors: true,
     }),
-    { scale: 0.14, colorStrength: 0.05, roughStrength: 0.06 },
+    { scale: 0.14, colorStrength: 0.06, roughStrength: 0.08 },
   )
   const paintMesh = buildAccMesh(paintAcc, paintMat, group, false, true)
   disposables.push(paintMesh.geometry, paintMat)
 
-  // --- 3. Vibrant Racing Red & Sunlit Ivory 3D Beveled Concrete Curbs ---
+  // --- 3. Low Beveled Weathered Mediterranean Red & Warm-Cream Concrete Apex Curbs ---
   const curbAcc = newAcc()
-  const curbSteps = Math.ceil(length / 1.9)
-  const cRed = new T.Color(0xe63b2f)
-  const cIvory = new T.Color(0xf6f0e2)
+  const curbSteps = Math.ceil(length / 1.85)
+  const cRed = new T.Color(0xc23529)
+  const cIvory = new T.Color(0xebe1cc)
   const tmpCol = new T.Color()
 
+  // Cleanly omit raised seaward curb right across the twin-pillar harbor pier gateway so pedestrians/carts aren't blocked!
   buildTrackExtrusion(
     curbAcc,
     curbSteps,
     [
-      { x: -7.06, y: -0.22, u: 1.0, shade: 0.84 },
-      { x: -6.92, y: 0.115, u: 0.78, shade: 0.96 },
-      { x: -6.30, y: 0.115, u: 0.25, shade: 1.0 },
-      { x: -6.06, y: 0.0, u: 0.0, shade: 0.90 },
+      { x: -7.08, y: -0.22, u: 1.0, shade: 0.80 },
+      { x: -6.94, y: 0.092, u: 0.78, shade: 0.95 },
+      { x: -6.28, y: 0.092, u: 0.22, shade: 1.0 },
+      { x: -6.04, y: 0.0, u: 0.0, shade: 0.88 },
     ],
-    0.42,
+    0.45,
     (step, s) => {
       tmpCol.copy(step % 2 === 0 ? cRed : cIvory)
-      const scuff = clamp01(max(0, -bend(s) * 20)) * 0.08
-      tmpCol.multiplyScalar(0.98 + 0.03 * sin(step * 1.9) - scuff)
+      const scuff = clamp01(max(0, -bend(s) * 22)) * 0.12
+      tmpCol.multiplyScalar(0.96 + 0.04 * sin(step * 1.9) - scuff)
       return tmpCol
     },
+    (_step, s0) => s0 + (length / curbSteps) * 0.5 >= PIER_OPEN_MIN - 0.2 && s0 <= PIER_OPEN_MAX + 0.2,
   )
   buildTrackExtrusion(
     curbAcc,
     curbSteps,
     [
-      { x: 6.06, y: 0.0, u: 0.0, shade: 0.90 },
-      { x: 6.30, y: 0.115, u: 0.25, shade: 1.0 },
-      { x: 6.92, y: 0.115, u: 0.78, shade: 0.96 },
-      { x: 7.06, y: -0.22, u: 1.0, shade: 0.84 },
+      { x: 6.04, y: 0.0, u: 0.0, shade: 0.88 },
+      { x: 6.28, y: 0.092, u: 0.22, shade: 1.0 },
+      { x: 6.94, y: 0.092, u: 0.78, shade: 0.95 },
+      { x: 7.08, y: -0.22, u: 1.0, shade: 0.80 },
     ],
-    0.42,
+    0.45,
     (step, s) => {
       tmpCol.copy(step % 2 === 0 ? cRed : cIvory)
-      const scuff = clamp01(max(0, bend(s) * 20)) * 0.08
-      tmpCol.multiplyScalar(0.98 + 0.03 * sin(step * 2.3) - scuff)
+      const scuff = clamp01(max(0, bend(s) * 22)) * 0.12
+      tmpCol.multiplyScalar(0.96 + 0.04 * sin(step * 2.3) - scuff)
       return tmpCol
     },
   )
@@ -383,185 +500,302 @@ export function buildTrackAndRoadside(scene: T.Scene, textures: CitrusTextures):
     new T.MeshStandardMaterial({
       map: textures.curb.map,
       normalMap: textures.curb.normalMap,
-      normalScale: new T.Vector2(0.75, 0.75),
+      normalScale: new T.Vector2(0.92, 0.92),
       roughnessMap: textures.curb.roughnessMap,
       roughness: 0.76,
       metalness: 0.0,
       vertexColors: true,
     }),
-    { scale: 0.08, colorStrength: 0.04, roughStrength: 0.06 },
+    { scale: 0.09, colorStrength: 0.06, roughStrength: 0.08 },
   )
   const curbMesh = buildAccMesh(curbAcc, curbMat, group, true, true)
   disposables.push(curbMesh.geometry, curbMat)
 
-  // --- 4. Warm Sunlit Mediterranean Cream-Limestone Seawall & Garden Coping ---
-  const stoneAcc = newAcc()
+  // --- 4. HERO Thick Rustic Multi-Course Dry-Stone Retaining Walls (Inland + Seaward Overlooks!) ---
+  const dryStoneAcc = newAcc()
+  const stoneCapAcc = newAcc()
   const wallSteps = WALL_STEPS
-  const cStone = new T.Color(0xf0e6d2)
+  const cDry = new T.Color(0xe6d6bc)
+  const cCap = new T.Color(0xdfd0b6)
 
-  // Lower continuous seawall embankment (sinks -2.85m into coastal cliff — never interrupted!)
+  // Lower continuous seaward stone cliff embankment (sinks -4.8m deeply into coastal seabed — never floating!)
   buildTrackExtrusion(
-    stoneAcc,
+    dryStoneAcc,
     wallSteps,
     [
-      { x: -8.35, y: -2.85, u: 0.0, shade: 0.74 },
-      { x: -7.95, y: 0.08, u: 0.85, shade: 0.94 },
-      { x: -7.08, y: 0.08, u: 1.15, shade: 0.98 },
-      { x: -7.12, y: -0.25, u: 1.28, shade: 0.82 },
+      { x: -8.65, y: -4.80, u: 0.0, shade: 0.58 },
+      { x: -7.98, y: 0.06, u: 1.10, shade: 0.90 },
+      { x: -7.06, y: 0.06, u: 1.42, shade: 0.96 },
+      { x: -7.10, y: -0.26, u: 1.56, shade: 0.78 },
     ],
-    0.20,
-    (step) => tmpCol.copy(cStone).multiplyScalar(0.96 + 0.05 * sin(step * 1.1)),
+    0.26,
+    (step) => tmpCol.copy(cDry).multiplyScalar(0.94 + 0.07 * sin(step * 1.13)),
   )
 
-  // Upper seawall parapet cleanly omits exact step indices [PIER_STEP_START, PIER_STEP_END) so opening matches gate pillars 100%!
+  // Seaward curved weathered stone overlook parapet (strictly on harbor promenade & coastal overlook bends,
+  // smoothly handing off to galvanized W-beam highway guardrails on cliff bends, and cleanly omitting pier opening!)
   buildTrackExtrusion(
-    stoneAcc,
+    dryStoneAcc,
     wallSteps,
     [
-      { x: -7.96, y: 0.04, u: 0.0, shade: 0.90 },
-      { x: -7.94, y: 0.48, u: 0.30, shade: 0.96 },
-      { x: -8.04, y: 0.54, u: 0.36, shade: 1.0 },
-      { x: -8.02, y: 0.66, u: 0.46, shade: 1.0 },
-      { x: -7.08, y: 0.66, u: 0.80, shade: 1.0 },
-      { x: -7.06, y: 0.54, u: 0.88, shade: 0.95 },
-      { x: -7.12, y: 0.48, u: 0.94, shade: 0.90 },
-      { x: -7.12, y: 0.04, u: 1.20, shade: 0.84 },
+      { x: -8.02, y: 0.02, u: 0.0, shade: 0.84 },
+      { x: -7.96, y: 0.64, u: 0.56, shade: 0.96 },
+      { x: -7.12, y: 0.64, u: 1.05, shade: 0.98 },
+      { x: -7.08, y: 0.02, u: 1.52, shade: 0.82 },
     ],
-    0.20,
-    (step) => tmpCol.copy(cStone).multiplyScalar(0.96 + 0.05 * sin(step * 1.37)),
-    (step) => step >= PIER_STEP_START && step < PIER_STEP_END,
+    0.34,
+    (step) => tmpCol.copy(cDry).multiplyScalar(0.93 + 0.08 * sin(step * 1.41)),
+    (step, s0) => (step >= PIER_STEP_START && step < PIER_STEP_END) || !isSeawardStoneParapet(s0 + WALL_SEG_LEN * 0.5),
   )
 
-  // Inland low cream-limestone garden border wall
+  // INNER TRACKSIDE (+x): Thick rustic multi-course dry-stone masonry retaining wall
+  // with strong bottom 15-35cm ground-contact darkening (`shade: 0.48 -> 0.84 -> 0.98`) so wall anchors firmly into curb!
   buildTrackExtrusion(
-    stoneAcc,
+    dryStoneAcc,
     wallSteps,
     [
-      { x: 7.05, y: -0.35, u: 0.0, shade: 0.82 },
-      { x: 7.08, y: 0.36, u: 0.38, shade: 0.94 },
-      { x: 7.03, y: 0.46, u: 0.46, shade: 1.0 },
-      { x: 7.64, y: 0.46, u: 0.78, shade: 1.0 },
-      { x: 7.60, y: 0.35, u: 0.86, shade: 0.93 },
-      { x: 7.68, y: -0.45, u: 1.18, shade: 0.78 },
+      { x: 7.06, y: -0.58, u: 0.0, shade: 0.44 },
+      { x: 7.08, y: 0.08, u: 0.18, shade: 0.56 },
+      { x: 7.10, y: 0.30, u: 0.46, shade: 0.86 },
+      { x: 7.12, y: 0.72, u: 0.96, shade: 0.98 },
+      { x: 7.98, y: 0.72, u: 1.56, shade: 0.98 },
+      { x: 8.06, y: -0.68, u: 2.42, shade: 0.48 },
     ],
-    0.22,
-    (step) => tmpCol.copy(cStone).multiplyScalar(0.96 + 0.05 * sin(step * 1.71 + 2.0)),
+    0.26,
+    (step) => tmpCol.copy(cDry).multiplyScalar(0.92 + 0.08 * sin(step * 1.67 + 1.4)),
   )
 
-  // Tastefully spaced cream-limestone pilasters every ~9.6m (kept well clear of the pier gateway pillars!)
+  // Staggered subtle 3D weathered fieldstone relief blocks hugging the dry-stone wall face tightly (zero jutting boxes on tight curves!)
   const origin = new T.Matrix4()
-  const pierInterval = 9.6
-  for (let s = 0; s < length; s += pierInterval) {
-    if (s > PIER_OPEN_MAX + 3.2 && s < length - 3.0) {
-      const pt = pos(s, -7.56, 0)
-      origin.makeRotationY(heading(s)).setPosition(pt.x, pt.y, pt.z)
-      stampGeo(stoneAcc, unitBox, origin, 0xeee4cf, 0, 0.76, 0, 0.56, 0.54, 0.56, 0, 0, 0, 0.12, 0.45)
-      stampGeo(stoneAcc, unitBox, origin, 0xf6efe0, 0, 1.08, 0, 0.68, 0.12, 0.68, 0, 0, 0, 0.06, 0.45)
-    }
-    const ptR = pos(s + pierInterval * 0.5, 7.36, 0)
-    origin.makeRotationY(heading(s + pierInterval * 0.5)).setPosition(ptR.x, ptR.y, ptR.z)
-    stampGeo(stoneAcc, unitBox, origin, 0xeee4cf, 0, 0.50, 0, 0.48, 0.44, 0.48, 0, 0, 0, 0.14, 0.4)
-    stampGeo(stoneAcc, unitBox, origin, 0xf6efe0, 0, 0.76, 0, 0.58, 0.10, 0.58, 0, 0, 0, 0.06, 0.4)
+  const blockTones = [0xd8c4a2, 0xcab28e, 0xe0ceb0, 0xbea686, 0xd2bd9c]
+  for (let s = 2.0; s < length; s += 2.65) {
+    if (abs(bend(s)) > 0.040) continue
+    const ptB = pos(s, 7.11, 0)
+    origin.makeRotationY(heading(s)).setPosition(ptB.x, ptB.y, ptB.z)
+    const courseY = 0.22 + (Math.floor(s * 1.7) % 3) * 0.20
+    const stoneL = 0.34 + rand() * 0.32
+    const stoneH = 0.15 + rand() * 0.05
+    const protrude = 0.016 + rand() * 0.018
+    stampGeo(
+      dryStoneAcc,
+      unitBox,
+      origin,
+      blockTones[Math.floor(s) % blockTones.length],
+      -protrude,
+      courseY,
+      0,
+      0.11,
+      stoneH,
+      stoneL,
+      (rand() - 0.5) * 0.025,
+      (rand() - 0.5) * 0.025,
+      (rand() - 0.5) * 0.03,
+      0.24,
+      0.32,
+    )
   }
 
-  // Carved stone gateway pillars flanking the EXACT pier opening + descending stone stairway right onto the timber jetty!
+  // Smooth continuous spline-following weathered limestone coping capstones crowning both dry-stone walls
+  // (ZERO jagged rectangular stair-stepping on curves — matches reference.jpg's smooth curved stone coping!)
+  const capSteps = Math.ceil(length / 1.4)
+  buildTrackExtrusion(
+    stoneCapAcc,
+    capSteps,
+    [
+      { x: 7.02, y: 0.70, u: 0.0, shade: 0.78 },
+      { x: 7.00, y: 0.85, u: 0.16, shade: 0.96 },
+      { x: 7.05, y: 0.87, u: 0.22, shade: 1.0 },
+      { x: 8.02, y: 0.87, u: 0.84, shade: 1.0 },
+      { x: 8.06, y: 0.84, u: 0.90, shade: 0.92 },
+      { x: 8.04, y: 0.70, u: 1.06, shade: 0.76 },
+    ],
+    0.34,
+    (step) => tmpCol.copy(cCap).multiplyScalar(0.94 + 0.06 * sin(step * 1.37)),
+  )
+  buildTrackExtrusion(
+    stoneCapAcc,
+    capSteps,
+    [
+      { x: -8.08, y: 0.62, u: 0.0, shade: 0.78 },
+      { x: -8.10, y: 0.76, u: 0.16, shade: 0.96 },
+      { x: -8.04, y: 0.78, u: 0.22, shade: 1.0 },
+      { x: -7.06, y: 0.78, u: 0.84, shade: 1.0 },
+      { x: -7.02, y: 0.75, u: 0.90, shade: 0.92 },
+      { x: -7.04, y: 0.62, u: 1.06, shade: 0.76 },
+    ],
+    0.34,
+    (step) => tmpCol.copy(cCap).multiplyScalar(0.94 + 0.06 * sin(step * 1.19 + 0.8)),
+    (_step, s0) =>
+      (s0 + (length / capSteps) * 0.5 >= PIER_OPEN_MIN - 0.15 && s0 <= PIER_OPEN_MAX + 0.15) ||
+      !isSeawardStoneParapet(s0 + (length / capSteps) * 0.5),
+  )
+
+  // Flush limestone threshold paving connecting the tarmac seamlessly through the harbor pier gateway (zero curb blockage!)
+  const midPier = pos(PIER_CENTER_S, -7.56, 0)
+  origin.makeRotationY(heading(PIER_CENTER_S)).setPosition(midPier.x, midPier.y, midPier.z)
+  const openW = PIER_OPEN_MAX - PIER_OPEN_MIN - 0.82
+  stampGeo(stoneCapAcc, unitBox, origin, 0xe4d6be, 0.86, -0.055, 0, 1.48, 0.14, openW + 0.35, 0, 0, 0, 0.10, 0.5)
+
+  // Carved stone gateway pillars flanking the EXACT pier opening + descending limestone stairway onto the timber jetty!
   for (const edgeS of [PIER_OPEN_MIN, PIER_OPEN_MAX]) {
     const gp = pos(edgeS, -7.56, 0)
     origin.makeRotationY(heading(edgeS)).setPosition(gp.x, gp.y, gp.z)
-    stampGeo(stoneAcc, unitBox, origin, 0xefe5d0, 0, 0.58, 0, 0.76, 1.32, 0.76, 0, 0, 0, 0.14, 0.45)
-    stampGeo(stoneAcc, unitBox, origin, 0xf7f0e2, 0, 1.28, 0, 0.88, 0.14, 0.88, 0, 0, 0, 0.06, 0.45)
+    stampGeo(dryStoneAcc, unitBox, origin, 0xe8dac2, 0, 0.58, 0, 0.80, 1.34, 0.80, 0, 0, 0, 0.16, 0.45)
+    stampGeo(stoneCapAcc, unitBox, origin, 0xf2e7d2, 0, 1.30, 0, 0.94, 0.15, 0.94, 0, 0, 0, 0.08, 0.45)
   }
-  const midPier = pos(PIER_CENTER_S, -7.56, 0)
   origin.makeRotationY(heading(PIER_CENTER_S)).setPosition(midPier.x, midPier.y, midPier.z)
-  const openW = PIER_OPEN_MAX - PIER_OPEN_MIN - 0.78
-  // 3 broad sunlit limestone stairs descending cleanly from promenade (y=0.04) flush onto the timber wharf deck (y=-0.33)
   for (let st = 0; st < 3; st++) {
     const stepX = -0.34 - st * 0.48
     const stepY = 0.00 - st * 0.165
-    stampGeo(stoneAcc, unitBox, origin, 0xeee4d0, stepX, stepY - 0.16, 0, 0.54, 0.34, openW, 0, 0, 0, 0.12, 0.4)
+    stampGeo(stoneCapAcc, unitBox, origin, 0xe8dac2, stepX, stepY - 0.16, 0, 0.54, 0.34, openW, 0, 0, 0, 0.14, 0.4)
   }
-  // Low limestone step end-curbs tucked strictly inside the two gate pillars (ZERO block protruding behind closed seawall!)
   for (const sideZ of [-1, 1]) {
-    stampGeo(stoneAcc, unitBox, origin, 0xeae0ca, -0.82, -0.18, sideZ * (openW * 0.5 + 0.08), 1.56, 0.42, 0.22, 0, 0, 0, 0.14, 0.4)
+    stampGeo(dryStoneAcc, unitBox, origin, 0xe2d2b8, -0.82, -0.18, sideZ * (openW * 0.5 + 0.08), 1.56, 0.42, 0.22, 0, 0, 0, 0.16, 0.4)
   }
 
-  const masonryMat = applyWorldBreakup(
+  // Carved limestone terminal anchor piers at EVERY transition between seaward stone parapet & galvanized W-beam guardrail!
+  // Eliminates raw abrupt W-beam end cutoffs!
+  for (let k = 0; k < wallSteps; k++) {
+    const sCur = (k + 0.5) * WALL_SEG_LEN
+    const sNext = ((k + 1) % wallSteps + 0.5) * WALL_SEG_LEN
+    const curStone = isSeawardStoneParapet(sCur)
+    const nextStone = isSeawardStoneParapet(sNext)
+    if (curStone !== nextStone) {
+      const sEdge = (k + 1) * WALL_SEG_LEN
+      const tp = pos(sEdge, -7.52, 0)
+      origin.makeRotationY(heading(sEdge)).setPosition(tp.x, tp.y, tp.z)
+      stampGeo(dryStoneAcc, unitBox, origin, 0xe4d4ba, 0, 0.46, 0, 0.88, 1.04, 0.72, 0, 0, 0, 0.20, 0.42)
+      stampGeo(stoneCapAcc, unitBox, origin, 0xefe3cd, 0, 1.01, 0, 1.00, 0.13, 0.84, 0, 0, 0, 0.08, 0.42)
+    }
+  }
+
+  const dryStoneMat = applyWorldBreakup(
+    new T.MeshStandardMaterial({
+      map: textures.dryStone.map,
+      normalMap: textures.dryStone.normalMap,
+      normalScale: new T.Vector2(1.35, 1.35),
+      roughnessMap: textures.dryStone.roughnessMap,
+      roughness: 0.90,
+      metalness: 0.0,
+      vertexColors: true,
+    }),
+    { scale: 0.06, colorStrength: 0.08, roughStrength: 0.08, sunHighlightWarmth: 0.04 },
+  )
+  const stoneCapMat = applyWorldBreakup(
     new T.MeshStandardMaterial({
       map: textures.masonry.map,
       normalMap: textures.masonry.normalMap,
-      normalScale: new T.Vector2(0.85, 0.85),
+      normalScale: new T.Vector2(0.95, 0.95),
       roughnessMap: textures.masonry.roughnessMap,
       roughness: 0.88,
       metalness: 0.0,
       vertexColors: true,
     }),
-    { scale: 0.055, colorStrength: 0.06, roughStrength: 0.08 },
+    { scale: 0.08, colorStrength: 0.07, roughStrength: 0.08, sunHighlightWarmth: 0.04 },
   )
-  const stoneMesh = buildAccMesh(stoneAcc, masonryMat, group, true, true)
-  disposables.push(stoneMesh.geometry, masonryMat)
+  const dryStoneMesh = buildAccMesh(dryStoneAcc, dryStoneMat, group, true, true)
+  const stoneCapMesh = buildAccMesh(stoneCapAcc, stoneCapMat, group, true, true)
+  disposables.push(dryStoneMesh.geometry, stoneCapMesh.geometry, dryStoneMat, stoneCapMat)
 
-  // --- 5. Clean Coastal White Balustrade Rail, Corner Chevrons & Tire Barriers ---
-  const railAcc = newAcc()
+  // --- 5. Galvanized Steel W-Beam Coastal Highway Guardrails, I-Beam Posts, Corner Chevrons & Tire Barriers ---
+  const guardrailAcc = newAcc()
   const metalAcc = newAcc()
+  const signAcc = newAcc()
   const tireAcc = newAcc()
 
   const cyl10 = new T.CylinderGeometry(1, 1, 1, 10)
   const tireTorus = new T.TorusGeometry(0.36, 0.155, 8, 16)
   tireTorus.rotateX(PI / 2)
 
-  // Exact contiguous seaward promenade handrail terminating 100% flush into the two stone gate pillars (ZERO floating stubs!)
-  function addSeawardRailSpan(sStart: number, sEnd: number) {
+  // Corrugated 3D galvanized steel W-beam highway guardrail ribbon along sweeping sea-cliff bends!
+  // Profile shapes genuine double-rib W-beam cross-section facing the tarmac!
+  const cGalv = new T.Color(0xc8d0da)
+  buildTrackExtrusion(
+    guardrailAcc,
+    wallSteps,
+    [
+      { x: -7.24, y: 0.44, u: 0.0, shade: 0.78 },
+      { x: -7.15, y: 0.50, u: 0.18, shade: 1.0 },
+      { x: -7.15, y: 0.56, u: 0.34, shade: 1.0 },
+      { x: -7.23, y: 0.61, u: 0.50, shade: 0.68 },
+      { x: -7.15, y: 0.66, u: 0.66, shade: 1.0 },
+      { x: -7.15, y: 0.72, u: 0.82, shade: 1.0 },
+      { x: -7.24, y: 0.78, u: 1.0, shade: 0.86 },
+      { x: -7.28, y: 0.74, u: 1.08, shade: 0.72 },
+      { x: -7.28, y: 0.48, u: 1.18, shade: 0.68 },
+    ],
+    0.25,
+    (step) => tmpCol.copy(cGalv).multiplyScalar(0.95 + 0.05 * sin(step * 1.3)),
+    (step, s0) => (step >= PIER_STEP_START && step < PIER_STEP_END) || isSeawardStoneParapet(s0 + WALL_SEG_LEN * 0.5),
+  )
+
+  // Galvanized steel I-beam guardrail posts + offset blockouts + subtle amber reflectors every 2.4m along W-beam sections!
+  for (let k = 0; k < wallSteps; k++) {
+    const sMid = (k + 0.5) * WALL_SEG_LEN
+    if ((k >= PIER_STEP_START && k < PIER_STEP_END) || isSeawardStoneParapet(sMid)) continue
+    const pPost = pos(sMid, -7.42, 0)
+    origin.makeRotationY(heading(sMid)).setPosition(pPost.x, pPost.y, pPost.z)
+    // Steel I-beam vertical post anchored into grounded concrete footing collar with base contact darkening!
+    stampGeo(dryStoneAcc, unitBox, origin, 0x9c9282, 0, -0.04, 0, 0.28, 0.24, 0.24, 0, 0, 0, 0.34, 0.3)
+    stampGeo(metalAcc, unitBox, origin, 0x76808c, 0, 0.36, 0, 0.11, 0.92, 0.06, 0, 0, 0, 0.28)
+    stampGeo(metalAcc, unitBox, origin, 0x8994a2, 0, 0.36, -0.05, 0.04, 0.92, 0.14, 0, 0, 0, 0.28)
+    // Spacer blockout connecting post to W-beam back
+    stampGeo(metalAcc, unitBox, origin, 0x6f7986, 0.10, 0.61, 0, 0.12, 0.24, 0.09, 0, 0, 0, 0.12)
+    // Crisp roadside delineator reflector tab every 3rd post
+    if (k % 3 === 0) {
+      stampGeo(signAcc, unitBox, origin, 0xffc842, 0.18, 0.61, 0, 0.04, 0.09, 0.14, 0, 0, 0, 0.04)
+    }
+  }
+
+  // Harbor promenade stone-mounted vintage coastal iron guardrail (strictly on the harbor stone terrace clear of pier gate!)
+  function addPromenadeIronRail(sStart: number, sEnd: number) {
     const span = sEnd - sStart
-    if (span <= 0.2) return
-    const count = Math.max(1, Math.round(span / 4.2))
+    if (span <= 0.3) return
+    const count = Math.max(1, Math.round(span / 3.8))
     const step = span / count
     for (let k = 0; k < count; k++) {
       const sMid = sStart + (k + 0.5) * step
-      const pL = pos(sMid, -7.50, 0)
+      const pL = pos(sMid, -7.54, 0)
       origin.makeRotationY(heading(sMid)).setPosition(pL.x, pL.y, pL.z)
-      stampGeo(railAcc, unitBox, origin, 0xf6f2e8, 0, 0.96, 0, 0.13, 0.10, step + 0.14, 0, 0, 0, 0.08)
+      stampGeo(metalAcc, unitBox, origin, 0x455364, 0, 0.96, 0, 0.08, 0.06, step + 0.12, 0, 0, 0, 0.10)
       if (k > 0) {
         const sJoint = sStart + k * step
-        const pJ = pos(sJoint, -7.50, 0)
+        const pJ = pos(sJoint, -7.54, 0)
         origin.makeRotationY(heading(sJoint)).setPosition(pJ.x, pJ.y, pJ.z)
-        stampGeo(metalAcc, cyl10, origin, 0x16808c, 0, 0.80, 0, 0.055, 0.34, 0.055, 0, 0, 0, 0.10)
+        stampGeo(metalAcc, cyl10, origin, 0x3b4858, 0, 0.82, 0, 0.042, 0.30, 0.042, 0, 0, 0, 0.10)
       }
     }
   }
-  // Span 1: [PIER_OPEN_MAX .. length] + seamless wrap across s=0 up to PIER_OPEN_MIN!
-  addSeawardRailSpan(0, PIER_OPEN_MIN)
-  addSeawardRailSpan(PIER_OPEN_MAX, length)
+  addPromenadeIronRail(0, PIER_OPEN_MIN)
+  addPromenadeIronRail(PIER_OPEN_MAX, 19.8)
 
+  // Corner chevron signboards & stacked racing tire barriers on outside of sharp turns
   const railSeg = 4.8
   for (let s = 0; s < length; s += railSeg) {
     const stepIdx = Math.round(s / railSeg)
 
-    // Sleek low white coastal top-rail atop inland garden border
-    const pR = pos(s, 7.36, 0)
-    origin.makeRotationY(heading(s)).setPosition(pR.x, pR.y, pR.z)
-    stampGeo(railAcc, unitBox, origin, 0xf4efe4, 0, 0.64, 0, 0.11, 0.09, railSeg + 0.20, 0, 0, 0, 0.08)
-
-    // High-readability 3D framed corner chevron signboards on outside of sharp turns
     for (const side of [-1, 1]) {
       if (bend(s) * side < -0.025 && stepIdx % 2 === 0) {
-        const sp = pos(s, side * 7.64, 0)
+        // Keep the iconic reference vista curve clean of visual cluttering signboards on the sea-edge overlook
+        if (side === -1 && s > 44 && s < 116) continue
+        const sp = pos(s, side * 7.72, 0)
         origin.makeRotationY(heading(s)).setPosition(sp.x, sp.y, sp.z)
         const yawSign = -side * 0.42
-        stampGeo(metalAcc, cyl10, origin, 0x2d3b4f, 0, 1.38, -0.34, 0.06, 2.0, 0.06, 0, 0, 0, 0.16)
-        stampGeo(metalAcc, cyl10, origin, 0x2d3b4f, 0, 1.38, 0.34, 0.06, 2.0, 0.06, 0, 0, 0, 0.16)
+        stampGeo(metalAcc, cyl10, origin, 0x3a4654, 0, 1.38, -0.34, 0.055, 2.0, 0.055, 0, 0, 0, 0.16)
+        stampGeo(metalAcc, cyl10, origin, 0x3a4654, 0, 1.38, 0.34, 0.055, 2.0, 0.055, 0, 0, 0, 0.16)
         const boardOrigin = origin
           .clone()
           .multiply(new T.Matrix4().makeTranslation(0, 1.92, 0))
           .multiply(new T.Matrix4().makeRotationY(yawSign))
-        stampGeo(metalAcc, unitBox, boardOrigin, 0x233146, 0, 0, 0, 1.86, 1.08, 0.14, 0, 0, 0, 0.10)
-        stampGeo(railAcc, unitBox, boardOrigin, 0xe6382b, 0, 0, 0.055, 1.72, 0.94, 0.07, 0, 0, 0, 0.04)
+        stampGeo(metalAcc, unitBox, boardOrigin, 0x263140, 0, 0, 0, 1.82, 1.04, 0.14, 0, 0, 0, 0.10)
+        stampGeo(signAcc, unitBox, boardOrigin, 0xc9342a, 0, 0, 0.055, 1.68, 0.90, 0.07, 0, 0, 0, 0.04)
         for (const t of [-1, 1]) {
           for (const k of [-1, 1]) {
             stampGeo(
-              railAcc,
+              signAcc,
               unitBox,
               boardOrigin,
-              0xfaf6ec,
+              0xf6efe0,
               k * 0.38,
               t * 0.18,
               0.105,
@@ -578,22 +812,21 @@ export function buildTrackAndRoadside(scene: T.Scene, textures: CitrusTextures):
       }
     }
 
-    // Stacked racing tire barriers on the outside of sharp inland corners
     const bVal = bend(s)
-    if (abs(bVal) > 0.029 && stepIdx % 2 === 1 && bVal < 0) {
-      const tp = pos(s, 8.02, 0.14)
+    if (abs(bVal) > 0.030 && stepIdx % 2 === 1 && bVal < 0) {
+      const tp = pos(s, 8.22, 0.14)
       origin.makeRotationY(heading(s)).setPosition(tp.x, tp.y, tp.z)
       for (let k = -1; k <= 1; k++) {
         const stackH = 2 + (rand() > 0.55 ? 1 : 0)
         const jitterX = (rand() - 0.5) * 0.12
         const jitterZ = k * 0.78 + (rand() - 0.5) * 0.07
-        const tireCol = (stepIdx + k) % 2 === 0 ? 0xe03a2d : 0xf2ece0
+        const tireCol = (stepIdx + k) % 2 === 0 ? 0xc2342a : 0xebe2ce
         for (let lv = 0; lv < stackH; lv++) {
           stampGeo(
             tireAcc,
             tireTorus,
             origin,
-            lv === 0 ? 0x2a2e3a : tireCol,
+            lv === 0 ? 0x22252f : tireCol,
             jitterX + (rand() - 0.5) * 0.04,
             0.15 + lv * 0.28,
             jitterZ,
@@ -614,35 +847,52 @@ export function buildTrackAndRoadside(scene: T.Scene, textures: CitrusTextures):
   cyl10.dispose()
   tireTorus.dispose()
 
-  const railMat = applyWorldBreakup(
+  const guardrailMat = new T.MeshStandardMaterial({
+    roughness: 0.34,
+    metalness: 0.80,
+    envMapIntensity: 1.15,
+    vertexColors: true,
+  })
+  const metalMat = new T.MeshStandardMaterial({
+    roughness: 0.42,
+    metalness: 0.74,
+    envMapIntensity: 0.95,
+    vertexColors: true,
+  })
+  const signMat = applyWorldBreakup(
     new T.MeshStandardMaterial({
       map: textures.stucco.map,
       normalMap: textures.stucco.normalMap,
-      normalScale: new T.Vector2(0.45, 0.45),
+      normalScale: new T.Vector2(0.35, 0.35),
       roughnessMap: textures.stucco.roughnessMap,
-      roughness: 0.72,
-      metalness: 0.02,
+      roughness: 0.65,
+      metalness: 0.05,
       vertexColors: true,
     }),
-    { scale: 0.14, colorStrength: 0.04, roughStrength: 0.06 },
+    { scale: 0.16, colorStrength: 0.04, roughStrength: 0.06 },
   )
-  const metalMat = new T.MeshStandardMaterial({
-    roughness: 0.34,
-    metalness: 0.65,
-    vertexColors: true,
-  })
   const tireMat = new T.MeshStandardMaterial({
     normalMap: textures.curb.normalMap,
     normalScale: new T.Vector2(0.5, 0.5),
-    roughness: 0.84,
+    roughness: 0.86,
     metalness: 0.02,
     vertexColors: true,
   })
 
-  const railMesh = buildAccMesh(railAcc, railMat, group, true, true)
+  const guardrailMesh = buildAccMesh(guardrailAcc, guardrailMat, group, true, true)
   const metalMesh = buildAccMesh(metalAcc, metalMat, group, true, true)
+  const signMesh = buildAccMesh(signAcc, signMat, group, true, true)
   const tireMesh = buildAccMesh(tireAcc, tireMat, group, true, true)
-  disposables.push(railMesh.geometry, metalMesh.geometry, tireMesh.geometry, railMat, metalMat, tireMat)
+  disposables.push(
+    guardrailMesh.geometry,
+    metalMesh.geometry,
+    signMesh.geometry,
+    tireMesh.geometry,
+    guardrailMat,
+    metalMat,
+    signMat,
+    tireMat,
+  )
 
   return {
     dispose() {

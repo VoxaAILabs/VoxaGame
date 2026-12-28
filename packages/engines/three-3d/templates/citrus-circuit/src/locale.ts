@@ -24,7 +24,7 @@ export function subscribeLocaleChange(onChange: (locale: Locale) => void, signal
 const en = {
   docTitle: 'Citrus Circuit', logo: ['CITRUS', 'CIRCUIT'], banner: 'CITRUS CIRCUIT',
   start: 'Start Race', again: 'Race Again', mute: 'Toggle sound', restart: 'Restart race',
-  drivers: ['Raccoon', 'Rabbit', 'Fox', 'Bear'], kart: 'Raccoon kart', camera: 'Chase camera',
+  drivers: ['Raccoon', 'Rabbit', 'Fox', 'Shiba'], kart: 'Raccoon kart', camera: 'Chase camera',
   keyboard: '<b>←</b><b>→</b> + <b>Space</b> Drift · Release to boost',
   touch: 'Slide Drift into the turn · Release to boost',
   steerLeft: 'Steer left', steerRight: 'Steer right', slide: 'Hold to drift and slide left or right to steer',
@@ -45,7 +45,7 @@ export type CircuitCopy = typeof en
 const zh: CircuitCopy = {
   docTitle: '橘风冲线', logo: ['橘风', '冲线'], banner: '橘 风 冲 线',
   start: '开始比赛', again: '再跑一次', mute: '声音开关', restart: '重新比赛',
-  drivers: ['小浣熊', '白兔', '赤狐', '小熊'], kart: '浣熊卡丁车', camera: '追尾镜头',
+  drivers: ['小浣熊', '白兔', '赤狐', '柴犬'], kart: '浣熊卡丁车', camera: '追尾镜头',
   keyboard: '<b>←</b><b>→</b> 跟弯 + <b>空格</b> 漂移　出弯松开强喷',
   touch: '按住漂移键向弯内滑　出弯松手强喷',
   steerLeft: '向左', steerRight: '向右', slide: '按住漂移，向左或右滑动转向',

@@ -10,6 +10,8 @@ export interface CitrusTextures {
   asphalt: PbrTextureSet
   curb: PbrTextureSet
   masonry: PbrTextureSet
+  dryStone: PbrTextureSet
+  rockTriplanar: PbrTextureSet
   stucco: PbrTextureSet
   terracotta: PbrTextureSet
   terrain: PbrTextureSet
@@ -131,10 +133,9 @@ function buildPbrSet(
       const u = x / w
       const [r, g, b, rg, ht] = sample(u, v, x, y)
       const i = (y * w + x) * 4
-      // Clean stylized-realistic PBR albedo bounds (luminous highlights without harsh 1.0 clipping or muddy shadows)
-      albedo[i] = clampByte(clamp01(r) * 0.90 + 0.03)
-      albedo[i + 1] = clampByte(clamp01(g) * 0.90 + 0.03)
-      albedo[i + 2] = clampByte(clamp01(b) * 0.90 + 0.03)
+      albedo[i] = clampByte(clamp01(r) * 0.92 + 0.02)
+      albedo[i + 1] = clampByte(clamp01(g) * 0.92 + 0.02)
+      albedo[i + 2] = clampByte(clamp01(b) * 0.92 + 0.02)
       albedo[i + 3] = 255
       const rv = clampByte(clamp01(rg))
       rough[i] = rv
@@ -155,55 +156,50 @@ function buildPbrSet(
 export function createCitrusTextures(maxAnisotropy: number): CitrusTextures {
   const aniso = Math.max(1, Math.min(8, maxAnisotropy || 4))
 
-  // 1. Stylized-realistic sunlit coastal racing tarmac: cohesive slate-charcoal base, tactile fine mineral aggregate
-  //    (refined sweet spot: rich micro-texture with zero noisy salt-and-pepper static!), worn racing grooves & subtle curb dust.
-  const asphalt = buildPbrSet(512, 512, 0.72, aniso, (u, v, x, y) => {
-    const macro = tileNoise(u, v, 3, 6, 11) * 0.65 + tileNoise(u, v, 6, 12, 19) * 0.35
-    const med = tileNoise(u, v, 16, 32, 29) * 0.65 + tileNoise(u, v, 32, 64, 41) * 0.35
-    const grit = tileNoise(u, v, 96, 192, 53)
+  // 1. Hero Golden-Hour Coastal Mountain Asphalt (256x256 warm neutral charcoal-slate base ~0.34 sRGB
+  //    with isotropic fine aggregate normal — ZERO corduroy/washboard ridges and ZERO denim-blue cast!)
+  const asphalt = buildPbrSet(256, 256, 1.05, aniso, (u, v, x, y) => {
+    const macro = tileNoise(u, v, 4, 4, 11) * 0.65 + tileNoise(u, v, 8, 8, 19) * 0.35
+    const fineGrit = tileNoise(u, v, 56, 56, 53)
+    const pebble = tileNoise(u, v, 112, 112, 67)
     const micro = hash2(x, y, 71)
-    const laneL = Math.exp(-Math.pow((u - 0.27) / 0.125, 2))
-    const laneR = Math.exp(-Math.pow((u - 0.73) / 0.125, 2))
-    const wear = clamp01(laneL + laneR)
-    const edgeDist = Math.min(u, 1 - u)
-    const shoulderDust = (1 - smoothstep(0.01, 0.085, edgeDist)) * (0.45 + 0.55 * med)
-    // Tactile slate-blue coastal tarmac: clean contrast for bright karts while showing genuine fine aggregate grain
-    let base = 0.295 + (macro - 0.5) * 0.040 + (med - 0.5) * 0.032 + (grit - 0.5) * 0.044 + (micro - 0.5) * 0.030
-    base -= wear * 0.032
-    const r = base * 0.96 + shoulderDust * 0.16
-    const g = base * 0.98 + shoulderDust * 0.14
-    const b = base * 1.07 + shoulderDust * 0.08
-    const roughness = 0.78 - wear * 0.16 + (grit - 0.5) * 0.10 + shoulderDust * 0.10
-    const height = grit * 0.52 + micro * 0.22 + med * 0.18 + macro * 0.08
+    const micro2 = hash2(x + 137, y + 89, 97)
+    // Warm neutral coastal mountain charcoal tarmac (legible in chase views & rich dark mountain grit in hero shots!)
+    const base = 0.342 + (macro - 0.5) * 0.036 + (fineGrit - 0.5) * 0.068 + (pebble - 0.5) * 0.064 + (micro - 0.5) * 0.078
+    const r = base * 1.015
+    const g = base * 0.995
+    const b = base * 0.970
+    const roughness = 0.85 + (fineGrit - 0.5) * 0.12 + (micro2 - 0.5) * 0.10
+    const height = micro * 0.50 + pebble * 0.32 + fineGrit * 0.18
     return [r, g, b, clamp01(roughness), height]
   })
 
-  // 2. Clean sunlit racing curbstone: crisp block joints & gentle restrained wear (no muddy dark grime!).
-  const curb = buildPbrSet(256, 256, 1.4, aniso, (u, v, x, y) => {
+  // 2. Weathered Mediterranean Racing Concrete Curbstone (block seams + corner rubber scuffs!)
+  const curb = buildPbrSet(256, 256, 1.85, aniso, (u, v, x, y) => {
     const macro = tileNoise(u, v, 4, 4, 107)
     const grain = tileNoise(u, v, 24, 24, 131)
     const micro = hash2(x, y, 149)
     const blockV = (v * 4) % 1
-    const joint = 1 - smoothstep(0.0, 0.038, Math.min(blockV, 1 - blockV))
-    const scuff = (1 - smoothstep(0.06, 0.42, u)) * smoothstep(0.62, 0.88, tileNoise(u, v, 6, 12, 163))
-    let tone = 0.96 + (macro - 0.5) * 0.04 + (grain - 0.5) * 0.04 + (micro - 0.5) * 0.02
-    tone -= joint * 0.12 + scuff * 0.09
+    const joint = 1 - smoothstep(0.0, 0.042, Math.min(blockV, 1 - blockV))
+    const scuff = (1 - smoothstep(0.04, 0.54, u)) * smoothstep(0.48, 0.84, tileNoise(u, v, 8, 16, 163))
+    let tone = 0.93 + (macro - 0.5) * 0.06 + (grain - 0.5) * 0.05 + (micro - 0.5) * 0.025
+    tone -= joint * 0.22 + scuff * 0.24
     const r = tone
-    const g = tone * 0.992
-    const b = tone * 0.975
-    const roughness = 0.64 + (grain - 0.5) * 0.10 + joint * 0.14 - scuff * 0.10
-    const height = 0.65 + grain * 0.22 + macro * 0.13 - joint * 0.38
+    const g = tone * 0.985
+    const b = tone * 0.955
+    const roughness = 0.68 + (grain - 0.5) * 0.12 + joint * 0.16 - scuff * 0.14
+    const height = 0.68 + grain * 0.20 + macro * 0.12 - joint * 0.48
     return [r, g, b, clamp01(roughness), height]
   })
 
-  // 3. Sunlit Mediterranean cream-limestone ashlar masonry (larger courses, warm soft sandy mortar — ZERO harsh black grout!).
-  const masonry = buildPbrSet(256, 256, 1.85, aniso, (u, v) => {
+  // 3. Warm Mediterranean Cut Limestone Ashlar Masonry (harbor overlooks, villa foundations, arches)
+  const masonry = buildPbrSet(256, 256, 2.35, aniso, (u, v) => {
     const rows = 5
     const cols = 3
     const fy = v * rows
     const row = Math.floor(fy)
     const rowFrac = fy - row
-    const stagger = (row % 2) * 0.5 + (hash2(row, 1, 211) - 0.5) * 0.10
+    const stagger = (row % 2) * 0.5 + (hash2(row, 1, 211) - 0.5) * 0.14
     const fx = ((u * cols + stagger) % cols + cols) % cols
     const col = Math.floor(fx)
     const colFrac = fx - col
@@ -211,42 +207,117 @@ export function createCitrusTextures(maxAnisotropy: number): CitrusTextures {
     const stoneWarm = hash2(col + 17, row + 31, 229)
     const grain = fbmTile(u, v, 16, 16, 2, 241)
     const macro = tileNoise(u, v, 3, 3, 251)
-    const jitter = (grain - 0.5) * 0.015
-    const mortarV = 1 - smoothstep(0.022, 0.056, Math.min(rowFrac, 1 - rowFrac) + jitter)
-    const mortarH = 1 - smoothstep(0.016, 0.044, Math.min(colFrac, 1 - colFrac) + jitter)
+    const jitter = (grain - 0.5) * 0.022
+    const mortarV = 1 - smoothstep(0.024, 0.062, Math.min(rowFrac, 1 - rowFrac) + jitter)
+    const mortarH = 1 - smoothstep(0.018, 0.052, Math.min(colFrac, 1 - colFrac) + jitter)
     const mortar = Math.max(mortarV, mortarH)
-    // Bright sunlit Amalfi cream-travertine stones with gentle warm ochre/ivory shifts
-    let r = 0.91 + (stoneId - 0.5) * 0.07 + (stoneWarm - 0.5) * 0.04 + (macro - 0.5) * 0.04 + (grain - 0.5) * 0.03
-    let g = 0.87 + (stoneId - 0.5) * 0.06 + (stoneWarm - 0.5) * 0.02 + (macro - 0.5) * 0.035 + (grain - 0.5) * 0.028
-    let b = 0.78 + (stoneId - 0.5) * 0.05 - (stoneWarm - 0.5) * 0.03 + (macro - 0.5) * 0.03 + (grain - 0.5) * 0.025
-    // Soft sunlit sandy-cream mortar (subtle shadow relief, never dark black grid lines!)
-    r = r * (1 - mortar * 0.65) + 0.72 * (mortar * 0.65)
-    g = g * (1 - mortar * 0.65) + 0.67 * (mortar * 0.65)
-    b = b * (1 - mortar * 0.65) + 0.59 * (mortar * 0.65)
-    const roughness = 0.74 + (grain - 0.5) * 0.14 + (stoneId - 0.5) * 0.08 + mortar * 0.14
+    let r = 0.84 + (stoneId - 0.5) * 0.11 + (stoneWarm - 0.5) * 0.06 + (macro - 0.5) * 0.05 + (grain - 0.5) * 0.04
+    let g = 0.76 + (stoneId - 0.5) * 0.10 + (stoneWarm - 0.5) * 0.03 + (macro - 0.5) * 0.045 + (grain - 0.5) * 0.035
+    let b = 0.64 + (stoneId - 0.5) * 0.08 - (stoneWarm - 0.5) * 0.04 + (macro - 0.5) * 0.04 + (grain - 0.5) * 0.03
+    // Deep recessed shadowed coastal mortar crevices
+    r = r * (1 - mortar * 0.72) + 0.34 * (mortar * 0.72)
+    g = g * (1 - mortar * 0.72) + 0.30 * (mortar * 0.72)
+    b = b * (1 - mortar * 0.72) + 0.25 * (mortar * 0.72)
+    const roughness = 0.78 + (grain - 0.5) * 0.14 + (stoneId - 0.5) * 0.08 + mortar * 0.14
     const bevel =
-      smoothstep(0.03, 0.12, Math.min(rowFrac, 1 - rowFrac)) * smoothstep(0.025, 0.09, Math.min(colFrac, 1 - colFrac))
-    const height = (0.45 + bevel * 0.40 + stoneId * 0.07 + grain * 0.08) * (1 - mortar * 0.48)
+      smoothstep(0.03, 0.14, Math.min(rowFrac, 1 - rowFrac)) * smoothstep(0.025, 0.11, Math.min(colFrac, 1 - colFrac))
+    const height = (0.42 + bevel * 0.44 + stoneId * 0.08 + grain * 0.08) * (1 - mortar * 0.62)
     return [r, g, b, clamp01(roughness), height]
   })
 
-  // 4. Clean sunlit Mediterranean lime plaster / stucco (tactile warm plaster grain, ZERO moldy grey blotches!).
-  const stucco = buildPbrSet(256, 256, 1.45, aniso, (u, v, x, y) => {
+  // 4. HERO Rustic Multi-Course Dry-Stone Retaining Wall Masonry (256x256 fast boot + organic irregular weathered stones,
+  //    natural dusty-umber mortar joints & varied course heights — zero rigid brick grid!)
+  const dryStone = buildPbrSet(256, 256, 3.25, aniso, (u, v) => {
+    // Track wall extrusion maps u = vertical height (0..0.95), v = horizontal length along road!
+    const rows = 4
+    const rowWave = (tileNoise(u, v, 3, 7, 811) - 0.5) * 0.095 + (tileNoise(u, v, 6, 14, 817) - 0.5) * 0.042
+    const fu = ((u + rowWave) * rows + rows) % rows
+    const row = Math.floor(fu)
+    const rowFrac = fu - row
+    const cols = row === 0 ? 4 : row === 1 ? 5 : row === 2 ? 3 : 5
+    const stagger = (row % 2) * 0.44 + hash2(row, 7, 823) * 0.52
+    const vWarp = (tileNoise(u, v, 5, 5, 821) - 0.5) * 0.08
+    const fv = (((v + vWarp) * cols + stagger) % cols + cols) % cols
+    const col = Math.floor(fv)
+    const colFrac = fv - col
+
+    const id1 = hash2(col, row, 829)
+    const id2 = hash2(col + 19, row + 41, 839)
+    const id3 = hash2(col + 53, row + 13, 853)
+    const chip = tileNoise(u, v, 16, 16, 863) * 0.58 + tileNoise(u, v, 36, 36, 877) * 0.42
+    const micro = tileNoise(u, v, 64, 64, 883)
+    const edgeWarp = (chip - 0.5) * 0.085
+
+    const distRow = Math.min(rowFrac, 1 - rowFrac) + edgeWarp
+    const distCol = Math.min(colFrac, 1 - colFrac) + edgeWarp * 0.85
+    // Organic irregular weathered stone joints (rounded worn corners + sandy-umber mortar, never stark black grid lines!)
+    const cornerRound = Math.min(distRow, distCol) + Math.sqrt(distRow * distRow + distCol * distCol) * 0.22
+    const crevice = 1 - smoothstep(0.028, 0.115, cornerRound)
+
+    // Authentic Mediterranean weathered sandstone/ochre/rose-tan/warm-grey fieldstones
+    let r = 0.68 + (id1 - 0.5) * 0.24 + (id2 - 0.5) * 0.14 + (chip - 0.5) * 0.12 + (micro - 0.5) * 0.05
+    let g = 0.56 + (id1 - 0.5) * 0.18 + (id2 - 0.5) * 0.07 + (chip - 0.5) * 0.10 + (micro - 0.5) * 0.04
+    let b = 0.44 + (id1 - 0.5) * 0.14 - (id2 - 0.5) * 0.05 + (id3 - 0.5) * 0.10 + (chip - 0.5) * 0.08 + (micro - 0.5) * 0.04
+    if (id3 > 0.68) {
+      r *= 0.85
+      g *= 0.88
+      b *= 0.94
+    }
+    if (id2 < 0.26) {
+      r *= 1.10
+      g *= 0.93
+      b *= 0.82
+    }
+
+    // Warm dusty-umber recessed dry-stone shadow crevices (authentic weathered stone masonry!)
+    r = r * (1 - crevice * 0.72) + 0.22 * (crevice * 0.72)
+    g = g * (1 - crevice * 0.72) + 0.18 * (crevice * 0.72)
+    b = b * (1 - crevice * 0.72) + 0.15 * (crevice * 0.72)
+
+    const bevel = smoothstep(0.04, 0.24, distRow) * smoothstep(0.03, 0.18, distCol)
+    const height = clamp01((0.32 + bevel * 0.48 + id1 * 0.14 + chip * 0.16 + micro * 0.08) * (1 - crevice * 0.72))
+    const roughness = 0.82 + (chip - 0.5) * 0.16 + crevice * 0.14
+    return [r, g, b, clamp01(roughness), height]
+  })
+
+  // 5. Crisp High-Contrast Coastal Stratified Limestone Cliff Texture (World-Space Triplanar — 0% UV stretching!)
+  const rockTriplanar = buildPbrSet(256, 256, 3.4, aniso, (u, v, x, y) => {
+    const warp = (tileNoise(u, v, 4, 4, 911) - 0.5) * 0.15
+    const strata1 = Math.sin((v + warp) * Math.PI * 14.0) * 0.5 + 0.5
+    const strata2 = tileNoise(u, v, 5, 22, 929)
+    const crackV = 1 - smoothstep(0.0, 0.11, Math.abs(tileNoise(u, v, 12, 5, 941) - 0.5))
+    const crag = tileNoise(u, v, 20, 20, 953) * 0.55 + tileNoise(u, v, 48, 48, 967) * 0.45
+    const fine = hash2(x, y, 977)
+    const bedding = smoothstep(0.16, 0.74, strata1 * 0.46 + strata2 * 0.34 + crag * 0.20)
+    const crevice = clamp01((1 - bedding) * 0.82 + crackV * 0.56)
+    let r = 0.80 + (crag - 0.5) * 0.22 + (fine - 0.5) * 0.08
+    let g = 0.70 + (crag - 0.5) * 0.19 + (fine - 0.5) * 0.07
+    let b = 0.57 + (crag - 0.5) * 0.16 + (fine - 0.5) * 0.06
+    r = r * (1 - crevice * 0.64) + 0.24 * (crevice * 0.64)
+    g = g * (1 - crevice * 0.64) + 0.21 * (crevice * 0.64)
+    b = b * (1 - crevice * 0.64) + 0.21 * (crevice * 0.64)
+    const roughness = 0.84 + (crag - 0.5) * 0.14 + crevice * 0.12
+    const height = clamp01(0.45 + bedding * 0.38 + (crag - 0.5) * 0.24 - crackV * 0.34 + (fine - 0.5) * 0.08)
+    return [r, g, b, clamp01(roughness), height]
+  })
+
+  // 6. Warm Sunlit Mediterranean Lime Plaster / Stucco
+  const stucco = buildPbrSet(256, 256, 1.5, aniso, (u, v, x, y) => {
     const macro = tileNoise(u, v, 3, 3, 307)
     const trowel = fbmTile(u, v, 8, 10, 2, 313)
     const sand = tileNoise(u, v, 40, 40, 331)
     const fine = hash2(x, y, 353)
-    const base = 0.95 + (macro - 0.5) * 0.060 + (trowel - 0.5) * 0.052 + (sand - 0.5) * 0.042 + (fine - 0.5) * 0.024
-    const warm = (macro - 0.5) * 0.026
+    const base = 0.94 + (macro - 0.5) * 0.065 + (trowel - 0.5) * 0.055 + (sand - 0.5) * 0.045 + (fine - 0.5) * 0.025
+    const warm = (macro - 0.5) * 0.03
     const r = base + warm
     const g = base + warm * 0.5
-    const b = base - warm * 0.45
-    const roughness = 0.78 + (trowel - 0.5) * 0.14 + (sand - 0.5) * 0.10
+    const b = base - warm * 0.5
+    const roughness = 0.80 + (trowel - 0.5) * 0.14 + (sand - 0.5) * 0.10
     const height = trowel * 0.52 + sand * 0.33 + macro * 0.15
     return [r, g, b, clamp01(roughness), height]
   })
 
-  // 5. Mediterranean barrel terracotta roof tiles (rich kiln warmth + crisp curved flute relief).
+  // 6. Mediterranean Barrel Terracotta Roof Tiles
   const terracotta = buildPbrSet(256, 256, 3.2, aniso, (u, v) => {
     const cols = 14
     const rows = 9
@@ -262,33 +333,33 @@ export function createCitrusTextures(maxAnisotropy: number): CitrusTextures {
     const tileRand = hash2(col, row, 401)
     const tileWarm = hash2(col + 23, row + 11, 419)
     const dust = tileNoise(u, v, 14, 14, 431)
-    const shade = 0.86 + arch * 0.16 - valley * 0.20 - lipShadow * 0.18 + (tileRand - 0.5) * 0.12 + (dust - 0.5) * 0.05
+    const shade = 0.84 + arch * 0.16 - valley * 0.22 - lipShadow * 0.18 + (tileRand - 0.5) * 0.12 + (dust - 0.5) * 0.05
     const r = shade * (1.03 + (tileWarm - 0.5) * 0.06)
-    const g = shade * (0.98 + (tileWarm - 0.5) * 0.04)
-    const b = shade * (0.94 - (tileWarm - 0.5) * 0.05)
-    const roughness = 0.70 + (dust - 0.5) * 0.14 + valley * 0.12 - arch * 0.08
+    const g = shade * (0.97 + (tileWarm - 0.5) * 0.04)
+    const b = shade * (0.92 - (tileWarm - 0.5) * 0.05)
+    const roughness = 0.72 + (dust - 0.5) * 0.14 + valley * 0.12 - arch * 0.08
     const height = arch * 0.62 + cy * 0.25 + dust * 0.13 - valley * 0.26
     return [r, g, b, clamp01(roughness), height]
   })
 
-  // 6. Sunlit Mediterranean meadow/limestone ground detail (vibrant painterly grass tuft texture, zero muddy noise).
-  const terrain = buildPbrSet(256, 256, 1.45, aniso, (u, v, x, y) => {
+  // 7. Stratified Coastal Cliff & Sun-Baked Mediterranean Ground Detail
+  const terrain = buildPbrSet(256, 256, 1.85, aniso, (u, v, x, y) => {
     const macro = tileNoise(u, v, 4, 4, 503)
     const tuft = fbmTile(u, v, 18, 18, 2, 521)
     const blade = tileNoise(u, v, 48, 48, 541)
     const fine = hash2(x, y, 557)
-    const vBase = 0.92 + (macro - 0.5) * 0.09 + (tuft - 0.5) * 0.10 + (blade - 0.5) * 0.06 + (fine - 0.5) * 0.025
-    const warm = (macro - 0.5) * 0.05
+    const vBase = 0.90 + (macro - 0.5) * 0.10 + (tuft - 0.5) * 0.12 + (blade - 0.5) * 0.07 + (fine - 0.5) * 0.028
+    const warm = (macro - 0.5) * 0.055
     const r = vBase + warm
     const g = vBase + (tuft - 0.5) * 0.05
     const b = vBase - warm * 0.65
-    const roughness = 0.84 + (tuft - 0.5) * 0.12 + (blade - 0.5) * 0.06
+    const roughness = 0.86 + (tuft - 0.5) * 0.12 + (blade - 0.5) * 0.06
     const height = macro * 0.30 + tuft * 0.45 + blade * 0.25
     return [r, g, b, clamp01(roughness), height]
   })
 
-  // 7. Sun-warmed coastal timber planks (market stands, crates, jetty, windmill sails).
-  const wood = buildPbrSet(256, 256, 1.8, aniso, (u, v) => {
+  // 8. Furrowed Coastal Timber & Pine Bark
+  const wood = buildPbrSet(256, 256, 2.25, aniso, (u, v) => {
     const planks = 6
     const fy = v * planks
     const row = Math.floor(fy)
@@ -297,36 +368,38 @@ export function createCitrusTextures(maxAnisotropy: number): CitrusTextures {
     const seam = 1 - smoothstep(0.0, 0.048, Math.min(rowFrac, 1 - rowFrac))
     const grain = fbmTile(u, v, 4, 32, 2, 613)
     const rings = Math.sin((v * 26 + grain * 4.0 + plankShift * 6) * Math.PI) * 0.5 + 0.5
-    const tone = 0.90 + (plankShift - 0.5) * 0.10 + (rings - 0.5) * 0.08 + (grain - 0.5) * 0.06 - seam * 0.22
-    const r = tone * 1.03
-    const g = tone * 0.98
-    const b = tone * 0.90
-    const roughness = 0.72 + (grain - 0.5) * 0.14 + seam * 0.16 - (rings - 0.5) * 0.06
-    const height = (0.58 + rings * 0.22 + grain * 0.20) * (1 - seam * 0.55)
+    const tone = 0.88 + (plankShift - 0.5) * 0.10 + (rings - 0.5) * 0.10 + (grain - 0.5) * 0.07 - seam * 0.24
+    const r = tone * 1.04
+    const g = tone * 0.97
+    const b = tone * 0.88
+    const roughness = 0.78 + (grain - 0.5) * 0.14 + seam * 0.14
+    const height = (0.56 + rings * 0.24 + grain * 0.20) * (1 - seam * 0.55)
     return [r, g, b, clamp01(roughness), height]
   })
 
-  // 8. Crisp painterly Mediterranean leaf-tuft texture (warm sunlit foliage highlights + cool emerald leaf cavities).
-  const foliage = buildPbrSet(256, 256, 2.1, aniso, (u, v, x, y) => {
+  // 9. Painterly Golden-Hour Mediterranean Foliage & Pine Needles
+  const foliage = buildPbrSet(256, 256, 2.35, aniso, (u, v, x, y) => {
     const macro = tileNoise(u, v, 5, 5, 701)
     const leaves = fbmTile(u, v, 18, 18, 3, 719)
     const cluster = tileNoise(u, v, 36, 36, 733)
     const fine = hash2(x, y, 751)
     const leafLit = smoothstep(0.28, 0.76, leaves)
-    const base = 0.74 + leafLit * 0.30 + (macro - 0.5) * 0.10 + (cluster - 0.5) * 0.08 + (fine - 0.5) * 0.03
-    const r = base * (0.94 + leafLit * 0.11)
-    const g = base * (1.04 + (macro - 0.5) * 0.05)
-    const b = base * (0.84 - leafLit * 0.06)
+    const base = 0.72 + leafLit * 0.32 + (macro - 0.5) * 0.11 + (cluster - 0.5) * 0.09 + (fine - 0.5) * 0.03
+    const r = base * (0.96 + leafLit * 0.12)
+    const g = base * (1.03 + (macro - 0.5) * 0.05)
+    const b = base * (0.82 - leafLit * 0.06)
     const roughness = 0.86 - leafLit * 0.14 + (cluster - 0.5) * 0.06
     const height = leafLit * 0.58 + cluster * 0.24 + macro * 0.18
     return [r, g, b, clamp01(roughness), height]
   })
 
-  const sets = [asphalt, curb, masonry, stucco, terracotta, terrain, wood, foliage]
+  const sets = [asphalt, curb, masonry, dryStone, rockTriplanar, stucco, terracotta, terrain, wood, foliage]
   return {
     asphalt,
     curb,
     masonry,
+    dryStone,
+    rockTriplanar,
     stucco,
     terracotta,
     terrain,
@@ -356,7 +429,7 @@ export function applyWorldBreakup(
   const colorStrength = opts.colorStrength ?? 0.06
   const roughStrength = opts.roughStrength ?? 0.08
   const sunWarm = opts.sunHighlightWarmth ?? 0.03
-  mat.customProgramCacheKey = () => `citrus-world-breakup-v2-${scale}-${colorStrength}-${roughStrength}-${sunWarm}`
+  mat.customProgramCacheKey = () => `citrus-world-breakup-v3-${scale}-${colorStrength}-${roughStrength}-${sunWarm}`
   mat.onBeforeCompile = (shader) => {
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -403,7 +476,7 @@ export function applyWorldBreakup(
         float cMacro2 = citrusNoise(cwp * 2.53 + vec2(13.7, 7.3));
         float cMacro = cMacro1 * 0.65 + cMacro2 * 0.35;
         float cTone = 1.0 + (cMacro - 0.5) * ${(colorStrength * 2).toFixed(4)};
-        vec3 cTint = mix(vec3(0.97, 0.99, 1.03), vec3(1.03, 1.01, 0.96), cMacro2);
+        vec3 cTint = mix(vec3(0.96, 0.98, 1.04), vec3(1.04, 1.01, 0.95), cMacro2);
         diffuseColor.rgb *= cTone * mix(vec3(1.0), cTint, ${(sunWarm * 5).toFixed(3)});`,
       )
       .replace(
