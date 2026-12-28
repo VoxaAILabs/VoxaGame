@@ -3,7 +3,7 @@ import type { AiSettings, LiveStageProgressSnapshot, PlaytestEvidence, RevisionR
 import type { StudioProjectSnapshot } from "../types.js";
 import { ExperienceProbeSchema } from "@pressmake/protocol";
 import { setActiveWorkbenchLocale } from "../i18n/runtime-locale.js";
-import { localRepairDifference, buildLocalRetest, gameplayCandidate, gameplayFeedback, repairUsage } from "./gameplay-feedback.js";
+import { localRepairDifference, buildLocalRetest, gameplayCandidate, gameplayFeedback, gameplayReview, repairUsage } from "./gameplay-feedback.js";
 
 const revision = { projectId:"p", revision:2, evidenceId:"proof2", artifactDigestHex:"a".repeat(64),
   sourceRev:"b".repeat(64) } as RevisionRecord;
@@ -33,6 +33,21 @@ it("requires a source and artifact bound report, never infers a rule from a boot
   expect(gameplayFeedback(revision, checked)).toContain(candidate.quote);
   expect(gameplayFeedback({...revision,sourceRev:candidate.sourceRev},checked)).toBeUndefined();
   expect(gameplayFeedback({...revision,artifactDigestHex:"changed"},checked)).toBeUndefined();
+});
+
+it("translates the built-in driving instruction without changing its evidence", () => {
+  const quote = "沿弯转向并漂移蓄满后，在出弯提示亮起时松手才能强喷。";
+  const evidence = { evidenceId: revision.evidenceId, artifactDigestHex: revision.artifactDigestHex,
+    gameplayRuleCheck: { evidenceId: revision.evidenceId, artifactDigestHex: revision.artifactDigestHex,
+      sourceRev: revision.sourceRev, summary: { status: "pending", quote, detail: "pending" } } } as PlaytestEvidence;
+  setActiveWorkbenchLocale("en-US");
+  try {
+    expect(gameplayReview(revision, evidence)?.text).toContain("super boost");
+    expect(gameplayReview(revision, evidence)?.quote).toBe(quote);
+  } finally {
+    setActiveWorkbenchLocale("zh-CN");
+  }
+  expect(gameplayFeedback(revision, evidence)).toContain(quote);
 });
 
 it("builds only an isolated, version-bound request after host opt-in", () => {

@@ -58,7 +58,11 @@ export function gameplayReview(rev: RevisionRecord, evidence?: PlaytestEvidence)
     pending: tr("玩法规则待验证", "Game rule not yet verified"),
     open: tr("未限定唯一结果", "Multiple outcomes allowed"),
   }[result.status];
-  return { ...result, text: result.quote ? label + " · " + result.quote : label };
+  // Localize bundled instructions for display only. Evidence still refers to the original quote.
+  const quote = result.quote === "沿弯转向并漂移蓄满后，在出弯提示亮起时松手才能强喷。"
+    ? tr(result.quote, "Steer into the turn and hold your drift. Release when the exit cue lights up for a super boost.")
+    : result.quote;
+  return { ...result, text: quote ? label + " · " + quote : label };
 }
 
 export function gameplayFeedback(rev: RevisionRecord, evidence?: PlaytestEvidence) {
