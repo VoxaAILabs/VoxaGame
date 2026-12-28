@@ -1,8 +1,9 @@
-import { DIRECTION_OBSERVATION, DIRECTION_REPAIR, directionInputsMatch, type GameSnapshot } from "@pressmake/protocol";
+import { DIRECTION_OBSERVATION, DIRECTION_REPAIR, INPUT_OUTCOME, directionInputsMatch, type GameSnapshot } from "@pressmake/protocol";
 import type {
   AssertionResult, ExperienceProbe, ExperienceReviewRequest, ExperienceReviewView, TerminalOutcomeRunEvidence,
 } from "@pressmake/protocol";
 import { HOST_AUDIO_SILENCE_PEAK } from "./representative-audio.js";
+import { isClockMetricKey, isFrameTimingKey, isNonDeterministicAudioAmplitudeKey } from "./core-assertions.js";
 
 type Frame = ExperienceReviewView["frames"][number];
 type Finding = ExperienceReviewView["findings"][number];
@@ -11,17 +12,20 @@ type Sample = {
   end: GameSnapshot | null | undefined;
   holds: (number | undefined)[];
   horizonMs: number | undefined;
+  delivered: boolean;
+  repeat?: GameSnapshot | null | undefined;
   outcome?: "reached" | "sampled" | "unknown";
 };
 type ReviewInput = {
-  paired?: { primary: Sample; other: Sample };
+  primary?: Sample;
+  alternate?: { sample: Sample; probe: ExperienceProbe };
   view: ExperienceReviewView;
   probe: ExperienceProbe;
   sequence: readonly ExperienceProbe["desktop"][number][];
   request: ExperienceReviewRequest;
   primaryCompleted: boolean;
   otherCompleted: boolean;
-  /** Actual trusted pointer positions or key codes, in delivery order. */
+  /** Trusted controls and pointer endpoints in delivery order, including releases. */
   distinctInputs?: boolean;
   omitted: boolean;
   assertions: AssertionResult[];
@@ -38,6 +42,31 @@ function describe(frame: Frame | undefined, metric?: string) {
 }
 function visible(f: Frame) { return f.changedFraction !== null && f.changedFraction > 0; }
 function when(f: Frame) { return Math.round(f.atMs) + " ± " + Math.ceil(f.uncertaintyMs) + " ms"; }
+
+// The repeat is a later observation on the primary path only. Show a few
+// discrete readings, never use them to decide which path succeeded.
+function followUp(sample: Sample, metric: string) {
+  const { start, end, repeat } = sample;
+  if (!repeat || !start || !end || repeat.tick <= end.tick || repeat.seed !== start.seed ||
+      repeat.sceneId !== start.sceneId) return "";
+  const changes = Object.keys(repeat.metrics).flatMap(key => {
+    const from = start.metrics[key], to = repeat.metrics[key];
+    if (key === metric || key.length > 48 || /^audio/i.test(key) || isClockMetricKey(key) || isFrameTimingKey(key) ||
+        !Object.hasOwn(start.metrics, key) || from === to || typeof from !== typeof to ||
+        !(typeof from === "boolean" || Number.isSafeInteger(from) && Number.isSafeInteger(to))) return [];
+    return [JSON.stringify(key) + " " + from + "→" + to];
+  }).slice(0, 3);
+  return " Primary repeated (unpaired, " + repeat.phase + ", tick " + repeat.tick + ")" +
+    (changes.length ? " " + changes.join(", ") : "") + ".";
+}
+
+function controlPath(view: ExperienceReviewView, run: "primary" | "alternative", path: ReviewInput["sequence"]) {
+  return path.flatMap((step, i) => {
+    if (step.type === "wait") return [];
+    const keys = view.inputs.filter(input => input.run === run && input.step === i).map(input => input.control);
+    return [keys.join("+") + (step.type === "drag" ? " drag" : "")];
+  }).join(" → ").slice(0, 96);
+}
 
 function audioFinding(view: ExperienceReviewView, repeatAt?: number): Finding {
   const { windows, status } = view.audio;
@@ -140,73 +169,83 @@ export function reviewFindings(data: ReviewInput): Finding[] {
     altStart.phase === before?.phase && altStart.atMs < 0 && alt.atMs >= 0 && alt.phase != null &&
     alt.tick != null && alt.tick >= altStart.tick && branch.some(f => f.role === "during") &&
     view.inputs.some(i => i.run === "alternative");
-  const same = !!contrast && !!after && !!alt && (achieved(alt) ||
-    (alt.phase === after.phase && alt.phase === "cleared"));
-  // A different delay, a new event or a drifting background metric alone cannot
-  // demonstrate a choice. Require distinct delivery and comparable outcomes.
-  const tradeoff = alt && after && after.phase != null && after.tick != null &&
-    (alt.phase !== after.phase || alt.changes.some(c => c.from != null && c.to != null &&
-      after.changes.some(other => c.name === other.name && c.from === other.from && other.to != null && c.to !== other.to)));
-  add("choice", contrast && !omitted && data.distinctInputs && tradeoff ? "observed" : "insufficient",
-    "Primary " + describe(after, name) + ". " +
-      (view.alternative ? view.alternative + " → " + describe(alt, name) + "." : "No second route observed.") +
-      (omitted ? " Omission alone does not establish strategy depth." : ""),
-    keyChoices?.length ? "Compare visible trade-offs from the same start for the declared choices: " + keyChoices.join(" / ") :
-      "Replay a different available choice from the same start. Compare costs, risks and visible payoffs at a common decision point.");
-  if (data.paired && probe.metric && data.request.alternative && view.alternative) {
+  const value = (v: unknown) => JSON.stringify(v).slice(0, 42);
+  const firstPath = controlPath(view, "primary", sequence);
+  const active = data.primary;
+  const scoped = complete && active?.delivered && name && directionInputsMatch(view, "primary", sequence);
+  const later = scoped ? followUp(active, name) : "";
+  let comparison: Finding["status"] = "insufficient";
+  let detail = "Distinct delivery, common state or comparable end samples unconfirmed.";
+  let routes = scoped ? firstPath + " reached " + value(name) + " " + value(probe.metric!.equals) +
+    " (independent same-tick idle check passed)." : "Primary result unverified.";
+  let duration = "";
+  if (active && data.alternate && probe.metric && view.alternative) {
     // Compare one declared state at a comparable horizon, never the amount
     // of motion or an unrelated score. Repeat inputs are excluded here.
-    const { primary: a, other: b } = data.paired;
+    const a = active, b = data.alternate.sample;
     const { name, equals } = probe.metric;
     const from = a.start?.metrics[name], to = b.end?.metrics[name];
-    const alternate = data.request.alternative[view.viewportId] ?? data.request.alternative.mobile;
+    const alternate = data.alternate.probe[view.viewportId] ?? data.alternate.probe.mobile;
     // A repeat elsewhere in the path cannot stand in for releasing the
     // chosen control. Check the actual down/up span at the changed step.
-    const held = sequence.length === alternate.length ? sequence.findIndex((step, i) => {
-      const next = alternate[i];
+    // A released-input wait may occur on only one path. Match the ordinal
+    // of the control but read its measured span at the original step index.
+    const gestures = (path: ReviewInput["sequence"]) => path.flatMap((step, i) =>
+      step.type === "wait" ? [] : [{ step, i }]);
+    const main = gestures(sequence), other = gestures(alternate);
+    const held = main.length === other.length ? main.findIndex(({ step }, i) => {
+      const next = other[i]?.step;
       return (step.type === "key" || step.type === "tap") && step.type === next?.type &&
-        (step.holdMs ?? 0) >= 180 && next.holdMs === 30;
+        step.holdMs !== undefined && step.holdMs >= 180 && (next.holdMs ?? Infinity) <= step.holdMs / 2;
     }) : -1;
-    const long = a.holds[held], short = b.holds[held];
+    const long = a.holds[main[held]?.i ?? -1], short = b.holds[other[held]?.i ?? -1];
     const shortened = long !== undefined && short !== undefined && long >= 150 && short <= long / 2;
-    const duration = shortened ? " (" + Math.round(long) + " vs " + Math.round(short) + " ms held)" : "";
-    const comparable = contrast && (held >= 0 ? !data.distinctInputs && shortened : data.distinctInputs) && after && alt &&
+    duration = shortened && !data.distinctInputs ? " (" + Math.round(long) + " vs " + Math.round(short) + " ms held)" : "";
+    const different = data.request.alternative && held >= 0 ? !data.distinctInputs && shortened : data.distinctInputs || shortened;
+    const comparable = contrast && a.delivered && b.delivered && different && after && alt &&
       directionInputsMatch(view, "primary", sequence) && directionInputsMatch(view, "alternative", alternate) &&
-      a.start?.tick != null && a.end && a.end.tick > a.start.tick && b.start?.tick != null && b.end && b.end.tick > b.start.tick &&
+      a.start?.phase === "playing" && b.start?.phase === "playing" && a.end && b.end &&
+      [a.end, b.start, b.end].every(s => s.seed === a.start!.seed && s.sceneId === a.start!.sceneId) &&
+      a.end.tick > a.start.tick && b.end.tick > b.start.tick &&
       a.horizonMs != null && b.horizonMs != null && b.horizonMs >= a.horizonMs - 15 &&
       b.horizonMs <= a.horizonMs + Math.max(150, 2 * alt.uncertaintyMs) &&
+      !isClockMetricKey(name) && !isFrameTimingKey(name) && !isNonDeterministicAudioAmplitudeKey(name) &&
       from != null && from !== equals && from === b.start.metrics[name] && a.end.metrics[name] === equals &&
-      to != null && typeof to === typeof equals;
+      to != null && typeof from === typeof equals && typeof to === typeof equals;
     // A wait for equality can complete before the common endpoint. A later
     // reset establishes neither a blocked shortcut nor a duration requirement.
-    const earlier = b.outcome === "reached" || branch.some(f => f.role === "during" && achieved(f));
-    const value = (v: unknown) => JSON.stringify(v).slice(0, 42);
-    let status: Finding["status"] = "insufficient";
-    let detail = "Distinct delivery, common state or comparable end samples unconfirmed.";
+    const earlier = b.outcome === "reached" || branch.some(achieved);
     if (comparable) {
-      const timing = " Samples " + Math.round(a.horizonMs!) + "/" + Math.round(b.horizonMs!) + " ms.";
+      routes = duration ? firstPath + " only" + duration + "." :
+        firstPath + " vs " + controlPath(view, "alternative", alternate) + ".";
+      const timing = " Samples " + Math.round(a.horizonMs!) + "/" + Math.round(b.horizonMs!) + " ms after first input.";
       const values = " for " + value(name) + " " + value(equals) + " vs " + value(to) + ".";
       if (to === equals) {
-        status = "concern";
+        comparison = "concern";
         detail = "Same reported outcome" + values;
       } else if (earlier) {
         detail = "The alternative also reached the target before the end sample. Different end values" + values +
           " Persistence and shortcut removal are unverified.";
-      } else if (b.outcome === "unknown") {
+      } else if (b.outcome !== "sampled") {
         detail = "Different end values" + values + " Earlier outcome samples incomplete.";
       } else {
-        status = "observed";
+        comparison = "observed";
         detail = "Different reported outcome" + values;
       }
       detail += timing;
     }
-    add("skip", status, DIRECTION_OBSERVATION + " " + view.alternative + duration + ". " + detail, DIRECTION_REPAIR);
+  }
+  // Matching a target is neutral for open play and ordinary regressions.
+  // Only the existing explicit hypothesis or omission can raise a skip concern.
+  add("choice", comparison === "concern" ? "observed" : comparison,
+    INPUT_OUTCOME + " " + routes + " " + (view.alternative ? detail : "No second input path verified.") + later,
+    "Check the next decision or final result where relevant. Preserve intentional shortcuts." +
+      (keyChoices?.length ? " Compare " + keyChoices.join(" / ") : ""));
+  if (data.request.alternative && view.alternative) {
+    add("skip", comparison, DIRECTION_OBSERVATION + " " + view.alternative + duration + ". " + detail, DIRECTION_REPAIR);
   } else {
-    const missed = omitted && contrast && probe.metric && alt?.changes.some(c => c.name === name && c.to != null);
-    add("skip", omitted && same ? "concern" : missed ? "observed" : "insufficient",
-      omitted && same ? "Omitting the first control still reached the declared outcome." :
-        missed ? "Omission did not reproduce " + name + " in this sample." :
-        "No conclusive bypass comparison.",
+    add("skip", omitted ? comparison : "insufficient",
+      omitted ? "Omit the first control. " + detail : "No conclusive bypass comparison.",
       "Try bypassing the intended decision. Preserve intentional shortcuts and check whether the skipped content changes later play.");
   }
   const failure = terminals.find(t => t.outcome === "failed");

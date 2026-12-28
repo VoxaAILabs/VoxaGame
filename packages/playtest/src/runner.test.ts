@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { PlaytestEvidenceSchema, type PlaytestProfile } from "@pressmake/protocol";
+import { directionFeedback, PlaytestEvidenceSchema, type PlaytestProfile } from "@pressmake/protocol";
 import { chromium } from "playwright-core";
 import { resolveChromiumBinary } from "./browser.js";
 import { decodeStandardPngRgba } from "./png.js";
@@ -143,6 +143,10 @@ it("returns both viewport manifests for the same self-managed scene, matching re
     expect(review.actions?.map(a => [a.viewportId, a.status, a.frames.map(f => f.role)])).toEqual([
       ["desktop", "observed", ["before", "after"]], ["mobile", "observed", ["before", "after"]],
     ]);
+    const feedback = directionFeedback({ experienceProbe: evidence.experienceProbe }, evidence);
+    expect(feedback).toContain('desktop "mark" target distinguished from idle');
+    expect(feedback).toContain('mobile "mark" target distinguished from idle');
+    expect(feedback).toContain("Later consequences remain unverified");
     expect(evidence).toMatchObject({
       behaviorSummaries: expect.arrayContaining([expect.objectContaining({
         artifactDigestHex: artifact.artifactDigestHex, seed: 42,

@@ -56,11 +56,25 @@ function chooseAlternative(ctx: ReviewContext, viewport: ViewportPreset, request
     candidate && canonicalJson(resolveExperienceProbeSequence(candidate, viewport)) !== canonicalJson(sequence));
   if (other) return { probe: other, omitted: false };
   const actions = sequence.filter(s => s.type !== "wait");
-  if (actions.length < 2) return;
+  const { metric: _, finalState: _state, ...base } = probe;
+  // With no existing contrast, spend the same single alternative slot on
+  // a subset of a simultaneous input. Do not guess bindings or change waits.
+  if (actions.length === 1) {
+    const step = actions[0]!;
+    if (!probe.metric || probe.concurrent || ("until" in step && step.until)) return;
+    const reduced = step.type === "chord" && !step.downMs && !step.upMs && !step.at &&
+      step.codes.length > 1 && new Set(step.codes).size === step.codes.length
+      ? { ...step, codes: step.codes.slice(1) }
+      : viewport.hasTouch && step.type === "multiTap" && step.points.length > 1
+        ? { ...step, points: step.points.slice(1) } : undefined;
+    if (!reduced) return;
+    return { probe: { ...base, action: "Omit one simultaneous control",
+      [viewport.id]: sequence.map(input => input === step ? reduced : input) }, omitted: false };
+  }
+  if (!actions.length) return;
   // Remove the first choice, preserving the downstream controls. Do not treat
   // this shorter path as an authored strategy or a proof of a skip exploit.
   const rest = sequence.slice(sequence.indexOf(actions[0]!) + 1);
-  const { metric: _, finalState: _state, ...base } = probe;
   return { probe: { ...base, action: "Omit first control and attempt the remaining inputs", [viewport.id]: rest },
     omitted: true };
 }
@@ -78,7 +92,7 @@ function inheritsOutcomeWait(primary: ExperienceProbe, other: ExperienceProbe, v
     condition.value === primary.metric.equals;
 }
 
-type Capture = { file: ReviewFile; role: Frame["role"]; start: number; end: number; snapshot: GameSnapshot | null };
+type Capture = { file: ReviewFile; role: Frame["role"]; start: number; end: number; readAt: number; snapshot: GameSnapshot | null };
 async function persistFrames(samples: Capture[], zero: number, run: Frame["run"], store: StoreMedia, ctx: ReviewContext) {
   const root = ctx.evidenceBaseDir ?? ctx.evidenceOutputDir;
   const frames: Frame[] = [];
@@ -114,13 +128,11 @@ async function persistFrames(samples: Capture[], zero: number, run: Frame["run"]
 // Record state even on a completed input sequence whose postcondition failed.
 // A failed dispatch, missing release or a timeout before the outcome read is a gap.
 function sampleAction(view: ViewportPreset, probe: ExperienceProbe, prior: ExperienceReviewRequest["prior"],
-  outcome: { before: GameSnapshot; after: GameSnapshot }, inputs: Edge[], releases: Edge[]) {
+  outcome: { before: GameSnapshot; after: GameSnapshot }, edges: (Edge & { down: boolean })[]) {
   const { before, after } = outcome;
   if (before.phase !== "playing" || before.seed !== after.seed || before.sceneId !== after.sceneId ||
       after.tick <= before.tick) return;
   const sequence = probe[view.id] ?? probe.mobile;
-  const edges = [...inputs.map(e => ({ ...e, down: true })),
-    ...releases.filter(e => e.step < sequence.length).map(e => ({ ...e, down: false }))].sort((a,b) => a.atMs - b.atMs);
   if (!actionInputsMatch(sequence, view.hasTouch, edges)) return;
   const names = new Set([probe.metric?.name, probe.finalState?.name, prior?.probe.metric?.name,
     prior?.probe.finalState?.name, ...prior?.metrics ?? [], ...stateDelta(before, after).map(change => change.name)]);
@@ -166,7 +178,8 @@ async function play(source: ReviewSource, ctx: ReviewContext, probe: ExperienceP
       if (!png.length) throw Error("Missing screenshot");
       // Stream original frames. Long conditional waits must not retain a movie in RAM.
       const snapshot = await validState();
-      samples.push({ role, start, end, snapshot, file: await store(png, "png") });
+      const readAt = role === "after" || role === "alternative" ? await now() : end;
+      samples.push({ role, start, end, snapshot, readAt, file: await store(png, "png") });
     } catch {
       ctx.signal?.throwIfAborted();
       lost = true;
@@ -185,7 +198,9 @@ async function play(source: ReviewSource, ctx: ReviewContext, probe: ExperienceP
     const sequence = resolveExperienceProbeSequence(probe, viewport);
     const target = run === "alternative" && horizonMs !== undefined && ctx.profile.experienceProbe?.metric;
     const watch = target ? { seed: ctx.seed, sceneId: ctx.startSceneId, metric: target } : undefined;
-    const sampleOutcome = run === "alternative" && horizonMs !== undefined && ctx.profile.experienceProbe &&
+    const directed = !!ctx.experienceReviewRequest?.alternative;
+    const sampleOutcome = run === "alternative" && !ctx.profile.regressionProbes?.includes(probe) &&
+      horizonMs !== undefined && ctx.profile.experienceProbe &&
       inheritsOutcomeWait(ctx.profile.experienceProbe, probe, viewport);
     const playback = sampleOutcome ? sequence.slice(0, -1) : sequence;
     const firstControl = sequence.findIndex(step => step.type !== "wait");
@@ -235,16 +250,30 @@ async function play(source: ReviewSource, ctx: ReviewContext, probe: ExperienceP
     // A final screenshot also takes time. For a detached outcome wait, use
     // up to the existing padding cap even if the gap just exceeds it. Only
     // the measured end samples can establish comparability in reviewFindings.
-    if (start && completed && horizonMs !== undefined) {
-      const gap = horizonMs - (await now() - start.end);
+    const align = async () => {
+      if (!start || !completed || horizonMs === undefined) return false;
+      const elapsed = await session.evaluate<number | null>("window.__pmReviewClock.elapsed()");
+      if (elapsed === null) return false;
+      const gap = horizonMs - elapsed;
       if (gap > 0 && (sampleOutcome || gap <= MAX_COMPARISON_PADDING_MS)) {
         await session.pause(Math.min(MAX_COMPARISON_PADDING_MS, Math.ceil(gap)));
+        return true;
       }
-    }
+      return false;
+    };
+    if (directed) await align();
     await capture(run === "primary" ? "after" : "alternative");
     const end = samples.at(-1);
+    // Keep the regression frame and postcondition at their original time.
+    // Take only a state reading if a shorter path needs time to catch up.
+    let reading = end?.snapshot, readAt = end?.readAt;
+    if (!directed && await align()) {
+      reading = await validState();
+      readAt = await now();
+    }
+    let repeated = false;
     if (store && completed && run === "primary" && (await validState())?.phase === "playing") {
-      await replay(true);
+      repeated = await replay(true);
       await capture("repeat");
     }
     const report = await session.evaluate<{ inputs: Edge[]; releases?: Edge[]; windows: unknown;
@@ -254,6 +283,14 @@ async function play(source: ReviewSource, ctx: ReviewContext, probe: ExperienceP
     if (zero === undefined || !Number.isFinite(zero)) throw Error("No trusted input delivered");
     const inputs = report.inputs.map(({ control, atMs, step }) => ({ run, step, control, atMs: atMs - zero }));
     const initialInputs = report.inputs.filter(i => i.step < sequence.length);
+    const allEdges = [...report.inputs.map(e => ({ ...e, down: true })),
+      ...(report.releases ?? []).map(e => ({ ...e, down: false }))].sort((a,b) => a.atMs - b.atMs);
+    const edges = allEdges.filter(e => e.step < sequence.length);
+    const delivered = !!end && edges.every(e => e.atMs >= zero && e.atMs <= end.start) &&
+      actionInputsMatch([...sequence], viewport.hasTouch, edges);
+    const repeat = samples.at(-1);
+    const repeatDelivered = repeated && repeat?.role === "repeat" && allEdges.every(e => e.atMs <= repeat.start) &&
+      actionInputsMatch([...sequence, ...sequence], viewport.hasTouch, allEdges);
     const holds = sequence.map((step, index) => {
       if (step.type !== "key" && step.type !== "tap") return;
       const input = initialInputs.find(i => i.step === index);
@@ -263,13 +300,14 @@ async function play(source: ReviewSource, ctx: ReviewContext, probe: ExperienceP
     await session.drainPendingChecks?.();
     return {
       // Compare the actual delivered controls locally. Do not send coordinates or raw clocks to the reviewer.
-      start: start?.snapshot, end: end?.snapshot, holds,
+      start: start?.snapshot, end: reading, holds, delivered,
+      repeat: repeatDelivered ? repeat.snapshot : undefined,
       ...(watch ? { outcome: report.outcome ?? "unknown" as const } : {}),
-      horizonMs: end && start ? end.end - start.end : undefined,
-      controls: canonicalJson(initialInputs.map(i => [i.control, i.point ?? null])),
+      horizonMs: readAt === undefined ? undefined : readAt - zero,
+      controls: canonicalJson(edges.map(i => [i.control, i.down, i.point ?? null])),
       mapped, legends,
       sample: outcome && !session.pageErrors.length && !session.consoleErrors.length
-        ? sampleAction(viewport, probe, ctx.experienceReviewRequest?.prior, outcome, initialInputs, report.releases ?? []) : undefined,
+        ? sampleAction(viewport, probe, ctx.experienceReviewRequest?.prior, outcome, edges) : undefined,
       inputs, frames: store ? await persistFrames(samples, zero, run, store, ctx) : [],
       audio: store ? await storeGameAudio(audio, report.windows, zero, store) : undefined,
       completed: completed && !lost && !session.pageErrors.length && !session.consoleErrors.length,
@@ -305,8 +343,7 @@ export async function collectExperienceReview(ctx: ReviewContext, sources: Revie
     const alternative = chooseAlternative(ctx, source.viewport, request, probe);
     const primary = store && await play(source, ctx, probe, "primary", request.audio, store).catch(unknown);
     if (primary?.completed && primary.legends.length) legends = primary.legends;
-    const paired = request.alternative && request.alternative === alternative?.probe;
-    const horizon = paired && primary?.completed ? primary.horizonMs : undefined;
+    const horizon = probe.metric && primary?.completed && primary.delivered ? primary.horizonMs : undefined;
     const other = primary && store && alternative &&
       await play(source, ctx, alternative.probe, "alternative", "unavailable", store, horizon).catch(unknown);
     const view: ExperienceReviewView = {
@@ -322,8 +359,8 @@ export async function collectExperienceReview(ctx: ReviewContext, sources: Revie
       view, probe, sequence: resolveExperienceProbeSequence(probe, source.viewport), request,
       primaryCompleted: primary?.completed === true, otherCompleted: other?.completed === true,
       distinctInputs: Boolean(primary && other && primary.controls !== other.controls),
-      ...(paired && primary && other
-        ? { paired: { primary, other } } : {}),
+      ...(primary ? { primary } : {}),
+      ...(alternative && other ? { alternate: { sample: other, probe: alternative.probe } } : {}),
       omitted: alternative?.omitted === true,
       assertions: assertions.filter(a => a.viewportId === viewportId),
       terminals: terminals.filter(t => t.viewportId === viewportId && t.sceneId === ctx.startSceneId && t.seed === ctx.seed),
