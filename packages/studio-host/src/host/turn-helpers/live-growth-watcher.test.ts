@@ -38,6 +38,7 @@ import {
 } from "./agent-turn.js";
 import { LiveGrowthMedia } from "./live-growth-media.js";
 import { buildCandidateInspectionOp } from "./candidate-build.js";
+import { hasDesktopControlEvidence } from "./first-control-preview.js";
 
 const tempDirs: string[] = [];
 const hosts: StudioHost[] = [];
@@ -89,6 +90,13 @@ function makePassingPlaytestExecutor(): PlaytestExecutor {
         ...(params.profile.experienceProbe ? { experienceProbe: params.profile.experienceProbe } : {}),
         hookDetected: true,
         smokePromotionAuthorized: false,
+        uiLayoutAudit: params.profile.viewports.map(view => ({
+          viewportId: view.id, phase: "playing",
+          dimensions: {
+            geometryAndClipping: "passed", hitOcclusion: "passed", touchErgonomics: "unverified",
+            safeArea: "passed", canvasCredibility: "passed", contractDeclaration: "passed",
+          },
+        })),
         verificationLevel: "gameplay_verified",
         promotable: true,
         environments: params.profile.viewports.map((vp) => ({
@@ -1285,8 +1293,10 @@ describe("LiveGrowthWatcher & StudioHost integration", () => {
     let emitRuntimeEvent: ((ev: RuntimeEvent) => void) | undefined;
     let attemptId = "";
 
+    const playtest = makePassingPlaytestExecutor();
+    const replay = vi.spyOn(playtest, "run");
     const host = new StudioHost({
-      playtest: makePassingPlaytestExecutor(),
+      playtest,
       codingSessionFactory: () => ({
         adapterKind: "mock",
         async run(req: CodingRunRequest, onEvent?: (ev: RuntimeEvent) => void) {
@@ -1437,6 +1447,30 @@ describe("LiveGrowthWatcher & StudioHost integration", () => {
       "first-entry live_preview_updated",
     );
     expect(firstUpdated.changedFiles).toContain("src/main.ts");
+    expect(firstUpdated.stageKind).toBe("gameplay");
+    expect(replay).toHaveBeenCalledTimes(1);
+    const [input] = replay.mock.calls[0]!;
+    expect(input.profile.viewports.map(view => view.id)).toEqual(["desktop"]);
+    expect(input.experienceReviewRequest).toBeUndefined();
+    expect(input.artifact.artifactDigestHex).toBe(firstUpdated.artifactDigestHex);
+    expect(existsSync(input.evidenceOutputDir)).toBe(false);
+    const ev = PlaytestEvidenceSchema.parse(await replay.mock.results[0]!.value);
+    const accepts = (changes: Partial<typeof ev>) => hasDesktopControlEvidence(
+      { ...ev, ...changes }, input.profile, firstUpdated.artifactDigestHex, playtest.suiteVersion,
+      input.seed, input.startSceneId,
+    );
+    expect(accepts({})).toBe(true);
+    expect(accepts({ uiLayoutAudit: [] })).toBe(false);
+    expect(accepts({ uiLayoutAudit: ev.uiLayoutAudit!.map(a => ({
+      ...a, dimensions: { ...a.dimensions, canvasCredibility: "failed" as const },
+    })) })).toBe(false);
+    expect(accepts({ assertions: ev.assertions.filter(a => a.id !== "real_input_moves_player") })).toBe(false);
+    expect(accepts({ artifactDigestHex: "c".repeat(64) })).toBe(false);
+    expect(accepts({ seed: input.seed + 1 })).toBe(false);
+    expect(accepts({ pageErrors: ["runtime error"] })).toBe(false);
+    expect(accepts({ testSuiteVersion: "wrong-suite" })).toBe(false);
+    expect(accepts({ verificationLevel: "boot_smoke_only" })).toBe(false);
+    expect(accepts({ experienceProbe: CREATOR_EXPERIENCE_PROBE_EXAMPLE })).toBe(false);
 
     // Mount the first-playable draft preview while slow 3D media is STILL in flight
     const draft1 = await host.startDraftPreview({
@@ -1539,6 +1573,7 @@ describe("LiveGrowthWatcher & StudioHost integration", () => {
     const afterBurst = getFirstPlayableTimelineByTurnToken(turnToken)!;
     // Only 2 total compiles (1 first-entry + 1 coalesced burst), NEVER 5!
     expect(afterBurst.totalCompilesStarted).toBe(2);
+    expect(replay).toHaveBeenCalledTimes(1);
 
     // Write valid experienceProbe from Lane E schema examples before turn settles
     const constraintsPath = path.join(sessionWorkspaceDir, "design-constraints.json");

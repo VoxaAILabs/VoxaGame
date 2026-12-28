@@ -962,8 +962,31 @@ describe("LiveGrowthController stage HUD, bubbles, audio audition & milestone ti
       req.resolve(ok ? { ok: true, preview } : { ok: false, reason: "frame", restored: !!mounted });
       await flushMicrotasks();
     };
-    return { ctrl, requests, button, frame, guards, ready, finish, diagnostic, metric, snap };
+    return { ctrl, requests, button, frame, guards, ready, finish, diagnostic, metric, snap, mounted: () => mounted };
   }
+
+  it("offers controls without a full verification claim and preserves a running original even without frame focus", async () => {
+    const h = stageHarness();
+    h.ready(CAND_UUID_1);
+    expect(h.button().hidden).toBe(true);
+    await h.finish(0);
+    expect(h.button().textContent).toBe("试操作");
+    expect(h.frame.focus).not.toHaveBeenCalled();
+    expect(h.metric).not.toHaveBeenCalledWith("first-playable", expect.anything());
+    h.ctrl.noteDraftPlaying!({ ...h.mounted()!, turnToken: "other" });
+    expect(h.ctrl.isPlayingDraft!()).toBe(false);
+    h.ctrl.noteDraftPlaying!(h.mounted()!);
+    expect(h.ctrl.isPlayingDraft!()).toBe(true);
+    h.ready(CAND_UUID_2, true);
+    expect(h.requests).toHaveLength(1);
+    expect(h.button().textContent).toBe("试新版");
+    expect(h.frame.focus).not.toHaveBeenCalled();
+    h.ctrl.fenceTurn("turn");
+    expect(h.ctrl.isPlayingDraft!()).toBe(true);
+    h.ctrl.resetForProjectSwitch("other");
+    expect(h.ctrl.isPlayingDraft!()).toBe(false);
+    h.ctrl.dispose();
+  });
 
   it("prioritizes an identified checkpoint over a pending visual and preserves it across later drafts", async () => {
     const h = stageHarness();

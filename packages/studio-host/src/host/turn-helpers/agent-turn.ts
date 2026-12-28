@@ -553,6 +553,7 @@ export async function submitAgentTurnOp(
     const isInitialCreate = req.expectedRevision === 0;
     const isBlankOriginalCreate =
       isInitialCreate && ctx.project.skeletonId === "blank" && originalCreateRequest.trim().length > 0;
+    const checkFirstControls = isBlankOriginalCreate && ctx.project.engineId === "three-3d";
     const creationJobState: { manager: CreationJobManager | null; attemptId: string | undefined } = {
       manager: null,
       attemptId: undefined,
@@ -931,7 +932,11 @@ export async function submitAgentTurnOp(
           }
           const watcher = activeWatcher;
           const release = args.action === "open" ? watcher?.prioritizeVerification() : undefined;
-          const onCandidate = args.action === "open" ? retainCandidate(workspace, args.sourceRevocationSignal) : undefined;
+          // Opening a diagnostic session proves boot only. The blank starter
+          // itself has a snapshot. Keep it private and let the watcher replay
+          // the stable workspace even for adapters without file events.
+          const onCandidate = args.action === "open" && !checkFirstControls
+            ? retainCandidate(workspace, args.sourceRevocationSignal) : undefined;
           const signal = AbortSignal.any([playSessionLifetime.signal, args.sourceRevocationSignal,
             prior?.signal].filter((s): s is AbortSignal => !!s));
           const pending = host.handlePlaySessionAction(
@@ -955,6 +960,7 @@ export async function submitAgentTurnOp(
             }
             if (args.action === "open" && result.sessionId && result.candidateSourceDigest) {
               sessionSources.set(result.sessionId, { request, source: result.candidateSourceDigest, signal });
+              if (checkFirstControls && result.ok) watcher?.notifyCoordinatedWrite(undefined, "play_session");
             }
             if (
               result.ok &&
@@ -998,6 +1004,7 @@ export async function submitAgentTurnOp(
         let proofSource: CachedVerifiedCandidatePlaytest | undefined;
         const result = await playtestCandidateWorkspaceOp(host, {
           candidateWorkspaceDir: workspace,
+          checkFirstControls,
           authorTargets: { brief: originalCreateRequest,
             ...(targets ? { read: () => targets!.read(request.attemptId) } : {}) },
           ...(opts?.expectedCandidateSourceRev ? { expectedCandidateSourceRev: opts.expectedCandidateSourceRev } : {}),
@@ -1187,6 +1194,7 @@ export async function submitAgentTurnOp(
                 workspaceDir: attemptWorkDir,
                 attemptId: input.attemptId,
                 expectedRevision: req.expectedRevision,
+                checkFirstControls,
                 ...(turnToken ? { turnToken } : {}),
                 agentAcceptedAtMs,
                 agentAcceptedWallMs,

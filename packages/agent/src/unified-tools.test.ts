@@ -1232,6 +1232,8 @@ describe("Cut 4 — Unified High-Cohesion Agent Tool Surface", () => {
     const { callbacks } = makeAllMockCallbacks();
     for (const engineId of ["three-3d", "phaser-2d"] as const) {
       const executeGuidance = formatUnifiedToolGuidance({ mode: "execute", engineId, callbacks, bootstrapDepth: "deep-aaa" });
+      expect(executeGuidance.includes("first working loop")).toBe(engineId === "three-3d");
+      expect(formatUnifiedToolGuidance({ mode: "execute", engineId, callbacks })).not.toContain("first working loop");
       expect(executeGuidance).not.toMatch(/60s|graybox|experienceProbe|src\/main.ts|actions =/);
       expect(executeGuidance.length).toBeLessThan(600);
     }

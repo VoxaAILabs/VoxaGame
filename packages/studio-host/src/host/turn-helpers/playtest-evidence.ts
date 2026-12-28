@@ -1,6 +1,7 @@
 import { candidateShots, type CandidateTargets } from "./author-shots.js";
 import { experienceReviewOptions, reviewMatchesRequest } from "./experience-review.js";
 import { surfaceFeedback, surfaceNotes } from "./surface-feedback.js";
+import { hasDesktopControlEvidence } from "./first-control-preview.js";
 import { mediaBlocked, directionFeedback, formatExperienceProbeSchemaHint, lightingGaps, requiresRealisticLighting, summarizeGameplayRule } from "@pressmake/protocol";
 import { resolveHealthyTempDir, sanitizeLocalPathsForStorage } from "@pressmake/core";
 import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
@@ -834,6 +835,7 @@ export async function playtestCandidateWorkspaceOp(
     candidateWorkspaceDir: string;
     expectedCandidateSourceRev?: string;
     sealPreparedSource?: boolean;
+    checkFirstControls?: boolean;
     authorTargets?: CandidateTargets;
     seed?: number;
     sceneId?: string;
@@ -1114,6 +1116,8 @@ export async function playtestCandidateWorkspaceOp(
     params.signal?.throwIfAborted();
     if (params.retainBootedCandidate && evidence.hookDetected &&
         !consoleErrors.length && !pageErrors.length &&
+        (!params.checkFirstControls || promotable ||
+          hasDesktopControlEvidence(evidence, profile, built.artifactDigestHex, policy.expectedSuiteVersion, usedSeed, usedSceneId)) &&
         profile.viewports.every(viewport => evidence.assertions.some(
           item => item.id === "boot_no_errors" && item.viewportId === viewport.id && item.passed,
         ))) {

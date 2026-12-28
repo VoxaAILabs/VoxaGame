@@ -4591,6 +4591,10 @@ export function createPreviewStage(context: PreviewStageContext) {
     });
     stage.bridge.onProjection((proj) => {
       if (localState.stageTransitioning) return;
+      if (proj.phase === "playing") {
+        const preview = stage.getCurrentPreview();
+        if (preview?.candidateId && preview.revision === null) context.liveGrowth?.noteDraftPlaying?.(preview);
+      }
       const now = performance.now();
       viewportSync.onProjection(proj, now);
       const sessionId = projectState.snapshot?.projectSessionId ?? null;

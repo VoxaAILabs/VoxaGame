@@ -4,6 +4,7 @@ import type { LiveMountFailure, LiveStageGuard } from "./types.js";
 
 export interface LiveStagePresentation {
   mounted: boolean;
+  firstOriginal?: boolean;
   switching: boolean;
   opening: boolean;
   engaged: boolean;
@@ -211,10 +212,10 @@ export class MilestoneTimelineView {
           target = checkpoint;
           action = "return-to-checkpoint";
           label = tr("试锁定稿", "Try locked draft");
-        } else if (playable && !stage?.engaged) {
+        } else if ((playable || stage?.firstOriginal) && !stage?.engaged) {
           target = active;
           action = "play-draft";
-          label = tr("试玩", "Play");
+          label = playable ? tr("试玩", "Play") : tr("试操作", "Try controls");
         }
       } else if (saved && view?.showStopRefining && progress?.activeStage !== "bootstrap-playable") {
         status = tr(`v${saved} 已保存`, `v${saved} saved`) + " · " + view.headline;

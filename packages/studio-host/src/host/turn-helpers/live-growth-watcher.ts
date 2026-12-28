@@ -1,12 +1,13 @@
 import { resolveHealthyTempDir } from "@pressmake/core";
 import { randomUUID } from "node:crypto";
-import { lstat, mkdtemp, rm } from "node:fs/promises";
+import { lstat, mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { build, transform } from "esbuild";
 import {
   VFX_RECIPE_LIMITS,
+  DesignConstraintsSchema,
   canonicalJson,
   type LiveGrowthBubblePayload,
   type LiveGrowthEvent,
@@ -43,6 +44,7 @@ import {
   type StudioHostOpsContext,
 } from "../types.js";
 import { LiveGrowthMedia } from "./live-growth-media.js";
+import { hasDesktopControlEvidence } from "./first-control-preview.js";
 
 export const FAST_LIVE_GROWTH_ENGINES = new Set<string>(["three-3d", "phaser-2d"]);
 export const DEFAULT_LIVE_GROWTH_DEBOUNCE_MS = 500;
@@ -487,6 +489,7 @@ export interface LiveGrowthWatcherOptions {
   readonly turnToken?: string;
   readonly baseSync?: { readonly casVersion: number; readonly workerEpoch: number };
   readonly prepareSnapshot?: (workspaceDir: string) => Promise<void>;
+  readonly checkFirstControls?: boolean;
   readonly beginCandidate?: () => (candidate: BuiltInteractiveCandidate) => string | null;
   readonly signal?: AbortSignal;
   readonly debounceMs?: number;
@@ -531,6 +534,7 @@ export class LiveGrowthWatcher {
   private readonly turnToken?: string;
   private readonly baseSync: LiveGrowthWatcherOptions["baseSync"];
   private readonly prepareSnapshot?: (workspaceDir: string) => Promise<void>;
+  private readonly checkFirstControls: boolean;
   private readonly beginCandidate?: LiveGrowthWatcherOptions["beginCandidate"];
   private readonly lifetime = new AbortController();
   private readonly signal: AbortSignal;
@@ -591,6 +595,7 @@ export class LiveGrowthWatcher {
     this.attemptId = options.attemptId;
     this.media = new LiveGrowthMedia(options.attemptId);
     this.expectedRevision = options.expectedRevision;
+    this.checkFirstControls = options.checkFirstControls === true;
     this.baseSync = options.baseSync;
     if (options.turnToken !== undefined) this.turnToken = options.turnToken;
     if (options.prepareSnapshot) this.prepareSnapshot = options.prepareSnapshot;
@@ -1186,6 +1191,10 @@ export class LiveGrowthWatcher {
       }
 
       const artifact = compiled.artifact;
+      const checkControls = this.checkFirstControls && isFirstEntryCandidate;
+      const design = checkControls ? DesignConstraintsSchema.parse(JSON.parse(
+        await readFile(path.join(workCopy, "design-constraints.json"), { encoding: "utf8", signal: probeSignal }),
+      )) : undefined;
       await rm(workCopy, { recursive: true, force: true });
       probeSignal.throwIfAborted();
       if (generation !== this.writeGeneration) return;
@@ -1211,6 +1220,29 @@ export class LiveGrowthWatcher {
       const policy = this.ctx.ledger.getProjectPolicy(this.ctx.project.projectId);
       const seed = policy?.profile.defaultSeed;
       const sceneId = policy?.profile.defaultSceneId;
+      if (checkControls) {
+        const desktop = policy?.profile.viewports.find(view => view.id === "desktop");
+        if (!policy || !desktop || seed === undefined || !sceneId ||
+            policy.expectedSuiteVersion !== this.host.playtest.suiteVersion) return;
+        // Replay only the first action on the isolated build. Do not request a
+        // review, seal evidence, edit the working tree or wait in the author loop.
+        const profile = { ...policy.profile, viewports: [desktop],
+          ...(design?.experienceProbe ? { experienceProbe: design.experienceProbe } : {}) };
+        const evidenceOutputDir = path.join(tmpBase, "control-check");
+        const measured = await this.host.playtest.run({
+          artifact, profile, seed, startSceneId: sceneId, signal: probeSignal,
+          evidenceBaseDir: tmpBase, evidenceOutputDir,
+          ...(this.turnToken ? { turnToken: this.turnToken } : {}),
+        });
+        await rm(evidenceOutputDir, { recursive: true, force: true });
+        probeSignal.throwIfAborted();
+        if (!this.isStillActiveContext()) return;
+        if (!hasDesktopControlEvidence(measured, profile, artifact.artifactDigestHex,
+            policy.expectedSuiteVersion, seed, sceneId)) {
+          this.lastProbedDigest = snapshot.digest;
+          return;
+        }
+      }
       const candidateId = retainCandidate({
         artifact,
         tmpDir: tmpBase,
@@ -1224,7 +1256,7 @@ export class LiveGrowthWatcher {
       }
       retainedByHost = true;
       this.lastProbedDigest = snapshot.digest;
-      this.coordinatedEntryWrite = null;
+      if (generation === this.writeGeneration) this.coordinatedEntryWrite = null;
 
       this.milestoneCounter.value += 1;
       const milestoneIndex = this.milestoneCounter.value;
@@ -1239,7 +1271,9 @@ export class LiveGrowthWatcher {
       }
       this.publishTimeline();
 
-      const classification = classifyLiveGrowthChange({
+      const classification: LiveGrowthClassification = checkControls ? {
+        stageKind: "gameplay", badgeLabel: "已测试桌面操作 · 尚未保存", milestoneLabel: "试操作",
+      } : classifyLiveGrowthChange({
         expectedRevision: this.expectedRevision,
         milestoneIndex,
         changedFiles,

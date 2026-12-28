@@ -231,6 +231,8 @@ export function createLiveGrowthController(deps: LiveGrowthControllerDeps): Live
     const project = deps.getSnapshot();
     return {
       mounted: !!deps.getMountedPreview(),
+      firstOriginal: project?.project.engineId === "three-3d" && project.project.skeletonId === "blank" &&
+        !project.pointers.previewRev && project.projectSessionId === snap.projectSessionId,
       opening: !!inFlightMount,
       switching: !!inFlightMount?.switching,
       blocked: guard(),
@@ -643,6 +645,15 @@ export function createLiveGrowthController(deps: LiveGrowthControllerDeps): Live
     isPlayingDraft() {
       const preview = deps.getMountedPreview();
       return !!preview?.candidateId && (engaged || preview === engagedAtFence);
+    },
+
+    noteDraftPlaying(preview) {
+      // Playing can start via touch or controller without a focus event. Keep
+      // the session even if the player returns to the composer or finishes.
+      if (engaged || !currentTurn() || preview !== deps.getMountedPreview() ||
+          !store.isLiveGrowthDraftActive(preview)) return;
+      engaged = true;
+      timeline.render();
     },
 
     hasLivePreview() {
