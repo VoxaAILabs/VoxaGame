@@ -75,7 +75,6 @@
 #tuning-model-tools.hidden, #tuning-reference.hidden { display: none; }
 #view-tuning .tune-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(105px, 100%), 1fr)); gap: 6px; }
 #view-tuning .tune-choices button { justify-content: center; min-height: 32px; }
-html[data-ui-mode="creator"] #quick-sliders .quick-slider-item.quick-choice-item { flex: 1 1 340px; }
 html[data-ui-mode="creator"] #appWindow[data-surface="workspace"]:not(.stage-fullscreen, .stage-theatre)
   #creator-workspace.workspace:has(#stage-pane.is-tuning-docked #view-tuning.active #tuning-reference:not(.hidden)) {
   grid-template-columns: minmax(0, 1fr);

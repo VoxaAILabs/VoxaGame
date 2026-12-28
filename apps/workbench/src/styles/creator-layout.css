@@ -121,6 +121,9 @@ html[data-ui-mode="creator"] #appWindow[data-surface="workspace"] {
     min-width: 144px;
     gap: 8px;
   }
+  & .quick-slider-item.quick-choice-item { flex: 1 1 340px; }
+  &[data-active-tab="game"] .stream-result-play[aria-current="true"]:not(:has(img)) { display: none; }
+  & .stream-result-play[aria-current="true"] span::before { content: none; }
   & .quick-slider-item label { font-size: 12px; }
   & .quick-slider-item input[type="range"] { max-width: 108px; }
   & .quick-slider-item .val { font: 12px var(--hl-font); color: var(--pm-text-2); min-width: 0; }

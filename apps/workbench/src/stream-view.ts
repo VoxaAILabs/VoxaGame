@@ -1787,7 +1787,9 @@ export function createStreamView(context: StreamViewContext) {
         }
       : {};
     const fromStorage = note.timeline?.length ? {} : turnHistory.read(rev);
-    const restored: StreamEntry = { ...fromLedger, ...fromStorage, ...note };
+    const restored: StreamEntry = { ...fromLedger, ...fromStorage, ...note,
+      ...(rev.commandId?.startsWith("studio-approve-") && note.text === rev.summary ? { text: revisionTitle(rev) } : {}),
+    };
     const progress = settledProgress;
     const hasOwnLiveMetrics =
       note.timelineDurationSec !== undefined ||

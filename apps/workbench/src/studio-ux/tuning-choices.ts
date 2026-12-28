@@ -54,7 +54,7 @@ export function namedControl(spec: NumericSpec, label: string, english: boolean)
   return control;
 }
 
-export function choiceButtons(key: string, control: NamedControl, choose: (value: number) => void) {
+export function choiceButtons(key: string, control: NamedControl, choose: (value: number, pointer: boolean) => void) {
   const group = document.createElement("div");
   group.className = "tune-choices";
   group.dataset.choiceKey = key;
@@ -70,8 +70,8 @@ export function choiceButtons(key: string, control: NamedControl, choose: (value
       button.className = "has-swatch";
       button.style.setProperty("--choice-color", color);
     }
-    button.addEventListener("click", () => {
-      if (button.getAttribute("aria-pressed") !== "true") choose(value);
+    button.addEventListener("click", event => {
+      if (button.getAttribute("aria-pressed") !== "true") choose(value, event.detail > 0);
     });
     group.append(button);
   }

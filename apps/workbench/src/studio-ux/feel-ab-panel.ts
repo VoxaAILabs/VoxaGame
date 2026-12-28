@@ -25,6 +25,7 @@ import type { CreatorSessionClient } from "../session/creator-session-client.js"
 import type { FeelABReplayResponse, PressMakeDesktopBridge, StudioProjectSnapshot } from "../types.js";
 import { getActiveWorkbenchLocale, isEnLocale, tr } from "../i18n/runtime-locale.js";
 import { localizeTuningSpecLabel } from "../tuning.js";
+import { namedControl } from "./tuning-choices.js";
 
 export { FEEL_BOOKMARK_OPTIONS, type FeelBookmarkOption };
 
@@ -343,8 +344,12 @@ export class FeelABPanel {
       label.append(input);
       controls.append(label);
     };
+    const locale = getActiveWorkbenchLocale();
+    const describe = (s: NumericSpec) => namedControl(s, localizeTuningSpecLabel(s, locale), locale === "en-US");
+    const names = describe(spec);
+    const nameOf = (n: number) => names?.options.find(c => c.value === n)?.label ?? String(n);
     select("param", tr("调整项", "Parameter"), specs.map(s => ({
-      id: s.key, name: localizeTuningSpecLabel(s, getActiveWorkbenchLocale()),
+      id: s.key, name: describe(s)?.title ?? localizeTuningSpecLabel(s, locale),
     })), spec.key, key => {
       const next = specs.find(s => s.key === key);
       if (next) {
@@ -365,18 +370,29 @@ export class FeelABPanel {
     boxA.textContent = tr("当前值", "Current");
     const valueA = document.createElement("strong");
     valueA.dataset.feelVariantA = spec.key;
-    valueA.textContent = `${current}${spec.unit ? " " + spec.unit : ""}`;
+    valueA.textContent = names ? nameOf(current) : `${current}${spec.unit ? " " + spec.unit : ""}`;
     boxA.append(valueA);
     const boxB = document.createElement("label");
     boxB.className = "pm-feel-variant-box";
     boxB.textContent = tr("试改为", "Try");
-    const input = document.createElement("input");
-    input.type = "number";
+    let input: HTMLInputElement | HTMLSelectElement;
+    if (names) {
+      input = document.createElement("select");
+      for (const option of names.options) {
+        const item = document.createElement("option");
+        item.textContent = option.label;
+        item.value = String(option.value);
+        input.append(item);
+      }
+    } else {
+      input = document.createElement("input");
+      input.type = "number";
+      input.min = String(spec.min);
+      input.max = String(spec.max);
+      input.step = String(spec.step);
+    }
     input.className = "text-field pm-feel-b-input";
     input.dataset.feelControl = "variant-b";
-    input.min = String(spec.min);
-    input.max = String(spec.max);
-    input.step = String(spec.step);
     input.value = this.variantBValue === null ? "" : String(this.variantBValue);
     input.disabled = this.busy;
     input.addEventListener("input", () => {
@@ -412,7 +428,7 @@ export class FeelABPanel {
       if (basis) void this.apply(basis);
     }, !trial);
     if (trial) {
-      button("restore", tr(`还原到 ${trial.a}`, `Restore ${trial.a}`), () => void this.apply(trial, trial.operationId));
+      button("restore", tr(`还原到 ${nameOf(trial.a)}`, `Restore ${nameOf(trial.a)}`), () => void this.apply(trial, trial.operationId));
     }
     if (this.opts.onPlay) button("play", tr("继续玩", "Keep playing"), this.opts.onPlay, Boolean(trial));
     if (options.length) button("run", tr("对比示例", "Compare example"), () => void this.runComparison());

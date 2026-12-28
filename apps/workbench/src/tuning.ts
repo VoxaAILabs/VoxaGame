@@ -546,8 +546,11 @@ export function createTuningPanel(context: TuningPanelContext) {
           const select = document.createElement("select");
           select.id = label.htmlFor;
           for (const option of control.options) select.add(new Option(option.label, String(option.value)));
-          const choose = (value: number) => { void handleLiveParamChange(d.key, value); };
-          select.addEventListener("change", () => choose(Number(select.value)));
+          const choose = (value: number, pointer: boolean) => chooseNamedValue(d.key, value, pointer);
+          let pointer = false;
+          select.addEventListener("pointerdown", () => { pointer = true; });
+          select.addEventListener("keydown", () => { pointer = false; });
+          select.addEventListener("change", () => choose(Number(select.value), pointer));
           item.append(label, select);
           if (control.options.length <= 4 && control.options.every(c => c.label.length <= 8)) {
             item.classList.add("has-buttons");
@@ -713,7 +716,7 @@ export function createTuningPanel(context: TuningPanelContext) {
       if (choices) {
         label.textContent = choices.title;
         valSpan.remove();
-        const group = choiceButtons(spec.key, choices, value => { void handleLiveParamChange(spec.key, value); });
+        const group = choiceButtons(spec.key, choices, (value, pointer) => chooseNamedValue(spec.key, value, pointer));
         syncChoiceButtons(group, Number(curVal), disabled);
         item.append(group);
       } else if (spec.type === "boolean") {
@@ -758,6 +761,13 @@ export function createTuningPanel(context: TuningPanelContext) {
       dom.fullTuneList.appendChild(item);
     }
     renderGuardrailsSection();
+  }
+
+  function chooseNamedValue(key: string, value: number, pointer: boolean): void {
+    if (pointer && stage.getLastProjection()?.phase === "playing" && dom.stageFrame.getClientRects().length) {
+      dom.stageFrame.focus({ preventScroll: true });
+    }
+    void handleLiveParamChange(key, value);
   }
 
   async function handleLiveParamChange(
