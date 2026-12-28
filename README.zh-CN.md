@@ -6,12 +6,22 @@
   <img alt="VOXAGAME" src="./docs/assets/readme/voxagame-lockup-dark.svg" width="340" />
 </picture>
 
-<p><strong>开源 2D / 3D 游戏创作工具。先玩一局《像素跃迁》，调高跳跃，再试试能不能跃上屋顶。</strong></p>
+<p><strong>把想法做成游戏，边玩边改。</strong><br />
+开源 AI 游戏工作室，支持 2D 和 3D 创作。</p>
 
 <p>
-  <a href="https://play.bigsmart.cc/create?play=pixel-dash&amp;lang=zh-CN"><strong>在线试玩并改一改《像素跃迁》 ↗</strong></a><br />
-  <a href="https://github.com/VoxaAILabs/VoxaGame/releases/download/v0.3.9/VoxaGame-0.3.9-mac-arm64.dmg">下载 Mac 版（Apple 芯片）· DMG v0.3.9</a><br />
-  <sub>本版暂无 Windows 和 Intel Mac 安装包。 <a href="https://github.com/VoxaAILabs/VoxaGame/releases">全部版本</a> · <a href="#快速开始">从源码启动</a></sub>
+  <a href="https://play.bigsmart.cc/create?play=pixel-dash&amp;lang=zh-CN"><strong>在线试玩 ↗</strong></a> &nbsp;·&nbsp;
+  <a href="https://github.com/VoxaAILabs/VoxaGame/releases/download/v0.3.9/VoxaGame-0.3.9-mac-arm64.dmg">下载 Mac 版（Apple 芯片）· DMG v0.3.9</a>
+</p>
+
+<p align="center">
+  <a href="https://voxa3d.ai/?utm_source=voxagame&utm_medium=readme">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/readme/voxa3d-banner-dark.svg" />
+      <source media="(prefers-color-scheme: light)" srcset="./docs/assets/readme/voxa3d-banner-light.svg" />
+      <img alt="Voxa3D — AI 3D 模型生成 · 自动绑骨与动画" src="./docs/assets/readme/voxa3d-banner-light.svg" width="640" />
+    </picture>
+  </a>
 </p>
 
 <p>
@@ -34,7 +44,9 @@
   <a href="#实时创作工作台">工作台</a> &nbsp;·&nbsp;
   <a href="#旗舰模板画廊">旗舰模板</a> &nbsp;·&nbsp;
   <a href="#核心体验">核心体验</a> &nbsp;·&nbsp;
-  <a href="#工程架构">工程架构</a>
+  <a href="#工程架构">工程架构</a> &nbsp;·&nbsp;
+  <a href="#快速开始">从源码启动</a> &nbsp;·&nbsp;
+  <a href="https://github.com/VoxaAILabs/VoxaGame/releases">全部版本</a>
 </p>
 
 <img src="./docs/images/showcase-zh.jpg" alt="你的游戏，即刻开玩——月光浮空灯塔岛下，披风小主角从发光石台跃向星光。" width="100%" />
@@ -125,16 +137,6 @@
   </tr>
 </table>
 
-<p align="center">
-  <a href="https://voxa3d.ai/?utm_source=voxagame&utm_medium=readme">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/readme/voxa3d-banner-dark.svg" />
-      <source media="(prefers-color-scheme: light)" srcset="./docs/assets/readme/voxa3d-banner-light.svg" />
-      <img alt="Voxa3D — AI 3D 模型生成 · 自动绑骨与动画" src="./docs/assets/readme/voxa3d-banner-light.svg" width="640" />
-    </picture>
-  </a>
-</p>
-
 ---
 
 ## 工程架构
@@ -155,6 +157,8 @@
 ---
 
 ## 快速开始
+
+当前安装包适用于搭载 Apple 芯片的 Mac。Windows 和 Intel Mac 用户可按以下步骤从源码启动。
 
 需要 **Node.js 22.19+**、**pnpm 10.x** 以及本机 Chromium 系浏览器（用于自动试玩验证）。
 

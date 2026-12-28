@@ -6,12 +6,22 @@
   <img alt="VOXAGAME" src="./docs/assets/readme/voxagame-lockup-dark.svg" width="340" />
 </picture>
 
-<p><strong>オープンソースの 2D・3D ゲーム制作ツール。Pixel Dash でジャンプの高さを変えて、隣の屋上に飛び移ってみよう。</strong></p>
+<p><strong>アイデアをゲームに。遊びながら磨き上げよう。</strong><br />
+AI と一緒に 2D・3D ゲームを作れるオープンソースのスタジオです。</p>
 
 <p>
-  <a href="https://play.bigsmart.cc/create?play=pixel-dash&amp;lang=en-US"><strong>ブラウザで Pixel Dash をプレイ・編集（英語） ↗</strong></a><br />
-  <a href="https://github.com/VoxaAILabs/VoxaGame/releases/download/v0.3.9/VoxaGame-0.3.9-mac-arm64.dmg">Mac 版をダウンロード（Apple シリコン）· DMG v0.3.9</a><br />
-  <sub>このバージョンには Windows 版と Intel Mac 版のインストーラはありません。 <a href="https://github.com/VoxaAILabs/VoxaGame/releases">リリース一覧</a> · <a href="#クイックスタート">ソースから起動</a></sub>
+  <a href="https://play.bigsmart.cc/create?play=pixel-dash&amp;lang=en-US"><strong>デモを遊ぶ（英語）↗</strong></a> &nbsp;·&nbsp;
+  <a href="https://github.com/VoxaAILabs/VoxaGame/releases/download/v0.3.9/VoxaGame-0.3.9-mac-arm64.dmg">Mac 版をダウンロード（Apple シリコン）· DMG v0.3.9</a>
+</p>
+
+<p align="center">
+  <a href="https://voxa3d.ai/?utm_source=voxagame&utm_medium=readme">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/readme/voxa3d-banner-dark.svg" />
+      <source media="(prefers-color-scheme: light)" srcset="./docs/assets/readme/voxa3d-banner-light.svg" />
+      <img alt="Voxa3D — AI 3D モデル生成・自動リギング＆アニメーション" src="./docs/assets/readme/voxa3d-banner-light.svg" width="640" />
+    </picture>
+  </a>
 </p>
 
 <p>
@@ -34,7 +44,9 @@
   <a href="#ライブワークベンチ">ワークベンチ</a> &nbsp;·&nbsp;
   <a href="#フラッグシップテンプレート">テンプレート</a> &nbsp;·&nbsp;
   <a href="#主な特徴">主な特徴</a> &nbsp;·&nbsp;
-  <a href="#アーキテクチャ">アーキテクチャ</a>
+  <a href="#アーキテクチャ">アーキテクチャ</a> &nbsp;·&nbsp;
+  <a href="#クイックスタート">ソースから起動</a> &nbsp;·&nbsp;
+  <a href="https://github.com/VoxaAILabs/VoxaGame/releases">リリース一覧</a>
 </p>
 
 <img src="./docs/images/showcase-en.jpg" alt="ひらめいた瞬間から、すぐ遊べる — 月明かりの浮島で、マントの主人公が輝く星へ飛び立つシーン。" width="100%" />
@@ -125,16 +137,6 @@
   </tr>
 </table>
 
-<p align="center">
-  <a href="https://voxa3d.ai/?utm_source=voxagame&utm_medium=readme">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/readme/voxa3d-banner-dark.svg" />
-      <source media="(prefers-color-scheme: light)" srcset="./docs/assets/readme/voxa3d-banner-light.svg" />
-      <img alt="Voxa3D — AI 3D モデル生成・自動リギング＆アニメーション" src="./docs/assets/readme/voxa3d-banner-light.svg" width="640" />
-    </picture>
-  </a>
-</p>
-
 ---
 
 ## アーキテクチャ
@@ -155,6 +157,8 @@
 ---
 
 ## クイックスタート
+
+インストーラーは Apple シリコン搭載 Mac 向けです。Windows と Intel Mac では、以下の手順でソースから起動できます。
 
 **Node.js 22.19+**、**pnpm 10.x**、および自動テストプレイ用のローカル Chromium 系ブラウザが必要です。
 

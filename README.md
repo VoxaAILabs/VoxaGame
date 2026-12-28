@@ -6,12 +6,22 @@
   <img alt="VOXAGAME" src="./docs/assets/readme/voxagame-lockup-dark.svg" width="340" />
 </picture>
 
-<p><strong>An open-source 2D &amp; 3D game studio. Try a higher jump in Pixel Dash and see if you can clear the next rooftop.</strong></p>
+<p><strong>Describe your game. Shape it as you play.</strong><br />
+An open-source AI studio for creating 2D and 3D games.</p>
 
 <p>
-  <a href="https://play.bigsmart.cc/create?play=pixel-dash&amp;lang=en-US"><strong>Play &amp; edit Pixel Dash in your browser ↗</strong></a><br />
-  <a href="https://github.com/VoxaAILabs/VoxaGame/releases/download/v0.3.9/VoxaGame-0.3.9-mac-arm64.dmg">Download for Mac (Apple silicon) · DMG v0.3.9</a><br />
-  <sub>No installer for Windows or Intel Mac in this release. <a href="https://github.com/VoxaAILabs/VoxaGame/releases">All releases</a> · <a href="#quick-start">Run from source</a></sub>
+  <a href="https://play.bigsmart.cc/create?play=pixel-dash&amp;lang=en-US"><strong>Play a demo ↗</strong></a> &nbsp;·&nbsp;
+  <a href="https://github.com/VoxaAILabs/VoxaGame/releases/download/v0.3.9/VoxaGame-0.3.9-mac-arm64.dmg">Download for Mac (Apple silicon) · DMG v0.3.9</a>
+</p>
+
+<p align="center">
+  <a href="https://voxa3d.ai/?utm_source=voxagame&utm_medium=readme">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/readme/voxa3d-banner-dark.svg" />
+      <source media="(prefers-color-scheme: light)" srcset="./docs/assets/readme/voxa3d-banner-light.svg" />
+      <img alt="Voxa3D — AI 3D Model Generator · Auto-Rig &amp; Animation" src="./docs/assets/readme/voxa3d-banner-light.svg" width="640" />
+    </picture>
+  </a>
 </p>
 
 <p>
@@ -34,7 +44,9 @@
   <a href="#live-studio-workbench">Workbench</a> &nbsp;·&nbsp;
   <a href="#flagship-templates">Templates</a> &nbsp;·&nbsp;
   <a href="#core-experience">Highlights</a> &nbsp;·&nbsp;
-  <a href="#architecture">Architecture</a>
+  <a href="#architecture">Architecture</a> &nbsp;·&nbsp;
+  <a href="#quick-start">Run from source</a> &nbsp;·&nbsp;
+  <a href="https://github.com/VoxaAILabs/VoxaGame/releases">All releases</a>
 </p>
 
 <img src="./docs/images/showcase-en.jpg" alt="Your game plays now — a moonlit floating island and a caped game hero leaping toward a glowing star." width="100%" />
@@ -125,16 +137,6 @@ Six built-in starter worlds ready to play, tune, and remix out of the box (plus 
   </tr>
 </table>
 
-<p align="center">
-  <a href="https://voxa3d.ai/?utm_source=voxagame&utm_medium=readme">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/readme/voxa3d-banner-dark.svg" />
-      <source media="(prefers-color-scheme: light)" srcset="./docs/assets/readme/voxa3d-banner-light.svg" />
-      <img alt="Voxa3D — AI 3D Model Generator · Auto-Rig &amp; Animation" src="./docs/assets/readme/voxa3d-banner-light.svg" width="640" />
-    </picture>
-  </a>
-</p>
-
 ---
 
 ## Architecture
@@ -155,6 +157,8 @@ Six built-in starter worlds ready to play, tune, and remix out of the box (plus 
 ---
 
 ## Quick Start
+
+The installer supports Apple silicon Macs. For Windows and Intel Macs, this release is available as source code.
 
 Requires **Node.js 22.19+**, **pnpm 10.x**, and a local Chromium-based browser for automated playtests.
 
