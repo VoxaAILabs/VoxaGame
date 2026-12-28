@@ -49,6 +49,7 @@ async function boot(root: HTMLElement) {
       drift:keys.has('Space')||buttons.includes('drift')}
   }
   let play: VoxaPlayClientRuntime | undefined;
+  let renderAlpha = 1;
   const game = await mountOriginalThreeGame({
     container: root,
     get title() { return copy.docTitle },
@@ -60,17 +61,21 @@ async function boot(root: HTMLElement) {
     selfManagedWorld: true,
     onBackendRecovered(backend) { root.setAttribute("data-backend", backend.activeBackend); },
     config,
-    onStart() { play?.notifyStarted(); },
+    onStart() { renderAlpha = 1; view?.resetStep(); play?.notifyStarted(); },
     onInit(ctx){view=stage(ctx,race,copy.banner)},
-    onReset(ctx,seed){clear();race.reset(seed);display.draw(ctx.phase,ctx.isMuted(),view?.kartPaint)},
+    onReset(ctx,seed){clear();race.reset(seed);renderAlpha=1;view?.resetStep();display.draw(ctx.phase,ctx.isMuted(),view?.kartPaint)},
     onFixedStep(ctx,dt){
       if(ctx.phase==='playing'&&!race.final){
+        view?.captureStep()
         race.step(dt,controls())
         if(race.final){clear();ctx.setPhase("cleared",{title:copy.finish,summary:copy.placings[race.place]})}
       }
     },
+    onInterpolate(_ctx,alpha){
+      renderAlpha=alpha
+    },
     onFrame(ctx,dt){
-      view.paint(ctx.phase==='menu',dt,ctx.tuning)
+      view.paint(ctx.phase==='menu',dt,ctx.tuning,renderAlpha)
       display.ui.classList.toggle('calm',!!ctx.tuning.reducedMotion||matchMedia('(prefers-reduced-motion: reduce)').matches)
       display.draw(ctx.phase,ctx.isMuted(),view.kartPaint)
       sound.frame(ctx,race.player.v,race.sounds.splice(0),ctx.phase==='playing')
@@ -170,7 +175,7 @@ async function boot(root: HTMLElement) {
   const disposeBridge = stageBridge.mountPreviewBridge();
   const teardown = () => {
     window.removeEventListener("pagehide", onPageHide);
-    abort.abort();display.ui.remove();sound.dispose()
+    abort.abort();display.ui.remove();sound.dispose();view?.dispose()
     disposeBridge();
     game.dispose();
   };
