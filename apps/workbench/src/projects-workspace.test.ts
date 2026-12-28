@@ -3188,11 +3188,14 @@ describe("Lane R6-A: Shared Offline Playable Pilots & Harbor Post Welcome Channe
       storageWithDraft,
     );
     const hDraft = makeR5AHarness({ aiReady: true, locale: "zh-CN", storage: storageWithDraft });
-    expect(hDraft.dom.inpWelcomeHeroIdea.placeholder).toBe("");
+    expect(hDraft.dom.inpWelcomeHeroIdea.placeholder).toContain("描述想做的游戏");
+    hDraft.setLocale("en-US");
+    expect(hDraft.dom.inpWelcomeHeroIdea.placeholder).toContain("Describe your game");
+    hDraft.setLocale("zh-CN");
     const recoveredDraft = readWelcomeOriginalDraft(storageWithDraft)!;
     writeWelcomeOriginalDraft(recoveredDraft, hZh.storage);
     hZh.workspace.refreshWelcomeOriginalRecovery();
-    expect(hZh.dom.inpWelcomeHeroIdea.placeholder).toBe("");
+    expect(hZh.dom.inpWelcomeHeroIdea.placeholder).toContain("描述想做的游戏");
     // Dismissing the draft restores the kart example placeholder
     hDraft.clickRecoveryAction("dismiss");
     expect(hDraft.dom.inpWelcomeHeroIdea.placeholder).toContain("做个 3D 卡丁车游戏");

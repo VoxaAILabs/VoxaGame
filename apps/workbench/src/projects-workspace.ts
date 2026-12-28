@@ -176,7 +176,6 @@ export function formatBlankStageCreatingPhase(
 
 export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
   const { dom, desktop, stage, shell, state } = context;
-  const defaultWelcomeHeroPlaceholder = dom.inpWelcomeHeroIdea?.placeholder ?? "";
 
   const {
     project: projectState,
@@ -1004,7 +1003,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
     const input = dom.inpWelcomeHeroIdea;
     if (!input || input.value) return;
     if (welcomeOriginal.getDraft() || welcomeOriginal.getLatestInstantDraft()) {
-      input.placeholder = defaultWelcomeHeroPlaceholder;
+      input.placeholder = I18N_DICTIONARIES[currentLocale()]["home.heroPlaceholder"];
       return;
     }
     const locale = currentLocale();
