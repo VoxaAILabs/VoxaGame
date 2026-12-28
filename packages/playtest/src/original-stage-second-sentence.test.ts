@@ -1407,7 +1407,7 @@ async function createWorkbenchHostHarness(
           .__PRESSMAKE_LOCAL_EDIT_DIAGNOSTICS__.get().lastPointToLabelMs,
       );
       if (clickToVisibleLabelMs === null) throw new Error("Missing point-to-label timing");
-      const chipText = (await chip.textContent())?.trim() ?? "";
+      const chipText = (await chip.locator(".composer-att-name").innerText()).trim();
       const mode = (await chip.getAttribute("data-point-edit-mode")) ?? "";
       const placeholder = (await page.locator("#composer-input").getAttribute("placeholder")) ?? "";
       return { clickToVisibleLabelMs, chipText, placeholder, mode };
@@ -1468,7 +1468,7 @@ async function createWorkbenchHostHarness(
       await page.mouse.up();
       const chip = page.locator("#composer-attachments-row .composer-att-chip").first();
       await chip.waitFor({ state: "visible" });
-      const chipText = (await chip.textContent())?.trim() ?? "";
+      const chipText = (await chip.locator(".composer-att-name").innerText()).trim();
       const mode = (await chip.getAttribute("data-point-edit-mode")) ?? "";
       return { chipText, mode };
     },
@@ -2135,7 +2135,7 @@ describe("Lane R6-B: Original 2D/3D second-sentence real declaration E2E (Built 
       // 14. Marquee / region drag stays pixel reference -> 0 local writes
       const dragRes = await harness.dragRegionNormalized(0.32, 0.32, 0.68, 0.68);
       expect(dragRes.mode).toBe("pixel_reference");
-      expect(dragRes.chipText).toContain("位置参考图");
+      expect(dragRes.chipText).toBe("位置参考");
       recordNeg("region_drag_pixel_ref", await harness.submitComposerExpectNoLocalWrite("改成红色"));
 
       // 15. Empty space click stays pixel reference -> 0 local writes
@@ -2417,7 +2417,8 @@ describe("Lane R6-B: Original 2D/3D second-sentence real declaration E2E (Built 
 
       const legacyClick = await harness.pointClickEntity("legacy-box");
       expect(legacyClick.mode).toBe("pixel_reference");
-      expect(legacyClick.chipText).toContain("位置参考图");
+      expect(legacyClick.chipText).toBe("位置参考");
+      expect(legacyClick.placeholder).toContain("位置参考图");
       const legacyNeg = await harness.submitComposerExpectNoLocalWrite("改成红色", { expectAgentFallback: true });
       expect(legacyNeg.newDispatchCount).toBe(0);
       expect(legacyNeg.newSuccessNotes).toBe(0);
