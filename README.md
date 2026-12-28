@@ -6,7 +6,13 @@
   <img alt="VOXAGAME" src="./docs/assets/readme/voxagame-lockup-dark.svg" width="340" />
 </picture>
 
-<p><strong>From one idea to a playable 2D &amp; 3D game — built, tuned, and playtested locally in one window.</strong></p>
+<p><strong>An open-source 2D &amp; 3D game studio. Try a higher jump in Pixel Dash and see if you can clear the next rooftop.</strong></p>
+
+<p>
+  <a href="https://play.bigsmart.cc/create?play=pixel-dash&amp;lang=en-US"><strong>Play &amp; edit Pixel Dash in your browser ↗</strong></a><br />
+  <a href="https://github.com/VoxaAILabs/VoxaGame/releases/download/v0.3.9/VoxaGame-0.3.9-mac-arm64.dmg">Download for Mac (Apple silicon) · DMG v0.3.9</a><br />
+  <sub>No installer for Windows or Intel Mac in this release. <a href="https://github.com/VoxaAILabs/VoxaGame/releases">All releases</a> · <a href="#quick-start">Run from source</a></sub>
+</p>
 
 <p>
   <a href="https://voxa3d.ai/voxagame/"><img src="https://img.shields.io/badge/Website-voxa3d.ai%2Fvoxagame-111827?style=flat-square" alt="Website - voxa3d.ai/voxagame" /></a>
@@ -15,7 +21,6 @@
   <a href="https://voxa3d.ai/?utm_source=voxagame&utm_medium=readme"><img src="https://img.shields.io/badge/3D_Assets-Voxa3D-111827?style=flat-square" alt="3D Assets - Voxa3D" /></a>
   <img src="https://img.shields.io/badge/Phaser-2D-0284c7?style=flat-square" alt="Phaser 2D" />
   <img src="https://img.shields.io/badge/Godot-4-478cbf?style=flat-square" alt="Godot 4" />
-  <img src="https://img.shields.io/badge/OS-macOS%20%7C%20Windows-334155?style=flat-square" alt="macOS & Windows" />
 </p>
 
 <p align="center">
@@ -29,18 +34,7 @@
   <a href="#live-studio-workbench">Workbench</a> &nbsp;·&nbsp;
   <a href="#flagship-templates">Templates</a> &nbsp;·&nbsp;
   <a href="#core-experience">Highlights</a> &nbsp;·&nbsp;
-  <a href="#architecture">Architecture</a> &nbsp;·&nbsp;
-  <a href="#quick-start">Quick Start</a>
-</p>
-
-<p>
-  <a href="https://voxa3d.ai/?utm_source=voxagame&utm_medium=readme">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/readme/voxa3d-banner-dark.svg" />
-      <source media="(prefers-color-scheme: light)" srcset="./docs/assets/readme/voxa3d-banner-light.svg" />
-      <img alt="Voxa3D — AI 3D Model Generator · Auto-Rig &amp; Animation" src="./docs/assets/readme/voxa3d-banner-light.svg" width="640" />
-    </picture>
-  </a>
+  <a href="#architecture">Architecture</a>
 </p>
 
 <img src="./docs/images/showcase-en.jpg" alt="Your game plays now — a moonlit floating island and a caped game hero leaping toward a glowing star." width="100%" />
@@ -89,7 +83,7 @@ Six built-in starter worlds ready to play, tune, and remix out of the box (plus 
     </td>
     <td align="center" width="33.3%">
       <img src="./docs/assets/readme/templates/pixel-dash.webp" alt="Pixel Dash" width="100%" /><br />
-      <strong>Pixel Dash</strong><br />
+      <a href="https://play.bigsmart.cc/create?play=pixel-dash&amp;lang=en-US"><strong>Pixel Dash ↗</strong></a><br />
       <sub><code>Phaser 2D · 3C Rooftop Platformer</code></sub>
     </td>
     <td align="center" width="33.3%">
@@ -130,6 +124,16 @@ Six built-in starter worlds ready to play, tune, and remix out of the box (plus 
     </td>
   </tr>
 </table>
+
+<p align="center">
+  <a href="https://voxa3d.ai/?utm_source=voxagame&utm_medium=readme">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/readme/voxa3d-banner-dark.svg" />
+      <source media="(prefers-color-scheme: light)" srcset="./docs/assets/readme/voxa3d-banner-light.svg" />
+      <img alt="Voxa3D — AI 3D Model Generator · Auto-Rig &amp; Animation" src="./docs/assets/readme/voxa3d-banner-light.svg" width="640" />
+    </picture>
+  </a>
+</p>
 
 ---
 

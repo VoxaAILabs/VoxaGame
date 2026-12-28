@@ -6,7 +6,13 @@
   <img alt="VOXAGAME" src="./docs/assets/readme/voxagame-lockup-dark.svg" width="340" />
 </picture>
 
-<p><strong>ひとつのアイデアから、そのまま遊べる 2D・3D ゲームへ。制作・手触り調整・ローカルテストプレイまで、ひとつのウィンドウで完結。</strong></p>
+<p><strong>オープンソースの 2D・3D ゲーム制作ツール。Pixel Dash でジャンプの高さを変えて、隣の屋上に飛び移ってみよう。</strong></p>
+
+<p>
+  <a href="https://play.bigsmart.cc/create?play=pixel-dash&amp;lang=en-US"><strong>ブラウザで Pixel Dash をプレイ・編集（英語） ↗</strong></a><br />
+  <a href="https://github.com/VoxaAILabs/VoxaGame/releases/download/v0.3.9/VoxaGame-0.3.9-mac-arm64.dmg">Mac 版をダウンロード（Apple シリコン）· DMG v0.3.9</a><br />
+  <sub>このバージョンには Windows 版と Intel Mac 版のインストーラはありません。 <a href="https://github.com/VoxaAILabs/VoxaGame/releases">リリース一覧</a> · <a href="#クイックスタート">ソースから起動</a></sub>
+</p>
 
 <p>
   <a href="https://voxa3d.ai/voxagame/"><img src="https://img.shields.io/badge/Website-voxa3d.ai%2Fvoxagame-111827?style=flat-square" alt="公式サイト - voxa3d.ai/voxagame" /></a>
@@ -15,7 +21,6 @@
   <a href="https://voxa3d.ai/?utm_source=voxagame&utm_medium=readme"><img src="https://img.shields.io/badge/3D_Assets-Voxa3D-111827?style=flat-square" alt="3D アセット - Voxa3D" /></a>
   <img src="https://img.shields.io/badge/Phaser-2D-0284c7?style=flat-square" alt="Phaser 2D" />
   <img src="https://img.shields.io/badge/Godot-4-478cbf?style=flat-square" alt="Godot 4" />
-  <img src="https://img.shields.io/badge/OS-macOS%20%7C%20Windows-334155?style=flat-square" alt="macOS & Windows" />
 </p>
 
 <p align="center">
@@ -29,18 +34,7 @@
   <a href="#ライブワークベンチ">ワークベンチ</a> &nbsp;·&nbsp;
   <a href="#フラッグシップテンプレート">テンプレート</a> &nbsp;·&nbsp;
   <a href="#主な特徴">主な特徴</a> &nbsp;·&nbsp;
-  <a href="#アーキテクチャ">アーキテクチャ</a> &nbsp;·&nbsp;
-  <a href="#クイックスタート">クイックスタート</a>
-</p>
-
-<p>
-  <a href="https://voxa3d.ai/?utm_source=voxagame&utm_medium=readme">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/readme/voxa3d-banner-dark.svg" />
-      <source media="(prefers-color-scheme: light)" srcset="./docs/assets/readme/voxa3d-banner-light.svg" />
-      <img alt="Voxa3D — AI 3D モデル生成・自動リギング＆アニメーション" src="./docs/assets/readme/voxa3d-banner-light.svg" width="640" />
-    </picture>
-  </a>
+  <a href="#アーキテクチャ">アーキテクチャ</a>
 </p>
 
 <img src="./docs/images/showcase-en.jpg" alt="ひらめいた瞬間から、すぐ遊べる — 月明かりの浮島で、マントの主人公が輝く星へ飛び立つシーン。" width="100%" />
@@ -89,7 +83,7 @@
     </td>
     <td align="center" width="33.3%">
       <img src="./docs/assets/readme/templates/pixel-dash.webp" alt="Pixel Dash" width="100%" /><br />
-      <strong>Pixel Dash</strong><br />
+      <a href="https://play.bigsmart.cc/create?play=pixel-dash&amp;lang=en-US"><strong>Pixel Dash ↗</strong></a><br />
       <sub><code>Phaser 2D · 屋上 3C プラットフォーマー</code></sub>
     </td>
     <td align="center" width="33.3%">
@@ -130,6 +124,16 @@
     </td>
   </tr>
 </table>
+
+<p align="center">
+  <a href="https://voxa3d.ai/?utm_source=voxagame&utm_medium=readme">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/readme/voxa3d-banner-dark.svg" />
+      <source media="(prefers-color-scheme: light)" srcset="./docs/assets/readme/voxa3d-banner-light.svg" />
+      <img alt="Voxa3D — AI 3D モデル生成・自動リギング＆アニメーション" src="./docs/assets/readme/voxa3d-banner-light.svg" width="640" />
+    </picture>
+  </a>
+</p>
 
 ---
 
