@@ -203,7 +203,7 @@ export function createWorkbenchState() {
       theatreMode: false,
       lanPreview: null as LanPreviewSessionInfo | null,
       selectedObject: null as ProjectedStageObject | null,
-      creatorTarget: null as { tab: "tuning"; keys: string[] } | { tab: "assets"; slotId: string | null } | null,
+      creatorTarget: null as { tab: "tuning"; keys: string[]; attachmentId?: string } | { tab: "assets"; slotId: string | null } | null,
       coverCaptureBusy: false,
     },
     turn: {

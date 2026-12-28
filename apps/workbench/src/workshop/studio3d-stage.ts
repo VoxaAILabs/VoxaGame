@@ -202,6 +202,7 @@ export function createStudio3dStageController(
           : tr("暂时无法显示 3D 预览", "Unable to render 3D preview");
         if (telemetryEl) telemetryEl.textContent = reason;
         if (emptyTitle) emptyTitle.textContent = reason;
+        emptyEl?.classList.add("has-model-message");
         if (emptySub) emptySub.textContent = err.message;
         emptyEl?.classList.remove("hidden");
         inlineCanvas.classList.add("hidden");
@@ -392,6 +393,7 @@ export function createStudio3dStageController(
     if (titleEl) titleEl.textContent = tr("3D 模型预览", "3D Model Preview");
     if (telemetryEl) telemetryEl.textContent = tr("点选左侧模型即可拖拽旋转查看", "Select a model on the left to orbit and inspect");
     if (emptyTitleEl) emptyTitleEl.textContent = emptyTitle ?? tr("3D 模型预览", "3D Model Preview");
+    emptyEl?.classList.toggle("has-model-message", Boolean(emptyTitle || emptySub));
     if (emptySubEl) emptySubEl.textContent = emptySub ?? tr("在下方描述想生成的 3D 模型，或从左侧导入本地模型即可拖拽旋转查看", "Describe a 3D model below, or import a local model from the left to orbit and inspect");
     emptyEl?.classList.remove("hidden");
     syncStudio3dViewportControls();
@@ -443,6 +445,7 @@ export function createStudio3dStageController(
     const telemetryEl = document.getElementById("studio3d-telemetry");
     const emptyEl = document.getElementById("studio3d-viewport-empty");
     if (titleEl) titleEl.textContent = modelWithOrigin.title;
+    emptyEl?.classList.add("has-model-message");
     if (!forceLargePreview && modelWithOrigin.bytes !== undefined && isLargeGlbPreviewFile(modelWithOrigin.bytes)) {
       loadGuardedPreview = () => loadModelIntoInlineViewport(modelWithOrigin, true);
       showLargeFileGuard(modelWithOrigin.bytes, modelWithOrigin.title, Boolean(modelWithOrigin.relPath && isRawSourceModelPath(modelWithOrigin.relPath)));
@@ -499,6 +502,7 @@ export function createStudio3dStageController(
       titleEl.title = file.path;
     }
     setViewportOrigin(originLabel);
+    emptyEl?.classList.add("has-model-message");
 
     if (!options?.forceLargePreview && isLargeGlbPreviewFile(file.bytes)) {
       localState.studio3dLoadSeq++;

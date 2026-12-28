@@ -11,6 +11,9 @@ export function revisionTitle(rev: RevisionRecord, locale?: WorkbenchLocale): st
   if (rev.commandId?.startsWith("studio-bootstrap-v1-")) return tr("初始版本", "First version", locale);
   if (rev.commandId?.startsWith("studio-doc-promote-")) return tr("作品调整", "Project edits", locale);
   if (rev.commandId?.startsWith("studio-tune-")) return tr("调整手感", "Gameplay tuning", locale);
+  if (rev.commandId?.startsWith("studio-approve-") && rev.summary === "Approved changes to locked rules") {
+    return tr("已按你的选择更新玩法规则", "Gameplay changes accepted", locale);
+  }
   return scrubCredentialPatterns(sanitizeLocalPathsForDisplay(rev.summary));
 }
 

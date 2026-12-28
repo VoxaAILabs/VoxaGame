@@ -1,6 +1,7 @@
 import type { LockedRule, TuningParamSpec } from "@pressmake/protocol";
 import type { WorkbenchAppContext } from "./app-context.js";
 import { rebaseTuningDraft } from "./creator-flow.js";
+import { namedControl, choiceButtons, syncChoiceButtons, type NamedControl } from "./studio-ux/tuning-choices.js";
 import type { I18nKey, I18nParams, WorkbenchLocale } from "./i18n.js";
 import { tr } from "./i18n/runtime-locale.js";
 import { formatRollbackTiming, measureFirstInteractiveMs } from "./rollback-feedback.js";
@@ -219,7 +220,7 @@ export function createTuningPanel(context: TuningPanelContext) {
       "tuning.footHintAbSub": { zh: "版本对比中：已锁定参数，退出对比后恢复编辑", en: "A/B compare active: parameters are locked until you exit compare" },
       "tuning.footHintAiPending": { zh: `试玩 v${params?.version ?? ""} 后可继续调参`, en: `Play v${params?.version ?? ""} before tuning further` },
       "tuning.footHintSyncPending": { zh: "工作区同步尚未完成，重新打开项目即可自动恢复", en: "Workspace sync is pending — reopen the project to recover automatically" },
-      "tuning.footHintLive": { zh: "拖动即时热调，满意后保存为新版本", en: "Drag to tune live, then save as a new version" },
+      "tuning.footHintLive": { zh: "改动会立即显示，满意后再保存", en: "Try changes live. Save when ready." },
       "tuning.footHintOffline": { zh: "当前版本暂不支持热调，修改后点保存生成新版本", en: "Live hot-tuning is unavailable on this build — save to build a new version" },
       "tuning.quickEmpty": { zh: "当前没有可调参数", en: "No tuning controls available yet." },
       "tuning.panelEmptyProject": { zh: "当前没有可调参数。连接 AI 后，可在对话中要求添加速度或难度滑条。", en: "No tuning controls yet. With AI connected, ask for speed or difficulty sliders in chat." },
@@ -330,6 +331,7 @@ export function createTuningPanel(context: TuningPanelContext) {
   }
 
   function syncFloatingTuningLayout(): void {
+    renderTuningReference();
     const viewTuning = document.getElementById("view-tuning");
     const viewGame = document.getElementById("view-game");
     const btnToggle = document.getElementById("btn-tuning-float-toggle") as HTMLButtonElement | null;
@@ -463,6 +465,7 @@ export function createTuningPanel(context: TuningPanelContext) {
   interface QuickSliderDescriptor {
     key: string;
     label: string;
+    choices?: NamedControl | undefined;
     min: number;
     max: number;
     step: number;
@@ -491,6 +494,7 @@ export function createTuningPanel(context: TuningPanelContext) {
         key: s.key,
         label: localizeTuningSpecLabel(s, locale),
         min: s.min,
+        choices: namedControl(s, localizeTuningSpecLabel(s, locale), locale === "en-US"),
         max: s.max,
         step: s.step,
         defaultValue: s.defaultValue,
@@ -508,6 +512,11 @@ export function createTuningPanel(context: TuningPanelContext) {
   function renderQuickSliders(disabled: boolean): void {
     const locale = currentLocale();
     const descriptors = getQuickSliderSpecs();
+    for (const group of dom.fullTuneList.querySelectorAll<HTMLElement>("[data-choice-key]")) {
+      const key = group.dataset.choiceKey!;
+      const spec = projectState.snapshot?.config?.specs.find(s => s.key === key);
+      if (spec) syncChoiceButtons(group, Number(getEffectiveValue(key, spec.defaultValue)), disabled);
+    }
     if (descriptors.length === 0) {
       const emptySig = `__empty__:${locale}`;
       if (dom.quickSliders.dataset.sig !== emptySig) {
@@ -520,7 +529,7 @@ export function createTuningPanel(context: TuningPanelContext) {
       }
       return;
     }
-    const signature = JSON.stringify([locale, ...descriptors.map((d) => [d.key, d.label, d.unit ?? "", d.min, d.max, d.step])]);
+    const signature = JSON.stringify([locale, ...descriptors]);
     if (dom.quickSliders.dataset.sig !== signature) {
       dom.quickSliders.dataset.sig = signature;
       dom.quickSliders.innerHTML = "";
@@ -530,6 +539,23 @@ export function createTuningPanel(context: TuningPanelContext) {
         const label = document.createElement("label");
         label.htmlFor = `quick-${d.key}`;
         label.textContent = d.label;
+        if (d.choices) {
+          const control = d.choices;
+          item.classList.add("quick-choice-item");
+          label.textContent = control.title;
+          const select = document.createElement("select");
+          select.id = label.htmlFor;
+          for (const option of control.options) select.add(new Option(option.label, String(option.value)));
+          const choose = (value: number) => { void handleLiveParamChange(d.key, value); };
+          select.addEventListener("change", () => choose(Number(select.value)));
+          item.append(label, select);
+          if (control.options.length <= 4 && control.options.every(c => c.label.length <= 8)) {
+            item.classList.add("has-buttons");
+            item.append(choiceButtons(d.key, control, choose));
+          }
+          dom.quickSliders.appendChild(item);
+          continue;
+        }
         const input = document.createElement("input");
         input.id = `quick-${d.key}`;
         input.type = "range";
@@ -553,9 +579,13 @@ export function createTuningPanel(context: TuningPanelContext) {
     }
 
     for (const d of descriptors) {
-      const input = document.getElementById(`quick-${d.key}`) as HTMLInputElement | null;
+      const input = document.getElementById(`quick-${d.key}`) as HTMLInputElement | HTMLSelectElement | null;
       const valSpan = document.getElementById(`quick-${d.key}-val`);
       const curVal = Number(getEffectiveValue(d.key, d.defaultValue));
+      if (input && d.choices) {
+        const group = input.parentElement?.querySelector<HTMLElement>(".tune-choices");
+        if (group) syncChoiceButtons(group, curVal, disabled);
+      }
       if (input) {
         input.disabled = disabled;
         input.value = String(curVal);
@@ -612,6 +642,33 @@ export function createTuningPanel(context: TuningPanelContext) {
     }
   }
 
+  function renderTuningReference(): void {
+    const figure = document.getElementById("tuning-reference");
+    const tools = document.getElementById("tuning-model-tools");
+    const image = figure?.querySelector("img");
+    const button = tools?.querySelector("button");
+    if (!figure || !tools || !image || !button) return;
+    const target = stageState.creatorTarget;
+    const id = target?.tab === "tuning" ? target.attachmentId : undefined;
+    const source = id && context.turns.getTuningReference(id);
+    figure.classList.toggle("hidden", !source);
+    tools.classList.toggle("hidden", !source);
+    if (!source || !id) {
+      image.removeAttribute("src");
+      button.onclick = null;
+      return;
+    }
+    if (image.getAttribute("src") !== source.image) image.src = source.image;
+    figure.querySelector("figcaption")!.textContent = tr("选中时的画面", "At selection");
+    tools.querySelector("span")!.textContent = tr("用选中时的画面制作新模型。打开工坊后再选择生成方式。", "Make a new model from this snapshot. Choose a generator in the workshop.");
+    button.textContent = tr("带参考图去 3D 工坊", "Open 3D workshop with image");
+    button.onclick = () => {
+      const current = context.turns.getTuningReference(id);
+      if (current && stageState.creatorTarget === target) context.assets.openModelReference(current.label, current.image);
+      else renderTuningReference();
+    };
+  }
+
   function renderTuningPanel(): void {
     const focused = document.activeElement;
     if (focused instanceof HTMLInputElement && focused.type === "range" &&
@@ -652,7 +709,14 @@ export function createTuningPanel(context: TuningPanelContext) {
       row.append(label, valSpan);
       item.appendChild(row);
 
-      if (spec.type === "boolean") {
+      const choices = spec.type === "number" ? namedControl(spec, label.textContent, locale === "en-US") : undefined;
+      if (choices) {
+        label.textContent = choices.title;
+        valSpan.remove();
+        const group = choiceButtons(spec.key, choices, value => { void handleLiveParamChange(spec.key, value); });
+        syncChoiceButtons(group, Number(curVal), disabled);
+        item.append(group);
+      } else if (spec.type === "boolean") {
         const check = document.createElement("input");
         check.type = "checkbox";
         check.checked = Boolean(curVal);

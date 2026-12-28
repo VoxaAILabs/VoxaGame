@@ -2155,7 +2155,7 @@ function startWorkbench(): void {
             ev.preventDefault();
             void creatorSession.undo().then((out) => {
               if (out.ok) {
-                showToast(tr(`已撤销实时编辑（r${out.snapshot?.documentRevision ?? 0}）`, `Undid live edit (r${out.snapshot?.documentRevision ?? 0})`), 2200);
+                showToast(tr("已撤销上一步", "Change undone"), 2200);
               }
             });
             return;
@@ -2180,7 +2180,7 @@ function startWorkbench(): void {
           ev.preventDefault();
           void creatorSession.redo().then((out) => {
             if (out.ok) {
-              showToast(tr(`已重做实时编辑（r${out.snapshot?.documentRevision ?? 0}）`, `Redid live edit (r${out.snapshot?.documentRevision ?? 0})`), 2200);
+              showToast(tr("已重做上一步", "Change redone"), 2200);
             }
           });
           return;

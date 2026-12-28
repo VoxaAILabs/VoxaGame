@@ -1349,6 +1349,25 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     localState.assetsCategory = "visual";
   }
 
+  function openModelReference(label: string, dataUrl: string): void {
+    if (projectState.projectSwitching || projectState.snapshot?.project.engineId !== "three-3d") return;
+    if (localState.ai3dBusy) {
+      shell.showToast(tr("当前模型还在生成，参考图已留在对话里", "A model is being generated. Your image is still in the conversation."));
+      return;
+    }
+    const previous = mediaTasks.getSelectedReferenceImage();
+    if (previous && previous.previewUrl !== dataUrl &&
+        !window.confirm(tr("替换 3D 工坊里已有的参考图？", "Replace the existing image in the 3D workshop?"))) return;
+    localState.assetsCategoryProjectSessionId = getAssetsCategorySessionKey();
+    localState.assetsCategory = "model3d";
+    shell.setActiveTab("assets");
+    applyAssetsCategoryFilter();
+    studio3dPopovers.close();
+    mediaTasks.clearActiveSlotContext();
+    mediaTasks.setSelectedReferenceImage({ source: "local", label, dataUrl, previewUrl: dataUrl });
+    dom.ai3dPromptInput.focus();
+  }
+
   function setTabActive(active: boolean): void {
     const showModel3d =
       active &&
@@ -1359,6 +1378,7 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
 
   return {
     selectVisualCategory,
+    openModelReference,
     setTabActive,
     refreshOpenSlotDrawer,
     invalidateImageCandidates,
