@@ -1,0 +1,1926 @@
+import * as T from 'three'
+import { pos, heading, length, gate } from './race'
+import { PIER_CENTER_S, PIER_OPEN_MAX, PIER_OPEN_MIN } from './road'
+import { HILL_PATHS, SEA_LEVEL, distanceToHillPath, sampleTerrainHeight, sampleTrackRelation } from './terrain'
+import { applyWorldBreakup, type CitrusTextures } from './textures'
+
+const { PI, sin, cos, abs } = Math
+const D = [-1, 1] as const
+const tau = PI * 2
+
+function clamp01(v: number): number {
+  return v < 0 ? 0 : v > 1 ? 1 : v
+}
+
+function makeRand(seedInit: number) {
+  let seed = seedInit >>> 0
+  return () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+    return seed / 4294967296
+  }
+}
+
+interface Bucket {
+  p: number[]
+  n: number[]
+  c: number[]
+  uv: number[]
+  i: number[]
+}
+
+function createBucket(): Bucket {
+  return { p: [], n: [], c: [], uv: [], i: [] }
+}
+
+function buildBucket(
+  b: Bucket,
+  mat: T.Material,
+  parent: T.Object3D,
+  castShadow = true,
+  receiveShadow = true,
+): T.Mesh | null {
+  if (!b.p.length) return null
+  const g = new T.BufferGeometry()
+  g.setAttribute('position', new T.Float32BufferAttribute(b.p, 3))
+  g.setAttribute('normal', new T.Float32BufferAttribute(b.n, 3))
+  g.setAttribute('color', new T.Float32BufferAttribute(b.c, 3))
+  g.setAttribute('uv', new T.Float32BufferAttribute(b.uv, 2))
+  g.setIndex(b.i)
+  const m = new T.Mesh(g, mat)
+  m.castShadow = castShadow
+  m.receiveShadow = receiveShadow
+  parent.add(m)
+  return m
+}
+
+// Smooth organic deformed tuft for lush stylized-realistic foliage clusters (fast 56-vert sphere -> quick boot!).
+function createLeafTuftGeo(wobble: number, seedInit: number): T.BufferGeometry {
+  const g = new T.SphereGeometry(1, 8, 6)
+  const p = g.getAttribute('position')
+  for (let k = 0; k < p.count; k++) {
+    const x = p.getX(k)
+    const y = p.getY(k)
+    const z = p.getZ(k)
+    const w =
+      1 +
+      wobble *
+        (sin(x * 4.2 + seedInit) * cos(z * 3.9 - seedInit * 0.7) * 0.62 +
+          sin(y * 4.8 + x * 2.4 + seedInit * 1.3) * 0.38)
+    p.setXYZ(k, x * w, y * w, z * w)
+  }
+  g.computeVertexNormals()
+  return g
+}
+
+// Sculpted weathered Capri/Amalfi coastal limestone rock with stepped horizontal cliff ledges (no marshmallow blobs or sharp wedges!).
+function createStratifiedRockGeo(seedInit: number): T.BufferGeometry {
+  const g = new T.SphereGeometry(1, 13, 10)
+  const p = g.getAttribute('position')
+  for (let k = 0; k < p.count; k++) {
+    const x = p.getX(k)
+    const y = p.getY(k)
+    const z = p.getZ(k)
+    // Stepped coastal limestone cliff ledges + subtle vertical fracture ribs
+    const shelf = 0.14 * sin(y * 8.5 + seedInit) + 0.08 * cos(y * 15.0 + x * 3.2)
+    const crag = 0.16 * sin(x * 3.4 + z * 2.2 + seedInit) * cos(z * 3.1 - x * 1.8)
+    const flatCrown = y > 0.48 ? 1 - (y - 0.48) * 0.42 : 1.0
+    const rad = (0.96 + shelf + crag) * flatCrown
+    p.setXYZ(k, x * rad, y * (0.84 + 0.16 * cos(x * 2.8 - z * 2.4)), z * rad)
+  }
+  g.computeVertexNormals()
+  return g
+}
+
+// Exact triangular prism gable geometry in local YZ plane (z in [-0.5,+0.5], y in [0,1], thickness x in [-0.5,+0.5]).
+// Eliminates rotated-cone triangular wings jutting outside villa roofs!
+function createGablePrismGeo(): T.BufferGeometry {
+  const pts: number[] = []
+  const uvs: number[] = []
+  function tri(a: [number, number, number], b: [number, number, number], c: [number, number, number]) {
+    pts.push(...a, ...b, ...c)
+    uvs.push(0, 0, 1, 0, 0.5, 1)
+  }
+  function quad(
+    a: [number, number, number],
+    b: [number, number, number],
+    c: [number, number, number],
+    d: [number, number, number],
+  ) {
+    tri(a, b, c)
+    tri(a, c, d)
+  }
+  // +X face (outward normal +X)
+  tri([0.5, 0, 0.5], [0.5, 0, -0.5], [0.5, 1, 0])
+  // -X face (outward normal -X)
+  tri([-0.5, 0, -0.5], [-0.5, 0, 0.5], [-0.5, 1, 0])
+  // Sloped roof caps + bottom
+  quad([-0.5, 0, 0.5], [0.5, 0, 0.5], [0.5, 1, 0], [-0.5, 1, 0])
+  quad([0.5, 0, -0.5], [-0.5, 0, -0.5], [-0.5, 1, 0], [0.5, 1, 0])
+  quad([-0.5, 0, -0.5], [0.5, 0, -0.5], [0.5, 0, 0.5], [-0.5, 0, 0.5])
+  const g = new T.BufferGeometry()
+  g.setAttribute('position', new T.Float32BufferAttribute(pts, 3))
+  g.setAttribute('uv', new T.Float32BufferAttribute(uvs, 2))
+  g.computeVertexNormals()
+  return g
+}
+
+// Curved billowing triangular sail geometry with realistic camber.
+function createSailGeo(width: number, height: number, camber: number, side: number): T.BufferGeometry {
+  const segU = 6
+  const segV = 8
+  const p: number[] = []
+  const uv: number[] = []
+  const idx: number[] = []
+  for (let iv = 0; iv <= segV; iv++) {
+    const v = iv / segV
+    const span = width * (1 - v * 0.96)
+    for (let iu = 0; iu <= segU; iu++) {
+      const u = iu / segU
+      const x = side * (0.12 + u * span)
+      const y = 1.05 + v * height
+      const belly = sin(u * PI) * sin(v * PI) * camber
+      p.push(x, y, belly)
+      uv.push(u, v)
+    }
+  }
+  const stride = segU + 1
+  for (let iv = 0; iv < segV; iv++) {
+    for (let iu = 0; iu < segU; iu++) {
+      const a = iv * stride + iu
+      const b = a + 1
+      const c = a + stride
+      const d = c + 1
+      idx.push(a, b, c, b, d, c)
+    }
+  }
+  const g = new T.BufferGeometry()
+  g.setAttribute('position', new T.Float32BufferAttribute(p, 3))
+  g.setAttribute('uv', new T.Float32BufferAttribute(uv, 2))
+  g.setIndex(idx)
+  g.computeVertexNormals()
+  return g
+}
+
+export interface SceneryHandle {
+  update(time: number, front: boolean, reduced: boolean): void
+  setBanner(title: string): void
+  dispose(): void
+}
+
+export function buildMediterraneanScenery(
+  scene: T.Scene,
+  textures: CitrusTextures,
+  title: string,
+  canvasTex: (w: number, h: number, fn: (c: CanvasRenderingContext2D) => void) => T.CanvasTexture,
+): SceneryHandle {
+  const disposables: Array<{ dispose(): void }> = []
+  const rand = makeRand(2323)
+  const worldGroup = new T.Group()
+  const gateSet = new T.Group()
+  scene.add(worldGroup, gateSet)
+
+  // --- Shared Sunlit Stylized-Realistic PBR Material Buckets ---
+  const stuccoMat = applyWorldBreakup(
+    new T.MeshStandardMaterial({
+      map: textures.stucco.map,
+      normalMap: textures.stucco.normalMap,
+      normalScale: new T.Vector2(0.55, 0.55),
+      roughnessMap: textures.stucco.roughnessMap,
+      roughness: 0.88,
+      metalness: 0.0,
+      vertexColors: true,
+    }),
+    { scale: 0.07, colorStrength: 0.045, roughStrength: 0.07 },
+  )
+
+  const roofMat = applyWorldBreakup(
+    new T.MeshStandardMaterial({
+      map: textures.terracotta.map,
+      normalMap: textures.terracotta.normalMap,
+      normalScale: new T.Vector2(1.15, 1.15),
+      roughnessMap: textures.terracotta.roughnessMap,
+      roughness: 0.82,
+      metalness: 0.02,
+      vertexColors: true,
+    }),
+    { scale: 0.10, colorStrength: 0.06, roughStrength: 0.08 },
+  )
+
+  const stoneMat = applyWorldBreakup(
+    new T.MeshStandardMaterial({
+      map: textures.masonry.map,
+      normalMap: textures.masonry.normalMap,
+      normalScale: new T.Vector2(0.85, 0.85),
+      roughnessMap: textures.masonry.roughnessMap,
+      roughness: 0.88,
+      metalness: 0.0,
+      vertexColors: true,
+    }),
+    { scale: 0.06, colorStrength: 0.06, roughStrength: 0.08 },
+  )
+
+  // Sculpted Capri/Amalfi stratified coastal limestone rock material with wet sea-splash darkening & horizontal strata!
+  const rockMat = new T.MeshStandardMaterial({
+    map: textures.terrain.map,
+    normalMap: textures.terrain.normalMap,
+    normalScale: new T.Vector2(1.55, 1.55),
+    roughnessMap: textures.terrain.roughnessMap,
+    roughness: 0.90,
+    metalness: 0.0,
+    vertexColors: true,
+  })
+  rockMat.customProgramCacheKey = () => 'citrus-coastal-limestone-v2'
+  rockMat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vRockWorldPos;
+        varying vec3 vRockWorldNorm;`,
+      )
+      .replace(
+        '#include <worldpos_vertex>',
+        `#include <worldpos_vertex>
+        vec4 rwp = modelMatrix * vec4(transformed, 1.0);
+        vRockWorldPos = rwp.xyz;
+        vRockWorldNorm = normalize(mat3(modelMatrix) * objectNormal);`,
+      )
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vRockWorldPos;
+        varying vec3 vRockWorldNorm;`,
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        // Warm horizontal coastal limestone strata + sunlit top ochre + wet dark tidal waterline band
+        float st = sin(vRockWorldPos.y * 5.2 + sin(vRockWorldPos.x * 0.7) * 1.4) * 0.5 + 0.5;
+        vec3 strataCol = mix(vec3(0.74, 0.67, 0.58), vec3(1.08, 1.03, 0.93), st);
+        float topSun = smoothstep(0.35, 0.92, vRockWorldNorm.y);
+        strataCol = mix(strataCol, vec3(1.06, 1.02, 0.92), topSun * 0.35);
+        float wetBand = 1.0 - smoothstep(${(SEA_LEVEL - 0.1).toFixed(2)}, ${(SEA_LEVEL + 0.85).toFixed(2)}, vRockWorldPos.y);
+        diffuseColor.rgb *= strataCol * mix(1.0, 0.56, wetBand * 0.85);`,
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+        float wetR = 1.0 - smoothstep(${(SEA_LEVEL - 0.1).toFixed(2)}, ${(SEA_LEVEL + 0.75).toFixed(2)}, vRockWorldPos.y);
+        roughnessFactor = mix(roughnessFactor, 0.28, wetR * 0.80);`,
+      )
+  }
+
+  const woodMat = applyWorldBreakup(
+    new T.MeshStandardMaterial({
+      map: textures.wood.map,
+      normalMap: textures.wood.normalMap,
+      normalScale: new T.Vector2(0.75, 0.75),
+      roughnessMap: textures.wood.roughnessMap,
+      roughness: 0.80,
+      metalness: 0.02,
+      vertexColors: true,
+    }),
+    { scale: 0.15, colorStrength: 0.06, roughStrength: 0.08 },
+  )
+
+  const breezeUniform = { value: 0 }
+  const breezeAmpUniform = { value: 1 }
+
+  const foliageMat = new T.MeshStandardMaterial({
+    map: textures.foliage.map,
+    normalMap: textures.foliage.normalMap,
+    normalScale: new T.Vector2(0.78, 0.78),
+    roughnessMap: textures.foliage.roughnessMap,
+    roughness: 0.86,
+    metalness: 0.0,
+    envMapIntensity: 0.36,
+    vertexColors: true,
+  })
+  // Gentle coastal breeze sway + warm sunlit canopy top sheen & cool lush shadow bounce!
+  foliageMat.customProgramCacheKey = () => 'citrus-foliage-amalfi-v2'
+  foliageMat.onBeforeCompile = (shader) => {
+    shader.uniforms.uBreezeTime = breezeUniform
+    shader.uniforms.uBreezeAmp = breezeAmpUniform
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform float uBreezeTime;
+        uniform float uBreezeAmp;
+        varying vec3 vLeafWorldNorm;`,
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        float swayPhase = position.x * 0.42 + position.z * 0.37 + position.y * 0.25;
+        float swayHeight = smoothstep(0.6, 4.5, position.y);
+        float sway = sin(uBreezeTime * 1.9 + swayPhase) * 0.065 * swayHeight * uBreezeAmp;
+        transformed.x += sway;
+        transformed.z += cos(uBreezeTime * 1.45 + swayPhase * 1.2) * 0.048 * swayHeight * uBreezeAmp;
+        vLeafWorldNorm = normalize(mat3(modelMatrix) * objectNormal);`,
+      )
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vLeafWorldNorm;`,
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        // Stylized-realistic warm sunlit yellow-green leaf crown vs cool deep emerald undersides
+        float crownLit = smoothstep(-0.25, 0.78, vLeafWorldNorm.y);
+        vec3 leafGrad = mix(vec3(0.76, 0.90, 0.96), vec3(1.14, 1.09, 0.86), crownLit);
+        diffuseColor.rgb *= leafGrad;`,
+      )
+  }
+
+  const trimMat = applyWorldBreakup(
+    new T.MeshStandardMaterial({
+      map: textures.stucco.map,
+      normalMap: textures.stucco.normalMap,
+      normalScale: new T.Vector2(0.32, 0.32),
+      roughnessMap: textures.stucco.roughnessMap,
+      roughness: 0.56,
+      metalness: 0.02,
+      vertexColors: true,
+    }),
+    { scale: 0.2, colorStrength: 0.04, roughStrength: 0.06 },
+  )
+
+  const fruitMat = new T.MeshPhysicalMaterial({
+    normalMap: textures.stucco.normalMap,
+    normalScale: new T.Vector2(0.30, 0.30),
+    roughness: 0.30,
+    metalness: 0.0,
+    clearcoat: 0.55,
+    clearcoatRoughness: 0.22,
+    envMapIntensity: 0.65,
+    vertexColors: true,
+  })
+
+  const metalMat = new T.MeshStandardMaterial({
+    roughness: 0.32,
+    metalness: 0.75,
+    vertexColors: true,
+  })
+
+  const glassMat = new T.MeshPhysicalMaterial({
+    roughness: 0.08,
+    metalness: 0.16,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.06,
+    envMapIntensity: 1.45,
+    vertexColors: true,
+  })
+
+  const beaconMat = new T.MeshStandardMaterial({
+    color: 0xfff4c8,
+    emissive: 0xffd258,
+    emissiveIntensity: 1.35,
+    roughness: 0.24,
+    metalness: 0.08,
+  })
+
+  const clothMat = new T.MeshStandardMaterial({
+    roughness: 0.84,
+    metalness: 0.0,
+    side: T.DoubleSide,
+    vertexColors: true,
+  })
+  clothMat.customProgramCacheKey = () => 'citrus-cloth-flutter-v2'
+  clothMat.onBeforeCompile = (shader) => {
+    shader.uniforms.uBreezeTime = breezeUniform
+    shader.uniforms.uBreezeAmp = breezeAmpUniform
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform float uBreezeTime;
+        uniform float uBreezeAmp;`,
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        float fPhase = position.x * 0.85 + position.z * 0.85;
+        transformed.z += sin(uBreezeTime * 4.4 + fPhase) * 0.045 * uBreezeAmp;`,
+      )
+  }
+
+  disposables.push(
+    stuccoMat,
+    roofMat,
+    stoneMat,
+    rockMat,
+    woodMat,
+    foliageMat,
+    trimMat,
+    fruitMat,
+    metalMat,
+    glassMat,
+    beaconMat,
+    clothMat,
+  )
+
+  // Reusable primitive geometries
+  const cube = new T.BoxGeometry(1, 1, 1)
+  const sphereMed = new T.SphereGeometry(1, 14, 10)
+  const sphereHi = new T.SphereGeometry(1, 20, 14)
+  const torus = new T.TorusGeometry(1, 0.04, 8, 24)
+  const leafA = createLeafTuftGeo(0.20, 1.3)
+  const leafB = createLeafTuftGeo(0.22, 4.7)
+  const rockA = createStratifiedRockGeo(2.1)
+  const rockB = createStratifiedRockGeo(7.4)
+  const gablePrism = createGablePrismGeo()
+  const cone8 = new T.ConeGeometry(1, 1, 8)
+  const cone12 = new T.ConeGeometry(1, 1, 12)
+  const cylCache = new Map<string, T.BufferGeometry>()
+  function getCyl(topRatio: number, sides: number): T.BufferGeometry {
+    const k = `${topRatio.toFixed(2)}:${sides}`
+    let g = cylCache.get(k)
+    if (!g) {
+      g = new T.CylinderGeometry(topRatio, 1, 1, sides)
+      cylCache.set(k, g)
+    }
+    return g
+  }
+
+  const bStucco = createBucket()
+  const bRoof = createBucket()
+  const bStone = createBucket()
+  const bRock = createBucket()
+  const bWood = createBucket()
+  const bFoliage = createBucket()
+  const bTrim = createBucket()
+  const bFruit = createBucket()
+  const bMetal = createBucket()
+  const bGlass = createBucket()
+  const bBeacon = createBucket()
+  const bCloth = createBucket()
+
+  const gStone = createBucket()
+  const gTrim = createBucket()
+  const gMetal = createBucket()
+  const gFruit = createBucket()
+  const gFoliage = createBucket()
+
+  const origin = new T.Matrix4()
+  const tmpM = new T.Matrix4()
+  const tmpN = new T.Matrix3()
+  const tmpV = new T.Vector3()
+  const tmpNV = new T.Vector3()
+  const tmpCol = new T.Color()
+
+  function setFrame(x = 0, y = 0, z = 0, ry = 0) {
+    origin.makeRotationY(ry).setPosition(x, y, z)
+  }
+
+  function placeOnTrack(s: number, lat = 0, dy = 0, yawOffset = 0, useTerrain = false) {
+    const v = pos(s, lat, 0)
+    const y = (useTerrain ? sampleTerrainHeight(v.x, v.z) : v.y) + dy
+    setFrame(v.x, y, v.z, heading(s) + yawOffset)
+  }
+
+  function stamp(
+    bucket: Bucket,
+    g: T.BufferGeometry,
+    colHex: number,
+    x: number,
+    y: number,
+    z: number,
+    sx: number,
+    sy: number,
+    sz: number,
+    rz = 0,
+    rx = 0,
+    ry = 0,
+    opts: { ao?: number; splash?: number; uvScale?: number; uvWorld?: boolean } = {},
+  ) {
+    tmpM
+      .makeRotationFromEuler(new T.Euler(rx, ry, rz, 'YXZ'))
+      .scale(new T.Vector3(sx, sy, sz))
+      .setPosition(x, y, z)
+      .premultiply(origin)
+    tmpN.getNormalMatrix(tmpM)
+    tmpCol.setHex(colHex)
+    const start = bucket.p.length / 3
+    const P = g.getAttribute('position')
+    const norm = g.getAttribute('normal')
+    const U = g.getAttribute('uv')
+    const aoAmt = opts.ao ?? 0.14
+    const splashAmt = opts.splash ?? 0
+    const uvS = opts.uvScale ?? 1
+    for (let j = 0; j < P.count; j++) {
+      tmpV.fromBufferAttribute(P, j)
+      const localY = tmpV.y
+      tmpV.applyMatrix4(tmpM)
+      bucket.p.push(tmpV.x, tmpV.y, tmpV.z)
+      tmpNV.fromBufferAttribute(norm, j).applyNormalMatrix(tmpN).normalize()
+      bucket.n.push(tmpNV.x, tmpNV.y, tmpNV.z)
+      const hFrac = clamp01(localY + 0.5)
+      let shade = (1 - aoAmt) + aoAmt * hFrac
+      if (splashAmt > 0 && hFrac < 0.16) {
+        const gFac = 1 - hFrac / 0.16
+        shade *= 1 - gFac * splashAmt
+      }
+      bucket.c.push(tmpCol.r * shade, tmpCol.g * shade, tmpCol.b * shade)
+      if (opts.uvWorld) {
+        if (abs(tmpNV.y) > 0.65) {
+          bucket.uv.push(tmpV.x * 0.22 * uvS, tmpV.z * 0.22 * uvS)
+        } else if (abs(tmpNV.x) > abs(tmpNV.z)) {
+          bucket.uv.push(tmpV.z * 0.22 * uvS, tmpV.y * 0.22 * uvS)
+        } else {
+          bucket.uv.push(tmpV.x * 0.22 * uvS, tmpV.y * 0.22 * uvS)
+        }
+      } else if (U) {
+        bucket.uv.push(U.getX(j) * uvS, U.getY(j) * uvS)
+      } else {
+        bucket.uv.push(tmpV.x * 0.25 * uvS, tmpV.z * 0.25 * uvS)
+      }
+    }
+    if (g.index) {
+      for (let j = 0; j < g.index.count; j++) bucket.i.push(start + g.index.getX(j))
+    } else {
+      for (let j = 0; j < P.count; j++) bucket.i.push(start + j)
+    }
+  }
+
+  // Sunlit Amalfi Riviera palette — vibrant, clean, joyful!
+  const ivory = 0xf7f1e3
+  const warmStone = 0xeee3cc
+  const vermilion = 0xe43d2f
+  const aegean = 0x12848e
+  const cobalt = 0x2664a8
+  const darkIron = 0x2a374b
+  const brass = 0xf0b22c
+  const timber = 0xa86438
+  const darkWood = 0x724226
+  const orangeCol = 0xff840e
+  const lemonCol = 0xf8d420
+
+  // --- Recessed Reflective Window with Stone Frame, Cream Mullions & Louvered Shutters (supports front +Z or rear -Z!) ---
+  function addWindow(
+    x: number,
+    y: number,
+    z: number,
+    w: number,
+    h: number,
+    shutterCol: number,
+    shutterAjar = 0.08,
+    hasBalcony = false,
+    shutterW = 0.36,
+    facing = 1,
+  ) {
+    const f = facing
+    stamp(bStone, cube, warmStone, x, y, z + f * 0.03, w + 0.24, h + 0.26, 0.10, 0, 0, 0, { ao: 0.12 })
+    stamp(bGlass, cube, 0x1b4b6e, x, y, z + f * 0.09, w * 0.88, h * 0.88, 0.06, 0, 0, 0, { ao: 0.06 })
+    stamp(bWood, cube, ivory, x, y, z + f * 0.135, 0.06, h * 0.88, 0.04, 0, 0, 0, { ao: 0.05 })
+    stamp(bWood, cube, ivory, x, y + h * 0.08, z + f * 0.135, w * 0.88, 0.06, 0.04, 0, 0, 0, { ao: 0.05 })
+    stamp(bStone, cube, ivory, x, y - h * 0.54, z + f * 0.16, w + 0.34, 0.13, 0.30, 0, 0, 0, { ao: 0.10 })
+    for (const s of D) {
+      const openAngle = s * f * (0.12 + shutterAjar)
+      stamp(
+        bWood,
+        cube,
+        shutterCol,
+        x + s * (w * 0.5 + shutterW * 0.5 + 0.05),
+        y,
+        z + f * 0.14,
+        shutterW,
+        h + 0.04,
+        0.08,
+        0,
+        0,
+        openAngle,
+        { ao: 0.12 },
+      )
+    }
+    if (hasBalcony && f > 0) {
+      stamp(bStone, cube, warmStone, x, y - h * 0.62, z + 0.42, w + 0.82, 0.16, 0.76, 0, 0, 0, { ao: 0.14 })
+      stamp(bMetal, cube, darkIron, x, y - h * 0.12, z + 0.75, w + 0.74, 0.055, 0.055, 0, 0, 0, { ao: 0.06 })
+      for (let b = -3; b <= 3; b++) {
+        stamp(bMetal, cube, darkIron, x + b * ((w + 0.66) / 6), y - h * 0.36, z + 0.75, 0.038, 0.52, 0.038)
+      }
+      for (const s of D) {
+        stamp(bMetal, cube, darkIron, x + s * (w * 0.5 + 0.34), y - h * 0.12, z + 0.42, 0.055, 0.055, 0.68)
+      }
+      stamp(bTrim, cube, 0xd4623c, x, y - h * 0.50, z + 0.54, w * 0.78, 0.20, 0.22, 0, 0, 0, { ao: 0.14 })
+      for (let k = -1; k <= 1; k++) {
+        stamp(bFoliage, leafA, 0x4ca63e, x + k * 0.30, y - h * 0.36, z + 0.58, 0.22, 0.18, 0.22)
+        if ((k + 1) % 2 === 0) {
+          stamp(bTrim, leafB, 0xec3f78, x + k * 0.25, y - h * 0.30, z + 0.65, 0.14, 0.13, 0.14)
+        }
+      }
+    }
+  }
+
+  // --- 1. Six Distinct Sunlit Amalfi Villa & Townhouse Archetypes ---
+  const stuccoPalette = [0xfbe0a2, 0xf8f2e4, 0xf6b898, 0xc2e2d4, 0xf5cc9e, 0xf2b4a4]
+  const roofPalette = [0xe05832, 0xd24628, 0xe87438, 0x1c928e, 0xc84e2e]
+  const shutterPalette = [0x14828e, 0x2e8254, 0x266298, 0x925632, 0x3b8a6c]
+
+  function buildVilla(
+    wx: number,
+    wz: number,
+    yaw: number,
+    variant: number,
+    scale = 1.0,
+    opts: { overrideH?: number; suppressAwning?: boolean; hillsideTerrace?: boolean } = {},
+  ) {
+    const groundY = sampleTerrainHeight(wx, wz)
+    setFrame(wx, groundY, wz, yaw)
+
+    const arch = variant % 6
+    const w = (arch === 1 ? 5.6 : arch === 2 ? 7.8 : arch === 5 ? 6.0 : 6.7) * scale
+    const d = (arch === 1 ? 5.2 : arch === 2 ? 6.4 : 5.8) * scale
+    const h = (opts.overrideH ?? (arch === 1 ? 8.6 : arch === 5 ? 4.8 : 5.5 + rand() * 2.6)) * scale
+    const wallCol = stuccoPalette[variant % stuccoPalette.length]
+    const roofCol = roofPalette[(variant + (arch === 3 ? 3 : 0)) % roofPalette.length]
+    const shutCol = shutterPalette[(variant + arch) % shutterPalette.length]
+
+    // Deep grounded cream-limestone foundation plinth (sinks -4.8m into hillside slopes so ZERO floating corners!)
+    const plinthH = opts.hillsideTerrace ? 6.2 : 4.2
+    const padExtra = opts.hillsideTerrace ? 1.05 : 0.34
+    stamp(bStone, cube, warmStone, 0, -plinthH * 0.5 + 0.85, 0, w + padExtra, plinthH, d + padExtra, 0, 0, 0, {
+      ao: 0.22,
+      splash: 0.14,
+      uvWorld: true,
+    })
+    if (opts.hillsideTerrace) {
+      stamp(bStone, cube, ivory, 0, 0.90, 0, w + padExtra + 0.22, 0.18, d + padExtra + 0.22, 0, 0, 0, { ao: 0.08 })
+    }
+    // Clean sunlit Amalfi plaster body
+    stamp(bStucco, cube, wallCol, 0, h * 0.5 + 0.45, 0, w, h, d, 0, 0, 0, {
+      ao: 0.10,
+      splash: 0.06,
+      uvWorld: true,
+    })
+
+    if (arch === 1 || arch === 4) {
+      for (const sx of D) {
+        for (const sz of D) {
+          for (let q = 0; q < Math.floor(h / 0.92); q++) {
+            const odd = q % 2 === 0
+            stamp(
+              bStone,
+              cube,
+              ivory,
+              sx * (w * 0.5 + 0.02),
+              1.1 + q * 0.88,
+              sz * (d * 0.5 + 0.02),
+              odd ? 0.40 : 0.26,
+              0.40,
+              odd ? 0.26 : 0.40,
+              0,
+              0,
+              0,
+              { ao: 0.08 },
+            )
+          }
+        }
+      }
+    }
+
+    const eaveY = h + 0.42
+    stamp(bStone, cube, ivory, 0, eaveY - 0.14, 0, w + 0.46, 0.24, d + 0.46, 0, 0, 0, { ao: 0.12 })
+    const rafters = Math.max(4, Math.round(w / 1.15))
+    for (let r = 0; r < rafters; r++) {
+      const rx = ((r / (rafters - 1)) - 0.5) * (w + 0.1)
+      stamp(bWood, cube, darkWood, rx, eaveY - 0.25, d * 0.5 + 0.26, 0.13, 0.14, 0.52)
+      stamp(bWood, cube, darkWood, rx, eaveY - 0.25, -d * 0.5 - 0.26, 0.13, 0.14, 0.52)
+    }
+
+    const roofPitch = 0.46
+    const slopeLen = (d * 0.5 + 0.65) / cos(roofPitch)
+    const ridgeY = eaveY + (d * 0.5 + 0.1) * Math.tan(roofPitch)
+    for (const s of D) {
+      stamp(
+        bRoof,
+        cube,
+        roofCol,
+        0,
+        eaveY + (ridgeY - eaveY) * 0.48,
+        s * (d * 0.26 + 0.16),
+        w + 0.88,
+        0.28,
+        slopeLen,
+        0,
+        s * roofPitch,
+        0,
+        { ao: 0.12, uvWorld: true, uvScale: 1.45 },
+      )
+    }
+    // Exact flush triangular-prism gable end-walls (ZERO protruding triangular wings outside villa walls!)
+    for (const s of D) {
+      const gableH = ridgeY - eaveY
+      stamp(
+        bStucco,
+        gablePrism,
+        wallCol,
+        s * (w * 0.5 - 0.11),
+        eaveY - 0.04,
+        0,
+        0.22,
+        gableH + 0.08,
+        d - 0.06,
+        0,
+        0,
+        0,
+        { ao: 0.10, uvWorld: true },
+      )
+    }
+    stamp(bRoof, getCyl(1, 10), roofCol, 0, ridgeY + 0.12, 0, 0.22, w + 0.96, 0.22, PI / 2, 0, 0, { ao: 0.08 })
+
+    const chimX = (arch % 2 === 0 ? 1 : -1) * w * 0.26
+    stamp(bStucco, cube, ivory, chimX, ridgeY + 0.55, -d * 0.12, 0.76, 1.82, 0.76, 0, 0, 0, { ao: 0.12, uvWorld: true })
+    stamp(bRoof, cube, roofCol, chimX, ridgeY + 1.52, -d * 0.12, 0.96, 0.22, 0.96, 0, 0, 0, { ao: 0.08 })
+    stamp(bTrim, getCyl(0.75, 10), 0xd2643c, chimX, ridgeY + 1.76, -d * 0.12, 0.16, 0.34, 0.16)
+
+    const frontZ = d * 0.5
+    const narrow = w < 6.2
+    const winW = (narrow ? 0.84 : 1.05) * scale
+    const winH = 1.46 * scale
+    const shutW = (narrow ? 0.26 : 0.36) * scale
+    const ajar = (rand() - 0.5) * 0.14
+
+    stamp(bStone, cube, warmStone, 0, 1.55, frontZ + 0.04, 1.42, 2.50, 0.16, 0, 0, 0, { ao: 0.16 })
+    stamp(bWood, cube, arch % 2 === 0 ? darkWood : timber, 0, 1.52, frontZ + 0.12, 1.10, 2.26, 0.10, 0, 0, 0, { ao: 0.14 })
+    stamp(bMetal, sphereMed, brass, 0.34, 1.48, frontZ + 0.20, 0.06, 0.06, 0.06)
+    stamp(bStone, cube, ivory, 0, 0.36, frontZ + 0.28, 1.72, 0.22, 0.54, 0, 0, 0, { ao: 0.14 })
+
+    // Ground & upper windows with guaranteed clearance from the doorway stone frame (ZERO shutter overlap!)
+    const groundOff = narrow ? w * 0.345 : w * 0.31
+    for (const s of D) {
+      addWindow(s * groundOff, 1.85, frontZ, winW, winH * 0.90, shutCol, ajar, false, shutW, 1)
+      if (h >= 7.2) {
+        addWindow(s * w * 0.29, 4.65, frontZ, winW, winH * 0.92, shutCol, ajar * 0.7, false, shutW, 1)
+      }
+      if (h >= 4.2) {
+        addWindow(
+          s * w * 0.29,
+          h - 1.25,
+          frontZ,
+          winW,
+          winH,
+          shutCol,
+          -ajar,
+          arch === 1 || arch === 2 || arch === 4,
+          shutW,
+          1,
+        )
+      }
+    }
+    if (h >= 6.8 && !narrow) {
+      addWindow(0, h - 1.25, frontZ, winW * 1.02, winH * 0.95, shutCol, ajar * 0.5, true, shutW, 1)
+    }
+    stamp(bMetal, cube, darkIron, 0.86, 2.38, frontZ + 0.18, 0.08, 0.08, 0.22)
+    stamp(bBeacon, sphereMed, 0xffe8a4, 0.86, 2.28, frontZ + 0.28, 0.085, 0.12, 0.085)
+
+    // Striped 3D scalloped coastal shop awning (suppressed behind citrus stalls so ZERO awning/pole intersections!)
+    if (!opts.suppressAwning && (arch === 0 || arch === 2 || arch === 4)) {
+      const awnY = 3.12
+      const stripeCount = Math.max(7, Math.round(w / 0.56))
+      const stripeW = (w + 0.12) / stripeCount
+      const awnCol = arch === 4 ? aegean : vermilion
+      for (let k = 0; k < stripeCount; k++) {
+        const sx = -w * 0.5 + (k + 0.5) * stripeW
+        const col = k % 2 === 0 ? awnCol : ivory
+        stamp(bTrim, cube, col, sx, awnY, frontZ + 0.62, stripeW + 0.01, 0.11, 1.38, 0, 0.38, 0, { ao: 0.10 })
+        stamp(bTrim, cube, col, sx, awnY - 0.36, frontZ + 1.24, stripeW + 0.01, 0.28, 0.09, 0, 0, 0, { ao: 0.10 })
+        stamp(bTrim, getCyl(1, 8), col, sx, awnY - 0.50, frontZ + 1.24, stripeW * 0.48, 0.09, stripeW * 0.48, 0, PI / 2, 0)
+      }
+      for (const s of D) {
+        stamp(bMetal, cube, darkIron, s * (w * 0.46), awnY - 0.42, frontZ + 0.58, 0.055, 0.055, 1.22, 0, -0.45, 0)
+      }
+    }
+
+    if (arch === 2 && !opts.suppressAwning) {
+      const px = w * 0.5 + 1.35
+      for (const sz of D) {
+        stamp(bWood, cube, darkWood, px + 1.1, 1.65, sz * (d * 0.36), 0.18, 3.3, 0.18, 0, 0, 0, { ao: 0.16 })
+      }
+      for (let k = -2; k <= 2; k++) {
+        stamp(bWood, cube, timber, px, 3.22, k * 0.95, 2.75, 0.12, 0.12)
+      }
+      for (let k = -2; k <= 2; k++) {
+        stamp(bFoliage, leafA, 0x4ca63e, px + (rand() - 0.5) * 0.8, 3.44, k * 0.85, 0.70, 0.34, 0.66)
+      }
+    }
+
+    // Side & rear (-Z) facade shuttered windows so NO villa ever exposes a blank windowless wall in overview!
+    for (const side of D) {
+      const sideX = side * (w * 0.5)
+      stamp(bStone, cube, warmStone, sideX + side * 0.03, h * 0.56, 0, 0.10, 1.44, 1.20, 0, 0, 0, { ao: 0.12 })
+      stamp(bGlass, cube, 0x1b4b6e, sideX + side * 0.085, h * 0.56, 0, 0.06, 1.16, 0.92)
+      stamp(bWood, cube, ivory, sideX + side * 0.125, h * 0.56, 0, 0.04, 1.16, 0.06)
+    }
+    const rearZ = -d * 0.5
+    for (const s of D) {
+      addWindow(s * w * 0.27, h - 1.35, rearZ, winW * 0.92, winH * 0.92, shutCol, 0.08, false, shutW * 0.9, -1)
+    }
+    addWindow(0, 2.05, rearZ, winW * 0.95, winH * 0.90, shutCol, -0.06, false, shutW * 0.9, -1)
+  }
+
+  // --- 2. Crisp Sunlit Stylized-Realistic Foliage Kit (Zero Clay Spheres!) ---
+  function addCitrusTree(wx: number, wz: number, scale: number, isLemon = false) {
+    const gy = sampleTerrainHeight(wx, wz)
+    const leanX = (rand() - 0.5) * 0.14
+    const leanZ = (rand() - 0.5) * 0.14
+    setFrame(wx, gy - 0.22, wz, rand() * tau)
+
+    stamp(bWood, getCyl(0.72, 8), darkWood, 0, 0.75 * scale, 0, 0.28 * scale, 1.65 * scale, 0.28 * scale, leanX, leanZ, 0, {
+      ao: 0.24,
+    })
+    const crownBase = 1.55 * scale
+    for (let b = 0; b < 3; b++) {
+      const a = b * (tau / 3) + rand() * 0.55
+      const tilt = 0.28 + rand() * 0.22
+      stamp(
+        bWood,
+        getCyl(0.55, 7),
+        timber,
+        cos(a) * 0.42 * scale,
+        crownBase + 0.58 * scale,
+        sin(a) * 0.42 * scale,
+        0.15 * scale,
+        1.35 * scale,
+        0.15 * scale,
+        -cos(a) * tilt,
+        sin(a) * tilt,
+        0,
+        { ao: 0.18 },
+      )
+    }
+
+    // Multi-layered citrus leaf tufts: lush emerald shadows + sunlit golden-lime crowns!
+    const leafTones = [0x267e3e, 0x3ba03e, 0x52b63c, 0x6ec63e, 0x2f8c44]
+    const clusterOffsets: readonly [number, number, number, number, number][] = [
+      [0, 3.45, 0, 1.28, 1.02],
+      [0.95, 2.85, 0.45, 1.10, 0.88],
+      [-0.92, 2.92, 0.52, 1.06, 0.86],
+      [0.25, 2.95, -0.96, 1.08, 0.85],
+      [-0.65, 3.65, -0.45, 0.94, 0.80],
+      [0.74, 3.55, -0.36, 0.90, 0.76],
+      [-0.22, 2.65, 0.95, 0.92, 0.76],
+      [0.12, 4.18, 0.14, 0.86, 0.72],
+      [0.52, 4.02, 0.52, 0.68, 0.56],
+      [-0.58, 3.92, 0.34, 0.66, 0.54],
+    ]
+    const fCol = isLemon ? lemonCol : orangeCol
+    for (let k = 0; k < clusterOffsets.length; k++) {
+      const [ox, oy, oz, rx, ry] = clusterOffsets[k]
+      const jitter = 0.86 + rand() * 0.28
+      const px = (ox + (rand() - 0.5) * 0.22) * scale
+      const py = (oy + (rand() - 0.5) * 0.16) * scale
+      const pz = (oz + (rand() - 0.5) * 0.22) * scale
+      const rX = rx * jitter * scale
+      const rY = ry * jitter * scale
+      // Higher tufts receive warmer sunlit tones
+      const tone = oy > 3.7 ? 0x6ac43e : leafTones[(k + Math.floor(rand() * 2)) % leafTones.length]
+      stamp(bFoliage, k % 2 === 0 ? leafA : leafB, tone, px, py, pz, rX, rY, rX * (0.9 + rand() * 0.18), rand(), rand(), rand(), {
+        ao: 0.24,
+      })
+      if (k > 0 && k < 8) {
+        for (let f = 0; f < 2; f++) {
+          const fa = rand() * tau
+          const fx = px + cos(fa) * rX * 0.78
+          const fy = py + (rand() - 0.35) * rY * 0.62
+          const fz = pz + sin(fa) * rX * 0.78
+          const fr = (0.17 + rand() * 0.055) * scale
+          stamp(bFruit, sphereMed, fCol, fx, fy, fz, fr, fr * (isLemon ? 1.24 : 0.94), fr, 0, 0, 0, { ao: 0.08 })
+        }
+      }
+    }
+  }
+
+  function addCypress(wx: number, wz: number, scale: number) {
+    const gy = sampleTerrainHeight(wx, wz)
+    setFrame(wx, gy - 0.25, wz, rand() * tau)
+    stamp(bWood, getCyl(0.65, 7), darkWood, 0, 0.8 * scale, 0, 0.20 * scale, 1.7 * scale, 0.20 * scale, 0, 0, 0, { ao: 0.24 })
+    const tiers = 6
+    const tones = [0x1f6642, 0x287848, 0x32884c, 0x3d9850]
+    for (let t = 0; t < tiers; t++) {
+      const f = t / (tiers - 1)
+      const y = (1.6 + t * 0.96) * scale
+      const r = (0.96 * (1 - f * 0.62) + (rand() - 0.5) * 0.10) * scale
+      const h = (1.62 - f * 0.30) * scale
+      stamp(
+        bFoliage,
+        t % 2 === 0 ? leafA : leafB,
+        tones[t % tones.length],
+        (rand() - 0.5) * 0.10 * scale,
+        y,
+        (rand() - 0.5) * 0.10 * scale,
+        r,
+        h,
+        r * (0.92 + rand() * 0.14),
+        (rand() - 0.5) * 0.10,
+        (rand() - 0.5) * 0.10,
+        rand() * PI,
+        { ao: 0.22 },
+      )
+    }
+    stamp(bFoliage, cone8, 0x368c4c, 0, (1.6 + tiers * 0.92) * scale, 0, 0.34 * scale, 1.45 * scale, 0.34 * scale, 0, 0, 0, {
+      ao: 0.16,
+    })
+  }
+
+  function addUmbrellaPine(wx: number, wz: number, scale: number) {
+    const gy = sampleTerrainHeight(wx, wz)
+    setFrame(wx, gy - 0.3, wz, rand() * tau)
+    const lean = (rand() - 0.5) * 0.16
+    stamp(bWood, getCyl(0.75, 8), 0x8a5234, 0, 2.2 * scale, 0, 0.29 * scale, 4.6 * scale, 0.29 * scale, lean, 0, 0, {
+      ao: 0.24,
+    })
+    for (let k = 0; k < 4; k++) {
+      const a = k * (PI / 2) + rand() * 0.5
+      stamp(
+        bWood,
+        getCyl(0.6, 6),
+        0x804a2e,
+        cos(a) * 0.72 * scale,
+        4.6 * scale,
+        sin(a) * 0.72 * scale,
+        0.14 * scale,
+        1.75 * scale,
+        0.14 * scale,
+        -cos(a) * 0.55,
+        sin(a) * 0.55,
+        0,
+      )
+      stamp(
+        bFoliage,
+        k % 2 === 0 ? leafA : leafB,
+        k % 2 === 0 ? 0x2e7f42 : 0x429642,
+        cos(a) * 1.45 * scale,
+        5.55 * scale + (rand() - 0.5) * 0.26 * scale,
+        sin(a) * 1.45 * scale,
+        1.75 * scale,
+        0.76 * scale,
+        1.55 * scale,
+        0,
+        0,
+        rand() * PI,
+        { ao: 0.24 },
+      )
+    }
+    stamp(bFoliage, leafA, 0x56a844, 0, 6.1 * scale, 0, 2.22 * scale, 0.86 * scale, 2.02 * scale, 0, 0, rand(), {
+      ao: 0.20,
+    })
+  }
+
+  // Crisp multi-tuft leafy coastal hedge / bougainvillea cluster (6 balanced tufts -> lush + fast cold boot!)
+  function addCoastalShrub(wx: number, wz: number, scale: number, blossomCol?: number) {
+    const gy = sampleTerrainHeight(wx, wz)
+    setFrame(wx, gy - 0.08, wz, rand() * tau)
+    const baseGreens = [0x267e3e, 0x35963e, 0x2c8842]
+    const tipGreens = [0x5ab83c, 0x72c642, 0x4aa83e]
+    for (let k = 0; k < 3; k++) {
+      const a = (k / 3) * tau + rand() * 0.5
+      const rad = (0.28 + rand() * 0.20) * scale
+      const sx = (0.44 + rand() * 0.14) * scale
+      const sy = (0.34 + rand() * 0.12) * scale
+      stamp(
+        bFoliage,
+        k % 2 === 0 ? leafA : leafB,
+        baseGreens[k % baseGreens.length],
+        cos(a) * rad,
+        sy * 0.58,
+        sin(a) * rad,
+        sx,
+        sy,
+        sx * (0.88 + rand() * 0.22),
+        (rand() - 0.5) * 0.35,
+        (rand() - 0.5) * 0.35,
+        rand() * PI,
+        { ao: 0.26 },
+      )
+    }
+    for (let k = 0; k < 3; k++) {
+      const a = (k / 3) * tau + 0.5 + rand() * 0.4
+      const rad = k === 0 ? 0.06 * scale : (0.24 + rand() * 0.22) * scale
+      const sx = (0.28 + rand() * 0.12) * scale
+      const sy = (0.24 + rand() * 0.10) * scale
+      stamp(
+        bFoliage,
+        k % 2 === 0 ? leafB : leafA,
+        tipGreens[k % tipGreens.length],
+        cos(a) * rad,
+        (0.46 + (k === 0 ? 0.16 : rand() * 0.14)) * scale,
+        sin(a) * rad,
+        sx,
+        sy,
+        sx,
+        rand(),
+        rand(),
+        rand(),
+        { ao: 0.16 },
+      )
+    }
+    if (blossomCol !== undefined) {
+      for (let f = 0; f < 5; f++) {
+        const a = rand() * tau
+        const rad = (0.14 + rand() * 0.38) * scale
+        stamp(
+          bTrim,
+          leafB,
+          blossomCol,
+          cos(a) * rad,
+          (0.42 + rand() * 0.30) * scale,
+          sin(a) * rad,
+          0.11 * scale,
+          0.09 * scale,
+          0.11 * scale,
+          rand(),
+          rand(),
+          rand(),
+          { ao: 0.08 },
+        )
+      }
+    }
+  }
+
+  // Smoothly sculpted stratified coastal limestone rock formation (ZERO crude angular wedges!)
+  function addSeaRock(wx: number, wz: number, sx: number, sy: number, sz: number, colHex = 0xd6c8ad) {
+    const gy = sampleTerrainHeight(wx, wz)
+    const baseY = Math.max(gy, SEA_LEVEL - 0.65)
+    setFrame(wx, baseY - sy * 0.22, wz, rand() * tau)
+    stamp(bRock, rand() > 0.5 ? rockA : rockB, colHex, 0, sy * 0.42, 0, sx, sy, sz, (rand() - 0.5) * 0.16, (rand() - 0.5) * 0.16, 0, {
+      ao: 0.24,
+      splash: 0.22,
+      uvWorld: true,
+    })
+  }
+
+  // --- 3. Near-Range Artisan Citrus Market Stands & Breathing-Room Cafe Terraces ---
+  function addCrate(x: number, y: number, z: number, ry: number, fruitColor: number, scale = 1.0) {
+    const s = scale
+    stamp(bWood, cube, timber, x, y + 0.24 * s, z, 0.78 * s, 0.48 * s, 0.56 * s, 0, 0, ry, { ao: 0.18 })
+    stamp(bWood, cube, darkWood, x, y + 0.44 * s, z, 0.70 * s, 0.10 * s, 0.48 * s, 0, 0, ry, { ao: 0.12 })
+    for (let u = -1; u <= 1; u++) {
+      for (let v = -1; v <= 1; v++) {
+        const fx = x + (u * 0.19 * cos(ry) - v * 0.14 * sin(ry)) * s
+        const fz = z + (u * 0.19 * sin(ry) + v * 0.14 * cos(ry)) * s
+        const fy = y + (0.50 + (u === 0 && v === 0 ? 0.08 : rand() * 0.04)) * s
+        const fr = (0.095 + rand() * 0.025) * s
+        stamp(bFruit, sphereMed, fruitColor, fx, fy, fz, fr, fr * 0.94, fr)
+      }
+    }
+  }
+
+  function addMarketStand(s: number, lat: number) {
+    placeOnTrack(s, lat, 0, -0.88 * Math.sign(lat), true)
+    stamp(bStone, cube, warmStone, 0, -0.35, 0, 6.2, 0.85, 3.0, 0, 0, 0, { ao: 0.20, uvWorld: true })
+    stamp(bWood, cube, timber, 0, 0.70, 0, 5.75, 1.32, 2.48, 0, 0, 0, { ao: 0.18, uvWorld: true })
+    stamp(bWood, cube, 0xe8b058, 0, 1.38, 0, 5.98, 0.18, 2.74, 0, 0, 0, { ao: 0.10 })
+    for (let u = -1; u <= 1; u++) {
+      stamp(bWood, cube, 0xe4a65a, u * 1.78, 0.78, 1.27, 1.56, 0.88, 0.10, 0, 0, 0, { ao: 0.12 })
+    }
+    // Four sturdy corner posts cleanly tucked UNDER the awning (ZERO brown vertical tips poking through top!)
+    for (const sx of D) {
+      for (const sz of D) {
+        stamp(bWood, cube, darkWood, sx * 2.66, 1.84, sz * 1.04, 0.17, 3.68, 0.17, 0, 0, 0, { ao: 0.16 })
+      }
+    }
+    for (let j = -5; j <= 5; j++) {
+      const col = j % 2 === 0 ? 0xf27020 : ivory
+      stamp(bTrim, cube, col, j * 0.56, 3.96, 0, 0.57, 0.16, 3.68, 0, 0.17, 0, { ao: 0.10 })
+      stamp(bTrim, cube, col, j * 0.56, 3.50, 1.78, 0.57, 0.44, 0.12, 0, 0, 0, { ao: 0.10 })
+      stamp(bTrim, getCyl(1, 8), col, j * 0.56, 3.28, 1.78, 0.28, 0.12, 0.28, 0, PI / 2, 0)
+    }
+    for (let tray = -2; tray <= 2; tray++) {
+      const tx = tray * 1.08
+      const fCol = tray % 2 === 0 ? orangeCol : lemonCol
+      stamp(bWood, cube, darkWood, tx, 1.55, 0.2, 0.96, 0.14, 1.55, 0, 0.18, 0, { ao: 0.12 })
+      for (let k = 0; k < 7; k++) {
+        const fx = tx + ((k % 3) - 1) * 0.27 + (rand() - 0.5) * 0.08
+        const fz = -0.35 + Math.floor(k / 3) * 0.38 + (rand() - 0.5) * 0.10
+        const fy = 1.74 - fz * 0.18 + (k === 4 ? 0.12 : rand() * 0.05)
+        const fr = 0.155 + rand() * 0.045
+        stamp(bFruit, sphereMed, fCol, fx, fy, fz, fr, fr * 0.94, fr)
+      }
+    }
+    stamp(bFruit, sphereHi, orangeCol, 0, 4.54, 0, 0.92, 0.84, 0.82, 0, 0, 0, { ao: 0.10 })
+    stamp(bWood, getCyl(0.6, 6), darkWood, 0, 5.42, 0, 0.07, 0.26, 0.07)
+    stamp(bFoliage, leafA, 0x44ae3e, 0.48, 5.38, 0.05, 0.56, 0.16, 0.28, 0.45, 0, 0.2)
+    stamp(bFoliage, leafB, 0x5cc042, -0.36, 5.30, 0.12, 0.42, 0.13, 0.22, -0.38, 0, -0.3)
+
+    // Grounded tilted slatted crates tucked neatly onto the stall plinth well clear of the garden wall coping!
+    addCrate(-2.10, 0.0, 1.32, 0.18, orangeCol, 0.90)
+    addCrate(-1.98, 0.42, 1.28, -0.16, lemonCol, 0.82)
+    addCrate(2.12, 0.0, 1.34, -0.22, orangeCol, 0.92)
+    stamp(bTrim, getCyl(0.55, 10), 0xd2643c, -2.95, 0.44, 0.72, 0.30, 0.86, 0.30, 0, 0, 0, { ao: 0.18 })
+    stamp(bTrim, getCyl(1.15, 10), 0xdc6e44, -2.95, 0.88, 0.72, 0.18, 0.20, 0.18)
+  }
+
+  function addCafeCorner(s: number, lat: number, stripeCol: number) {
+    placeOnTrack(s, lat, 0, rand() * tau, true)
+    // Paved stone bistro terrace slab so cafe umbrella & table sit cleanly with generous breathing space!
+    stamp(bStone, getCyl(1.0, 10), warmStone, 0, -0.14, 0, 2.35, 0.48, 2.35, 0, 0, 0, { ao: 0.16, uvWorld: true })
+    stamp(bStone, getCyl(0.85, 8), ivory, 0, 0.20, 0, 0.42, 0.28, 0.42, 0, 0, 0, { ao: 0.16 })
+    stamp(bWood, getCyl(1, 8), darkWood, 0, 1.52, 0, 0.062, 2.82, 0.062)
+    for (let k = 0; k < 8; k++) {
+      const a = (k / 8) * tau
+      const col = k % 2 === 0 ? stripeCol : ivory
+      stamp(
+        bTrim,
+        cone8,
+        col,
+        cos(a) * 0.62,
+        2.82,
+        sin(a) * 0.62,
+        0.72,
+        0.38,
+        0.72,
+        -cos(a) * 0.22,
+        sin(a) * 0.22,
+        a,
+        { ao: 0.10 },
+      )
+    }
+    stamp(bMetal, sphereMed, brass, 0, 3.10, 0, 0.09, 0.12, 0.09)
+    stamp(bWood, getCyl(1, 10), ivory, 0.62, 0.88, 0.50, 0.54, 0.07, 0.54)
+    stamp(bMetal, getCyl(1, 8), darkIron, 0.62, 0.46, 0.50, 0.055, 0.84, 0.055)
+    stamp(bTrim, getCyl(1.22, 10), 0xd2643c, -1.48, 0.36, 0.78, 0.36, 0.66, 0.36, 0, 0, 0, { ao: 0.18 })
+    stamp(bFoliage, leafA, 0x4ca63e, -1.48, 0.94, 0.78, 0.46, 0.42, 0.46, 0, 0, 0, { ao: 0.18 })
+    stamp(bFruit, sphereMed, lemonCol, -1.24, 1.05, 0.90, 0.09, 0.11, 0.09)
+  }
+
+  // --- 4. Unique Deduplicated Hero Landmarks (1 Lighthouse, 1 Windmill, 1 Campanile, Distinct Cove Features!) ---
+  function buildHeroLighthouse(wx: number, wz: number) {
+    const gy = sampleTerrainHeight(wx, wz)
+    setFrame(wx, gy - 0.15, wz, 0.38)
+    stamp(bStone, getCyl(0.96, 12), warmStone, 0, 0.2, 0, 3.85, 3.2, 3.85, 0, 0, 0, { ao: 0.22, uvWorld: true })
+    stamp(bStone, getCyl(1.0, 12), ivory, 0, 1.85, 0, 4.02, 0.28, 4.02, 0, 0, 0, { ao: 0.10 })
+
+    for (let j = 0; j < 5; j++) {
+      const y = 1.98 + j * 2.52
+      const rBot = 3.04 - j * 0.24
+      const rTop = rBot - 0.24
+      stamp(bStucco, getCyl(rTop / rBot, 24), j % 2 === 1 ? vermilion : ivory, 0, y + 1.26, 0, rBot, 2.54, rBot, 0, 0, 0, {
+        ao: 0.12,
+        uvWorld: true,
+      })
+      if (j % 2 === 0) {
+        addWindow(0, y + 1.38, rBot - 0.18, 0.76, 1.24, darkIron, 0, false)
+      }
+    }
+    stamp(bStone, getCyl(1.08, 24), darkIron, 0, 14.62, 0, 2.38, 0.44, 2.38, 0, 0, 0, { ao: 0.16 })
+    stamp(bMetal, getCyl(1, 20), vermilion, 0, 15.05, 0, 1.76, 0.56, 1.76)
+    stamp(bBeacon, getCyl(1, 16), 0xfff4c4, 0, 16.22, 0, 1.28, 1.82, 1.28)
+    stamp(bGlass, getCyl(1, 18), 0xbaeaff, 0, 16.22, 0, 1.48, 1.86, 1.48)
+    for (let j = 0; j < 14; j++) {
+      const a = (j / 14) * tau
+      stamp(bMetal, getCyl(1, 6), darkIron, 2.32 * sin(a), 15.32, 2.32 * cos(a), 0.052, 1.02, 0.052)
+      if (j % 2 === 0) {
+        stamp(bMetal, getCyl(1, 6), brass, 1.50 * sin(a), 16.22, 1.50 * cos(a), 0.072, 1.94, 0.072)
+      }
+    }
+    stamp(bMetal, torus, darkIron, 0, 15.80, 0, 2.32, 2.32, 2.32, 0, PI / 2, 0)
+    stamp(bMetal, getCyl(1, 20), darkIron, 0, 17.22, 0, 1.92, 0.22, 1.92)
+    stamp(bMetal, getCyl(0.22, 24), vermilion, 0, 18.14, 0, 2.16, 1.68, 2.16, 0, 0, 0, { ao: 0.10 })
+    stamp(bMetal, getCyl(0.7, 8), darkIron, 0, 19.45, 0, 0.075, 1.4, 0.075)
+    stamp(bMetal, sphereMed, brass, 0, 20.18, 0, 0.21, 0.21, 0.21)
+    stamp(bCloth, cube, vermilion, 0.96, 19.55, 0, 1.88, 0.64, 0.05, 0, 0, 0, { ao: 0.06 })
+
+    for (const s of D) {
+      addCoastalShrub(wx + s * 4.4, wz + 1.8, 1.35, 0xe84274)
+      addSeaRock(wx + s * 6.5, wz + 3.0, 2.5, 1.35, 2.2, 0xd4c6ab)
+    }
+    addSeaRock(wx - 4.8, wz - 5.2, 2.8, 1.55, 2.5, 0xcabca2)
+  }
+
+  // Distinct Coastal Stone Belvedere Gazebo & Umbrella Pine Headland (replaces duplicate 2nd lighthouse at (206, -50)!)
+  function buildCoastalBelvedere(wx: number, wz: number) {
+    const gy = sampleTerrainHeight(wx, wz)
+    setFrame(wx, gy - 0.2, wz, -0.6)
+    stamp(bStone, getCyl(0.96, 12), warmStone, 0, 0.1, 0, 5.2, 3.0, 5.2, 0, 0, 0, { ao: 0.20, uvWorld: true })
+    stamp(bStone, getCyl(1.0, 12), ivory, 0, 1.68, 0, 5.5, 0.26, 5.5, 0, 0, 0, { ao: 0.08 })
+    // 6 arched limestone pavilion columns supporting a terracotta dome
+    for (let k = 0; k < 6; k++) {
+      const a = (k / 6) * tau
+      stamp(bStone, getCyl(0.88, 10), ivory, cos(a) * 3.8, 3.85, sin(a) * 3.8, 0.34, 4.1, 0.34, 0, 0, 0, { ao: 0.12 })
+    }
+    stamp(bStone, getCyl(1.0, 12), warmStone, 0, 6.0, 0, 4.4, 0.38, 4.4)
+    stamp(bRoof, getCyl(0.12, 16), 0xdf5832, 0, 7.6, 0, 4.7, 2.9, 4.7, 0, 0, 0, { ao: 0.12, uvWorld: true })
+    stamp(bMetal, sphereMed, brass, 0, 9.2, 0, 0.32, 0.32, 0.32)
+    addUmbrellaPine(wx - 5.6, wz + 2.8, 1.15)
+    addCypress(wx + 5.8, wz - 2.2, 1.25)
+    addSeaRock(wx + 6.8, wz + 4.4, 2.6, 1.4, 2.3)
+  }
+
+  // Distinct Rocky Cove Cypress Islet & Coastal Stone Arch (replaces duplicate offshore windmills!)
+  function buildScenicCoveIslet(s: number, lat: number, withStoneArch: boolean) {
+    const pt = pos(s, lat, 0)
+    const gy = sampleTerrainHeight(pt.x, pt.z)
+    setFrame(pt.x, gy - 0.15, pt.z, heading(s) + 0.5)
+    if (withStoneArch) {
+      // Iconic weathered coastal limestone sea-arch & stone mooring post
+      stamp(bRock, rockA, 0xd4c6aa, -2.6, 1.9, 0, 1.85, 2.4, 2.1, 0, 0, 0.2, { ao: 0.22, uvWorld: true })
+      stamp(bRock, rockB, 0xcebf9f, 2.6, 1.9, 0, 1.85, 2.4, 2.1, 0, 0, -0.2, { ao: 0.22, uvWorld: true })
+      stamp(bRock, rockA, 0xdcd0b6, 0, 4.2, 0, 3.8, 1.15, 1.75, 0, 0, 0, { ao: 0.18, uvWorld: true })
+      addUmbrellaPine(pt.x + 1.8, pt.z - 2.4, 1.05)
+      addCoastalShrub(pt.x - 2.4, pt.z + 2.2, 1.2, 0xe84274)
+    } else {
+      // Charming old Mediterranean stone watchtower ruin & cypress grove
+      stamp(bStone, getCyl(0.92, 12), warmStone, 0, 2.2, 0, 2.6, 5.2, 2.6, 0, 0, 0, { ao: 0.20, uvWorld: true })
+      stamp(bStone, getCyl(1.0, 12), ivory, 0, 4.9, 0, 2.85, 0.35, 2.85)
+      for (let k = 0; k < 6; k++) {
+        const a = (k / 6) * tau
+        stamp(bStone, cube, warmStone, cos(a) * 2.4, 5.45, sin(a) * 2.4, 0.85, 0.85, 0.55, 0, 0, -a)
+      }
+      addCypress(pt.x - 3.8, pt.z + 1.5, 1.25)
+      addCypress(pt.x + 3.4, pt.z - 2.1, 1.05)
+      addCoastalShrub(pt.x + 2.8, pt.z + 2.6, 1.15, 0xf6cc28)
+    }
+    addSeaRock(pt.x - 5.2, pt.z - 3.4, 2.4, 1.2, 2.1)
+    addSeaRock(pt.x + 5.0, pt.z + 3.2, 2.1, 1.1, 1.9)
+  }
+
+  // Distinct Sunlit Lemon-Grove Pergola & Limestone Fountain Courtyard (replaces inland duplicate windmill!)
+  function buildFountainCourtyard(s: number, lat: number) {
+    const pt = pos(s, lat, 0)
+    const gy = sampleTerrainHeight(pt.x, pt.z)
+    setFrame(pt.x, gy - 0.15, pt.z, heading(s) - PI / 2)
+    stamp(bStone, getCyl(1.0, 12), warmStone, 0, 0.05, 0, 5.4, 0.9, 5.4, 0, 0, 0, { ao: 0.16, uvWorld: true })
+    stamp(bStone, getCyl(1.0, 14), ivory, 0, 0.88, 0, 2.2, 0.76, 2.2, 0, 0, 0, { ao: 0.14 })
+    stamp(bGlass, getCyl(1.0, 14), 0x26b4d4, 0, 1.18, 0, 1.92, 0.18, 1.92)
+    stamp(bStone, getCyl(0.55, 12), ivory, 0, 1.85, 0, 0.52, 1.5, 0.52)
+    stamp(bStone, getCyl(1.2, 12), ivory, 0, 2.55, 0, 0.82, 0.24, 0.82)
+    addCitrusTree(pt.x - 4.4, pt.z + 3.2, 1.08, true)
+    addCitrusTree(pt.x + 4.2, pt.z - 3.0, 1.04, false)
+  }
+
+  const mills: T.Group[] = []
+  // Hero windmill positioned on an open sunlit grassy knoll with generous clearance from ALL villas & track walls!
+  const heroMillPos = pos(64, 23.0, 0)
+  function buildHeroWindmill(s: number, lat: number) {
+    const pt = pos(s, lat, 0)
+    const gy = sampleTerrainHeight(pt.x, pt.z)
+    const yaw = heading(s) - 0.42
+    setFrame(pt.x, gy - 0.25, pt.z, yaw)
+
+    stamp(bStone, getCyl(0.92, 20), warmStone, 0, 0.85, 0, 4.15, 2.4, 4.15, 0, 0, 0, { ao: 0.22, uvWorld: true })
+    stamp(bStucco, getCyl(0.60, 20), ivory, 0, 5.65, 0, 3.74, 8.6, 3.74, 0, 0, 0, { ao: 0.12, uvWorld: true })
+    stamp(bWood, getCyl(1.0, 20), darkWood, 0, 8.85, 0, 2.74, 0.34, 2.74)
+    stamp(bRoof, getCyl(0.10, 20), cobalt, 0, 11.45, 0, 2.98, 3.18, 2.98, 0, 0, 0, { ao: 0.10, uvWorld: true })
+    stamp(bMetal, sphereMed, brass, 0, 13.08, 0, 0.26, 0.26, 0.26)
+    stamp(bStone, cube, warmStone, 0, 2.15, 3.55, 1.48, 2.32, 0.34, 0, 0, 0, { ao: 0.16 })
+    stamp(bWood, cube, darkWood, 0, 2.12, 3.65, 1.12, 2.12, 0.14)
+    addWindow(0, 5.55, 2.86, 0.92, 1.32, aegean, 0.1, false)
+
+    const rotor = new T.Group()
+    const hubWorld = new T.Vector3(0, 9.48, 3.04).applyMatrix4(origin)
+    rotor.position.copy(hubWorld)
+    rotor.quaternion.setFromRotationMatrix(origin)
+    const rWood = createBucket()
+    const rCloth = createBucket()
+    const rMetal = createBucket()
+    setFrame(0, 0, 0, 0)
+    for (let j = 0; j < 4; j++) {
+      const a = (j * PI) / 2
+      stamp(rWood, cube, darkWood, 3.05 * sin(a), 3.05 * cos(a), 0, 0.24, 6.1, 0.20, -a, 0, 0, { ao: 0.10 })
+      stamp(rCloth, cube, 0xf8f0dc, 4.30 * sin(a), 4.30 * cos(a), 0.08, 1.18, 4.25, 0.07, -a, 0, 0, { ao: 0.08 })
+      for (let k = 2.4; k <= 6.2; k += 0.95) {
+        stamp(rWood, cube, k > 5.8 ? vermilion : timber, k * sin(a), k * cos(a), 0.13, 1.24, k > 5.8 ? 0.32 : 0.075, 0.09, -a)
+      }
+    }
+    stamp(rMetal, sphereMed, vermilion, 0, 0, 0, 0.68, 0.68, 0.68)
+    stamp(rMetal, sphereMed, brass, 0, 0, 0.50, 0.34, 0.34, 0.34)
+    const mW = buildBucket(rWood, woodMat, rotor, true, true)
+    const mC = buildBucket(rCloth, trimMat, rotor, true, true)
+    const mM = buildBucket(rMetal, metalMat, rotor, true, true)
+    if (mW) disposables.push(mW.geometry)
+    if (mC) disposables.push(mC.geometry)
+    if (mM) disposables.push(mM.geometry)
+    mills.push(rotor)
+    worldGroup.add(rotor)
+  }
+
+  // Cohesive Italian Romanesque Hilltop Piazza, Chapel, Campanile & Terraced Citrus Orchards!
+  function buildHilltopVillage() {
+    const cx = 76
+    const cz = -18
+    const cy = sampleTerrainHeight(cx, cz)
+    setFrame(cx, cy - 0.45, cz, 0.35)
+
+    // Grounded circular limestone piazza deck with open south-southwest stepped entrance connecting straight to hillside footpath!
+    stamp(bStone, getCyl(0.95, 16), warmStone, 0, -0.75, 0, 12.2, 4.2, 12.2, 0, 0, 0, { ao: 0.22, uvWorld: true })
+    stamp(bStone, getCyl(1.0, 16), ivory, 0, 1.42, 0, 12.6, 0.32, 12.6, 0, 0, 0, { ao: 0.08 })
+    // Compute exact entrance direction aligned with main hillside footpath Polyline 1 (62, -12) -> (76, -18)
+    // Exact inverse Three.js Y-rotation (ry = 0.35): lx = dx*cos(ry) - dz*sin(ry), lz = dx*sin(ry) + dz*cos(ry)
+    const pDx = 62 - cx
+    const pDz = -12 - cz
+    const entryLx = pDx * cos(0.35) - pDz * sin(0.35)
+    const entryLz = pDx * sin(0.35) + pDz * cos(0.35)
+    const entryAng = Math.atan2(entryLz, entryLx)
+    // Decorative stone balustrade piers around piazza edge (omitted across the wide stepped entrance!)
+    for (let k = 0; k < 14; k++) {
+      const a = (k / 14) * tau
+      const diff = abs(((a - entryAng + PI * 3) % tau) - PI)
+      if (diff < 0.38) continue
+      stamp(bStone, cube, ivory, cos(a) * 11.7, 1.85, sin(a) * 11.7, 0.62, 0.62, 0.62, 0, 0, -a)
+    }
+    // Carved grand limestone stairway cutting cleanly into the piazza wall & descending onto the hillside footpath!
+    const stairDirX = cos(entryAng)
+    const stairDirZ = sin(entryAng)
+    const stairYaw = Math.atan2(stairDirX, stairDirZ)
+    for (const side of D) {
+      const aGate = entryAng + side * 0.24
+      stamp(bStone, cube, ivory, cos(aGate) * 12.0, 2.08, sin(aGate) * 12.0, 0.92, 1.32, 0.92, 0, 0, -aGate)
+    }
+    for (let st = 0; st < 8; st++) {
+      const rad = 11.4 + st * 0.66
+      const stepY = 1.44 - st * 0.24
+      stamp(bStone, cube, 0xf3ead8, stairDirX * rad, stepY - 0.18, stairDirZ * rad, 4.2, 0.42, 0.76, 0, 0, stairYaw, {
+        ao: 0.12,
+        uvWorld: true,
+      })
+    }
+    for (const side of D) {
+      const perpX = -stairDirZ * side * 2.25
+      const perpZ = stairDirX * side * 2.25
+      stamp(
+        bStone,
+        cube,
+        warmStone,
+        stairDirX * 13.7 + perpX,
+        0.58,
+        stairDirZ * 13.7 + perpZ,
+        0.46,
+        1.65,
+        5.1,
+        0,
+        0,
+        stairYaw,
+        { ao: 0.16, uvWorld: true },
+      )
+    }
+
+    // Refined warm-ochre Italian hilltop sanctuary with clean hipped terracotta roof, arched portal & rose window!
+    stamp(bStucco, cube, 0xf7e6c4, -3.4, 4.4, 0.4, 7.0, 5.8, 9.2, 0, 0, 0, { ao: 0.14, uvWorld: true })
+    for (const sx of D) {
+      for (const sz of D) {
+        stamp(bStone, cube, ivory, -3.4 + sx * 3.48, 4.4, 0.4 + sz * 4.58, 0.48, 5.9, 0.48)
+      }
+    }
+    stamp(bStone, cube, ivory, -3.4, 7.38, 0.4, 7.6, 0.30, 9.8)
+    // Solid hipped/pyramidal Mediterranean terracotta chapel roof (clean silhouette from ALL overview angles!)
+    stamp(bRoof, cone8, 0xd85230, -3.4, 9.15, 0.4, 5.65, 3.35, 7.25, 0, 0, PI / 8, {
+      ao: 0.12,
+      uvWorld: true,
+      uvScale: 1.4,
+    })
+    // Front (+Z) arched wooden sanctuary entrance & stained-glass rose window facing downhill village
+    stamp(bStone, cube, warmStone, -3.4, 2.95, 5.04, 2.25, 3.0, 0.24)
+    stamp(bWood, cube, darkWood, -3.4, 2.90, 5.15, 1.68, 2.75, 0.14)
+    stamp(bStone, getCyl(1, 16), ivory, -3.4, 5.65, 5.06, 0.96, 0.16, 0.96, 0, PI / 2, 0)
+    stamp(bGlass, getCyl(1, 16), 0x1e5c8a, -3.4, 5.65, 5.12, 0.78, 0.12, 0.78, 0, PI / 2, 0)
+    stamp(bMetal, torus, brass, -3.4, 5.65, 5.18, 0.78, 0.78, 0.78)
+    // Side (-X) arched Romanesque clerestory windows so the overview angle looks richly detailed!
+    for (const sz of [-2.2, 0.4, 3.0]) {
+      stamp(bStone, cube, ivory, -6.94, 4.85, sz, 0.14, 1.85, 1.15)
+      stamp(bGlass, cube, 0x1e5c8a, -7.00, 4.85, sz, 0.08, 1.55, 0.86)
+    }
+
+    // Iconic Riviera Campanile (Bell Tower) standing proudly beside the chapel
+    stamp(bStone, cube, warmStone, 3.4, 4.3, -1.5, 4.6, 6.0, 4.6, 0, 0, 0, { ao: 0.18, uvWorld: true })
+    stamp(bStucco, cube, 0xf6d48e, 3.4, 11.4, -1.5, 4.25, 9.0, 4.25, 0, 0, 0, { ao: 0.12, uvWorld: true })
+    stamp(bStone, cube, ivory, 3.4, 15.95, -1.5, 4.75, 0.40, 4.75)
+    for (const sx of D) {
+      for (const sz of D) {
+        stamp(bStone, cube, ivory, 3.4 + sx * 1.58, 17.7, -1.5 + sz * 1.58, 0.82, 3.3, 0.82, 0, 0, 0, { ao: 0.12 })
+      }
+    }
+    stamp(bMetal, getCyl(0.45, 12), brass, 3.4, 17.5, -1.5, 0.82, 1.28, 0.82)
+    stamp(bRoof, cone8, 0xd85230, 3.4, 21.1, -1.5, 3.25, 4.0, 3.25, 0, 0, PI / 8, { ao: 0.12, uvWorld: true })
+    stamp(bMetal, getCyl(0.6, 6), darkIron, 3.4, 23.8, -1.5, 0.08, 1.8, 0.08)
+    stamp(bMetal, sphereMed, brass, 3.4, 23.3, -1.5, 0.28, 0.28, 0.28)
+
+    // Stepped pale-limestone stair slabs along the winding hillside paths connecting villas to the hilltop!
+    for (const poly of HILL_PATHS) {
+      for (let i = 0; i < poly.length - 1; i++) {
+        const [ax, az] = poly[i]
+        const [bx, bz] = poly[i + 1]
+        const segLen = Math.hypot(bx - ax, bz - az)
+        const yaw = Math.atan2(bx - ax, bz - az)
+        const steps = Math.max(2, Math.floor(segLen / 3.4))
+        for (let k = 0; k < steps; k++) {
+          const t = (k + 0.5) / steps
+          const sx = ax + (bx - ax) * t
+          const sz = az + (bz - az) * t
+          if (Math.hypot(sx - cx, sz - cz) < 12.2) continue
+          const sy = sampleTerrainHeight(sx, sz)
+          setFrame(sx, sy, sz, yaw)
+          stamp(bStone, cube, 0xeee4ce, 0, -0.02, 0, 2.35, 0.24, 1.45, 0, 0, 0, { ao: 0.12, uvWorld: true })
+        }
+      }
+    }
+
+    // Well-spaced hillside Mediterranean villas on gentle terraces (deep plinths, clear of rocky cliff & >=19m from hero windmill!)
+    const hillVillas: readonly [number, number, number, number, number][] = [
+      [54, -28, -1.2, 0, 1.02],
+      [58, -4, -0.65, 2, 1.02],
+      [96, -12, 1.5, 1, 1.02],
+      [74, 10, 0.2, 3, 1.0],
+      [132, -24, 2.4, 5, 1.02],
+      [120, -12, 1.1, 2, 1.0],
+      [50, 26, -0.4, 4, 1.02],
+      [34, 14, -1.35, 1, 0.98],
+      [88, 16, 1.2, 2, 1.0],
+      [104, -22, 1.9, 4, 1.0],
+    ]
+    for (const [vx, vz, vyaw, vvar, vsc] of hillVillas) {
+      if (Math.hypot(vx - heroMillPos.x, vz - heroMillPos.z) < 19.5) continue
+      buildVilla(vx, vz, vyaw, vvar, vsc, { hillsideTerrace: true })
+    }
+
+    // Neat curved terraced citrus orchard rows supported by grounded low dwarf limestone terrace walls!
+    const orchardArcs: readonly [number, number, number, number, number][] = [
+      [44, 2, 12, -0.5, 5],
+      [52, 14, 13, -0.35, 5],
+      [86, 0, 14, 0.4, 5],
+      [84, 22, 11, 0.25, 4],
+      [106, -32, 11, 0.65, 4],
+      [66, -34, 11, -0.2, 4],
+    ]
+    for (const [ox, oz, span, ang, count] of orchardArcs) {
+      const placedTrees: Array<[number, number]> = []
+      for (let k = 0; k < count; k++) {
+        const f = (k / Math.max(1, count - 1) - 0.5) * span
+        const tx = ox + cos(ang) * f
+        const tz = oz + sin(ang) * f
+        const rel = sampleTrackRelation(tx, tz)
+        if (!rel.inside || rel.dist < 14.5) continue
+        if (Math.hypot(tx - cx, tz - cz) < 14.2 || distanceToHillPath(tx, tz) < 2.8) continue
+        if (Math.hypot(tx - heroMillPos.x, tz - heroMillPos.z) < 12.5) continue
+        let blocked = false
+        for (const [vx, vz] of hillVillas) {
+          if (Math.hypot(tx - vx, tz - vz) < 7.2) {
+            blocked = true
+            break
+          }
+        }
+        if (!blocked) {
+          addCitrusTree(tx, tz, 0.98 + rand() * 0.26, k % 2 === 1)
+          placedTrees.push([tx, tz])
+        }
+      }
+      // Grounded low dwarf limestone retaining border directly supporting the orchard terrace (zero orphaned walls!)
+      if (placedTrees.length >= 2) {
+        for (let k = 0; k < placedTrees.length - 1; k++) {
+          const [ax, az] = placedTrees[k]
+          const [bx, bz] = placedTrees[k + 1]
+          const mx = (ax + bx) * 0.5
+          const mz = (az + bz) * 0.5
+          const segLen = Math.hypot(bx - ax, bz - az)
+          const wy = sampleTerrainHeight(mx, mz)
+          const wallYaw = Math.atan2(bx - ax, bz - az)
+          setFrame(mx, wy, mz, wallYaw)
+          stamp(bStone, cube, warmStone, 1.35, -0.25, 0, 0.52, 1.25, segLen + 0.35, 0, 0, 0, { ao: 0.18, uvWorld: true })
+          stamp(bStone, cube, ivory, 1.35, 0.40, 0, 0.62, 0.12, segLen + 0.40, 0, 0, 0, { ao: 0.08 })
+        }
+      }
+    }
+
+    // Lush hillside cypress alleys, olive/citrus groves & umbrella pines (respecting footpath & villa clearance!)
+    for (let i = 0; i < 115; i++) {
+      const gx = 16 + rand() * 150
+      const gz = -60 + rand() * 116
+      const rel = sampleTrackRelation(gx, gz)
+      if (!rel.inside || rel.dist < 16.0) continue
+      if (Math.hypot(gx - cx, gz - cz) < 13.8) continue
+      if (distanceToHillPath(gx, gz) < 2.8) continue
+      if (Math.hypot(gx - heroMillPos.x, gz - heroMillPos.z) < 11.5) continue
+      let blocked = false
+      for (const [vx, vz] of hillVillas) {
+        if (Math.hypot(gx - vx, gz - vz) < 7.0) {
+          blocked = true
+          break
+        }
+      }
+      if (blocked) continue
+      const r = rand()
+      if (r < 0.46) addCitrusTree(gx, gz, 0.92 + rand() * 0.44, rand() > 0.62)
+      else if (r < 0.78) addCypress(gx, gz, 1.0 + rand() * 0.55)
+      else addUmbrellaPine(gx, gz, 0.92 + rand() * 0.42)
+    }
+
+    // Bougainvillea/rosemary hillside shrubs & smooth rounded coastal rocks
+    for (let i = 0; i < 58; i++) {
+      const gx = 16 + rand() * 150
+      const gz = -60 + rand() * 116
+      const rel = sampleTrackRelation(gx, gz)
+      if (!rel.inside || rel.dist < 13.0) continue
+      if (distanceToHillPath(gx, gz) < 2.4) continue
+      if (rand() < 0.72) {
+        addCoastalShrub(gx, gz, 0.88 + rand() * 0.65, rand() > 0.52 ? (rand() > 0.5 ? 0xe63e78 : 0xf8d228) : undefined)
+      } else {
+        addSeaRock(gx, gz, 1.4 + rand() * 1.4, 0.75 + rand() * 0.75, 1.3 + rand() * 1.4, 0xd8cab2)
+      }
+    }
+
+    // Smoothly sculpted stratified limestone coastal sea-stacks resting on cove shoals!
+    const seaStacks: readonly [number, number, number][] = [
+      [-22, 10, 1.22],
+      [-28, -36, 1.12],
+      [32, -74, 1.38],
+      [168, -88, 1.45],
+      [194, -10, 1.28],
+      [136, 36, 1.42],
+    ]
+    for (const [rx, rz, sc] of seaStacks) {
+      addSeaRock(rx, rz, 2.9 * sc, 2.0 * sc, 2.5 * sc, 0xd8cab0)
+      addSeaRock(rx + 1.9 * sc, rz - 1.1 * sc, 2.0 * sc, 1.3 * sc, 1.8 * sc, 0xcabca0)
+      addSeaRock(rx - 1.6 * sc, rz + 1.3 * sc, 1.7 * sc, 1.0 * sc, 1.6 * sc, 0xe0d3b8)
+      addCoastalShrub(rx + 0.2 * sc, rz - 0.1 * sc, 0.82 * sc, undefined)
+    }
+  }
+
+  // Sunlit Mediterranean timber harbor wharf & jetty anchored flush to the foot of the limestone gateway stairs!
+  // Extends strictly outward/forward from the twin-pillar opening so ZERO pier ever sits behind the closed seawall.
+  function buildHarborPier() {
+    const deckY = -0.44 // Top surface -0.33 meets bottom limestone step (-0.33) seamlessly!
+    // 1. Step-foot landing strip tucked directly beneath the 3 limestone steps across the full opening width
+    const sStep = PIER_CENTER_S
+    const pStep = pos(sStep, -9.45, 0)
+    const stepSpan = PIER_OPEN_MAX - PIER_OPEN_MIN - 0.4
+    setFrame(pStep.x, deckY, pStep.z, heading(sStep))
+    stamp(bWood, cube, timber, 0, 0, 0, 1.45, 0.22, stepSpan, 0, 0, 0, { ao: 0.16, uvWorld: true })
+    for (const sz of [-0.42, 0, 0.42]) {
+      stamp(bWood, getCyl(0.92, 8), darkWood, -0.48, -1.05, sz * stepSpan, 0.16, 2.3, 0.16, 0, 0, 0, { ao: 0.26 })
+    }
+
+    // 2. Main broad harbor quay extending smoothly forward-seaward strictly inside the open gateway vista
+    const sQuayStart = PIER_OPEN_MIN + 4.4
+    const sQuayEnd = PIER_OPEN_MAX + 5.8
+    const sQuayMid = (sQuayStart + sQuayEnd) * 0.5
+    const quayLen = sQuayEnd - sQuayStart
+    const pQuay = pos(sQuayMid, -10.85, 0)
+    setFrame(pQuay.x, deckY, pQuay.z, heading(sQuayMid))
+    stamp(bWood, cube, timber, 0, 0, 0, 3.6, 0.22, quayLen, 0, 0, 0, { ao: 0.16, uvWorld: true })
+    // Subtle dark-timber curb stringers & sturdy seabed pilings along the quay edge
+    stamp(bWood, cube, darkWood, -1.72, 0.12, 0, 0.18, 0.12, quayLen, 0, 0, 0, { ao: 0.14 })
+    for (let k = -2; k <= 2; k++) {
+      const pz = (k / 2) * (quayLen * 0.44)
+      for (const sx of [-1.52, 1.35]) {
+        stamp(bWood, getCyl(0.92, 8), darkWood, sx, -1.05, pz, 0.17, 2.35, 0.17, 0, 0, 0, { ao: 0.26 })
+      }
+    }
+    // Mooring bollards & colorful harbor citrus crates resting right on the sunny timber quay outside the steps!
+    stamp(bWood, getCyl(1, 8), darkWood, -1.45, 0.34, -quayLen * 0.38, 0.18, 0.58, 0.18)
+    stamp(bWood, getCyl(1, 8), darkWood, -1.45, 0.34, 0.4, 0.18, 0.58, 0.18)
+    stamp(bWood, getCyl(1, 8), darkWood, -1.45, 0.34, quayLen * 0.36, 0.18, 0.58, 0.18)
+    addCrate(-0.55, 0.11, -1.25, 0.26, orangeCol, 0.90)
+    addCrate(-0.42, 0.11, -0.15, -0.22, lemonCol, 0.86)
+    addCrate(-0.62, 0.50, -1.18, -0.14, lemonCol, 0.78)
+
+    // 3. Seaward fishing jetty finger extending cleanly into the turquoise bay from the forward half of the quay
+    const sFinger = PIER_OPEN_MAX + 4.4
+    const pFinger = pos(sFinger, -15.3, 0)
+    setFrame(pFinger.x, deckY, pFinger.z, heading(sFinger) - PI / 2)
+    stamp(bWood, cube, timber, 0, 0, 0, 3.4, 0.22, 6.2, 0, 0, 0, { ao: 0.16, uvWorld: true })
+    for (const kz of [-2.4, 0.0, 2.4]) {
+      for (const sx of D) {
+        stamp(bWood, getCyl(0.92, 8), darkWood, sx * 1.44, -1.05, kz, 0.17, 2.35, 0.17, 0, 0, 0, { ao: 0.26 })
+      }
+    }
+    stamp(bWood, getCyl(1, 8), darkWood, 1.24, 0.34, 2.6, 0.17, 0.56, 0.17)
+    stamp(bWood, getCyl(1, 8), darkWood, -1.24, 0.34, 2.6, 0.17, 0.56, 0.17)
+    addCrate(-0.65, 0.11, 1.35, 0.34, orangeCol, 0.88)
+  }
+
+  interface BoatAnim {
+    group: T.Group
+    baseY: number
+    phase: number
+  }
+  const boats: BoatAnim[] = []
+  const sailMain = createSailGeo(2.05, 4.15, 0.34, 1)
+  const sailJib = createSailGeo(1.48, 3.15, 0.22, -1)
+  disposables.push(sailMain, sailJib)
+
+  function buildBoat(wx: number, wz: number, scale: number, yaw: number, hullCol: number) {
+    const grp = new T.Group()
+    grp.position.set(wx, SEA_LEVEL + 0.08, wz)
+    grp.rotation.y = yaw
+    const bH = createBucket()
+    const bW = createBucket()
+    const bS = createBucket()
+    setFrame(0, 0, 0, 0)
+    stamp(bH, sphereMed, hullCol, 0, 0.34 * scale, 0, 2.45 * scale, 0.62 * scale, 1.02 * scale, 0, 0, 0, { ao: 0.18 })
+    stamp(bW, cube, ivory, 0, 0.68 * scale, 0, 4.15 * scale, 0.32 * scale, 1.52 * scale, 0, 0, 0, { ao: 0.12 })
+    stamp(bW, cube, timber, 0, 0.86 * scale, 0, 3.7 * scale, 0.08 * scale, 1.24 * scale)
+    stamp(bH, cube, ivory, -0.35 * scale, 1.06 * scale, 0, 1.45 * scale, 0.42 * scale, 0.94 * scale, 0, 0, 0, { ao: 0.10 })
+    stamp(bW, getCyl(0.65, 8), darkWood, 0, 2.95 * scale, 0, 0.068 * scale, 5.1 * scale, 0.068 * scale)
+    stamp(bW, getCyl(0.85, 6), darkWood, 1.05 * scale, 1.18 * scale, 0, 0.045 * scale, 2.2 * scale, 0.045 * scale, PI / 2)
+    stamp(bS, sailMain, 0xfaf6ec, 0, 0, 0, scale, scale, scale, 0, 0, 0, { ao: 0.08 })
+    stamp(bS, sailJib, hullCol === vermilion ? 0xf6c038 : 0xf48a34, 0, 0, 0, scale, scale, scale, 0, 0, 0, { ao: 0.08 })
+
+    const mH = buildBucket(bH, trimMat, grp, true, true)
+    const mW = buildBucket(bW, woodMat, grp, true, true)
+    const mS = buildBucket(bS, clothMat, grp, true, false)
+    if (mH) disposables.push(mH.geometry)
+    if (mW) disposables.push(mW.geometry)
+    if (mS) disposables.push(mS.geometry)
+    worldGroup.add(grp)
+    boats.push({ group: grp, baseY: SEA_LEVEL + 0.08, phase: rand() * tau })
+  }
+
+  // --- Place Unique Deduplicated Landmarks & Coastal Village ---
+  buildHeroLighthouse(-2, -68)
+  buildCoastalBelvedere(206, -50)
+
+  buildHeroWindmill(64, 23.0)
+  buildFountainCourtyard(length * 0.64, 15.5)
+  buildScenicCoveIslet(122, -22, true)
+  buildScenicCoveIslet(296, -22, false)
+
+  buildHilltopVillage()
+  buildHarborPier()
+
+  // Sailboats dotting the Mediterranean bay (far-left red boat well seaward of pier!)
+  const boatColors = [vermilion, cobalt, aegean, 0xee7c22]
+  buildBoat(-31, -14, 1.24, 0.62, boatColors[0])
+  buildBoat(-19, -55, 1.75, 0.34, boatColors[1])
+  buildBoat(14, -82, 1.38, 0.58, boatColors[2])
+  for (let j = 0; j < 9; j++) {
+    const m = pos((j * length) / 9 + 16, -35 - rand() * 14, 0)
+    if (Math.hypot(m.x + 2, m.z + 68) < 18 || Math.hypot(m.x - 206, m.z + 50) < 18) continue
+    buildBoat(m.x, m.z, 0.88 + rand() * 0.62, j * 0.95 + rand() * 0.4, boatColors[j % boatColors.length])
+  }
+
+  const standPositions: readonly [number, number][] = [
+    [14.8, 11.45],
+    [81, 11.45],
+    [length * 0.55, 11.35],
+    [length - 33, 11.25],
+  ]
+  for (const [ss, sx] of standPositions) {
+    addMarketStand(ss, sx)
+  }
+
+  // Village streetfront row, citrus groves, spacious cafe terraces & cleanly tucked shrubs (ZERO wall/stall/villa intersections!)
+  const placedStreetVillas: Array<{ x: number; z: number }> = []
+  const segCount = Math.floor(length / 10.5)
+  for (let j = 0; j < segCount; j++) {
+    const s = j * 10.5
+    const nearStand = standPositions.some(([ss]) => abs(s - ss) < 15.2)
+    const nearHeroMill = Math.hypot(pos(s, 15.5).x - heroMillPos.x, pos(s, 15.5).z - heroMillPos.z) < 20.0
+
+    if (!nearHeroMill && (j < 4 || s > length - 16 || j % 7 === 0 || j % 7 === 1 || j % 7 === 4)) {
+      // Push villas cleanly back behind citrus stalls & enforce world-space clearance so adjacent corners/shutters NEVER intersect!
+      const sVilla = j === 1 ? s - 2.4 : j === 2 ? s + 1.8 : s
+      const setback = (nearStand ? 19.6 : 15.8) + (rand() - 0.5) * 1.5
+      const pt = pos(sVilla, setback, 0)
+      const yawJitter = (rand() - 0.5) * 0.12
+      const tooClose = placedStreetVillas.some((v) => Math.hypot(pt.x - v.x, pt.z - v.z) < 9.4)
+      if (!tooClose) {
+        buildVilla(pt.x, pt.z, heading(sVilla) - PI / 2 + 0.16 + yawJitter, j, 0.94 + rand() * 0.14, {
+          suppressAwning: nearStand,
+        })
+        placedStreetVillas.push({ x: pt.x, z: pt.z })
+      }
+    }
+
+    if (!nearStand && !nearHeroMill) {
+      const tLat = 10.85 + (rand() - 0.5) * 1.4
+      const tp = pos(s + 2.2, tLat, 0)
+      if (j % 6 === 3) {
+        // Spacious dedicated cafe terrace only when well clear of any market stand!
+        addCafeCorner(s + 2.4, 10.75, j % 2 === 0 ? vermilion : aegean)
+      } else if (j % 4 === 0) {
+        addCypress(tp.x, tp.z, 0.95 + rand() * 0.38)
+      } else {
+        addCitrusTree(tp.x, tp.z, 0.84 + rand() * 0.34, j % 3 === 0)
+      }
+    }
+
+    // Crisp multi-tuft shrubs strictly tucked behind the inland stone wall (lat >= 9.35, radius <= 0.68 -> ZERO wall clipping!)
+    if (!nearStand) {
+      for (let u = 0; u < 3; u++) {
+        const sp = pos(s + u * 3.2 + rand() * 0.8, 9.45 + rand() * 0.45, 0)
+        const blossom = u === 1 ? (j % 2 === 0 ? 0xe83f78 : 0xfad228) : undefined
+        addCoastalShrub(sp.x, sp.z, 0.56 + rand() * 0.24, blossom)
+      }
+    }
+
+    // Smooth coastal cove rocks tucked gracefully below the seaward seawall (kept clear of harbor wharf & jetty!)
+    if (j % 2 === 0 && (s < 1.0 || s > PIER_OPEN_MAX + 12.0)) {
+      const rp = pos(s + rand() * 4, -11.2 - rand() * 4.2, 0)
+      addSeaRock(rp.x, rp.z, 1.5 + rand() * 1.5, 0.85 + rand() * 0.75, 1.4 + rand() * 1.4, 0xd8cab0)
+    }
+  }
+
+  // --- 5. Festival Bunting (Relocated clear of Menu foreground & Citrus Stand; sunlit ivory poles!) ---
+  const buntingSpots = [38, 108, 174, length * 0.50, length * 0.78, length - 24]
+  const pennantColors = [0xf8c220, aegean, vermilion, ivory, cobalt]
+  for (const s of buntingSpots) {
+    placeOnTrack(s, 0, 0, 0, false)
+    for (const side of D) {
+      stamp(bStone, getCyl(0.85, 8), warmStone, side * 7.64, 0.32, 0, 0.22, 0.75, 0.22, 0, 0, 0, { ao: 0.16 })
+      stamp(bTrim, getCyl(0.82, 8), ivory, side * 7.64, 4.35, 0, 0.078, 8.4, 0.078, 0, 0, 0, { ao: 0.10 })
+      stamp(bMetal, sphereMed, brass, side * 7.64, 8.62, 0, 0.19, 0.19, 0.19)
+    }
+    for (let j = -10; j <= 10; j++) {
+      const x = j * 0.72
+      const sag = 6.95 + x * x * 0.026
+      const slope = x * 0.052
+      stamp(bWood, cube, darkWood, x, sag, 0, 0.78, 0.042, 0.042, slope)
+      const pCol = pennantColors[(j + 10) % pennantColors.length]
+      stamp(
+        bCloth,
+        getCyl(52, 4),
+        pCol,
+        x,
+        sag - 0.36,
+        0.02,
+        0.0062,
+        0.72,
+        0.0062,
+        slope,
+        0.08 * sin(j * 1.4),
+        0,
+        { ao: 0.06 },
+      )
+    }
+  }
+
+  // --- 6. Elevated Start / Finish Archway Gantry (Clears Top HUD & Lighthouse Lantern cleanly during crossing!) ---
+  placeOnTrack(gate, 0, 0, 0, false)
+  for (const side of D) {
+    stamp(gStone, cube, warmStone, side * 7.42, 0.50, 0, 1.38, 1.6, 1.44, 0, 0, 0, { ao: 0.18, uvWorld: true })
+    stamp(gTrim, cube, aegean, side * 7.42, 4.95, 0, 0.86, 8.0, 0.92, 0, 0, 0, { ao: 0.12 })
+    for (let j = 0; j < 4; j++) {
+      stamp(gTrim, cube, j % 2 === 0 ? vermilion : ivory, side * 7.42, 1.55 + j * 1.05, 0, 0.92, 0.96, 0.98, 0, 0, 0, {
+        ao: 0.10,
+      })
+    }
+    for (const sx of D) {
+      for (const sz of D) {
+        stamp(gMetal, getCyl(1, 6), darkIron, side * 7.42 + sx * 0.49, 4.95, sz * 0.51, 0.046, 8.4, 0.046)
+      }
+    }
+    stamp(gFruit, sphereHi, orangeCol, side * 7.42, 9.75, 0, 0.74, 0.68, 0.68, 0, 0, 0, { ao: 0.08 })
+    stamp(gFoliage, leafA, 0x44ae3e, side * 7.42 + side * 0.35, 10.42, 0.06, 0.45, 0.15, 0.23, side * 0.44)
+    stamp(gFoliage, leafB, 0x5cc042, side * 7.42 - side * 0.24, 10.38, 0.10, 0.31, 0.12, 0.19, -side * 0.35)
+  }
+  // Raised sleek overhead banner beam (y = 8.65, bottom clearance = 7.86 -> 100% clears HUD & lighthouse in 03-corner!)
+  stamp(gTrim, cube, aegean, 0, 8.65, 0, 15.7, 1.52, 0.92, 0, 0, 0, { ao: 0.10 })
+  stamp(gMetal, cube, brass, 0, 7.86, 0, 15.95, 0.18, 1.04, 0, 0, 0, { ao: 0.06 })
+  stamp(gMetal, cube, brass, 0, 9.44, 0, 15.95, 0.18, 1.04, 0, 0, 0, { ao: 0.06 })
+  // Five compact start-signal lights embedded flush inside the lower brass bezel (ZERO dangling black light boxes!)
+  for (let pod = -2; pod <= 2; pod++) {
+    stamp(gMetal, cube, darkIron, pod * 1.15, 7.86, 0.48, 0.38, 0.16, 0.14)
+    stamp(gFruit, sphereMed, pod === 0 ? 0x42e056 : 0xf4bc24, pod * 1.15, 7.86, 0.56, 0.085, 0.085, 0.04)
+  }
+
+  const bannerTex = canvasTex(1024, 128, () => {})
+  function setBanner(text: string) {
+    const g = (bannerTex.image as HTMLCanvasElement).getContext('2d')!
+    g.clearRect(0, 0, 1024, 128)
+    g.fillStyle = '#0c4f59'
+    g.fillRect(0, 0, 1024, 128)
+    g.fillStyle = '#12828c'
+    g.fillRect(8, 8, 1008, 112)
+    g.fillStyle = 'rgba(12,28,48,0.42)'
+    g.textAlign = 'center'
+    g.font = 'italic 1000 94px sans-serif'
+    g.fillText(text, 515, 99, 570)
+    g.fillStyle = '#fff9eb'
+    g.fillText(text, 512, 95, 570)
+    for (const t of [12, 820]) {
+      for (let j = 0; j < 6; j++) {
+        for (let k = 0; k < 4; k++) {
+          g.fillStyle = (j + k) % 2 ? '#faf5e6' : '#182b47'
+          g.fillRect(t + j * 32, k * 32, 32, 32)
+        }
+      }
+    }
+    bannerTex.needsUpdate = true
+  }
+  setBanner(title)
+  const bannerGeo = new T.PlaneGeometry(14.0, 1.38)
+  const bannerMat = new T.MeshStandardMaterial({
+    map: bannerTex,
+    roughness: 0.58,
+    metalness: 0.04,
+  })
+  const logoFront = new T.Mesh(bannerGeo, bannerMat)
+  logoFront.position.copy(pos(gate, 0, 8.65))
+  logoFront.rotation.y = heading(gate)
+  logoFront.position.addScaledVector(new T.Vector3(0, 0, 1).applyQuaternion(logoFront.quaternion), 0.49)
+  gateSet.add(logoFront)
+  const logoBack = new T.Mesh(bannerGeo, bannerMat)
+  logoBack.position.copy(pos(gate, 0, 8.65))
+  logoBack.rotation.y = heading(gate) + PI
+  logoBack.position.addScaledVector(new T.Vector3(0, 0, 1).applyQuaternion(logoBack.quaternion), 0.49)
+  gateSet.add(logoBack)
+  disposables.push(bannerTex, bannerGeo, bannerMat)
+
+  // Flush all static world buckets into single batched draw calls!
+  const builtMeshes: Array<T.Mesh | null> = [
+    buildBucket(bStucco, stuccoMat, worldGroup, true, true),
+    buildBucket(bRoof, roofMat, worldGroup, true, true),
+    buildBucket(bStone, stoneMat, worldGroup, true, true),
+    buildBucket(bRock, rockMat, worldGroup, true, true),
+    buildBucket(bWood, woodMat, worldGroup, true, true),
+    buildBucket(bFoliage, foliageMat, worldGroup, true, true),
+    buildBucket(bTrim, trimMat, worldGroup, true, true),
+    buildBucket(bFruit, fruitMat, worldGroup, true, true),
+    buildBucket(bMetal, metalMat, worldGroup, true, true),
+    buildBucket(bGlass, glassMat, worldGroup, false, true),
+    buildBucket(bBeacon, beaconMat, worldGroup, false, false),
+    buildBucket(bCloth, clothMat, worldGroup, true, false),
+    buildBucket(gStone, stoneMat, gateSet, true, true),
+    buildBucket(gTrim, trimMat, gateSet, true, true),
+    buildBucket(gMetal, metalMat, gateSet, true, true),
+    buildBucket(gFruit, fruitMat, gateSet, true, true),
+    buildBucket(gFoliage, foliageMat, gateSet, true, true),
+  ]
+  for (const m of builtMeshes) {
+    if (m) disposables.push(m.geometry)
+  }
+
+  // --- 7. Subtle Drifting Sunlit Citrus Blossom Petals (kept airy over inland groves — ZERO seawall stray specks!) ---
+  const petalCount = 64
+  const petalGeo = new T.PlaneGeometry(0.11, 0.065)
+  const petalMat = new T.MeshBasicMaterial({
+    color: 0xfff8e2,
+    side: T.DoubleSide,
+    transparent: true,
+    opacity: 0.68,
+    depthWrite: false,
+  })
+  const petals = new T.InstancedMesh(petalGeo, petalMat, petalCount)
+  const petalSeeds: Array<{ s: number; lat: number; y: number; speed: number; phase: number }> = []
+  const petalCols = [new T.Color(0xfff6dc), new T.Color(0xffe4a8), new T.Color(0xf8bed0), new T.Color(0xe2f5be)]
+  for (let k = 0; k < petalCount; k++) {
+    petals.setColorAt(k, petalCols[k % petalCols.length])
+    petalSeeds.push({
+      s: rand() * length,
+      lat: 4.0 + rand() * 11.0, // stays over inland trees/gardens, never overlapping seaward seawall!
+      y: 3.0 + rand() * 4.5,
+      speed: 0.4 + rand() * 0.7,
+      phase: rand() * tau,
+    })
+  }
+  if (petals.instanceColor) petals.instanceColor.needsUpdate = true
+  petals.frustumCulled = false
+  worldGroup.add(petals)
+  disposables.push(petalGeo, petalMat)
+
+  cube.dispose()
+  sphereMed.dispose()
+  sphereHi.dispose()
+  torus.dispose()
+  leafA.dispose()
+  leafB.dispose()
+  rockA.dispose()
+  rockB.dispose()
+  gablePrism.dispose()
+  cone8.dispose()
+  cone12.dispose()
+  for (const g of cylCache.values()) g.dispose()
+
+  const petalDummy = new T.Object3D()
+
+  return {
+    update(time: number, front: boolean, reduced: boolean) {
+      gateSet.visible = !front
+      breezeUniform.value = time
+      breezeAmpUniform.value = reduced ? 0 : 1
+      for (const m of mills) {
+        m.rotation.z = reduced ? 0.48 : time * 0.74 + 0.48
+      }
+      if (!reduced) {
+        for (const b of boats) {
+          b.group.position.y = b.baseY + sin(time * 1.35 + b.phase) * 0.08
+          b.group.rotation.z = sin(time * 1.15 + b.phase) * 0.032
+          b.group.rotation.x = cos(time * 0.95 + b.phase * 1.3) * 0.022
+        }
+      }
+      petals.visible = !reduced
+      if (!reduced) {
+        for (let k = 0; k < petalCount; k++) {
+          const ps = petalSeeds[k]
+          const sCur = (ps.s + time * ps.speed * 1.4) % length
+          const latCur = ps.lat + sin(time * 0.8 + ps.phase) * 1.4
+          const yCur = ps.y + cos(time * 1.2 + ps.phase) * 0.55
+          const wp = pos(sCur, latCur, yCur)
+          petalDummy.position.copy(wp)
+          petalDummy.rotation.set(time * 1.6 + ps.phase, time * 1.2 + ps.phase, sin(time * 2.1 + ps.phase))
+          petalDummy.updateMatrix()
+          petals.setMatrixAt(k, petalDummy.matrix)
+        }
+        petals.instanceMatrix.needsUpdate = true
+      }
+    },
+    setBanner,
+    dispose() {
+      for (const d of disposables) d.dispose()
+      scene.remove(worldGroup, gateSet)
+    },
+  }
+}
