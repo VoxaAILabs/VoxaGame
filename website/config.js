@@ -3,8 +3,8 @@
  * Refresh the published Mac build with scripts/sync-website-release.mjs.
  */
 window.VOXAGAME_CONFIG = {
-  version: "0.3.8",
-  macArm64Url: "https://github.com/VoxaAILabs/VoxaGame/releases/download/v0.3.8/VoxaGame-0.3.8-mac-arm64.dmg",
+  version: "0.3.9",
+  macArm64Url: "https://github.com/VoxaAILabs/VoxaGame/releases/download/v0.3.9/VoxaGame-0.3.9-mac-arm64.dmg",
   license: "Apache-2.0",
   repoUrl: "https://github.com/VoxaAILabs/VoxaGame",
   releasesUrl: "https://github.com/VoxaAILabs/VoxaGame/releases",
