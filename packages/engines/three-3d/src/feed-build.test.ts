@@ -58,6 +58,12 @@ describe("@pressmake/engine-three-3d — staged PlayManifest packaging and feed 
       title: "Open-World Racing",
       expectedTier: "heavy" as const,
     },
+    {
+      skeletonId: "basalt-cove",
+      releaseId: "basalt000106",
+      title: "Basalt Cove",
+      expectedTier: "heavy" as const,
+    },
   ])(
     "builds $skeletonId and emits a valid staged PlayManifest ($expectedTier tier) with exact sealed files and zero build() regression",
     async ({ skeletonId, releaseId, title, expectedTier }) => {
