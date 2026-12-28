@@ -3553,7 +3553,11 @@ export class StudioHost {
     let totalBytes = bytes;
     for (const entry of this.interactiveCandidates.values()) totalBytes += entry.artifact.manifest.totalBytes;
     const evictions: InteractiveCandidate[] = [];
-    for (const entry of this.interactiveCandidates.values()) {
+    // A player on another tab may not have mounted the tested build yet.
+    // Recycle compile-only frames first, without reserving extra slots or bytes.
+    const entries = [...this.interactiveCandidates.values()];
+    entries.sort((a, b) => Number(!!a.desktopControlsChecked) - Number(!!b.desktopControlsChecked));
+    for (const entry of entries) {
       if (count <= MAX_IN_TURN_CANDIDATES && totalBytes <= MAX_IN_TURN_ARTIFACT_BYTES) break;
       if (this.isCandidatePinned(entry)) continue;
       evictions.push(entry);

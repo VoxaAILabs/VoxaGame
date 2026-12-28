@@ -1273,6 +1273,9 @@ export function buildBootstrapTurnPrompt(input: {
     : userPrompt.includes(originalPrompt) ? userPrompt : brief + "\n\n" + userPrompt;
   return [
     BOOTSTRAP_HEADER,
+    input.engineId === "three-3d"
+      ? "Wire the creator’s defining action into the running scene first. Make a small complete loop with desktop and touch controls, a visible consequence and a way to try again. Use simple readable geometry while detailed assets are pending. Keep this build runnable as you refine it."
+      : "",
     playableCheckRule(input.toolSurface).text,
     input.depthMode === "fast-prototype" ? "" : "Phase 2 — refine from evidence against the full brief.",
     message,
