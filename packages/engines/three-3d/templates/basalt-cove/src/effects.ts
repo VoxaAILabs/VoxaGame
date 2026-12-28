@@ -451,6 +451,7 @@ export class Sound {
   mute(flag: boolean) {
     this.muted = flag;
     if (!flag) this.enable();
+    else if (this.context?.state === "running") void this.context.suspend();
     const c = this.context;
     if (c) this.master?.gain.setTargetAtTime(flag ? 0 : 0.73, c.currentTime, 0.026);
   }

@@ -157,6 +157,13 @@
   ],
   "files": [
     {
+      "path": "assets/atlas-lod.glb.u8z",
+      "sha256": "2940636aa64b6ae4669eb76c2bae56decdf4ffc6bbd5c3899f3a745ff8f9a34a",
+      "bytes": 1289919,
+      "encoding": "gzip",
+      "source": "Lower-detail mesh of the original Cairn-76 truck, driver and rolling gear from atlas.glb."
+    },
+    {
       "path": "assets/atlas.glb.u8z",
       "sha256": "0895f9a867c5f847959193c959573cdaffb613d71dab343ff19df71ed9080ef0",
       "bytes": 15489763,
@@ -252,11 +259,32 @@
       "source": "cliff_side_nor_gl"
     },
     {
+      "path": "assets/coastal_cliff_02-lod.glb.u8z",
+      "sha256": "41df033a9670080ec57c94b7358271b7134cf3cba498de6ebc4f0a8870f2b379",
+      "bytes": 7967,
+      "encoding": "gzip",
+      "source": "Reduced geometry from the CC0 Poly Haven coastal_cliff_02 scan."
+    },
+    {
       "path": "assets/coastal_cliff_02.glb.u8z",
       "sha256": "bdc4738aa945dbd4dd445b246afdc53b42a1a4f88f17ce5ab10389c72606e981",
       "bytes": 2466504,
       "encoding": "gzip",
       "source": "Blender 5.3 100% CC0 Poly Haven 3D photogrammetry kitbash (coastal_cliff_02 + namaqualand_cliff_02 + rock_face_01 + coast_rocks_05), UV-seam welded before decimation with closed back-to-back coastal ridge geometry and baked real scan vertex attributes."
+    },
+    {
+      "path": "assets/drive-delta.u8z",
+      "sha256": "679e37280d6b06d10643b8e848c62f3f988295b54b491d1260f0cc561661a58b",
+      "bytes": 1458871,
+      "encoding": "gzip",
+      "source": "Float32 bit differences from shelf.bin to the full 1201 x 1201 driving surface after placing the original rock scans."
+    },
+    {
+      "path": "assets/drive-geometry.u8z",
+      "sha256": "6e2871e3cd19b9b7293702bfeaef519a6011049420c2ac9ca00b847a3a59733f",
+      "bytes": 444506,
+      "encoding": "gzip",
+      "source": "Vehicle contact samples, boulder hull, anchors, cairn and cliff transforms from the full-detail scene."
     },
     {
       "path": "assets/face.jpg",
@@ -341,6 +369,13 @@
       "bytes": 89735,
       "encoding": "Resized JPEG",
       "source": "grass_ground_rough"
+    },
+    {
+      "path": "assets/headlands-lod.glb.u8z",
+      "sha256": "500bc8ed3a08ab0a010ef48115698fd7cb4c4e68b90193e4f53cca3003456450",
+      "bytes": 134124,
+      "encoding": "gzip",
+      "source": "Reduced geometry from the same Poly Haven and original basalt arch and cliff meshes as headlands.glb."
     },
     {
       "path": "assets/headlands.glb.u8z",
@@ -582,6 +617,12 @@
       "bytes": 445436,
       "encoding": "Resized JPEG",
       "source": "Ganges River Pebbles, original projection at 2.16 metres. P = AO, roughness, displacement."
+    },
+    {
+      "path": "assets/sky-lod.jpg",
+      "sha256": "2cde09b8619e543fd63604828a21f275fad3a0128b4936395b54b5b34654cd13",
+      "bytes": 149523,
+      "source": "Linear intensity scaled and square-root encoded 2048 x 1024 derivative of sky.exr from kloppenheim_06_puresky."
     },
     {
       "path": "assets/sky.exr",
