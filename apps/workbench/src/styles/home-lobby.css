@@ -603,7 +603,8 @@ html[data-ui-mode="creator"] #appWindow[data-surface="workspace"][data-active-ta
   mask-image: linear-gradient(90deg, transparent 1%, #00000009 14%, #00000029 25%, #000000ad 39%, #000 56%);
 }
 .pm-visual[data-feature="citrus-circuit"] {
-  mask-image: linear-gradient(90deg, transparent 1%, #00000009 15%, #0000001a 24%, #000000a6 36%, #000 51%);
+  inset: 0 0 0 40%;
+  mask-image: linear-gradient(90deg, transparent 0%, #00000008 9%, #0000002e 19%, #000000b8 29%, #000 39%);
 }
 .pm-visual :is(img, video) {
   position: absolute;
@@ -615,6 +616,7 @@ html[data-ui-mode="creator"] #appWindow[data-surface="workspace"][data-active-ta
 }
 .pm-visual video { opacity: 0; transition: opacity .24s; }
 .pm-visual video.live { opacity: 1; }
+.pm-visual[data-feature="citrus-circuit"] :is(img, video) { object-position: 24% 35%; }
 .pm-visual[data-feature="unbound-nightline"] img { transform: scale(1.28) translate(6%, -10%); object-position: center 61%; }
 .pm-visual[data-feature="pixel-dash"] img { transform: scale(1.32) translateX(6%); object-position: center 61%; }
 .pm-visual[data-feature="reedlight-post"] img { transform: scale(1.17) translateX(6%); object-position: center 61%; }
@@ -627,6 +629,12 @@ html[data-ui-mode="creator"] #appWindow[data-surface="workspace"][data-active-ta
   background:
     linear-gradient(0deg, var(--hl-bg), rgb(var(--hl-rgb) / .89) 6%, rgb(var(--hl-rgb) / .48) 17%, rgb(var(--hl-rgb) / .06) 32%, transparent 49%),
     linear-gradient(180deg, #0a0b0d38, transparent 21%);
+}
+[data-theme="light"] .pm-panorama::after {
+  background:
+    radial-gradient(ellipse 46% 36% at 80% 100%, rgb(var(--hl-rgb) / .88), rgb(var(--hl-rgb) / .46) 56%, transparent 82%),
+    linear-gradient(0deg, var(--hl-bg), rgb(var(--hl-rgb) / .95) 8%, rgb(var(--hl-rgb) / .68) 19%, rgb(var(--hl-rgb) / .16) 34%, transparent 50%),
+    linear-gradient(180deg, #0a0b0d14, transparent 18%);
 }
 
 .pm-home-brief {
@@ -766,8 +774,12 @@ html[data-ui-mode="creator"] #appWindow[data-surface="workspace"][data-active-ta
   letter-spacing: .005em;
   display: block;
   margin-bottom: 2px;
+  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.78);
 }
-#home-feature-name { font-size: clamp(21px, 1.65vw, 32px); }
+#home-feature-name {
+  font-size: clamp(21px, 1.65vw, 32px);
+  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.78);
+}
 .pm-feature-actions { gap: 10px; }
 #welcome-overlay :is(#home-motion, #home-watch) {
   width: 30px;
@@ -788,8 +800,20 @@ html[data-ui-mode="creator"] #appWindow[data-surface="workspace"][data-active-ta
   backdrop-filter: blur(18px);
 }
 #welcome-overlay #home-remix:hover { background: #ffffff29; }
-[data-theme="light"] .pm-feature { color: #16171a; }
-[data-theme="light"] #home-category { color: #343539; }
+[data-theme="light"] .pm-feature { color: #111318; }
+[data-theme="light"] #home-category { color: #1f232b; font-weight: 580; }
+[data-theme="light"] :is(#home-category, #home-feature-name) {
+  text-shadow: 0 1px 10px rgba(255, 255, 255, 0.92);
+}
+[data-theme="light"] #welcome-overlay :is(#home-motion, #home-watch) {
+  background: rgba(255, 255, 255, 0.86);
+  backdrop-filter: blur(10px);
+  border: 1px solid rgba(15, 23, 42, 0.14);
+  color: #111827;
+}
+[data-theme="light"] #welcome-overlay :is(#home-motion, #home-watch):hover {
+  background: rgba(255, 255, 255, 0.96);
+}
 [data-theme="light"] #welcome-overlay #home-play { background: #1b1c1f; color: white; }
 [data-theme="light"] #welcome-overlay #home-remix {
   background: #ffffffa8;
@@ -1054,6 +1078,8 @@ html[data-ui-mode="creator"] #appWindow[data-surface="workspace"][data-active-ta
 }
 @media (max-width: 1190px) {
   #appWindow[data-surface="home"] { --hl-edge: 4vw; --hl-nav-gap: 22px; }
+  .pm-visual[data-feature="citrus-circuit"] { inset: 0 0 0 34%; }
+  .pm-visual[data-feature="citrus-circuit"] :is(img, video) { object-position: 42% 35%; }
   .pm-home-brief { width: 47%; }
   #appWindow #home-composer-tools-slot { gap: 14px; }
   #appWindow #home-composer-tools-slot button { gap: 5px; }
@@ -1098,6 +1124,7 @@ html[data-ui-mode="creator"] #appWindow[data-surface="workspace"][data-active-ta
   }
   .pm-panorama { height: 65vw; }
   .pm-visual, .pm-visual[data-feature="citrus-circuit"] { inset: 0; mask-image: none; }
+  .pm-visual[data-feature="citrus-circuit"] :is(img, video) { object-position: 52% 35%; }
   .pm-visual[data-feature="pixel-dash"] img { transform: scale(1.27) translateX(3%); }
   .pm-panorama::after { background: linear-gradient(transparent 48%, rgb(var(--hl-rgb) / .32) 64%, var(--hl-bg) 97%); }
   .pm-home-brief { width: 100%; }
