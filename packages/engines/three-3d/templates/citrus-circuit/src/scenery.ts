@@ -1,5 +1,6 @@
 import * as T from 'three'
 import { pos, heading, length, gate } from './race'
+import { PIER_CENTER_S } from './road'
 import { HILL_PATHS, SEA_LEVEL, distanceToHillPath, sampleTerrainHeight, sampleTrackRelation } from './terrain'
 import { applyWorldBreakup, type CitrusTextures } from './textures'
 
@@ -86,6 +87,39 @@ function createStratifiedRockGeo(seedInit: number): T.BufferGeometry {
     const rad = (0.96 + shelf + crag) * flatCrown
     p.setXYZ(k, x * rad, y * (0.84 + 0.16 * cos(x * 2.8 - z * 2.4)), z * rad)
   }
+  g.computeVertexNormals()
+  return g
+}
+
+// Exact triangular prism gable geometry in local YZ plane (z in [-0.5,+0.5], y in [0,1], thickness x in [-0.5,+0.5]).
+// Eliminates rotated-cone triangular wings jutting outside villa roofs!
+function createGablePrismGeo(): T.BufferGeometry {
+  const pts: number[] = []
+  const uvs: number[] = []
+  function tri(a: [number, number, number], b: [number, number, number], c: [number, number, number]) {
+    pts.push(...a, ...b, ...c)
+    uvs.push(0, 0, 1, 0, 0.5, 1)
+  }
+  function quad(
+    a: [number, number, number],
+    b: [number, number, number],
+    c: [number, number, number],
+    d: [number, number, number],
+  ) {
+    tri(a, b, c)
+    tri(a, c, d)
+  }
+  // +X face (outward normal +X)
+  tri([0.5, 0, 0.5], [0.5, 0, -0.5], [0.5, 1, 0])
+  // -X face (outward normal -X)
+  tri([-0.5, 0, -0.5], [-0.5, 0, 0.5], [-0.5, 1, 0])
+  // Sloped roof caps + bottom
+  quad([-0.5, 0, 0.5], [0.5, 0, 0.5], [0.5, 1, 0], [-0.5, 1, 0])
+  quad([0.5, 0, -0.5], [-0.5, 0, -0.5], [-0.5, 1, 0], [0.5, 1, 0])
+  quad([-0.5, 0, -0.5], [0.5, 0, -0.5], [0.5, 0, 0.5], [-0.5, 0, 0.5])
+  const g = new T.BufferGeometry()
+  g.setAttribute('position', new T.Float32BufferAttribute(pts, 3))
+  g.setAttribute('uv', new T.Float32BufferAttribute(uvs, 2))
   g.computeVertexNormals()
   return g
 }
@@ -398,6 +432,7 @@ export function buildMediterraneanScenery(
   const leafB = createLeafTuftGeo(0.22, 4.7)
   const rockA = createStratifiedRockGeo(2.1)
   const rockB = createStratifiedRockGeo(7.4)
+  const gablePrism = createGablePrismGeo()
   const cone8 = new T.ConeGeometry(1, 1, 8)
   const cone12 = new T.ConeGeometry(1, 1, 12)
   const cylCache = new Map<string, T.BufferGeometry>()
@@ -524,7 +559,7 @@ export function buildMediterraneanScenery(
   const orangeCol = 0xff840e
   const lemonCol = 0xf8d420
 
-  // --- Recessed Reflective Window with Stone Frame, Cream Mullions & Louvered Shutters ---
+  // --- Recessed Reflective Window with Stone Frame, Cream Mullions & Louvered Shutters (supports front +Z or rear -Z!) ---
   function addWindow(
     x: number,
     y: number,
@@ -534,22 +569,25 @@ export function buildMediterraneanScenery(
     shutterCol: number,
     shutterAjar = 0.08,
     hasBalcony = false,
+    shutterW = 0.36,
+    facing = 1,
   ) {
-    stamp(bStone, cube, warmStone, x, y, z + 0.03, w + 0.24, h + 0.26, 0.10, 0, 0, 0, { ao: 0.12 })
-    stamp(bGlass, cube, 0x1b4b6e, x, y, z + 0.09, w * 0.88, h * 0.88, 0.06, 0, 0, 0, { ao: 0.06 })
-    stamp(bWood, cube, ivory, x, y, z + 0.135, 0.06, h * 0.88, 0.04, 0, 0, 0, { ao: 0.05 })
-    stamp(bWood, cube, ivory, x, y + h * 0.08, z + 0.135, w * 0.88, 0.06, 0.04, 0, 0, 0, { ao: 0.05 })
-    stamp(bStone, cube, ivory, x, y - h * 0.54, z + 0.16, w + 0.34, 0.13, 0.30, 0, 0, 0, { ao: 0.10 })
+    const f = facing
+    stamp(bStone, cube, warmStone, x, y, z + f * 0.03, w + 0.24, h + 0.26, 0.10, 0, 0, 0, { ao: 0.12 })
+    stamp(bGlass, cube, 0x1b4b6e, x, y, z + f * 0.09, w * 0.88, h * 0.88, 0.06, 0, 0, 0, { ao: 0.06 })
+    stamp(bWood, cube, ivory, x, y, z + f * 0.135, 0.06, h * 0.88, 0.04, 0, 0, 0, { ao: 0.05 })
+    stamp(bWood, cube, ivory, x, y + h * 0.08, z + f * 0.135, w * 0.88, 0.06, 0.04, 0, 0, 0, { ao: 0.05 })
+    stamp(bStone, cube, ivory, x, y - h * 0.54, z + f * 0.16, w + 0.34, 0.13, 0.30, 0, 0, 0, { ao: 0.10 })
     for (const s of D) {
-      const openAngle = s * (0.12 + shutterAjar)
+      const openAngle = s * f * (0.12 + shutterAjar)
       stamp(
         bWood,
         cube,
         shutterCol,
-        x + s * (w * 0.5 + 0.24),
+        x + s * (w * 0.5 + shutterW * 0.5 + 0.05),
         y,
-        z + 0.14,
-        0.38,
+        z + f * 0.14,
+        shutterW,
         h + 0.04,
         0.08,
         0,
@@ -558,7 +596,7 @@ export function buildMediterraneanScenery(
         { ao: 0.12 },
       )
     }
-    if (hasBalcony) {
+    if (hasBalcony && f > 0) {
       stamp(bStone, cube, warmStone, x, y - h * 0.62, z + 0.42, w + 0.82, 0.16, 0.76, 0, 0, 0, { ao: 0.14 })
       stamp(bMetal, cube, darkIron, x, y - h * 0.12, z + 0.75, w + 0.74, 0.055, 0.055, 0, 0, 0, { ao: 0.06 })
       for (let b = -3; b <= 3; b++) {
@@ -588,27 +626,31 @@ export function buildMediterraneanScenery(
     yaw: number,
     variant: number,
     scale = 1.0,
-    overrideH?: number,
+    opts: { overrideH?: number; suppressAwning?: boolean; hillsideTerrace?: boolean } = {},
   ) {
     const groundY = sampleTerrainHeight(wx, wz)
     setFrame(wx, groundY, wz, yaw)
 
     const arch = variant % 6
-    const w = (arch === 1 ? 5.4 : arch === 2 ? 7.8 : arch === 5 ? 6.0 : 6.7) * scale
+    const w = (arch === 1 ? 5.6 : arch === 2 ? 7.8 : arch === 5 ? 6.0 : 6.7) * scale
     const d = (arch === 1 ? 5.2 : arch === 2 ? 6.4 : 5.8) * scale
-    const h = (overrideH ?? (arch === 1 ? 8.6 : arch === 5 ? 4.5 : 5.4 + rand() * 2.8)) * scale
+    const h = (opts.overrideH ?? (arch === 1 ? 8.6 : arch === 5 ? 4.8 : 5.5 + rand() * 2.6)) * scale
     const wallCol = stuccoPalette[variant % stuccoPalette.length]
     const roofCol = roofPalette[(variant + (arch === 3 ? 3 : 0)) % roofPalette.length]
     const shutCol = shutterPalette[(variant + arch) % shutterPalette.length]
 
-    // Grounded cream-limestone foundation plinth sinking -2.8m into hillside slope with crisp ground shadow!
-    const plinthH = 3.65
-    stamp(bStone, cube, warmStone, 0, -plinthH * 0.5 + 0.85, 0, w + 0.34, plinthH, d + 0.34, 0, 0, 0, {
+    // Deep grounded cream-limestone foundation plinth (sinks -4.8m into hillside slopes so ZERO floating corners!)
+    const plinthH = opts.hillsideTerrace ? 6.2 : 4.2
+    const padExtra = opts.hillsideTerrace ? 1.05 : 0.34
+    stamp(bStone, cube, warmStone, 0, -plinthH * 0.5 + 0.85, 0, w + padExtra, plinthH, d + padExtra, 0, 0, 0, {
       ao: 0.22,
       splash: 0.14,
       uvWorld: true,
     })
-    // Clean sunlit Amalfi plaster body (NO moldy grey blotches!)
+    if (opts.hillsideTerrace) {
+      stamp(bStone, cube, ivory, 0, 0.90, 0, w + padExtra + 0.22, 0.18, d + padExtra + 0.22, 0, 0, 0, { ao: 0.08 })
+    }
+    // Clean sunlit Amalfi plaster body
     stamp(bStucco, cube, wallCol, 0, h * 0.5 + 0.45, 0, w, h, d, 0, 0, 0, {
       ao: 0.10,
       splash: 0.06,
@@ -669,22 +711,23 @@ export function buildMediterraneanScenery(
         { ao: 0.12, uvWorld: true, uvScale: 1.45 },
       )
     }
+    // Exact flush triangular-prism gable end-walls (ZERO protruding triangular wings outside villa walls!)
     for (const s of D) {
       const gableH = ridgeY - eaveY
       stamp(
         bStucco,
-        cone8,
+        gablePrism,
         wallCol,
-        s * (w * 0.48),
-        eaveY + gableH * 0.44,
+        s * (w * 0.5 - 0.11),
+        eaveY - 0.04,
         0,
-        0.24,
-        gableH * 0.92,
-        d * 0.5,
+        0.22,
+        gableH + 0.08,
+        d - 0.06,
         0,
         0,
-        PI / 4,
-        { ao: 0.10 },
+        0,
+        { ao: 0.10, uvWorld: true },
       )
     }
     stamp(bRoof, getCyl(1, 10), roofCol, 0, ridgeY + 0.12, 0, 0.22, w + 0.96, 0.22, PI / 2, 0, 0, { ao: 0.08 })
@@ -695,25 +738,27 @@ export function buildMediterraneanScenery(
     stamp(bTrim, getCyl(0.75, 10), 0xd2643c, chimX, ridgeY + 1.76, -d * 0.12, 0.16, 0.34, 0.16)
 
     const frontZ = d * 0.5
-    const winW = 1.05 * scale
-    const winH = 1.48 * scale
-    const ajar = (rand() - 0.5) * 0.16
+    const narrow = w < 6.2
+    const winW = (narrow ? 0.84 : 1.05) * scale
+    const winH = 1.46 * scale
+    const shutW = (narrow ? 0.26 : 0.36) * scale
+    const ajar = (rand() - 0.5) * 0.14
 
-    stamp(bStone, cube, warmStone, 0, 1.55, frontZ + 0.04, 1.46, 2.50, 0.16, 0, 0, 0, { ao: 0.16 })
-    stamp(bWood, cube, arch % 2 === 0 ? darkWood : timber, 0, 1.52, frontZ + 0.12, 1.12, 2.26, 0.10, 0, 0, 0, { ao: 0.14 })
-    stamp(bMetal, sphereMed, brass, 0.36, 1.48, frontZ + 0.20, 0.06, 0.06, 0.06)
-    stamp(bStone, cube, ivory, 0, 0.36, frontZ + 0.28, 1.75, 0.22, 0.55, 0, 0, 0, { ao: 0.14 })
+    stamp(bStone, cube, warmStone, 0, 1.55, frontZ + 0.04, 1.42, 2.50, 0.16, 0, 0, 0, { ao: 0.16 })
+    stamp(bWood, cube, arch % 2 === 0 ? darkWood : timber, 0, 1.52, frontZ + 0.12, 1.10, 2.26, 0.10, 0, 0, 0, { ao: 0.14 })
+    stamp(bMetal, sphereMed, brass, 0.34, 1.48, frontZ + 0.20, 0.06, 0.06, 0.06)
+    stamp(bStone, cube, ivory, 0, 0.36, frontZ + 0.28, 1.72, 0.22, 0.54, 0, 0, 0, { ao: 0.14 })
 
+    // Ground & upper windows with guaranteed clearance from the doorway stone frame (ZERO shutter overlap!)
+    const groundOff = narrow ? w * 0.345 : w * 0.31
     for (const s of D) {
-      if (w >= 5.2) {
-        addWindow(s * w * 0.30, 1.85, frontZ, winW, winH * 0.92, shutCol, ajar, false)
-      }
+      addWindow(s * groundOff, 1.85, frontZ, winW, winH * 0.90, shutCol, ajar, false, shutW, 1)
       if (h >= 7.2) {
-        addWindow(s * w * 0.27, 4.65, frontZ, winW * 0.94, winH * 0.92, shutCol, ajar * 0.7, false)
+        addWindow(s * w * 0.29, 4.65, frontZ, winW, winH * 0.92, shutCol, ajar * 0.7, false, shutW, 1)
       }
       if (h >= 4.2) {
         addWindow(
-          s * w * 0.28,
+          s * w * 0.29,
           h - 1.25,
           frontZ,
           winW,
@@ -721,17 +766,19 @@ export function buildMediterraneanScenery(
           shutCol,
           -ajar,
           arch === 1 || arch === 2 || arch === 4,
+          shutW,
+          1,
         )
       }
     }
-    if (h >= 6.8) {
-      addWindow(0, h - 1.25, frontZ, winW * 1.05, winH * 0.95, shutCol, ajar * 0.5, true)
+    if (h >= 6.8 && !narrow) {
+      addWindow(0, h - 1.25, frontZ, winW * 1.02, winH * 0.95, shutCol, ajar * 0.5, true, shutW, 1)
     }
-    stamp(bMetal, cube, darkIron, 0.92, 2.38, frontZ + 0.18, 0.09, 0.09, 0.24)
-    stamp(bBeacon, sphereMed, 0xffe8a4, 0.92, 2.28, frontZ + 0.28, 0.09, 0.13, 0.09)
+    stamp(bMetal, cube, darkIron, 0.86, 2.38, frontZ + 0.18, 0.08, 0.08, 0.22)
+    stamp(bBeacon, sphereMed, 0xffe8a4, 0.86, 2.28, frontZ + 0.28, 0.085, 0.12, 0.085)
 
-    // Striped 3D scalloped coastal shop awning
-    if (arch === 0 || arch === 2 || arch === 4) {
+    // Striped 3D scalloped coastal shop awning (suppressed behind citrus stalls so ZERO awning/pole intersections!)
+    if (!opts.suppressAwning && (arch === 0 || arch === 2 || arch === 4)) {
       const awnY = 3.12
       const stripeCount = Math.max(7, Math.round(w / 0.56))
       const stripeW = (w + 0.12) / stripeCount
@@ -748,7 +795,7 @@ export function buildMediterraneanScenery(
       }
     }
 
-    if (arch === 2) {
+    if (arch === 2 && !opts.suppressAwning) {
       const px = w * 0.5 + 1.35
       for (const sz of D) {
         stamp(bWood, cube, darkWood, px + 1.1, 1.65, sz * (d * 0.36), 0.18, 3.3, 0.18, 0, 0, 0, { ao: 0.16 })
@@ -761,12 +808,18 @@ export function buildMediterraneanScenery(
       }
     }
 
+    // Side & rear (-Z) facade shuttered windows so NO villa ever exposes a blank windowless wall in overview!
     for (const side of D) {
       const sideX = side * (w * 0.5)
       stamp(bStone, cube, warmStone, sideX + side * 0.03, h * 0.56, 0, 0.10, 1.44, 1.20, 0, 0, 0, { ao: 0.12 })
       stamp(bGlass, cube, 0x1b4b6e, sideX + side * 0.085, h * 0.56, 0, 0.06, 1.16, 0.92)
       stamp(bWood, cube, ivory, sideX + side * 0.125, h * 0.56, 0, 0.04, 1.16, 0.06)
     }
+    const rearZ = -d * 0.5
+    for (const s of D) {
+      addWindow(s * w * 0.27, h - 1.35, rearZ, winW * 0.92, winH * 0.92, shutCol, 0.08, false, shutW * 0.9, -1)
+    }
+    addWindow(0, 2.05, rearZ, winW * 0.95, winH * 0.90, shutCol, -0.06, false, shutW * 0.9, -1)
   }
 
   // --- 2. Crisp Sunlit Stylized-Realistic Foliage Kit (Zero Clay Spheres!) ---
@@ -1024,9 +1077,10 @@ export function buildMediterraneanScenery(
     for (let u = -1; u <= 1; u++) {
       stamp(bWood, cube, 0xe4a65a, u * 1.78, 0.78, 1.27, 1.56, 0.88, 0.10, 0, 0, 0, { ao: 0.12 })
     }
+    // Four sturdy corner posts cleanly tucked UNDER the awning (ZERO brown vertical tips poking through top!)
     for (const sx of D) {
       for (const sz of D) {
-        stamp(bWood, cube, darkWood, sx * 2.66, 2.02, sz * 1.08, 0.18, 4.05, 0.18, 0, 0, 0, { ao: 0.16 })
+        stamp(bWood, cube, darkWood, sx * 2.66, 1.84, sz * 1.04, 0.17, 3.68, 0.17, 0, 0, 0, { ao: 0.16 })
       }
     }
     for (let j = -5; j <= 5; j++) {
@@ -1052,12 +1106,12 @@ export function buildMediterraneanScenery(
     stamp(bFoliage, leafA, 0x44ae3e, 0.48, 5.38, 0.05, 0.56, 0.16, 0.28, 0.45, 0, 0.2)
     stamp(bFoliage, leafB, 0x5cc042, -0.36, 5.30, 0.12, 0.42, 0.13, 0.22, -0.38, 0, -0.3)
 
-    // Grounded tilted slatted crates & terracotta amphora cleanly inside the stall apron
-    addCrate(-2.35, 0.0, 1.58, 0.22, orangeCol, 0.94)
-    addCrate(-2.22, 0.44, 1.52, -0.18, lemonCol, 0.86)
-    addCrate(2.32, 0.0, 1.60, -0.26, orangeCol, 0.96)
-    stamp(bTrim, getCyl(0.55, 10), 0xd2643c, -3.02, 0.44, 0.82, 0.32, 0.88, 0.32, 0, 0, 0, { ao: 0.18 })
-    stamp(bTrim, getCyl(1.15, 10), 0xdc6e44, -3.02, 0.90, 0.82, 0.19, 0.21, 0.19)
+    // Grounded tilted slatted crates tucked neatly onto the stall plinth well clear of the garden wall coping!
+    addCrate(-2.10, 0.0, 1.32, 0.18, orangeCol, 0.90)
+    addCrate(-1.98, 0.42, 1.28, -0.16, lemonCol, 0.82)
+    addCrate(2.12, 0.0, 1.34, -0.22, orangeCol, 0.92)
+    stamp(bTrim, getCyl(0.55, 10), 0xd2643c, -2.95, 0.44, 0.72, 0.30, 0.86, 0.30, 0, 0, 0, { ao: 0.18 })
+    stamp(bTrim, getCyl(1.15, 10), 0xdc6e44, -2.95, 0.88, 0.72, 0.18, 0.20, 0.18)
   }
 
   function addCafeCorner(s: number, lat: number, stripeCol: number) {
@@ -1199,7 +1253,8 @@ export function buildMediterraneanScenery(
   }
 
   const mills: T.Group[] = []
-  const heroMillPos = pos(58, 19.5, 0)
+  // Hero windmill positioned on an open sunlit grassy knoll with generous clearance from ALL villas & track walls!
+  const heroMillPos = pos(64, 23.0, 0)
   function buildHeroWindmill(s: number, lat: number) {
     const pt = pos(s, lat, 0)
     const gy = sampleTerrainHeight(pt.x, pt.z)
@@ -1250,13 +1305,57 @@ export function buildMediterraneanScenery(
     const cy = sampleTerrainHeight(cx, cz)
     setFrame(cx, cy - 0.45, cz, 0.35)
 
-    // Grounded circular limestone piazza deck with decorative balustrade edge (ZERO awkward protruding slab!)
+    // Grounded circular limestone piazza deck with open south-southwest stepped entrance connecting straight to hillside footpath!
     stamp(bStone, getCyl(0.95, 16), warmStone, 0, -0.75, 0, 12.2, 4.2, 12.2, 0, 0, 0, { ao: 0.22, uvWorld: true })
     stamp(bStone, getCyl(1.0, 16), ivory, 0, 1.42, 0, 12.6, 0.32, 12.6, 0, 0, 0, { ao: 0.08 })
-    // Decorative low stone parapet ring around piazza edge
-    for (let k = 0; k < 12; k++) {
-      const a = (k / 12) * tau
+    // Compute exact entrance direction aligned with main hillside footpath Polyline 1 (62, -12) -> (76, -18)
+    // Exact inverse Three.js Y-rotation (ry = 0.35): lx = dx*cos(ry) - dz*sin(ry), lz = dx*sin(ry) + dz*cos(ry)
+    const pDx = 62 - cx
+    const pDz = -12 - cz
+    const entryLx = pDx * cos(0.35) - pDz * sin(0.35)
+    const entryLz = pDx * sin(0.35) + pDz * cos(0.35)
+    const entryAng = Math.atan2(entryLz, entryLx)
+    // Decorative stone balustrade piers around piazza edge (omitted across the wide stepped entrance!)
+    for (let k = 0; k < 14; k++) {
+      const a = (k / 14) * tau
+      const diff = abs(((a - entryAng + PI * 3) % tau) - PI)
+      if (diff < 0.38) continue
       stamp(bStone, cube, ivory, cos(a) * 11.7, 1.85, sin(a) * 11.7, 0.62, 0.62, 0.62, 0, 0, -a)
+    }
+    // Carved grand limestone stairway cutting cleanly into the piazza wall & descending onto the hillside footpath!
+    const stairDirX = cos(entryAng)
+    const stairDirZ = sin(entryAng)
+    const stairYaw = Math.atan2(stairDirX, stairDirZ)
+    for (const side of D) {
+      const aGate = entryAng + side * 0.24
+      stamp(bStone, cube, ivory, cos(aGate) * 12.0, 2.08, sin(aGate) * 12.0, 0.92, 1.32, 0.92, 0, 0, -aGate)
+    }
+    for (let st = 0; st < 8; st++) {
+      const rad = 11.4 + st * 0.66
+      const stepY = 1.44 - st * 0.24
+      stamp(bStone, cube, 0xf3ead8, stairDirX * rad, stepY - 0.18, stairDirZ * rad, 4.2, 0.42, 0.76, 0, 0, stairYaw, {
+        ao: 0.12,
+        uvWorld: true,
+      })
+    }
+    for (const side of D) {
+      const perpX = -stairDirZ * side * 2.25
+      const perpZ = stairDirX * side * 2.25
+      stamp(
+        bStone,
+        cube,
+        warmStone,
+        stairDirX * 13.7 + perpX,
+        0.58,
+        stairDirZ * 13.7 + perpZ,
+        0.46,
+        1.65,
+        5.1,
+        0,
+        0,
+        stairYaw,
+        { ao: 0.16, uvWorld: true },
+      )
     }
 
     // Refined warm-ochre Italian hilltop sanctuary with clean hipped terracotta roof, arched portal & rose window!
@@ -1319,51 +1418,69 @@ export function buildMediterraneanScenery(
       }
     }
 
-    // Well-spaced hillside Mediterranean villas (clear of pathways & >=14m from hero windmill!)
+    // Well-spaced hillside Mediterranean villas on gentle terraces (deep plinths, clear of rocky cliff & >=19m from hero windmill!)
     const hillVillas: readonly [number, number, number, number, number][] = [
-      [56, -28, -1.2, 0, 1.04],
-      [60, -2, -0.65, 2, 1.02],
-      [90, -34, 2.2, 4, 1.05],
-      [98, -10, 1.5, 1, 1.02],
+      [54, -28, -1.2, 0, 1.02],
+      [58, -4, -0.65, 2, 1.02],
+      [96, -12, 1.5, 1, 1.02],
       [74, 10, 0.2, 3, 1.0],
-      [118, -38, 2.7, 0, 1.06],
-      [134, -26, 2.4, 5, 1.04],
-      [122, -12, 1.1, 2, 1.0],
+      [132, -24, 2.4, 5, 1.02],
+      [120, -12, 1.1, 2, 1.0],
       [50, 26, -0.4, 4, 1.02],
-      [36, 14, -1.35, 1, 0.98],
-      [42, -12, -1.0, 3, 0.96],
+      [34, 14, -1.35, 1, 0.98],
       [88, 16, 1.2, 2, 1.0],
-      [104, -22, 1.9, 4, 1.02],
+      [104, -22, 1.9, 4, 1.0],
     ]
     for (const [vx, vz, vyaw, vvar, vsc] of hillVillas) {
-      if (Math.hypot(vx - heroMillPos.x, vz - heroMillPos.z) < 15.0) continue
-      buildVilla(vx, vz, vyaw, vvar, vsc)
+      if (Math.hypot(vx - heroMillPos.x, vz - heroMillPos.z) < 19.5) continue
+      buildVilla(vx, vz, vyaw, vvar, vsc, { hillsideTerrace: true })
     }
 
-    // Neat curved terraced citrus orchard rows cascading along the sunny south/west slopes (replaces orphaned walls!)
+    // Neat curved terraced citrus orchard rows supported by grounded low dwarf limestone terrace walls!
     const orchardArcs: readonly [number, number, number, number, number][] = [
       [44, 2, 12, -0.5, 5],
       [52, 14, 13, -0.35, 5],
       [86, 0, 14, 0.4, 5],
-      [106, -34, 12, 0.7, 4],
+      [84, 22, 11, 0.25, 4],
+      [106, -32, 11, 0.65, 4],
       [66, -34, 11, -0.2, 4],
     ]
     for (const [ox, oz, span, ang, count] of orchardArcs) {
+      const placedTrees: Array<[number, number]> = []
       for (let k = 0; k < count; k++) {
         const f = (k / Math.max(1, count - 1) - 0.5) * span
         const tx = ox + cos(ang) * f
         const tz = oz + sin(ang) * f
         const rel = sampleTrackRelation(tx, tz)
         if (!rel.inside || rel.dist < 14.5) continue
-        if (Math.hypot(tx - cx, tz - cz) < 13.5 || distanceToHillPath(tx, tz) < 2.6) continue
+        if (Math.hypot(tx - cx, tz - cz) < 14.2 || distanceToHillPath(tx, tz) < 2.8) continue
+        if (Math.hypot(tx - heroMillPos.x, tz - heroMillPos.z) < 12.5) continue
         let blocked = false
         for (const [vx, vz] of hillVillas) {
-          if (Math.hypot(tx - vx, tz - vz) < 6.8) {
+          if (Math.hypot(tx - vx, tz - vz) < 7.2) {
             blocked = true
             break
           }
         }
-        if (!blocked) addCitrusTree(tx, tz, 0.95 + rand() * 0.25, k % 2 === 1)
+        if (!blocked) {
+          addCitrusTree(tx, tz, 0.98 + rand() * 0.26, k % 2 === 1)
+          placedTrees.push([tx, tz])
+        }
+      }
+      // Grounded low dwarf limestone retaining border directly supporting the orchard terrace (zero orphaned walls!)
+      if (placedTrees.length >= 2) {
+        for (let k = 0; k < placedTrees.length - 1; k++) {
+          const [ax, az] = placedTrees[k]
+          const [bx, bz] = placedTrees[k + 1]
+          const mx = (ax + bx) * 0.5
+          const mz = (az + bz) * 0.5
+          const segLen = Math.hypot(bx - ax, bz - az)
+          const wy = sampleTerrainHeight(mx, mz)
+          const wallYaw = Math.atan2(bx - ax, bz - az)
+          setFrame(mx, wy, mz, wallYaw)
+          stamp(bStone, cube, warmStone, 1.35, -0.25, 0, 0.52, 1.25, segLen + 0.35, 0, 0, 0, { ao: 0.18, uvWorld: true })
+          stamp(bStone, cube, ivory, 1.35, 0.40, 0, 0.62, 0.12, segLen + 0.40, 0, 0, 0, { ao: 0.08 })
+        }
       }
     }
 
@@ -1421,19 +1538,21 @@ export function buildMediterraneanScenery(
     }
   }
 
-  // Timber coastal fishing jetty aligned seamlessly beneath the seawall stairway opening at s = 9.15!
+  // Timber coastal fishing jetty aligned 100% directly with the seawall gateway stairs at PIER_CENTER_S!
   function buildHarborPier() {
-    const p = pos(9.15, -13.2, 0)
-    setFrame(p.x, SEA_LEVEL + 0.52, p.z, heading(9.15) - PI / 2)
-    stamp(bWood, cube, timber, 0, 0, 0, 2.65, 0.22, 9.6, 0, 0, 0, { ao: 0.16, uvWorld: true })
+    const p = pos(PIER_CENTER_S, -14.8, 0)
+    setFrame(p.x, SEA_LEVEL + 0.56, p.z, heading(PIER_CENTER_S) - PI / 2)
+    stamp(bWood, cube, timber, 0, 0, 0, 3.6, 0.22, 9.2, 0, 0, 0, { ao: 0.16, uvWorld: true })
+    // Cross-beam deck stringers & sturdy harbor timber pilings grounded cleanly into seabed
     for (let k = -3; k <= 3; k += 2) {
       for (const sx of D) {
-        stamp(bWood, getCyl(0.92, 8), darkWood, sx * 1.12, -0.85, k * 1.32, 0.16, 2.45, 0.16, 0, 0, 0, { ao: 0.26 })
+        stamp(bWood, getCyl(0.92, 8), darkWood, sx * 1.56, -0.88, k * 1.32, 0.17, 2.5, 0.17, 0, 0, 0, { ao: 0.26 })
       }
     }
-    stamp(bWood, getCyl(1, 8), darkWood, 0.88, 0.34, 4.0, 0.16, 0.52, 0.16)
-    addCrate(-0.58, 0.11, 2.8, 0.36, orangeCol, 0.85)
-    addCrate(-0.46, 0.11, 1.85, -0.22, lemonCol, 0.80)
+    stamp(bWood, getCyl(1, 8), darkWood, 1.32, 0.34, 3.9, 0.17, 0.56, 0.17)
+    stamp(bWood, getCyl(1, 8), darkWood, -1.32, 0.34, 3.9, 0.17, 0.56, 0.17)
+    addCrate(-0.82, 0.11, 0.85, 0.32, orangeCol, 0.88)
+    addCrate(-0.68, 0.11, 1.95, -0.24, lemonCol, 0.84)
   }
 
   interface BoatAnim {
@@ -1477,7 +1596,7 @@ export function buildMediterraneanScenery(
   buildHeroLighthouse(-2, -68)
   buildCoastalBelvedere(206, -50)
 
-  buildHeroWindmill(58, 19.5)
+  buildHeroWindmill(64, 23.0)
   buildFountainCourtyard(length * 0.64, 15.5)
   buildScenicCoveIslet(122, -22, true)
   buildScenicCoveIslet(296, -22, false)
@@ -1485,9 +1604,9 @@ export function buildMediterraneanScenery(
   buildHilltopVillage()
   buildHarborPier()
 
-  // Sailboats dotting the Mediterranean bay (far-left red boat shifted seaward to (-31, -17) for clean pier clearance!)
+  // Sailboats dotting the Mediterranean bay (far-left red boat well seaward of pier!)
   const boatColors = [vermilion, cobalt, aegean, 0xee7c22]
-  buildBoat(-31, -17, 1.24, 0.62, boatColors[0])
+  buildBoat(-31, -14, 1.24, 0.62, boatColors[0])
   buildBoat(-19, -55, 1.75, 0.34, boatColors[1])
   buildBoat(14, -82, 1.38, 0.58, boatColors[2])
   for (let j = 0; j < 9; j++) {
@@ -1497,27 +1616,30 @@ export function buildMediterraneanScenery(
   }
 
   const standPositions: readonly [number, number][] = [
-    [14, 10.75],
-    [81, 10.95],
-    [length * 0.55, 10.65],
-    [length - 33, 10.55],
+    [14.8, 11.45],
+    [81, 11.45],
+    [length * 0.55, 11.35],
+    [length - 33, 11.25],
   ]
   for (const [ss, sx] of standPositions) {
     addMarketStand(ss, sx)
   }
 
-  // Village streetfront row, citrus groves, spacious cafe terraces & cleanly tucked shrubs (ZERO wall clipping!)
+  // Village streetfront row, citrus groves, spacious cafe terraces & cleanly tucked shrubs (ZERO wall/stall intersections!)
   const segCount = Math.floor(length / 10.5)
   for (let j = 0; j < segCount; j++) {
     const s = j * 10.5
-    const nearStand = standPositions.some(([ss]) => abs(s - ss) < 11.0)
-    const nearHeroMill = Math.hypot(pos(s, 15.5).x - heroMillPos.x, pos(s, 15.5).z - heroMillPos.z) < 15.5
+    const nearStand = standPositions.some(([ss]) => abs(s - ss) < 15.2)
+    const nearHeroMill = Math.hypot(pos(s, 15.5).x - heroMillPos.x, pos(s, 15.5).z - heroMillPos.z) < 20.0
 
     if (!nearHeroMill && (j < 4 || s > length - 16 || j % 7 === 0 || j % 7 === 1 || j % 7 === 4)) {
-      const setback = 15.6 + (rand() - 0.5) * 2.0
+      // Push villas cleanly back behind citrus stalls & suppress projecting awnings so ZERO intersection occurs!
+      const setback = (nearStand ? 19.6 : 15.8) + (rand() - 0.5) * 1.5
       const pt = pos(s, setback, 0)
-      const yawJitter = (rand() - 0.5) * 0.14
-      buildVilla(pt.x, pt.z, heading(s) - PI / 2 + 0.18 + yawJitter, j, 0.94 + rand() * 0.14)
+      const yawJitter = (rand() - 0.5) * 0.12
+      buildVilla(pt.x, pt.z, heading(s) - PI / 2 + 0.16 + yawJitter, j, 0.94 + rand() * 0.14, {
+        suppressAwning: nearStand,
+      })
     }
 
     if (!nearStand && !nearHeroMill) {
@@ -1542,8 +1664,8 @@ export function buildMediterraneanScenery(
       }
     }
 
-    // Smooth coastal cove rocks tucked gracefully below the seaward seawall
-    if (j % 2 === 0 && (s < 4 || s > 15)) {
+    // Smooth coastal cove rocks tucked gracefully below the seaward seawall (kept clear of harbor jetty!)
+    if (j % 2 === 0 && abs(s - PIER_CENTER_S) > 9.0) {
       const rp = pos(s + rand() * 4, -11.2 - rand() * 4.2, 0)
       addSeaRock(rp.x, rp.z, 1.5 + rand() * 1.5, 0.85 + rand() * 0.75, 1.4 + rand() * 1.4, 0xd8cab0)
     }
@@ -1583,33 +1705,33 @@ export function buildMediterraneanScenery(
     }
   }
 
-  // --- 6. Elevated Start / Finish Archway Gantry (Clears Top HUD cleanly during launch & crossing!) ---
+  // --- 6. Elevated Start / Finish Archway Gantry (Clears Top HUD & Lighthouse Lantern cleanly during crossing!) ---
   placeOnTrack(gate, 0, 0, 0, false)
   for (const side of D) {
     stamp(gStone, cube, warmStone, side * 7.42, 0.50, 0, 1.38, 1.6, 1.44, 0, 0, 0, { ao: 0.18, uvWorld: true })
-    stamp(gTrim, cube, aegean, side * 7.42, 4.35, 0, 0.88, 6.8, 0.94, 0, 0, 0, { ao: 0.12 })
+    stamp(gTrim, cube, aegean, side * 7.42, 4.95, 0, 0.86, 8.0, 0.92, 0, 0, 0, { ao: 0.12 })
     for (let j = 0; j < 4; j++) {
-      stamp(gTrim, cube, j % 2 === 0 ? vermilion : ivory, side * 7.42, 1.55 + j * 1.02, 0, 0.94, 0.94, 1.00, 0, 0, 0, {
+      stamp(gTrim, cube, j % 2 === 0 ? vermilion : ivory, side * 7.42, 1.55 + j * 1.05, 0, 0.92, 0.96, 0.98, 0, 0, 0, {
         ao: 0.10,
       })
     }
     for (const sx of D) {
       for (const sz of D) {
-        stamp(gMetal, getCyl(1, 6), darkIron, side * 7.42 + sx * 0.50, 4.35, sz * 0.52, 0.048, 7.2, 0.048)
+        stamp(gMetal, getCyl(1, 6), darkIron, side * 7.42 + sx * 0.49, 4.95, sz * 0.51, 0.046, 8.4, 0.046)
       }
     }
-    // Sculpted glossy citrus emblem crowning both raised archway piers
-    stamp(gFruit, sphereHi, orangeCol, side * 7.42, 8.62, 0, 0.76, 0.70, 0.70, 0, 0, 0, { ao: 0.08 })
-    stamp(gFoliage, leafA, 0x44ae3e, side * 7.42 + side * 0.36, 9.30, 0.06, 0.46, 0.16, 0.24, side * 0.44)
-    stamp(gFoliage, leafB, 0x5cc042, side * 7.42 - side * 0.24, 9.26, 0.10, 0.32, 0.12, 0.19, -side * 0.35)
+    stamp(gFruit, sphereHi, orangeCol, side * 7.42, 9.75, 0, 0.74, 0.68, 0.68, 0, 0, 0, { ao: 0.08 })
+    stamp(gFoliage, leafA, 0x44ae3e, side * 7.42 + side * 0.35, 10.42, 0.06, 0.45, 0.15, 0.23, side * 0.44)
+    stamp(gFoliage, leafB, 0x5cc042, side * 7.42 - side * 0.24, 10.38, 0.10, 0.31, 0.12, 0.19, -side * 0.35)
   }
-  // Raised sleek overhead banner beam (y = 7.52, bottom clearance = 6.72 -> clears HUD cleanly in 03-corner!)
-  stamp(gTrim, cube, aegean, 0, 7.52, 0, 15.7, 1.60, 0.96, 0, 0, 0, { ao: 0.10 })
-  stamp(gMetal, cube, brass, 0, 6.70, 0, 15.95, 0.18, 1.08, 0, 0, 0, { ao: 0.06 })
-  stamp(gMetal, cube, brass, 0, 8.34, 0, 15.95, 0.18, 1.08, 0, 0, 0, { ao: 0.06 })
+  // Raised sleek overhead banner beam (y = 8.65, bottom clearance = 7.86 -> 100% clears HUD & lighthouse in 03-corner!)
+  stamp(gTrim, cube, aegean, 0, 8.65, 0, 15.7, 1.52, 0.92, 0, 0, 0, { ao: 0.10 })
+  stamp(gMetal, cube, brass, 0, 7.86, 0, 15.95, 0.18, 1.04, 0, 0, 0, { ao: 0.06 })
+  stamp(gMetal, cube, brass, 0, 9.44, 0, 15.95, 0.18, 1.04, 0, 0, 0, { ao: 0.06 })
+  // Five compact start-signal lights embedded flush inside the lower brass bezel (ZERO dangling black light boxes!)
   for (let pod = -2; pod <= 2; pod++) {
-    stamp(gMetal, cube, darkIron, pod * 1.15, 6.46, 0.24, 0.44, 0.24, 0.30)
-    stamp(gFruit, sphereMed, pod === 0 ? 0x42e056 : 0xf4bc24, pod * 1.15, 6.45, 0.38, 0.10, 0.10, 0.05)
+    stamp(gMetal, cube, darkIron, pod * 1.15, 7.86, 0.48, 0.38, 0.16, 0.14)
+    stamp(gFruit, sphereMed, pod === 0 ? 0x42e056 : 0xf4bc24, pod * 1.15, 7.86, 0.56, 0.085, 0.085, 0.04)
   }
 
   const bannerTex = canvasTex(1024, 128, () => {})
@@ -1637,21 +1759,21 @@ export function buildMediterraneanScenery(
     bannerTex.needsUpdate = true
   }
   setBanner(title)
-  const bannerGeo = new T.PlaneGeometry(14.0, 1.44)
+  const bannerGeo = new T.PlaneGeometry(14.0, 1.38)
   const bannerMat = new T.MeshStandardMaterial({
     map: bannerTex,
     roughness: 0.58,
     metalness: 0.04,
   })
   const logoFront = new T.Mesh(bannerGeo, bannerMat)
-  logoFront.position.copy(pos(gate, 0, 7.52))
+  logoFront.position.copy(pos(gate, 0, 8.65))
   logoFront.rotation.y = heading(gate)
-  logoFront.position.addScaledVector(new T.Vector3(0, 0, 1).applyQuaternion(logoFront.quaternion), 0.51)
+  logoFront.position.addScaledVector(new T.Vector3(0, 0, 1).applyQuaternion(logoFront.quaternion), 0.49)
   gateSet.add(logoFront)
   const logoBack = new T.Mesh(bannerGeo, bannerMat)
-  logoBack.position.copy(pos(gate, 0, 7.52))
+  logoBack.position.copy(pos(gate, 0, 8.65))
   logoBack.rotation.y = heading(gate) + PI
-  logoBack.position.addScaledVector(new T.Vector3(0, 0, 1).applyQuaternion(logoBack.quaternion), 0.51)
+  logoBack.position.addScaledVector(new T.Vector3(0, 0, 1).applyQuaternion(logoBack.quaternion), 0.49)
   gateSet.add(logoBack)
   disposables.push(bannerTex, bannerGeo, bannerMat)
 
@@ -1715,6 +1837,7 @@ export function buildMediterraneanScenery(
   leafB.dispose()
   rockA.dispose()
   rockB.dispose()
+  gablePrism.dispose()
   cone8.dispose()
   cone12.dispose()
   for (const g of cylCache.values()) g.dispose()

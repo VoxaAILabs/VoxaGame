@@ -290,15 +290,16 @@ export function buildIslandAndSea(scene: T.Scene, textures: CitrusTextures): Ter
   terrainGeo.computeVertexNormals()
   const normAttr = terrainGeo.getAttribute('normal')
 
-  // Vibrant sunlit Amalfi meadow palette + pale cobblestone village walkways + golden beaches
+  // Sun-warmed Mediterranean hillside palette: rich olive-emerald, warm sun-baked golden meadow, ochre terrace paths & beaches
   const col = new T.Color()
-  const cGrassSun = new T.Color(0x6fb83c)   // luminous sunlit Mediterranean grass
-  const cGrassLush = new T.Color(0x3f9140)  // rich vibrant emerald hillside turf
-  const cPathStone = new T.Color(0xe6dcc4)  // pale sunlit limestone village footpaths
-  const cOrchardSoil = new T.Color(0xcba872)
-  const cSand = new T.Color(0xf0d6a0)       // golden sunlit Riviera beach sand
+  const cGrassSun = new T.Color(0x78b03c)    // sunlit Mediterranean herb-meadow
+  const cGrassWarm = new T.Color(0xa6ad4e)   // warm sun-baked olive/thyme dry slope variation
+  const cGrassLush = new T.Color(0x3a823e)   // deep lush cypress-shade meadow
+  const cPathStone = new T.Color(0xeae0c8)   // pale sunlit limestone village footpaths
+  const cOrchardSoil = new T.Color(0xcfa972)
+  const cSand = new T.Color(0xf0d6a0)
   const cWetSand = new T.Color(0xb8a27a)
-  const cLimestone = new T.Color(0xdcd0b8)  // warm cream coastal limestone cliffs
+  const cLimestone = new T.Color(0xdcd0b8)
   const cCliffShade = new T.Color(0xa69882)
   const rockTone = new T.Color()
 
@@ -309,20 +310,19 @@ export function buildIslandAndSea(scene: T.Scene, textures: CitrusTextures): Ter
       const k = iz * cols + ix
       const y = heights[k]
       const ny = normAttr.getY(k)
-      const patch = fbm2(x * 0.045 + 11.2, z * 0.045 - 8.4)
-      const dryMask = fbm2(x * 0.09 - 3.7, z * 0.09 + 14.1)
+      const patch = fbm2(x * 0.042 + 11.2, z * 0.042 - 8.4)
+      const warmSlope = fbm2(x * 0.075 - 3.7, z * 0.075 + 14.1)
 
-      col.copy(cGrassLush).lerp(cGrassSun, clamp01(patch * 1.18 - 0.06))
+      // Richer 3-tone Mediterranean hillside turf (sun-warmed olive/ochre patches break up uniform bright green!)
+      col.copy(cGrassLush).lerp(cGrassSun, clamp01(patch * 1.12))
+      col.lerp(cGrassWarm, smoothstep(0.40, 0.76, warmSlope) * 0.56)
 
-      // Subtle terraced meadow contours & warm path borders on the inland hill
       if (relInside[k]) {
         const vergePath = 1 - smoothstep(7.2, 10.6, relDist[k])
-        col.lerp(cOrchardSoil, clamp01(vergePath * 0.34 + smoothstep(0.68, 0.88, dryMask) * 0.22))
-        // Winding pale-limestone hillside walkways connecting village terraces to the hilltop campanile
+        col.lerp(cOrchardSoil, clamp01(vergePath * 0.34 + smoothstep(0.64, 0.86, warmSlope) * 0.24))
         const pathDist = distanceToHillPath(x, z)
         const pathMask = 1 - smoothstep(1.35, 3.0, pathDist)
         col.lerp(cPathStone, pathMask * 0.86)
-        // Hilltop campanile paved piazza
         const piazzaMask = 1 - smoothstep(10.5, 13.8, Math.hypot(x - 76, z + 18))
         col.lerp(cPathStone, piazzaMask * 0.90)
       }
@@ -405,8 +405,8 @@ export function buildIslandAndSea(scene: T.Scene, textures: CitrusTextures): Ter
         float m3 = tNoise(vTerrWorldPos.xz * 0.45 - vec2(3.1, 12.4));
         float cliff = 1.0 - smoothstep(0.66, 0.88, vTerrWorldNorm.y);
         float strata = sin(vTerrWorldPos.y * 3.4 + m1 * 4.5 + m2 * 1.4) * 0.5 + 0.5;
-        float grassVar = 0.90 + m1 * 0.16 + (m2 - 0.5) * 0.12 + (m3 - 0.5) * 0.07;
-        vec3 sunMeadow = mix(vec3(0.93, 1.02, 0.91), vec3(1.06, 1.02, 0.89), m1);
+        float grassVar = 0.88 + m1 * 0.18 + (m2 - 0.5) * 0.14 + (m3 - 0.5) * 0.08;
+        vec3 sunMeadow = mix(vec3(0.90, 1.01, 0.88), vec3(1.10, 1.03, 0.84), m1);
         vec3 rockBand = mix(vec3(0.84, 0.80, 0.74), vec3(1.10, 1.06, 0.97), strata);
         diffuseColor.rgb *= mix(sunMeadow * grassVar, rockBand * (0.94 + m2 * 0.14), cliff);
         float splash = 1.0 - smoothstep(${(SEA_LEVEL - 0.10).toFixed(2)}, ${(SEA_LEVEL + 0.55).toFixed(2)}, vTerrWorldPos.y);
@@ -544,18 +544,24 @@ export function buildIslandAndSea(scene: T.Scene, textures: CitrusTextures): Ter
         vec3 skyRef = mix(vec3(0.58, 0.84, 0.98), vec3(0.10, 0.44, 0.88), clamp(R.y * 1.35, 0.0, 1.0));
         vec3 col = mix(waterBody, skyRef, clamp(fresnel * 0.68, 0.0, 0.80));
 
-        // Crisp sparkling 11AM sunlight glints dancing over wave facets
+        // Crisp dancing 11AM Mediterranean sunlight glints & jewel-like ocean sparkle!
         vec3 H = normalize(L + V);
-        float specTight = pow(max(0.0, dot(N, H)), 240.0) * 1.65;
-        float specSparkle = pow(max(0.0, dot(N, H)), 48.0) * 0.24;
-        col += vec3(1.0, 0.97, 0.86) * (specTight + specSparkle);
+        float sp1 = wNoise(p * 1.65 + vec2(uTime * 1.15, -uTime * 0.85));
+        float sp2 = wNoise(p * 3.85 + vec2(-uTime * 1.45, uTime * 1.10));
+        vec3 Nglint = normalize(N + vec3((sp1 - 0.5) * 0.32, 0.0, (sp2 - 0.5) * 0.32));
+        float specTight = pow(max(0.0, dot(Nglint, H)), 140.0) * 2.15;
+        float specDiamond = pow(max(0.0, dot(Nglint, H)), 380.0) * 2.85 * smoothstep(0.42, 0.78, sp2);
+        float specSheen = pow(max(0.0, dot(N, H)), 28.0) * 0.24;
+        // Subtle sunlit sparkle flickers across sunlit wavelets in near-mid bay & overview sea
+        float sunlitFacets = pow(max(0.0, sp1 * sp2), 2.8) * 0.78 * (1.0 - smoothstep(45.0, 380.0, dist));
+        float waveSpark = pow(max(0.0, sp1 * (1.0 - abs(sp2 - 0.65))), 3.4) * 0.42 * (1.0 - smoothstep(60.0, 340.0, dist));
+        col += vec3(1.0, 0.98, 0.88) * (specTight + specDiamond + specSheen + sunlitFacets + waveSpark);
 
-        // Stylized crisp double-ring lacy shoreline surf foam (replaces blurry milky band!)
+        // Stylized crisp double-ring lacy shoreline surf foam
         float fn1 = wNoise(p * 0.85 + vec2(uTime * 0.42, -uTime * 0.30));
         float fn2 = wNoise(p * 2.60 + vec2(-uTime * 0.62, uTime * 0.54));
         float lace = fn1 * 0.58 + fn2 * 0.42;
         float dWarp = depth + (lace - 0.5) * 0.36;
-        // Tight inner shoreline crest + crisp rhythmic outer breaking ripple
         float innerFoam = (1.0 - smoothstep(0.02, 0.34, dWarp)) * smoothstep(0.32, 0.52, lace + 0.14);
         float ripplePhase = fract(dWarp * 0.72 - uTime * 0.34);
         float rippleRing = smoothstep(0.06, 0.14, ripplePhase) * (1.0 - smoothstep(0.18, 0.28, ripplePhase));
@@ -563,11 +569,12 @@ export function buildIslandAndSea(scene: T.Scene, textures: CitrusTextures): Ter
         float foam = clamp(innerFoam + outerFoam, 0.0, 0.92);
         col = mix(col, vec3(0.95, 0.98, 1.0), foam);
 
-        // Seamless infinite horizon blend into exact sky HORIZON_COLOR (zero curved disc edge from any altitude!)
+        // Seamless radial + grazing-angle horizon blend directly into exact sky HORIZON_COLOR (ZERO ocean-sky cut edge!)
         float horizDist = length(vWorldPos.xz - cameraPosition.xz);
-        float fogAmt = 1.0 - exp(-pow(horizDist * 0.00145, 1.35));
-        float horizonFade = smoothstep(280.0, 1250.0, horizDist);
-        col = mix(col, uHorizon, clamp(max(fogAmt, horizonFade), 0.0, 1.0));
+        float distFade = smoothstep(180.0, 880.0, horizDist);
+        float angleFade = 1.0 - smoothstep(0.015, 0.16, abs(V.y));
+        float horizonBlend = clamp(max(distFade * distFade, angleFade * smoothstep(110.0, 320.0, horizDist)), 0.0, 1.0);
+        col = mix(col, uHorizon, horizonBlend);
         gl_FragColor = vec4(col, 1.0);
       }
     `,
@@ -578,84 +585,96 @@ export function buildIslandAndSea(scene: T.Scene, textures: CitrusTextures): Ter
   scene.add(seaMesh)
   disposables.push(seaGeo, seaMat)
 
-  // --- 4. Two Smooth Atmospheric Layered Mediterranean Headland & Mountain Silhouettes ---
-  // Replaces jagged paper-cut polygon spikes with serene Amalfi peninsulas & misty blue mountain depth tiers!
-  function buildMountainTier(
-    innerR: number,
-    outerR: number,
-    maxH: number,
-    baseHex: number,
-    crestHex: number,
-    phase: number,
-    bayGapCenter: number,
-    bayGapWidth: number,
-  ) {
-    const segs = 160
-    const rings = 8
-    const hp: number[] = []
-    const hn: number[] = []
-    const hc: number[] = []
-    const hi: number[] = []
-    const cx = 85
-    const cz = -5
-    const cBase = new T.Color(baseHex)
-    const cCrest = new T.Color(crestHex)
+  // --- 4. Distant Mediterranean Coastal Headlands (Exact Sea-Matched Horizon Blend: ZERO Pale-Cyan Ovals!) ---
+  // Far-horizon rolling coastal mountain islands using the exact same radial + grazing-angle horizon blend as seaMat.
+  const distantIslands: readonly { x: number; z: number; rx: number; rz: number; h: number; rot: number }[] = [
+    { x: -290, z: -530, rx: 225, rz: 96, h: 64, rot: 0.30 },
+    { x: 185, z: -610, rx: 260, rz: 108, h: 72, rot: -0.22 },
+    { x: 650, z: -310, rx: 230, rz: 100, h: 58, rot: -0.92 },
+    { x: 560, z: 390, rx: 215, rz: 92, h: 50, rot: 0.62 },
+  ]
+  const islandMat = new T.ShaderMaterial({
+    uniforms: {
+      uSunDir: { value: SUN_DIRECTION.clone() },
+      uHorizon: { value: HORIZON_COLOR.clone() },
+    },
+    vertexShader: `
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNorm;
+      void main() {
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldPos = wp.xyz;
+        vWorldNorm = normalize(mat3(modelMatrix) * normal);
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 uSunDir;
+      uniform vec3 uHorizon;
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNorm;
+      void main() {
+        vec3 N = normalize(vWorldNorm);
+        vec3 V = normalize(cameraPosition - vWorldPos);
+        float ndl = dot(N, normalize(uSunDir)) * 0.5 + 0.5;
+        float elev = clamp((vWorldPos.y + 1.5) / 62.0, 0.0, 1.0);
+        // Natural sunlit Mediterranean headland slopes (coastal olive-blue foothills -> warm pale limestone ridge)
+        vec3 baseCol = mix(vec3(0.24, 0.50, 0.64), vec3(0.56, 0.72, 0.78), elev);
+        vec3 litCol = mix(baseCol * 0.84, baseCol * vec3(1.08, 1.05, 0.96), ndl);
+        // Match EXACT seaMat radial + grazing-angle horizon blend so islands never glow brighter than surrounding water!
+        float horizDist = length(vWorldPos.xz - cameraPosition.xz);
+        float distFade = smoothstep(180.0, 880.0, horizDist);
+        float angleFade = 1.0 - smoothstep(0.015, 0.16, abs(V.y));
+        float horizonBlend = clamp(max(distFade * distFade, angleFade * smoothstep(110.0, 320.0, horizDist)), 0.0, 1.0);
+        // Soft coastal mist along distant waterline blended harmoniously with horizon atmosphere
+        float haze = clamp(horizonBlend * 0.84 + smoothstep(260.0, 760.0, horizDist) * 0.16, 0.0, 0.94);
+        vec3 col = mix(litCol, uHorizon, haze);
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `,
+  })
+  disposables.push(islandMat)
 
-    for (let r = 0; r <= rings; r++) {
-      const rt = r / rings
-      const rad = innerR + rt * (outerR - innerR)
-      const prof = Math.pow(Math.sin(rt * Math.PI), 1.25)
-      for (let i = 0; i <= segs; i++) {
-        const a = (i / segs) * Math.PI * 2
-        const angDiff = ((a - bayGapCenter + Math.PI * 3) % (Math.PI * 2)) - Math.PI
-        // Open sunlit horizon to the southwest & smooth distinct coastal promontories around the bay
-        const gapMask = 1 - 0.94 * Math.exp(-(angDiff * angDiff) / bayGapWidth)
-        const x = cx + Math.sin(a) * rad
-        const z = cz + Math.cos(a) * rad
-        // Smooth rolling Mediterranean ridge harmonics (zero jagged sawtooth spikes!)
-        const h1 = 0.52 + 0.48 * Math.sin(a * 3.0 + phase)
-        const h2 = 0.5 + 0.5 * Math.cos(a * 5.0 - phase * 1.4)
-        const h3 = 0.5 + 0.5 * Math.sin(a * 8.0 + phase * 0.7)
-        const gentle = h1 * 0.52 + h2 * 0.34 + h3 * 0.14
-        const rawH = -6.0 + (8.0 + gentle * maxH) * prof * gapMask
-        const y = rt === 0 || rt === 1 ? -7.5 : rawH
-        hp.push(x, y, z)
-        hn.push(0, 1, 0)
-        const hf = clamp01((y + 2) / (maxH * 0.95))
-        const mc = cBase.clone().lerp(cCrest, hf)
-        hc.push(mc.r, mc.g, mc.b)
+  for (const isl of distantIslands) {
+    const segU = 44
+    const segV = 18
+    const ip: number[] = []
+    const ii: number[] = []
+    for (let iv = 0; iv <= segV; iv++) {
+      const vt = iv / segV // 0 = perimeter seabed, 1 = summit ridge
+      const radScale = 1 - vt
+      for (let iu = 0; iu <= segU; iu++) {
+        const a = (iu / segU) * Math.PI * 2
+        const coastWarp = 0.82 + 0.28 * fbm2(Math.cos(a) * 2.2 + isl.x * 0.01, Math.sin(a) * 2.2 + isl.z * 0.01)
+        const lx = Math.cos(a) * isl.rx * radScale * coastWarp
+        const lz = Math.sin(a) * isl.rz * radScale * coastWarp
+        const wx = isl.x + lx * Math.cos(isl.rot) - lz * Math.sin(isl.rot)
+        const wz = isl.z + lx * Math.sin(isl.rot) + lz * Math.cos(isl.rot)
+        const n = fbm2(wx * 0.0085 + 3.1, wz * 0.0085 - 2.4)
+        const peak2 = 0.5 + 0.5 * Math.sin(lx * 0.022 + isl.rot * 3.0)
+        const ridge = Math.pow(Math.sin(vt * Math.PI * 0.5), 1.45)
+        const y = iv === 0 ? SEA_LEVEL - 5.0 : SEA_LEVEL - 0.8 + isl.h * ridge * (0.56 + n * 0.44 + peak2 * 0.22)
+        ip.push(wx, y, wz)
       }
     }
-    const stride = segs + 1
-    for (let r = 0; r < rings; r++) {
-      for (let i = 0; i < segs; i++) {
-        const a = r * stride + i
+    const st = segU + 1
+    for (let iv = 0; iv < segV; iv++) {
+      for (let iu = 0; iu < segU; iu++) {
+        const a = iv * st + iu
         const b = a + 1
-        const c = a + stride
+        const c = a + st
         const d = c + 1
-        hi.push(a, c, b, b, c, d)
+        ii.push(a, c, b, b, c, d)
       }
     }
     const geo = new T.BufferGeometry()
-    geo.setAttribute('position', new T.Float32BufferAttribute(hp, 3))
-    geo.setAttribute('normal', new T.Float32BufferAttribute(hn, 3))
-    geo.setAttribute('color', new T.Float32BufferAttribute(hc, 3))
-    geo.setIndex(hi)
+    geo.setAttribute('position', new T.Float32BufferAttribute(ip, 3))
+    geo.setIndex(ii)
     geo.computeVertexNormals()
-    const mat = new T.MeshStandardMaterial({
-      vertexColors: true,
-      roughness: 0.96,
-      metalness: 0.0,
-    })
-    const mesh = new T.Mesh(geo, mat)
-    scene.add(mesh)
-    disposables.push(geo, mat)
+    const m = new T.Mesh(geo, islandMat)
+    scene.add(m)
+    disposables.push(geo)
   }
-
-  // Tier 1 (nearer sunlit coastal headlands): graceful low Riviera peninsulas framing the bay
-  buildMountainTier(295, 420, 32, 0x5696a4, 0x8cc2c6, 1.15, 4.35, 0.72)
-  // Tier 2 (distant misty Amalfi range): gentle soft atmospheric azure silhouettes melting into the sky horizon
-  buildMountainTier(465, 680, 52, 0x76b6df, 0x9cd2f4, 2.65, 4.25, 0.65)
 
   return {
     update(time: number, camPos: T.Vector3) {

@@ -173,9 +173,14 @@ function buildTrackExtrusion(
   }
 }
 
-// Harbor jetty stair opening span on the seaward seawall (gives believable stone access down to the timber pier!)
-const PIER_OPEN_MIN = 7.4
-const PIER_OPEN_MAX = 10.9
+// Exact wall-step-aligned harbor jetty stair opening on the seaward seawall (zero partial-block gap or floating rail!)
+const WALL_STEPS = Math.ceil(length / 2.4)
+const WALL_SEG_LEN = length / WALL_STEPS
+const PIER_STEP_START = 3 // s ~ 7.2m
+const PIER_STEP_END = 5   // s ~ 12.0m
+export const PIER_OPEN_MIN = PIER_STEP_START * WALL_SEG_LEN
+export const PIER_OPEN_MAX = PIER_STEP_END * WALL_SEG_LEN
+export const PIER_CENTER_S = ((PIER_STEP_START + PIER_STEP_END) * 0.5) * WALL_SEG_LEN
 
 export function buildTrackAndRoadside(scene: T.Scene, textures: CitrusTextures): { dispose(): void } {
   const disposables: Array<{ dispose(): void }> = []
@@ -391,7 +396,7 @@ export function buildTrackAndRoadside(scene: T.Scene, textures: CitrusTextures):
 
   // --- 4. Warm Sunlit Mediterranean Cream-Limestone Seawall & Garden Coping ---
   const stoneAcc = newAcc()
-  const wallSteps = Math.ceil(length / 2.4)
+  const wallSteps = WALL_STEPS
   const cStone = new T.Color(0xf0e6d2)
 
   // Lower continuous seawall embankment (sinks -2.85m into coastal cliff — never interrupted!)
@@ -408,7 +413,7 @@ export function buildTrackAndRoadside(scene: T.Scene, textures: CitrusTextures):
     (step) => tmpCol.copy(cStone).multiplyScalar(0.96 + 0.05 * sin(step * 1.1)),
   )
 
-  // Upper seawall parapet (cleanly opens between PIER_OPEN_MIN and PIER_OPEN_MAX for stone stairs down to the timber jetty!)
+  // Upper seawall parapet cleanly omits exact step indices [PIER_STEP_START, PIER_STEP_END) so opening matches gate pillars 100%!
   buildTrackExtrusion(
     stoneAcc,
     wallSteps,
@@ -424,7 +429,7 @@ export function buildTrackAndRoadside(scene: T.Scene, textures: CitrusTextures):
     ],
     0.20,
     (step) => tmpCol.copy(cStone).multiplyScalar(0.96 + 0.05 * sin(step * 1.37)),
-    (_step, s) => s >= PIER_OPEN_MIN && s <= PIER_OPEN_MAX,
+    (step) => step >= PIER_STEP_START && step < PIER_STEP_END,
   )
 
   // Inland low cream-limestone garden border wall
@@ -443,11 +448,11 @@ export function buildTrackAndRoadside(scene: T.Scene, textures: CitrusTextures):
     (step) => tmpCol.copy(cStone).multiplyScalar(0.96 + 0.05 * sin(step * 1.71 + 2.0)),
   )
 
-  // Tastefully spaced cream-limestone pilasters every ~9.6m (replaces overly dense tiny yellow-knob posts!)
+  // Tastefully spaced cream-limestone pilasters every ~9.6m (kept well clear of the pier gateway pillars!)
   const origin = new T.Matrix4()
   const pierInterval = 9.6
   for (let s = 0; s < length; s += pierInterval) {
-    if (s < PIER_OPEN_MIN - 0.6 || s > PIER_OPEN_MAX + 0.6) {
+    if (s > PIER_OPEN_MAX + 3.2 && s < length - 3.0) {
       const pt = pos(s, -7.56, 0)
       origin.makeRotationY(heading(s)).setPosition(pt.x, pt.y, pt.z)
       stampGeo(stoneAcc, unitBox, origin, 0xeee4cf, 0, 0.76, 0, 0.56, 0.54, 0.56, 0, 0, 0, 0.12, 0.45)
@@ -459,34 +464,25 @@ export function buildTrackAndRoadside(scene: T.Scene, textures: CitrusTextures):
     stampGeo(stoneAcc, unitBox, origin, 0xf6efe0, 0, 0.76, 0, 0.58, 0.10, 0.58, 0, 0, 0, 0.06, 0.4)
   }
 
-  // Carved stone gateway piers & descending coastal limestone steps connecting seawall opening to the timber pier!
+  // Carved stone gateway pillars flanking the EXACT pier opening + descending stone stairway right onto the timber jetty!
   for (const edgeS of [PIER_OPEN_MIN, PIER_OPEN_MAX]) {
     const gp = pos(edgeS, -7.56, 0)
     origin.makeRotationY(heading(edgeS)).setPosition(gp.x, gp.y, gp.z)
-    stampGeo(stoneAcc, unitBox, origin, 0xefe5d0, 0, 0.72, 0, 0.68, 1.48, 0.68, 0, 0, 0, 0.14, 0.45)
-    stampGeo(stoneAcc, unitBox, origin, 0xf7f0e2, 0, 1.50, 0, 0.80, 0.14, 0.80, 0, 0, 0, 0.06, 0.45)
+    stampGeo(stoneAcc, unitBox, origin, 0xefe5d0, 0, 0.58, 0, 0.76, 1.32, 0.76, 0, 0, 0, 0.14, 0.45)
+    stampGeo(stoneAcc, unitBox, origin, 0xf7f0e2, 0, 1.28, 0, 0.88, 0.14, 0.88, 0, 0, 0, 0.06, 0.45)
   }
-  const midPierS = (PIER_OPEN_MIN + PIER_OPEN_MAX) * 0.5
-  const midPier = pos(midPierS, -7.8, 0)
-  origin.makeRotationY(heading(midPierS)).setPosition(midPier.x, midPier.y, midPier.z)
-  for (let st = 0; st < 5; st++) {
-    stampGeo(
-      stoneAcc,
-      unitBox,
-      origin,
-      0xeee4d0,
-      -0.45 - st * 0.62,
-      -0.06 - st * 0.20,
-      0,
-      0.70,
-      0.26,
-      2.65,
-      0,
-      0,
-      0,
-      0.14,
-      0.4,
-    )
+  const midPier = pos(PIER_CENTER_S, -7.56, 0)
+  origin.makeRotationY(heading(PIER_CENTER_S)).setPosition(midPier.x, midPier.y, midPier.z)
+  const openW = PIER_OPEN_MAX - PIER_OPEN_MIN - 0.72
+  // 6 wide limestone stairs descending seamlessly from road promenade (y=0.05) right onto the timber pier deck (y=-0.89)
+  for (let st = 0; st < 6; st++) {
+    const stepX = -0.34 - st * 0.50
+    const stepY = 0.02 - st * 0.178
+    stampGeo(stoneAcc, unitBox, origin, 0xeee4d0, stepX, stepY - 0.14, 0, 0.58, 0.34, openW, 0, 0, 0, 0.12, 0.4)
+  }
+  // Low flanking limestone stair cheek walls grounding the staircase cleanly to the pier landing
+  for (const sideZ of [-1, 1]) {
+    stampGeo(stoneAcc, unitBox, origin, 0xeae0ca, -1.62, -0.44, sideZ * (openW * 0.5 + 0.18), 3.15, 0.72, 0.36, 0, 0, 0, 0.14, 0.4)
   }
 
   const masonryMat = applyWorldBreakup(
@@ -513,34 +509,32 @@ export function buildTrackAndRoadside(scene: T.Scene, textures: CitrusTextures):
   const tireTorus = new T.TorusGeometry(0.36, 0.155, 8, 16)
   tireTorus.rotateX(PI / 2)
 
+  // Exact contiguous seaward promenade handrail terminating 100% flush into the two stone gate pillars (ZERO floating stubs!)
+  function addSeawardRailSpan(sStart: number, sEnd: number) {
+    const span = sEnd - sStart
+    if (span <= 0.2) return
+    const count = Math.max(1, Math.round(span / 4.2))
+    const step = span / count
+    for (let k = 0; k < count; k++) {
+      const sMid = sStart + (k + 0.5) * step
+      const pL = pos(sMid, -7.50, 0)
+      origin.makeRotationY(heading(sMid)).setPosition(pL.x, pL.y, pL.z)
+      stampGeo(railAcc, unitBox, origin, 0xf6f2e8, 0, 0.96, 0, 0.13, 0.10, step + 0.14, 0, 0, 0, 0.08)
+      if (k > 0) {
+        const sJoint = sStart + k * step
+        const pJ = pos(sJoint, -7.50, 0)
+        origin.makeRotationY(heading(sJoint)).setPosition(pJ.x, pJ.y, pJ.z)
+        stampGeo(metalAcc, cyl10, origin, 0x16808c, 0, 0.80, 0, 0.055, 0.34, 0.055, 0, 0, 0, 0.10)
+      }
+    }
+  }
+  // Span 1: [PIER_OPEN_MAX .. length] + seamless wrap across s=0 up to PIER_OPEN_MIN!
+  addSeawardRailSpan(0, PIER_OPEN_MIN)
+  addSeawardRailSpan(PIER_OPEN_MAX, length)
+
   const railSeg = 4.8
   for (let s = 0; s < length; s += railSeg) {
     const stepIdx = Math.round(s / railSeg)
-    // Clean sunlit white coastal promenade top-rail atop the limestone seawall (cleanly terminates into gateway piers!)
-    const segStart = s - railSeg * 0.5
-    const segEnd = s + railSeg * 0.5
-    if (segEnd <= PIER_OPEN_MIN + 0.1 || segStart >= PIER_OPEN_MAX - 0.1) {
-      const pL = pos(s, -7.48, 0)
-      origin.makeRotationY(heading(s)).setPosition(pL.x, pL.y, pL.z)
-      stampGeo(railAcc, unitBox, origin, 0xf6f2e8, 0, 0.96, 0, 0.13, 0.10, railSeg + 0.22, 0, 0, 0, 0.08)
-      if (stepIdx % 2 === 1) {
-        stampGeo(metalAcc, cyl10, origin, 0x16808c, 0, 0.80, 0, 0.055, 0.34, 0.055, 0, 0, 0, 0.10)
-      }
-    } else if (segStart < PIER_OPEN_MIN && segEnd > PIER_OPEN_MIN) {
-      const subLen = PIER_OPEN_MIN - segStart
-      if (subLen > 0.3) {
-        const pL = pos(segStart + subLen * 0.5, -7.48, 0)
-        origin.makeRotationY(heading(segStart + subLen * 0.5)).setPosition(pL.x, pL.y, pL.z)
-        stampGeo(railAcc, unitBox, origin, 0xf6f2e8, 0, 0.96, 0, 0.13, 0.10, subLen + 0.2, 0, 0, 0, 0.08)
-      }
-    } else if (segStart < PIER_OPEN_MAX && segEnd > PIER_OPEN_MAX) {
-      const subLen = segEnd - PIER_OPEN_MAX
-      if (subLen > 0.3) {
-        const pL = pos(PIER_OPEN_MAX + subLen * 0.5, -7.48, 0)
-        origin.makeRotationY(heading(PIER_OPEN_MAX + subLen * 0.5)).setPosition(pL.x, pL.y, pL.z)
-        stampGeo(railAcc, unitBox, origin, 0xf6f2e8, 0, 0.96, 0, 0.13, 0.10, subLen + 0.2, 0, 0, 0, 0.08)
-      }
-    }
 
     // Sleek low white coastal top-rail atop inland garden border
     const pR = pos(s, 7.36, 0)

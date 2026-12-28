@@ -2,9 +2,9 @@ import * as T from 'three'
 
 // Crisp 11:00 AM Amalfi Coast sun direction: warm front-left elevation sculpting facades, curbs, and hero kart.
 export const SUN_DIRECTION = new T.Vector3(-0.42, 0.78, 0.46).normalize()
-// Clear azure coastal horizon sky-mist (zero greenish haze).
-export const HORIZON_COLOR = new T.Color(0x9ed8fa)
-export const FOG_COLOR = new T.Color(0xa6dcfb)
+// Pure luminous sunlit azure horizon shared identically by sky dome, ocean fade, and distance haze (zero seam!).
+export const HORIZON_COLOR = new T.Color(0xb4e3fc)
+export const FOG_COLOR = new T.Color(0xb4e3fc)
 
 export interface AtmosphereHandle {
   sunLight: T.DirectionalLight
@@ -125,16 +125,16 @@ function buildSkyDome(): { mesh: T.Mesh; dispose(): void } {
       void main() {
         vec3 d = normalize(vDir);
         float y = clamp(d.y, 0.0, 1.0);
-        // Clean clear 11AM Riviera azure gradient (zero greenish tint at horizon)
-        vec3 sky = mix(uHorizon, uMidSky, smoothstep(0.015, 0.30, y));
-        sky = mix(sky, uZenith, smoothstep(0.24, 0.85, y));
+        // Pure smooth continuous 11AM Riviera sky gradient: sunlit pale-azure horizon -> luminous azure -> cobalt zenith
+        vec3 sky = mix(uHorizon, uMidSky, smoothstep(0.0, 0.28, y));
+        sky = mix(sky, uZenith, smoothstep(0.22, 0.85, y));
         // Subtle warm golden glow tightly around the sun direction only
         float sunDot = max(0.0, dot(d, normalize(uSunDir)));
-        float mie = pow(sunDot, 22.0) * 0.26 + pow(sunDot, 160.0) * 0.72;
+        float mie = pow(sunDot, 22.0) * 0.24 + pow(sunDot, 160.0) * 0.68;
         sky += uSunHalo * mie;
-        // Seamless horizon continuation matching ocean fog exactly below d.y = 0
+        // Exact continuous match at and below d.y = 0 so distant ocean dissolves seamlessly with zero sky arc!
         if (d.y < 0.0) {
-          sky = mix(uHorizon, vec3(0.42, 0.73, 0.92), clamp(-d.y * 2.5, 0.0, 1.0));
+          sky = uHorizon;
         }
         gl_FragColor = vec4(sky, 1.0);
       }
