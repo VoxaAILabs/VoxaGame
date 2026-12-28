@@ -3,129 +3,94 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/readme/voxagame-lockup-dark.svg" />
   <source media="(prefers-color-scheme: light)" srcset="./docs/assets/readme/voxagame-lockup-light.svg" />
-  <img alt="VOXAGAME" src="./docs/assets/readme/voxagame-lockup-dark.svg" width="340" />
+  <img alt="VOXAGAME" src="./docs/assets/readme/voxagame-lockup-dark.svg" width="280" />
 </picture>
 
 <p><strong>把想法做成游戏，边玩边改。</strong><br />
-开源 AI 游戏工作室，支持 2D 和 3D 创作。</p>
+开源、本地优先的 AI 3D 与 2D 可玩游戏创作工作室。</p>
 
 <p>
   <a href="https://play.bigsmart.cc/create?play=pixel-dash&amp;lang=zh-CN"><strong>在线试玩 ↗</strong></a> &nbsp;·&nbsp;
-  <a href="https://github.com/VoxaAILabs/VoxaGame/releases/download/v0.3.10/VoxaGame-0.3.10-mac-arm64.dmg">下载 Mac 版（Apple 芯片）· DMG v0.3.10</a>
-</p>
-
-<p align="center">
-  <a href="https://voxa3d.ai/?utm_source=voxagame&utm_medium=readme">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/readme/voxa3d-banner-dark.svg" />
-      <source media="(prefers-color-scheme: light)" srcset="./docs/assets/readme/voxa3d-banner-light.svg" />
-      <img alt="Voxa3D — AI 3D 模型生成 · 自动绑骨与动画" src="./docs/assets/readme/voxa3d-banner-light.svg" width="640" />
-    </picture>
-  </a>
+  <a href="https://github.com/VoxaAILabs/VoxaGame/releases/download/v0.3.10/VoxaGame-0.3.10-mac-arm64.dmg">下载 Mac 版（Apple 芯片）· DMG v0.3.10</a> &nbsp;·&nbsp;
+  <a href="https://voxa3d.ai/voxagame/?lang=zh-CN"><strong>官网 ↗</strong></a>
 </p>
 
 <p>
-  <a href="https://voxa3d.ai/voxagame/?lang=zh-CN"><img src="https://img.shields.io/badge/Website-voxa3d.ai%2Fvoxagame-111827?style=flat-square" alt="官网 - voxa3d.ai/voxagame" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-2ea44f?style=flat-square" alt="Apache-2.0 协议" /></a>
   <img src="https://img.shields.io/badge/Three.js-3D-111827?style=flat-square" alt="Three.js 3D" />
-  <a href="https://voxa3d.ai/?utm_source=voxagame&utm_medium=readme"><img src="https://img.shields.io/badge/3D_Assets-Voxa3D-111827?style=flat-square" alt="3D 资产 - Voxa3D" /></a>
   <img src="https://img.shields.io/badge/Phaser-2D-0284c7?style=flat-square" alt="Phaser 2D" />
   <img src="https://img.shields.io/badge/Godot-4-478cbf?style=flat-square" alt="Godot 4" />
+  <a href="https://voxa3d.ai/?utm_source=voxagame&amp;utm_medium=readme"><img src="https://img.shields.io/badge/3D_Assets-Voxa3D-111827?style=flat-square" alt="3D 资产 - Voxa3D" /></a>
 </p>
 
-<p align="center">
-  <a href="./README.md">English</a> &nbsp;·&nbsp;
-  <strong>简体中文</strong> &nbsp;·&nbsp;
-  <a href="./README.ja.md">日本語</a>
-</p>
+<p><a href="./README.md">English</a> &nbsp;·&nbsp; <strong>简体中文</strong> &nbsp;·&nbsp; <a href="./README.ja.md">日本語</a> &nbsp;&nbsp;|&nbsp;&nbsp; <a href="#实时创作工作台">工作台</a> &nbsp;·&nbsp; <a href="#旗舰模板画廊">旗舰模板</a> &nbsp;·&nbsp; <a href="#核心体验">核心体验</a> &nbsp;·&nbsp; <a href="#工程架构">工程架构</a> &nbsp;·&nbsp; <a href="#快速开始">快速开始</a></p>
 
-<p>
-  <a href="https://voxa3d.ai/voxagame/?lang=zh-CN"><strong>官网 ↗</strong></a> &nbsp;·&nbsp;
-  <a href="#实时创作工作台">工作台</a> &nbsp;·&nbsp;
-  <a href="#旗舰模板画廊">旗舰模板</a> &nbsp;·&nbsp;
-  <a href="#核心体验">核心体验</a> &nbsp;·&nbsp;
-  <a href="#工程架构">工程架构</a> &nbsp;·&nbsp;
-  <a href="#快速开始">从源码启动</a> &nbsp;·&nbsp;
-  <a href="https://github.com/VoxaAILabs/VoxaGame/releases">全部版本</a>
-</p>
-
-<img src="./docs/images/showcase-zh.jpg" alt="你的游戏，即刻开玩——月光浮空灯塔岛下，披风小主角从发光石台跃向星光。" width="100%" />
+<img src="./docs/assets/readme/hero-home-zh.webp" alt="VoxaGame macOS 桌面创作工作室 — 实时动态首页展示《橘风冲线》与旗舰 3D 游戏世界" width="100%" />
 
 </div>
+
+<table>
+  <tr>
+    <td width="33.3%" valign="top">
+      <strong>本机优先 + 自带 AI</strong><br />
+      <sub>项目始终以真实可编辑目录保留在你电脑上。支持直连 Codex CLI、Claude Code、Antigravity（ACP）、自有 API Key、Ollama/LM Studio 与 16 项本地 MCP 工具。</sub>
+    </td>
+    <td width="33.3%" valign="top">
+      <strong>多引擎 3D &amp; 2D 创作工坊</strong><br />
+      <sub>自然语言自动路由至 Three.js 3D、Phaser 2D 与可选 Godot 4；内置 5 万/10 万面 GLB 优化、Draco、<a href="https://voxa3d.ai/?utm_source=voxagame&amp;utm_medium=readme">Voxa3D</a> 自动绑骨动画、ElevenLabs 音频与彩绘 9-Slice 游戏 UI。</sub>
+    </td>
+    <td width="33.3%" valign="top">
+      <strong>隔离构建 + 双端自动试玩守卫</strong><br />
+      <sub>每次 AI 修改都在独立副本完成构建，并通过桌面与模拟手机双视口自动试玩验收后才升级版本，随时支持 A/B 对比与一键回滚。</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 
 ## 实时创作工作台
 
 <p align="center">
-  <img src="./docs/assets/readme/workbench-zh.jpg" alt="在 VoxaGame 工作台实机驾驶《玄武岩海湾》的越野车" width="100%" />
+  <img src="./docs/assets/readme/workbench-zh.jpg" alt="《玄武岩海湾》在 VoxaGame macOS 工作台实时运行，右侧显示已通过双端验证的 v2 修订与手感滑条" width="100%" />
 </p>
 
-<p align="center"><em>开过第一道旗门，调一下转向响应，再跑一次同样的弯道。</em></p>
+<p align="center"><em>一句话提出物理或光影改动，经过桌面与触控双端自动验收后，在舞台实时微调手感。</em></p>
+
+<p align="center">
+  <img src="./docs/assets/readme/gameplay-showcase.webp" alt="VoxaGame 引擎内实机录制的 3D 游戏画面：《玄武岩海湾》海岸越野与《橘风冲线》黄昏卡丁车漂移竞速" width="100%" />
+</p>
+
+<p align="center"><em>100% 实机 WebGL/WebGPU 3D 渲染录制——<strong>《玄武岩海湾》</strong>海岸越野与<strong>《橘风冲线》</strong>黄昏海岸卡丁车竞速。</em></p>
 
 ---
 
 ## 旗舰模板画廊
 
-桌面版内置 10 款 Three.js 游戏和 2 款 Phaser 游戏，可直接试玩和改编。也可以从空白项目或 Godot 4 模板开始。
+桌面端内置 10 款 Three.js 3D 游戏与 2 款 Phaser 2D 游戏，开箱即可实机试玩与深度改编；也可从空白项目或 Godot 4 模板起步。
 
 <table>
   <tr>
-    <td align="center" width="33.3%">
-      <img src="./apps/workbench/src/rail-templates-craft/covers/tpl-basalt-cove.webp" alt="玄武岩海湾 · Basalt Cove" width="100%" /><br />
-      <strong>玄武岩海湾 · Basalt Cove</strong><br />
-      <sub><code>Three.js 3D · 海岸越野</code></sub>
-    </td>
     <td align="center" width="33.3%">
       <img src="./apps/workbench/src/rail-templates-craft/covers/tpl-citrus-circuit.webp" alt="橘风冲线 · Citrus Circuit" width="100%" /><br />
       <strong>橘风冲线 · Citrus Circuit</strong><br />
       <sub><code>Three.js 3D · 卡丁车竞速</code></sub>
     </td>
     <td align="center" width="33.3%">
-      <img src="./apps/workbench/src/rail-templates-craft/covers/tpl-brasswind-skyport.webp" alt="铜风浮港 · Brasswind Skyport" width="100%" /><br />
-      <strong>铜风浮港 · Brasswind Skyport</strong><br />
-      <sub><code>Three.js 3D · 浮空港探索</code></sub>
-    </td>
-  </tr>
-  <tr>
-    <td align="center" width="33.3%">
-      <img src="./docs/assets/readme/templates/reedlight-post.webp" alt="苇灯邮航 · Reedlight Post" width="100%" /><br />
-      <strong>苇灯邮航 · Reedlight Post</strong><br />
-      <sub><code>Three.js 3D · 休闲河谷摆渡</code></sub>
+      <img src="./apps/workbench/src/rail-templates-craft/covers/tpl-basalt-cove.webp" alt="玄武岩海湾 · Basalt Cove" width="100%" /><br />
+      <strong>玄武岩海湾 · Basalt Cove</strong><br />
+      <sub><code>Three.js 3D · 海岸越野</code></sub>
     </td>
     <td align="center" width="33.3%">
-      <img src="./docs/assets/readme/templates/unbound-nightline.webp" alt="午夜赛线 · UNBOUND // NIGHTLINE" width="100%" /><br />
-      <strong>午夜赛线 · UNBOUND // NIGHTLINE</strong><br />
-      <sub><code>Three.js 3D · 霓虹街头竞速</code></sub>
-    </td>
-    <td align="center" width="33.3%">
-      <img src="./docs/assets/readme/templates/breakwater-ops.webp" alt="断潮行动 · Operation Breakwater" width="100%" /><br />
+      <img src="./apps/workbench/src/rail-templates-craft/covers/tpl-breakwater-ops.webp" alt="断潮行动 · Operation Breakwater" width="100%" /><br />
       <strong>断潮行动 · Operation Breakwater</strong><br />
       <sub><code>Three.js 3D · 3D 战术射击</code></sub>
     </td>
   </tr>
   <tr>
     <td align="center" width="33.3%">
-      <img src="./docs/assets/readme/templates/alpine-drift.webp" alt="极雪御行 · Alpine Drift" width="100%" /><br />
-      <strong>极雪御行 · Alpine Drift</strong><br />
-      <sub><code>Three.js 3D · 雪山滑雪动作</code></sub>
-    </td>
-    <td align="center" width="33.3%">
-      <img src="./docs/assets/readme/templates/pixel-dash.webp" alt="像素跃迁 · Pixel Dash" width="100%" /><br />
-      <a href="https://play.bigsmart.cc/create?play=pixel-dash&amp;lang=zh-CN"><strong>像素跃迁 · Pixel Dash ↗</strong></a><br />
-      <sub><code>Phaser 2D · 横版 3C 跑酷</code></sub>
-    </td>
-    <td align="center" width="33.3%">
-      <img src="./docs/assets/readme/templates/gate-rush.webp" alt="星门战团 · Gatefront Legion" width="100%" /><br />
-      <strong>星门战团 · Gatefront Legion</strong><br />
-      <sub><code>Phaser 2D · 9:16 战团战役</code></sub>
-    </td>
-  </tr>
-  <tr>
-    <td align="center" width="33.3%">
-      <img src="./apps/workbench/src/rail-templates-craft/covers/tpl-atelier-chronometer.webp" alt="星晷工坊 · Atelier Chronometer" width="100%" /><br />
-      <strong>星晷工坊 · Atelier Chronometer</strong><br />
-      <sub><code>Three.js 3D · 机械雕塑</code></sub>
+      <img src="./apps/workbench/src/rail-templates-craft/covers/tpl-open-world-racing.webp" alt="开放世界赛车 · Open-World Racing" width="100%" /><br />
+      <strong>开放世界赛车 · Open-World Racing</strong><br />
+      <sub><code>Three.js 3D · 街头竞速与自由漫游</code></sub>
     </td>
     <td align="center" width="33.3%">
       <img src="./apps/workbench/src/rail-templates-craft/covers/tpl-runespire-vale.webp" alt="圣符峡谷 · Aegis of Glory" width="100%" /><br />
@@ -133,9 +98,43 @@
       <sub><code>Three.js 3D · 5v5 峡谷竞技</code></sub>
     </td>
     <td align="center" width="33.3%">
-      <img src="./apps/workbench/src/rail-templates-craft/covers/tpl-open-world-racing.webp" alt="开放世界赛车 · Open-World Racing" width="100%" /><br />
-      <strong>开放世界赛车 · Open-World Racing</strong><br />
-      <sub><code>Three.js 3D · 自由驾驶</code></sub>
+      <img src="./apps/workbench/src/rail-templates-craft/covers/tpl-unbound-nightline.webp" alt="午夜赛线 · UNBOUND // NIGHTLINE" width="100%" /><br />
+      <strong>午夜赛线 · UNBOUND // NIGHTLINE</strong><br />
+      <sub><code>Three.js 3D · 霓虹街头竞速</code></sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="33.3%">
+      <img src="./apps/workbench/src/rail-templates-craft/covers/tpl-brasswind-skyport.webp" alt="铜风浮港 · Brasswind Skyport" width="100%" /><br />
+      <strong>铜风浮港 · Brasswind Skyport</strong><br />
+      <sub><code>Three.js 3D · 浮空港探索</code></sub>
+    </td>
+    <td align="center" width="33.3%">
+      <img src="./apps/workbench/src/rail-templates-craft/covers/tpl-atelier-chronometer.webp" alt="星晷工坊 · Atelier Chronometer" width="100%" /><br />
+      <strong>星晷工坊 · Atelier Chronometer</strong><br />
+      <sub><code>Three.js 3D · 精密机械雕塑</code></sub>
+    </td>
+    <td align="center" width="33.3%">
+      <img src="./apps/workbench/src/rail-templates-craft/covers/tpl-alpine-drift.webp" alt="极雪御行 · Alpine Drift" width="100%" /><br />
+      <strong>极雪御行 · Alpine Drift</strong><br />
+      <sub><code>Three.js 3D · 雪山滑雪动作</code></sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="33.3%">
+      <img src="./apps/workbench/src/media/tpl-reedlight-post.webp" alt="苇灯邮航 · Reedlight Post" width="100%" /><br />
+      <strong>苇灯邮航 · Reedlight Post</strong><br />
+      <sub><code>Three.js 3D · 休闲河谷摆渡</code></sub>
+    </td>
+    <td align="center" width="33.3%">
+      <img src="./apps/workbench/src/rail-templates-craft/covers/tpl-pixel-dash.webp" alt="像素跃迁 · Pixel Dash" width="100%" /><br />
+      <a href="https://play.bigsmart.cc/create?play=pixel-dash&amp;lang=zh-CN"><strong>像素跃迁 · Pixel Dash ↗</strong></a><br />
+      <sub><code>Phaser 2D · 横版 3C 跑酷</code></sub>
+    </td>
+    <td align="center" width="33.3%">
+      <img src="./apps/workbench/src/rail-templates-craft/covers/tpl-gate-rush.webp" alt="星门战团 · Gatefront Legion" width="100%" /><br />
+      <strong>星门战团 · Gatefront Legion</strong><br />
+      <sub><code>Phaser 2D · 9:16 战团战役</code></sub>
     </td>
   </tr>
 </table>
@@ -147,14 +146,14 @@
 <table>
   <tr>
     <td width="50%" valign="top">
-      <img src="./docs/assets/readme/feature-home-zh.jpg" alt="从一款游戏或一句话开始" width="100%" /><br />
-      <strong>从一款游戏或一句话开始</strong><br />
-      <sub>从首页选一款游戏改编，或写下想法、附上参考图，创作自己的游戏。</sub>
+      <img src="./docs/assets/readme/feature-home-zh.jpg" alt="VoxaGame 浅色主题首页展示《玄武岩海湾》与旗舰 3D 模板" width="100%" /><br />
+      <strong>从一个世界或一句话开始</strong><br />
+      <sub>深浅双色主题无缝切换，从首页任选旗舰作品改编，附上参考图从零原创，或一键继续最近项目。</sub>
     </td>
     <td width="50%" valign="top">
       <img src="./docs/assets/readme/feature-3d-zh.jpg" alt="内置 3D 资产管线 + Voxa3D 自动绑骨" width="100%" /><br />
-      <strong>内置 3D 资产管线 + <a href="https://voxa3d.ai/?utm_source=voxagame&utm_medium=readme">Voxa3D</a> 自动绑骨</strong><br />
-      <sub>支持通过 <a href="https://voxa3d.ai/?utm_source=voxagame&utm_medium=readme"><strong>Voxa3D</strong></a> 图生 10 万面 PBR 模型、2K 贴图与 Draco 压缩、T-Pose 自动绑骨动画，以及 CC0 ambientCG PBR 与 HDRI。</sub>
+      <strong>内置 3D 资产管线 + <a href="https://voxa3d.ai/?utm_source=voxagame&amp;utm_medium=readme">Voxa3D</a> 自动绑骨</strong><br />
+      <sub>支持通过 <a href="https://voxa3d.ai/?utm_source=voxagame&amp;utm_medium=readme"><strong>Voxa3D</strong></a> 图生 10 万面 PBR 模型、2K 贴图与 Draco 压缩、T-Pose 自动绑骨动画，以及 CC0 ambientCG PBR 与 HDRI。</sub>
     </td>
   </tr>
   <tr>
@@ -166,7 +165,7 @@
     <td width="50%" valign="top">
       <img src="./docs/assets/readme/feature-share-zh.jpg" alt="多引擎自动路由与一键手机扫码分享" width="100%" /><br />
       <strong>多引擎自动路由 + 一键开玩与扫码分享</strong><br />
-      <sub>自动匹配 Three.js 3D / Phaser 2D / Godot 4，一键试玩改编与手机扫码分享。</sub>
+      <sub>自动匹配 Three.js 3D / Phaser 2D / Godot 4，一键试玩改编与同局域网手机扫码分享。</sub>
     </td>
   </tr>
 </table>
@@ -192,7 +191,7 @@
 
 ## 快速开始
 
-当前安装包适用于搭载 Apple 芯片的 Mac。Windows 和 Intel Mac 用户可按以下步骤从源码启动。
+当前预编译安装包适用于搭载 Apple 芯片的 Mac（[查看全部版本](https://github.com/VoxaAILabs/VoxaGame/releases)）。Windows 与 Intel Mac 用户可按以下步骤从源码启动。
 
 需要 **Node.js 22.19+**、**pnpm 10.x** 以及本机 Chromium 系浏览器（用于自动试玩验证）。
 
@@ -205,12 +204,22 @@ pnpm --dir apps/desktop start
 ```
 
 - **实时开发模式**：运行 `pnpm dev:ui` 启动桌面应用并开启工作台热构建。
-- **中英文切换**：在应用 **设置** 中可随时无缝切换 **简体中文** 与 **English**。
+- **语言与主题切换**：在应用 **设置** 中可随时无缝切换 **简体中文 / English** 及 **深色 / 浅色** 主题。
 - **可选扩展能力**：按需接入 **[Voxa3D](https://voxa3d.ai/?utm_source=voxagame&utm_medium=readme)**（图生 3D 模型、T-Pose 自动绑骨与动画——可在 [voxa3d.ai](https://voxa3d.ai/?utm_source=voxagame&utm_medium=readme) 获取 API Key）、**ElevenLabs**（音效/配乐）、**Gemini TTS**、**Godot 4** 引擎插件，或通过 **设置 → 外部 Agent (MCP)** 与 `node cli/dist/index.js --help` 连接外部 Agent。
 
 ---
 
 ## Voxa AI Labs 生态
+
+<p align="center">
+  <a href="https://voxa3d.ai/?utm_source=voxagame&amp;utm_medium=readme">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/readme/voxa3d-banner-dark.svg" />
+      <source media="(prefers-color-scheme: light)" srcset="./docs/assets/readme/voxa3d-banner-light.svg" />
+      <img alt="Voxa3D — AI 3D 模型生成 · 自动绑骨与动画" src="./docs/assets/readme/voxa3d-banner-light.svg" width="640" />
+    </picture>
+  </a>
+</p>
 
 | **[VoxaGame 官网 ↗](https://voxa3d.ai/voxagame/?lang=zh-CN)** | **[Voxa3D ↗](https://voxa3d.ai/?utm_source=voxagame&utm_medium=readme)** |
 | :--- | :--- |
