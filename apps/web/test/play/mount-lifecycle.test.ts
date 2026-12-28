@@ -23,7 +23,7 @@ describe("Single-active mount invariant, generation state machine, and forced te
       pages: [{ batchId: "timeouts", catalogRevision: 1, nextCursor: null, cards }],
     });
     const mountFactory = new FakePlayMountFactory(clock, { autoHandshake: false });
-    const controller = new PlayFeedController({ client, mountFactory, clock, storage });
+    const controller = new PlayFeedController({ client, mountFactory, clock, storage, bootTimeoutMs: 8_000 });
     await controller.start();
     for (let attempt = 0; attempt < 3; attempt++) {
       if (attempt > 0) await controller.retryCurrentCard();
@@ -59,7 +59,7 @@ describe("Single-active mount invariant, generation state machine, and forced te
       pages: [{ batchId: "reload", catalogRevision: 1, nextCursor: null, cards }],
     });
     const mountFactory = new FakePlayMountFactory(clock, { autoHandshake: false });
-    const controller = new PlayFeedController({ client, mountFactory, clock, storage });
+    const controller = new PlayFeedController({ client, mountFactory, clock, storage, bootTimeoutMs: 8_000 });
     await controller.start();
     expect(controller.getState().activeError?.code).toBe("BOOT_INTERRUPTED");
     await controller.swipeNext("programmatic");
@@ -443,17 +443,19 @@ describe("Single-active mount invariant, generation state machine, and forced te
       client,
       mountFactory,
       clock,
-      bootTimeoutMs: 2_000,
     });
 
     await controller.start();
     const mount0 = mountFactory.latestMount!;
 
     // HELLO alone does NOT reveal iframe
+    await clock.advanceAndFlush(12_000);
     mount0.emitToHost("HELLO", {
       challenge: mount0.config.challenge,
       declarations: makeFixtureDeclarations(),
     });
+    await clock.advanceAndFlush(14_000);
+    expect(mount0.closed).toBe(false);
     expect(controller.getState().iframeRevealed).toBe(false);
 
     // FIRST_FRAME alone does NOT reveal iframe
@@ -473,7 +475,9 @@ describe("Single-active mount invariant, generation state machine, and forced te
     const mount1 = mountFactory.latestMount!;
     expect(controller.getState().iframeRevealed).toBe(false);
 
-    await clock.advanceAndFlush(2_000);
+    await clock.advanceAndFlush(12_000);
+    mount1.emitToHost("HELLO", {challenge: mount1.config.challenge, declarations: makeFixtureDeclarations()});
+    await clock.advanceAndFlush(48_000);
     expect(mount1.closed).toBe(true);
     expect(mount1.destroyReason).toBe("load_timeout");
     expect(controller.getState().phase).toBe("error");

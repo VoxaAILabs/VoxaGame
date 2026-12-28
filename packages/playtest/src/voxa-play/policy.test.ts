@@ -179,15 +179,17 @@ it("requires actual hold duration and a changing two-finger span for pinch", () 
   expect(() => checkCapabilities({ ...multi, action: spread })).not.toThrow();
 });
 
-it("keeps the original lifecycle declaration while allowing software rendering wall time", () => {
+it("allows cold scene loading on both renderers without extending control deadlines", () => {
   expect(renderTimeout(input)).toBe(1000);
   expect(renderTimeout({ ...input, softwareRendering: true })).toBe(60_000);
   expect(input.declarations.lifecycle.timeoutMs).toBe(1000);
   const software = { ...input, softwareRendering: true, declarations: {
     ...input.declarations, lifecycle: { ...input.declarations.lifecycle, timeoutMs: 5000 },
   } };
-  for (const type of ["HELLO", "READY", "FIRST_FRAME", "INPUT_READY", "STARTED"] as const) {
-    expect(protocolTimeout(input, type)).toBe(1000);
+  expect(protocolTimeout(input, "HELLO")).toBe(60_000);
+  expect(protocolTimeout(software, "HELLO")).toBe(60_000);
+  for (const type of ["READY", "FIRST_FRAME", "INPUT_READY", "START", "STARTED"] as const) {
+    expect(protocolTimeout(input, type)).toBe(30_000);
     expect(protocolTimeout(software, type)).toBe(30_000);
   }
   for (const type of ["SET_MUTED", "AUDIO_STATE", "PAUSE", "PAUSED", "RESUME", "RESUMED", "TEARDOWN", "DISPOSED"] as const) {
