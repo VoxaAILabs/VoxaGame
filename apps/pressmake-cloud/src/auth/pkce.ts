@@ -24,9 +24,13 @@ export function bytesToBase64Url(bytes: Uint8Array): string {
 
 export async function sha256Bytes(input: Uint8Array | string): Promise<Uint8Array> {
   const data = typeof input === "string" ? TEXT_ENCODER.encode(input) : input;
-  const copy = new Uint8Array(data.byteLength);
-  copy.set(data);
-  const digest = await crypto.subtle.digest("SHA-256", copy);
+  // Web Crypto snapshots its input. Avoid another full upload-sized copy,
+  // preserving the exact range of views and copying unsupported backing stores.
+  const buffer = data.buffer;
+  const bytes = buffer instanceof ArrayBuffer && !("resizable" in buffer && buffer.resizable)
+    ? new Uint8Array(buffer, data.byteOffset, data.byteLength)
+    : new Uint8Array(data);
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
   return new Uint8Array(digest);
 }
 
