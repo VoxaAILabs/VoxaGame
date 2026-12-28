@@ -22,6 +22,7 @@ it("builds production Workbench without sourcemaps, removes prior dev maps, and 
 
   expect((await readdir(outDir)).sort()).toEqual(["app.js", "cloud-community", "cloud-publish", "creator-craft", "glb-webgl.js", "home-art", "index.html", "live-growth", "media", "model-switcher", "rail-templates-craft", "session", "slot-adoption", "studio-ux", "styles", "styles.css", "version-history", "vfx-webgl.js", "workshop"]);
   expect((await readdir(path.join(outDir, "home-art"))).sort()).toEqual([
+    "basalt.webp", "circuit.mp4", "circuit.webp", "cove.mp4",
     "kart.webp", "pixel-dash.webp", "reedlight-post.webp", "unbound-nightline.webp", "voxa3d-logo.svg", "wind.svg",
   ]);
   const mediaFiles = (await readdir(path.join(outDir, "media"))).sort();

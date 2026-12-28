@@ -7,10 +7,12 @@ describe("Desktop Workbench CSP & Renderer MIME hygiene", () => {
     const cspBlock = src.match(/function buildDesktopWorkbenchCsp\([\s\S]*?\n\}/)?.[0] ?? "";
     expect(cspBlock).toContain(`"script-src 'self' 'wasm-unsafe-eval'"`);
     expect(cspBlock).toContain(`"connect-src 'none'"`);
+    expect(cspBlock).toContain(`"media-src 'self' data: blob:"`);
     expect(cspBlock).not.toContain("'unsafe-eval'");
 
     const mimeBlock = src.match(/const RENDERER_MIME:[\s\S]*?\n\};/)?.[0] ?? "";
     expect(mimeBlock).toContain(`".wasm": "application/wasm"`);
+    expect(mimeBlock).toContain(`".mp4": "video/mp4"`);
   });
 
   it("serves the on-demand VFX script and stylesheet under the Workbench origin", async () => {
