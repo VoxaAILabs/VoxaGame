@@ -6,6 +6,7 @@ import type { WorkbenchSurface } from "./types.js";
 type HomeGame = { skeletonId: string; engineId: "three-3d" | "phaser-2d" };
 type Feature = {
   art: string;
+  poster?: string;
   movie?: string;
   game: HomeGame | null;
   "zh-CN": [name: string, category: string, idea: string];
@@ -14,7 +15,7 @@ type Feature = {
 
 export const HOME_FEATURES: readonly Feature[] = [
   {
-    art: "circuit", movie: "circuit",
+    art: "circuit", movie: "circuit", poster: "./media/tpl-citrus-circuit.webp",
     game: { skeletonId: "citrus-circuit", engineId: "three-3d" },
     "zh-CN": ["橘风冲线", "3D 卡丁车竞速", "做个 3D 卡丁车游戏。让戴护目镜的小浣熊在海边小镇漂移过弯，松开空格喷火加速，冲过终点！"],
     "en-US": ["Citrus Circuit", "3D kart racing", "Make a seaside kart racer with a raccoon at the wheel. Drift through turns and release to boost."],
@@ -45,7 +46,7 @@ export const HOME_FEATURES: readonly Feature[] = [
 ];
 
 export const FIRST_FEATURE = HOME_FEATURES[0]!;
-const posterUrl = (item: Feature) => "./home-art/" + item.art + ".webp";
+const posterUrl = (item: Feature) => item.poster ?? `./home-art/${item.art}.webp`;
 const movieUrl = (item: Feature) => "./home-art/" + item.movie + ".mp4";
 
 export function createHomeShowcase(options: {

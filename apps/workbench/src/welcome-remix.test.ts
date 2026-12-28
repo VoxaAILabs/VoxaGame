@@ -14,9 +14,10 @@ describe("Home showcase", () => {
     for (const item of HOME_FEATURES) {
       expect(item["en-US"].join(" ")).not.toMatch(/[一-龥]/);
       expect(item["zh-CN"].every(text => /[一-龥]/.test(text))).toBe(true);
-      if (item.game && item !== FIRST_FEATURE) {
+      if (item.game) {
         expect(findStudioTemplate(item.game.skeletonId)).toMatchObject({
           engineId: item.game.engineId, name: item["en-US"][0], nameZh: item["zh-CN"][0],
+          ...(item.poster && { coverImage: item.poster }),
         });
       }
     }
