@@ -262,7 +262,7 @@ export function buildTrackAndRoadside(scene: T.Scene, textures: CitrusTextures):
   const roadMat = new T.MeshStandardMaterial({
     map: textures.asphalt.map,
     normalMap: textures.asphalt.normalMap,
-    normalScale: new T.Vector2(0.38, 0.38),
+    normalScale: new T.Vector2(0.29, 0.29),
     roughnessMap: textures.asphalt.roughnessMap,
     roughness: 0.90,
     metalness: 0.0,
@@ -326,20 +326,21 @@ export function buildTrackAndRoadside(scene: T.Scene, textures: CitrusTextures):
         float curveLoad = clamp(vRoadMeta.x, 0.0, 1.0);
         float uL = vRoadMeta.y;
         float vT = vRoadMeta.z * 0.5;
-        float driftShift = sin(vT * 0.38) * 0.036;
-        float s0 = exp(-pow((uL - (0.095 + driftShift * 0.5)) / 0.015, 2.0));
-        float s1 = exp(-pow((uL - (0.155 + driftShift)) / 0.018, 2.0));
-        float s2 = exp(-pow((uL - (0.230 + driftShift)) / 0.017, 2.0));
-        float s3 = exp(-pow((uL - (0.350 + driftShift * 0.6)) / 0.019, 2.0));
-        float s4 = exp(-pow((uL - (0.475 - driftShift * 0.4)) / 0.018, 2.0));
-        float s5 = exp(-pow((uL - (0.625 - driftShift * 0.7)) / 0.019, 2.0));
-        float s6 = exp(-pow((uL - (0.745 - driftShift)) / 0.018, 2.0));
-        float s7 = exp(-pow((uL - (0.835 - driftShift)) / 0.016, 2.0));
-        float s8 = exp(-pow((uL - (0.905 - driftShift * 0.5)) / 0.015, 2.0));
-        float skNoise = 0.66 + 0.34 * rNoise(vec2(uL * 58.0, vT * 2.2));
-        float skidArcs = clamp((s0 * 0.95 + s1 * 1.12 + s2 * 1.08 + s3 * 0.95 + s4 * 0.88 + s5 * 0.95 + s6 * 1.10 + s7 * 1.12 + s8 * 0.95) * skNoise, 0.0, 1.0);
-        float skidAmt = skidArcs * mix(0.42, 0.96, smoothstep(0.03, 0.52, curveLoad));
-        diffuseColor.rgb *= (1.0 - skidAmt * 0.72);
+        // Rubber accumulates in paired tracks, with a different entry angle,
+        // rubber load and run-out for each pass through a bend.
+        float skidAmt = 0.;
+        for(int lane = 0; lane < 6; lane++) {
+          float k = float(lane);
+          float lead = sin(vT * (.235+k*.013) + k*5.73);
+          float offset = .119 + k*.143 + .044*lead + .017*sin(k*3.1+vT*.82);
+          float width = .0051 + .0041 * (1. + sin(k*1.71 + vT*.63));
+          float wheel = abs(uL - offset) - .052;
+          float intensity = exp(-wheel*wheel/(width*width));
+          float rubber = .63 + .24*sin(17.2*k + .584*vT) + .11*lead;
+          skidAmt += intensity * rubber * (.52 + gritMix*.8);
+        }
+        skidAmt = clamp(skidAmt, 0., 1.) * mix(.47,.92,smoothstep(.06,.79,curveLoad));
+        diffuseColor.rgb *= (1.0 - skidAmt * 0.48);
 
         // Subtle lighter warm dusty coastal gravel feathering right beside inner & outer curbs
         float shoulderDust = (1.0 - smoothstep(0.018, 0.095, min(uL, 1.0 - uL))) * (0.45 + 0.55 * m2);
@@ -351,7 +352,7 @@ export function buildTrackAndRoadside(scene: T.Scene, textures: CitrusTextures):
         // Matte gritty tarmac (0.80..0.95) with subtly smoother worn dark rubber drift arcs!
         float cRoughVar = (rNoise(vRoadWorldPos.xz * 0.11) - 0.5) * 0.10;
         float fineR = (rNoise(vRoadWorldPos.xz * 34.0) - 0.5) * 0.11;
-        roughnessFactor = clamp(roughnessFactor + cRoughVar + fineR - skidAmt * 0.14, 0.66, 0.95);`,
+        roughnessFactor = clamp(roughnessFactor + cRoughVar + fineR + skidAmt * 0.05, 0.81, 0.95);`,
       )
       .replace(
         '#include <opaque_fragment>',
@@ -364,7 +365,7 @@ export function buildTrackAndRoadside(scene: T.Scene, textures: CitrusTextures):
         float roadGlint = pow(max(0.0, hVec.y), 36.0) * graze * (0.12 + 1.45 * sparkle);
         float sunForward = pow(max(0.0, dot(normalize(vec3(-vDir.x, 0.0, -vDir.z)), normalize(vec3(sDir.x, 0.0, sDir.z)))), 2.4);
         outgoingLight += vec3(1.0, 0.78, 0.44) * min(roadGlint, 0.22) * (0.03 + 0.06 * sunForward);
-        outgoingLight = min(outgoingLight, vec3(0.76, 0.66, 0.54));
+        outgoingLight = min(outgoingLight,vec3(.76,.66,.54)) * (1. - .22*skidAmt);
         #include <opaque_fragment>`,
       )
   }
@@ -385,6 +386,7 @@ export function buildTrackAndRoadside(scene: T.Scene, textures: CitrusTextures):
       if (dashed && k % 7 > 2) continue
       const s0 = k * paintSegLen
       const s1 = (k + 1) * paintSegLen
+      if (dashed && s0 > 41 && s0 < 120) continue
       if (dashed && abs(((s0 - gate + length * 1.5) % length) - length * 0.5) < 2.2) continue
       const f0 = trackFrame(s0)
       const f1 = trackFrame(s1)
@@ -565,35 +567,53 @@ export function buildTrackAndRoadside(scene: T.Scene, textures: CitrusTextures):
     (step) => tmpCol.copy(cDry).multiplyScalar(0.92 + 0.08 * sin(step * 1.67 + 1.4)),
   )
 
-  // Staggered subtle 3D weathered fieldstone relief blocks hugging the dry-stone wall face tightly (zero jutting boxes on tight curves!)
+  // Individual fieldstones. Both ends follow the actual offset
+  // curve, so the masonry wraps the apex without box corners poking out.
   const origin = new T.Matrix4()
-  const blockTones = [0xd8c4a2, 0xcab28e, 0xe0ceb0, 0xbea686, 0xd2bd9c]
-  for (let s = 2.0; s < length; s += 2.65) {
-    if (abs(bend(s)) > 0.040) continue
-    const ptB = pos(s, 7.11, 0)
-    origin.makeRotationY(heading(s)).setPosition(ptB.x, ptB.y, ptB.z)
-    const courseY = 0.22 + (Math.floor(s * 1.7) % 3) * 0.20
-    const stoneL = 0.34 + rand() * 0.32
-    const stoneH = 0.15 + rand() * 0.05
-    const protrude = 0.016 + rand() * 0.018
-    stampGeo(
-      dryStoneAcc,
-      unitBox,
-      origin,
-      blockTones[Math.floor(s) % blockTones.length],
-      -protrude,
-      courseY,
-      0,
-      0.11,
-      stoneH,
-      stoneL,
-      (rand() - 0.5) * 0.025,
-      (rand() - 0.5) * 0.025,
-      (rand() - 0.5) * 0.03,
-      0.24,
-      0.32,
-    )
+  const relief = newAcc()
+  const stoneRand = makeRand(8851)
+  const blockTones = [0xc39b82, 0xe4b597, 0xd6b097, 0xae8b79, 0xcea696]
+  const facets = [[-1,-.73],[-.86,-1],[.79,-1],[1,-.65],[1,.64],[.89,1],[-.81,1],[-1,.76]]
+  for (let j=0; j<4; j++) {
+    const cap = j === 3
+    for (let s=0; s<length;) {
+      const run = Math.min(length-s, (cap ? .57 : .316) + stoneRand()*.441)
+      const half = (run-.013)*.5
+      const cy = cap ? .793 : .105 + j*.235
+      const ry = cap ? .108 : .124
+      const face = (cap ? 6.924 : 6.978) + stoneRand()*.051
+      const tint = new T.Color(cap ? 0xe3c6aa : blockTones[Math.floor(stoneRand()*5)])
+      tint.multiplyScalar((.78+.22*stoneRand())*(.41+j*.17))
+      const base = relief.p.length/3
+      const lean = (stoneRand()-.5)*.028
+      for (let k=0; k<3; k++) {
+        for (const [u,v] of facets) {
+          const along = s + run*.5 + u*(half - [0,.006,.036][k])
+          const y = cy + v*(ry - [0,.004,.029][k]) + u*lean + (stoneRand()-.5)*.018
+          const x = [cap ? 8.028 : 7.18,face+.024,face][k] + stoneRand()*.017
+          const point = pos(along,x,y)
+          const normal = new T.Vector3(k === 0 ? 0 : -1, k === 2 ? 0 : v*1.27,k === 2 ? 0 : -u*.37)
+            .normalize().applyAxisAngle(new T.Vector3(0,1,0),heading(along))
+          const shade = [.696,.916,1][k]*(.95+.07*v)
+          relief.p.push(...point.toArray())
+          relief.n.push(...normal.toArray())
+          relief.c.push(tint.r*shade,tint.g*shade,tint.b*shade)
+          relief.uv.push(along*.229, (y + x*.8)*.24)
+        }
+      }
+      for (let i=0; i<16; i++) {
+        const a = base+i, b = i%8===7 ? a-7 : a+1
+        relief.i.push(a,a+8,b,b,a+8,b+8)
+      }
+      for (let i=1; i<7; i++) relief.i.push(base+16,base+17+i,base+16+i)
+      s += run
+    }
   }
+  const reliefMat = new T.MeshStandardMaterial({
+    map: textures.karst, roughness: .91, vertexColors: true, side: T.DoubleSide,
+  })
+  const stones = buildAccMesh(relief, reliefMat, group)
+  disposables.push(stones.geometry,reliefMat)
 
   // Smooth continuous spline-following weathered limestone coping capstones crowning both dry-stone walls
   // (ZERO jagged rectangular stair-stepping on curves — matches reference.jpg's smooth curved stone coping!)
@@ -723,7 +743,7 @@ export function buildTrackAndRoadside(scene: T.Scene, textures: CitrusTextures):
       { x: -7.24, y: 0.78, u: 1.0, shade: 0.86 },
       { x: -7.28, y: 0.74, u: 1.08, shade: 0.72 },
       { x: -7.28, y: 0.48, u: 1.18, shade: 0.68 },
-    ],
+    ].reverse(),
     0.25,
     (step) => tmpCol.copy(cGalv).multiplyScalar(0.95 + 0.05 * sin(step * 1.3)),
     (step, s0) => (step >= PIER_STEP_START && step < PIER_STEP_END) || isSeawardStoneParapet(s0 + WALL_SEG_LEN * 0.5),
@@ -850,7 +870,7 @@ export function buildTrackAndRoadside(scene: T.Scene, textures: CitrusTextures):
   const guardrailMat = new T.MeshStandardMaterial({
     roughness: 0.34,
     metalness: 0.80,
-    envMapIntensity: 1.15,
+    envMapIntensity: 1.37,
     vertexColors: true,
   })
   const metalMat = new T.MeshStandardMaterial({

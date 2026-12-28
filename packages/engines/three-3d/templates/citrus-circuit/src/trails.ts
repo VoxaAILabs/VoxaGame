@@ -2,11 +2,50 @@ import * as T from 'three'
 import { Race } from './race'
 import { canvasTexture } from './coast'
 
+export function makeSmokeTexture() {
+  return canvasTexture(128, 128, (c) => {
+    c.clearRect(0, 0, 128, 128)
+    // Seeded value noise gives every rotating puff a folded translucent
+    // boundary. The radial falloff is zero before the card's edges.
+    const pixels = c.createImageData(128, 128)
+    function hash(x: number, y: number) {
+      const h = Math.sin(x * 117.3 + y * 319.8) * 15113.925
+      return h - Math.floor(h)
+    }
+    function layer(u: number, v: number) {
+      const i = Math.floor(u),
+        j = Math.floor(v)
+      const x = u - i,
+        y = v - j
+      return (
+        (hash(i, j) * (1 - x) + hash(i + 1, j) * x) * (1 - y) +
+        (hash(i, j + 1) * (1 - x) + hash(i + 1, j + 1) * x) * y
+      )
+    }
+    for (let y = 0; y < 128; y++)
+      for (let x = 0; x < 128; x++) {
+        const radius = Math.hypot(x - 64, y - 64) / 62
+        const wave =
+          layer(x / 24, y / 24) * 0.52 +
+          layer(x / 11, y / 11) * 0.28 +
+          layer(x / 5, y / 5) * 0.14 +
+          layer(x / 2, y / 2) * 0.06
+        const d = Math.max(0, Math.min(1, (1 - radius) * 1.42 + wave * 1.58 - 1.11))
+        const a = 4 * (y * 128 + x)
+        pixels.data[a] = 234 + wave * 21
+        pixels.data[a + 1] = 210 + wave * 34
+        pixels.data[a + 2] = 196 + wave * 38
+        pixels.data[a + 3] = d * d * (3 - 2 * d) * wave * 186
+      }
+    c.putImageData(pixels, 0, 0)
+  })
+}
+
 // Seamless dark rubber tire skid ribbons, billowing golden-hour sunlit coastal tire smoke,
 // HDR additive full-charge starbursts, and soft exhaust bloom halos!
-export function trails(scene: T.Scene, root: T.Group, r: Race) {
+export function trails(scene: T.Scene, root: T.Group, r: Race, smokeTex: T.Texture) {
   // Match upgraded wide rear wheel stance (x = ±1.08, z = 0.88)
-  const wheels = [-1, 1].map((side) => new T.Vector3(side * 1.08, 0.030, 0.88))
+  const wheels = [-1, 1].map((side) => new T.Vector3(side * 1.08, 0.03, 0.88))
   const prevPos = wheels.map((p) => p.clone())
   const maxSegs = 82
 
@@ -17,7 +56,7 @@ export function trails(scene: T.Scene, root: T.Group, r: Race) {
     grad.addColorStop(0.0, 'rgba(14,14,20,0)')
     grad.addColorStop(0.14, 'rgba(14,14,20,0.78)')
     grad.addColorStop(0.32, 'rgba(14,14,20,0.34)')
-    grad.addColorStop(0.50, 'rgba(14,14,20,0.82)')
+    grad.addColorStop(0.5, 'rgba(14,14,20,0.82)')
     grad.addColorStop(0.68, 'rgba(14,14,20,0.34)')
     grad.addColorStop(0.86, 'rgba(14,14,20,0.78)')
     grad.addColorStop(1.0, 'rgba(14,14,20,0)')
@@ -118,49 +157,40 @@ export function trails(scene: T.Scene, root: T.Group, r: Race) {
 
   const ribbons = [createTireRibbon(), createTireRibbon()]
 
-  // Organic multi-octave tattered coastal smoke wisp (soft feathered irregular cloud, ZERO countable round dots!)
-  const smokeTex = canvasTexture(128, 128, (c) => {
-    c.clearRect(0, 0, 128, 128)
-    const lobes: readonly [number, number, number, number][] = [
-      [64, 64, 34, 0.24],
-      [44, 56, 28, 0.19],
-      [84, 58, 28, 0.18],
-      [58, 42, 26, 0.17],
-      [74, 46, 24, 0.16],
-      [52, 78, 26, 0.16],
-      [76, 76, 25, 0.15],
-      [36, 68, 20, 0.12],
-      [90, 68, 20, 0.12],
-      [62, 86, 20, 0.11],
-      [64, 34, 18, 0.11],
-      [46, 46, 22, 0.14],
-    ]
-    for (const [lx, ly, lr, alpha] of lobes) {
-      const g = c.createRadialGradient(lx, ly, 2, lx, ly, lr)
-      // Golden-hour warm sunlit cream-apricot core fading cleanly to pure transparent outer veil
-      g.addColorStop(0.0, `rgba(255,240,214,${alpha})`)
-      g.addColorStop(0.50, `rgba(244,220,190,${alpha * 0.42})`)
-      g.addColorStop(0.84, `rgba(226,204,182,${alpha * 0.08})`)
-      g.addColorStop(1.0, 'rgba(220,198,178,0)')
-      c.fillStyle = g
-      c.fillRect(0, 0, 128, 128)
-    }
-  })
-
   // Billowing camera-facing tire smoke sprites with per-puff smooth opacity fading (broad overlapping wispy plumes!)
   const smokeCount = 28
   const smokeGroup = new T.Group()
   root.add(smokeGroup)
   const smokeSprites: T.Sprite[] = []
   const smokeMats: T.SpriteMaterial[] = []
+  const smokeHeights: T.IUniform<number>[] = []
   for (let k = 0; k < smokeCount; k++) {
     const sm = new T.SpriteMaterial({
       map: smokeTex,
       transparent: true,
       opacity: 0.28,
       depthWrite: false,
-      color: new T.Color(0xffe9ca),
+      color: new T.Color(0xe5e3ed),
     })
+    // Fade near the contact plane so the road cannot draw a sharp chord
+    // through a rotating puff. The centre is relative to the wheel rig.
+    const height = { value: 0 }
+    smokeHeights.push(height)
+    sm.onBeforeCompile = (shader) => {
+      shader.uniforms.puffHeight = height
+      shader.vertexShader =
+        'uniform float puffHeight; varying float roadGap;\n' +
+        shader.vertexShader.replace(
+          '#include <fog_vertex>',
+          '#include <fog_vertex>\nroadGap = puffHeight + rotatedPosition.y;',
+        )
+      shader.fragmentShader =
+        'varying float roadGap;\n' +
+        shader.fragmentShader.replace(
+          '#include <map_fragment>',
+          '#include <map_fragment>\ndiffuseColor.a *= smoothstep(.025, .274, roadGap);',
+        )
+    }
     smokeMats.push(sm)
     const sp = new T.Sprite(sm)
     sp.renderOrder = 3
@@ -199,7 +229,7 @@ export function trails(scene: T.Scene, root: T.Group, r: Race) {
         transparent: true,
         blending: T.AdditiveBlending,
         depthWrite: false,
-        depthTest: false,
+        depthTest: true,
         toneMapped: false,
       }),
     )
@@ -216,7 +246,7 @@ export function trails(scene: T.Scene, root: T.Group, r: Race) {
     g.addColorStop(0.0, 'rgba(255,250,214,0.88)')
     g.addColorStop(0.24, 'rgba(255,180,52,0.50)')
     g.addColorStop(0.54, 'rgba(255,108,18,0.16)')
-    g.addColorStop(0.80, 'rgba(255,76,8,0.03)')
+    g.addColorStop(0.8, 'rgba(255,76,8,0.03)')
     g.addColorStop(1.0, 'rgba(255,64,0,0)')
     c.fillStyle = g
     c.fillRect(0, 0, 128, 128)
@@ -228,13 +258,13 @@ export function trails(scene: T.Scene, root: T.Group, r: Race) {
         color: new T.Color(1.32, 0.98, 0.64),
         transparent: true,
         depthWrite: false,
-        depthTest: false,
+        depthTest: true,
         blending: T.AdditiveBlending,
         opacity: 0.56,
         toneMapped: false,
       }),
     )
-    // Positioned cleanly aft of tailpipe mouth with depthTest:false to eliminate hard depth-intersection cuts!
+    // Positioned cleanly aft of tailpipe mouth with depth testing to eliminate hard depth-intersection cuts!
     m.position.set(0.86 * s, 1.12, 1.92)
     m.renderOrder = 5
     root.add(m)
@@ -274,26 +304,23 @@ export function trails(scene: T.Scene, root: T.Group, r: Race) {
     const showSmoke = showFx && !reduced && (activeDrift || activeJet > 0.25 || (r.wide && r.player.v > 8))
     smokeGroup.visible = showSmoke
     if (showSmoke) {
-      const maxOp = forceHeroEffects ? 0.48 : activeDrift ? 0.36 : 0.24
+      const maxOp = forceHeroEffects ? 0.69 : activeDrift ? 0.45 : 0.2
       for (let k = 0; k < smokeCount; k++) {
         const sp = smokeSprites[k]
         const sm = smokeMats[k]
         const f = (k / smokeCount + time * 1.18) % 1
         // In hero drift pose, weight billowing sunlit coastal smoke toward the loaded rear-outside wheel (matches reference.jpg!)
         const side = forceHeroEffects ? (k % 3 === 0 ? 1 : -1) : k % 2 === 0 ? -1 : 1
-        const driftPush = forceHeroEffects ? -0.58 : (r.drifting || 0) * -0.32
-        const swirlX = Math.sin(k * 2.3 + time * 2.6) * 0.28
-        const riseY = 0.24 + f * 1.12 + Math.sin(f * Math.PI) * 0.28
-        const backZ = 0.88 + f * 3.75
-        sp.position.set(
-          side * (1.04 + f * 0.66) + swirlX + driftPush * f,
-          riseY,
-          backZ,
-        )
-        const envelope = Math.pow(Math.sin(f * Math.PI), 1.2)
-        const sc = (1.08 + f * 1.75) * (activeDrift ? 1.18 : 0.88)
+        const driftPush = forceHeroEffects ? -0.21 : (r.drifting || 0) * -0.32
+        const swirlX = Math.sin(k * 2.3 + time * 2.6) * 0.37
+        const riseY = 0.15 + f * 0.57 + Math.sin(f * Math.PI + k * 0.22) * 0.144
+        smokeHeights[k].value = riseY
+        const backZ = 0.74 + f * 1.93
+        sp.position.set(side * (1.29 + f * 0.39) + swirlX + driftPush * f, riseY, backZ)
+        const envelope = Math.pow(Math.sin(f * Math.PI), 0.67)
+        const sc = (0.68 + f * 1.51) * (activeDrift ? 1.18 : 0.88)
         sp.scale.setScalar(sc)
-        sm.opacity = envelope * (1 - f * 0.36) * maxOp
+        sm.opacity = envelope * (1 - f * 0.32) * maxOp
         sm.rotation = k * 1.17 + f * 1.35
       }
     }
@@ -311,7 +338,6 @@ export function trails(scene: T.Scene, root: T.Group, r: Race) {
       }
       markTex.dispose()
       ribbonMat.dispose()
-      smokeTex.dispose()
       for (const sm of smokeMats) sm.dispose()
       flares.dispose()
       haze.dispose()

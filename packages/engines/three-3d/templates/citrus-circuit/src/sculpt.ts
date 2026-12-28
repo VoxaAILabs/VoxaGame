@@ -30,14 +30,12 @@ export type Part = {
 // Deep metallic candy-lacquer clearcoat preserves vivid tangerine/emerald chroma while catching golden Fresnel sheen!
 const MAT_LACQUER: MatProfile = [0.16, 0.14, 1.0]
 const MAT_TRIM: MatProfile = [0.42, 0.14, 0.25]
-const MAT_RUBBER: MatProfile = [0.86, 0.02, 0.0]
+const MAT_RUBBER: MatProfile = [0.58, 0.02, 0.0]
 const MAT_METAL: MatProfile = [0.28, 0.86, 0.22]
 const MAT_CHROME: MatProfile = [0.09, 0.96, 0.65]
 const MAT_BRONZE: MatProfile = [0.22, 0.88, 0.36]
 const MAT_STEEL: MatProfile = [0.26, 0.90, 0.28]
 const MAT_GLASS: MatProfile = [0.06, 0.08, 1.0]
-const MAT_FUR: MatProfile = [0.90, 0.0, 0.0]
-const MAT_LEATHER: MatProfile = [0.54, 0.04, 0.16]
 const MAT_CLOTH: MatProfile = [0.84, 0.0, 0.0]
 
 export function sculpt(id = 0) {
@@ -358,24 +356,15 @@ export function sculpt(id = 0) {
   const coal = 0x16171f
   const chrome = 0xdbe2ec
   const steel = 0xa8b1be
-  const bronze = 0xe2a23e
+  const bronze = 0xbf7f4e
   const bronzeDeep = 0x86561e
   const rimMetal = hero ? bronze : shiba ? 0xb4bcc8 : 0xd4a448
   const rimDeep = hero ? bronzeDeep : shiba ? 0x555c68 : 0x765824
-  const white = 0xfaf6ec
   const red = 0xd62420
-  const leatherDark = 0x2a1d1c
-  const leatherStrap = 0x47281e
-
-  // Expressive Pixar driver fur palettes (albedo strictly <= 0.85 so golden sun never clips to chalky white!):
-  const fur = [0x5e4232, 0xded5c8, 0xd45e26, 0xc4722a][id]
-  const furMid = [0x7e5e48, 0xd6cab8, 0xe27d38, 0xd6893c][id]
-  const mask = [0x1b1213, 0xcac0b2, 0x38221e, 0x301e16][id]
-  const cream = [0xdfd0b6, 0xe8e0d4, 0xe6d2b4, 0xe6d8be][id]
 
   // ============================================================================
-  // 1. CHASSIS, TAPERED FORMULA NOSE, TUBULAR BUMPER, GRILLE, HEADLIGHTS,
-  //    EXPOSED DOUBLE-WISHBONE SUSPENSION & COILOVERS, UPSWEPT BRUSHED EXHAUSTS
+  // The paintable front shell, grille and sidepods come from paddock.glb.
+  // The frame, suspension, exhausts and rotating wheels stay procedural.
   // ============================================================================
   node('chassis', 0, 0, 0)
   curMat = MAT_TRIM
@@ -384,92 +373,9 @@ export function sculpt(id = 0) {
   oval(coal, 0, 0.25, 0.08, 0.44, 0.072, 1.10, 0, 0, 0, 0.40, 16, 0, MAT_TRIM)
   oval(gunmetal, 0, 0.34, 0.10, 0.38, 0.12, 1.00, 0, 0, 0, 0.46, 16, 0, MAT_METAL)
 
-  // Sculpted aerodynamic Formula-kart tapered nose & cockpit cowl (clean rounded front snout, ZERO vertical pinch slit!)
-  // Loft runs from rear bulkhead (v=0, z=+0.58) smoothly forward to rounded Formula snout (v=1, z=-1.49)
-  bodywork = hero
-  shell(
-    paint,
-    hero ? 40 : 24,
-    hero ? 24 : 14,
-    (u, v) => {
-      const z = 0.58 - v * 2.07
-      const snoutPinch = pow(Math.max(0, (v - 0.34) / 0.66), 1.24)
-      const tipRound = sqrt(Math.max(0.06, 1 - pow(Math.max(0, (v - 0.85) / 0.15), 2.2) * 0.86))
-      const rearRound = sqrt(Math.max(0.0004, 1 - pow(Math.max(0, (0.08 - v) / 0.08), 2.0)))
-      const halfW = (0.58 - snoutPinch * 0.25) * tipRound * rearRound
-      // Sleek forward-sloping Formula hood crown (y ~ 0.90 at dash -> 0.46 at rounded snout front)
-      const noseSlope = Math.max(0, (v - 0.42) / 0.58)
-      const topH = (0.74 - pow(noseSlope, 1.12) * 0.40) * (0.48 + 0.52 * tipRound) * (0.5 + 0.5 * rearRound)
-      const botY = 0.24 + pow(v, 2.4) * 0.04
-      const midY = botY + topH * 0.42
-      const radY = topH * 0.58
-      const cx = spow(sin(u), 0.72) * halfW
-      const cy = midY + spow(cos(u), 0.76) * radY
-      const cockpitMask =
-        v > 0.10 && v < 0.45 && cos(u) > 0.2
-          ? sin(((v - 0.10) / 0.35) * PI) * pow((cos(u) - 0.2) / 0.8, 1.2)
-          : 0
-      return [cx, cy - cockpitMask * 0.24, z]
-    },
-    MAT_LACQUER,
-    true,
-  )
-
   // Sculpted wraparound rear cowling / engine deck behind driver seat
   oval(paint, 0, 0.54, 0.88, 0.64, 0.28, 0.50, 0, -0.06, 0, 0.58, 22, 0, MAT_LACQUER)
   oval(paint, 0, 0.72, 0.78, 0.56, 0.20, 0.34, 0, 0.14, 0, 0.64, 18, 0, MAT_LACQUER)
-
-  // Sleek low sculpted metallic side pods between front & rear wheels (keeping front wheel wells completely open!)
-  for (const s of dirs) {
-    oval(paint, s * 0.72, 0.41, 0.08, 0.24, 0.18, 0.56, 0, 0.04, s * 0.06, 0.50, 20, 0, MAT_LACQUER)
-    oval(paint, s * 0.74, 0.50, 0.12, 0.20, 0.09, 0.44, 0, 0.04, s * 0.06, 0.56, 16, 0, MAT_LACQUER)
-    // Recessed dark carbon side intake scoop
-    oval(coal, s * 0.74, 0.41, -0.42, 0.15, 0.11, 0.08, 0, 0, s * 0.08, 0.46, 12, 0, MAT_TRIM)
-    // Dark lower rub-rail sill along bottom edge of side pod
-    oval(darkMetal, s * 0.76, 0.26, 0.06, 0.18, 0.055, 0.54, 0, 0, 0, 0.42, 12, 0, MAT_METAL)
-  }
-
-  // Beefy painted curved tubular front U-bumper bar visibly bolted to solid nose flank brackets (recolors with kartPaint!)
-  const bumperPts: readonly (readonly [number, number, number])[] = [
-    [-0.31, 0.28, -1.22],
-    [-0.41, 0.29, -1.42],
-    [-0.41, 0.32, -1.58],
-    [-0.29, 0.365, -1.69],
-    [-0.12, 0.375, -1.71],
-    [0.12, 0.375, -1.71],
-    [0.29, 0.365, -1.69],
-    [0.41, 0.32, -1.58],
-    [0.41, 0.29, -1.42],
-    [0.31, 0.28, -1.22],
-  ]
-  polyTube(paint, bumperPts, [0.050, 0.053, 0.055, 0.056, 0.057, 0.057, 0.056, 0.055, 0.053, 0.050], 16, MAT_LACQUER)
-  // Painted integrated rounded-trapezoid nose intake cowl lip smoothly capping front snout!
-  oval(paint, 0, 0.375, -1.478, 0.255, 0.118, 0.072, 0, -0.14, 0, 0.44, 22, 0, MAT_LACQUER)
-  for (const s of dirs) {
-    // Solid bolted orange + chrome chassis side-flange mounting brackets locking U-bumper to nose flanks!
-    oval(paint, s * 0.32, 0.285, -1.22, 0.088, 0.078, 0.095, 0, 0, 0, 0.52, 12, 0, MAT_LACQUER)
-    oval(chrome, s * 0.38, 0.295, -1.22, 0.026, 0.026, 0.026, 0, 0, 0, 0.7, 8, 0, MAT_CHROME)
-    tube(steel, [s * 0.24, 0.36, -1.67], [s * 0.21, 0.35, -1.40], 0.026, 0.026, 8, MAT_STEEL)
-  }
-
-  bodywork = false
-  // Crisp recessed dark trapezoidal honeycomb/slatted front air-intake opening framed proudly inside the orange intake lip!
-  oval(darkMetal, 0, 0.372, -1.515, 0.218, 0.088, 0.042, 0, -0.14, 0, 0.42, 20, 0, MAT_METAL)
-  oval(coal, 0, 0.372, -1.538, 0.194, 0.072, 0.022, 0, -0.14, 0, 0.42, 18, 0, MAT_RUBBER)
-  for (const gy of [-0.036, -0.012, 0.012, 0.036]) {
-    tube(gunmetal, [-0.172, 0.372 + gy, -1.554], [0.172, 0.372 + gy, -1.554], 0.008, 0.008, 6, MAT_METAL)
-  }
-  for (const gx of [-0.135, -0.090, -0.045, 0.0, 0.045, 0.090, 0.135]) {
-    tube(gunmetal, [gx, 0.320, -1.554], [gx, 0.424, -1.554], 0.007, 0.007, 6, MAT_METAL)
-  }
-
-  // Dark leather cockpit interior, wraparound bucket seat backrest & brushed-anodized windscreen base bezel
-  oval(leatherDark, 0, 0.56, 0.16, 0.48, 0.22, 0.54, 0, 0, 0, 0.72, 16, 0, MAT_LEATHER)
-  oval(leatherDark, 0, 0.86, 0.50, 0.48, 0.42, 0.16, 0, -0.22, 0, 0.68, 18, 0, MAT_LEATHER)
-  // Rolled leather cockpit bolster trim rim
-  rim(0x3a2522, 0, 0.84, 0.42, 0.46, 0.26, 0.055, 0.32, 0, false, 22, MAT_LEATHER)
-  // Sleek curved base gasket strip anchoring the curved smoked-glass mini aero windscreen ahead of steering wheel
-  oval(darkMetal, 0, 0.825, -0.62, 0.35, 0.030, 0.072, 0, -0.36, 0, 0.62, 18, 0, MAT_METAL)
 
   // Twin Circular Vintage Chrome Headlights flanking the nose (glowing emissive bulb domes added in view.ts!)
   for (const s of dirs) {
@@ -587,83 +493,39 @@ export function sculpt(id = 0) {
   }
 
   // ============================================================================
-  // REALISTIC 3-SPOKE RACING STEERING WHEEL & FURRED DRIVER TORSO/ARMS/PAWS
+  // Steering column meets the helm pivot in the imported model.
   // ============================================================================
   // Steering column shaft
   tube(darkMetal, [0, 0.72, -0.68], [0, 1.06, -0.44], 0.042, 0.038, 12, MAT_METAL)
-  // Chunky matte-leather steering wheel rim
-  rim(0x1f1e26, 0, 1.08, -0.42, 0.34, 0.32, 0.046, -0.52, 0, false, 28, MAT_LEATHER)
-  // 3 metallic racing spokes (left, right, bottom) + center metallic boss
-  tube(gunmetal, [-0.30, 1.08, -0.42], [0.30, 1.08, -0.42], 0.026, 0.026, 8, MAT_METAL)
-  tube(gunmetal, [0, 1.08, -0.42], [0, 0.82, -0.55], 0.028, 0.024, 8, MAT_METAL)
-  oval(steel, 0, 1.08, -0.41, 0.095, 0.095, 0.045, 0, -0.52, 0, 0.85, 14, 0, MAT_STEEL)
-  oval(coal, 0, 1.08, -0.39, 0.055, 0.055, 0.032, 0, -0.52, 0, 1, 12, 0, MAT_TRIM)
-
-  // Furred driver torso, shoulders, arms & gripping paws (matches Pixar fur continuity from reference.jpg!)
-  curMat = MAT_FUR
-  if (hero || shiba) {
-    // Full fluffy furred body & warm chest patch (no toy plastic shirt!)
-    oval(fur, 0, 1.02, 0.08, 0.44, 0.50, 0.36, 0, 0.06, 0, 0.92, 22, 0.06, MAT_FUR)
-    oval(cream, 0, 1.00, -0.14, 0.30, 0.36, 0.16, 0, 0.08, 0, 0.94, 18, 0, MAT_FUR)
-    // Subtle fur shoulder/leg haunches seated naturally in cockpit
-    for (const s of dirs) {
-      oval(fur, s * 0.34, 0.82, -0.02, 0.18, 0.22, 0.30, 0, 0.14, s * 0.12, 0.9, 14, 0, MAT_FUR)
-      // Furred upper arm reaching forward to grip steering wheel
-      tube(fur, [s * 0.38, 1.18, 0.02], [s * 0.33, 1.14, -0.34], 0.145, 0.105, 14, MAT_FUR)
-      // Soft lighter cuff / fur forearm blend + gripping paw wrapped around wheel rim
-      oval(hero ? mask : cream, s * 0.33, 1.12, -0.41, 0.105, 0.105, 0.12, 0, 0, 0, 0.9, 14, 0, MAT_FUR)
-      oval(hero ? 0x3a2b28 : furMid, s * 0.27, 1.14, -0.44, 0.06, 0.075, 0.08, 0, 0, 0, 0.9, 10, 0, MAT_FUR)
-    }
-  } else {
-    // Rivals #1 & #2 wear sporty racing jackets with furred paws gripping the wheel
-    oval(id === 1 ? 0x1b6ed6 : 0xd6364e, 0, 1.02, 0.08, 0.44, 0.50, 0.36, 0, 0.06, 0, 0.92, 18, 0.06, MAT_CLOTH)
-    for (const s of dirs) {
-      tube(light, [s * 0.38, 1.18, 0.02], [s * 0.33, 1.14, -0.34], 0.135, 0.10, 12, MAT_CLOTH)
-      oval(fur, s * 0.33, 1.12, -0.41, 0.105, 0.105, 0.12, 0, 0, 0, 0.9, 12, 0, MAT_FUR)
-    }
-  }
-
-  // Wrapped layered red fabric scarf collar snug around neck (hero = signature crimson red!)
-  const silk = [red, 0xf6ce30, 0x3d38b5, 0xd83226][id]
-  const silkDark = [0x921818, 0xc99c18, 0x26207e, 0x961e16][id]
-  if (hero) {
-    // Rich folded two-tier red scarf wrap around neck
-    oval(silkDark, 0, 1.36, 0.05, 0.48, 0.16, 0.43, 0.04, 0.06, 0, 0.78, 22, 0, MAT_CLOTH)
-    oval(silk, 0, 1.41, 0.02, 0.52, 0.15, 0.46, -0.05, 0.08, 0, 0.76, 24, 0, MAT_CLOTH)
-    // Draped front scarf fold resting over chest
-    oval(silk, -0.08, 1.29, -0.24, 0.24, 0.14, 0.15, 0.22, 0.22, 0, 0.82, 16, 0, MAT_CLOTH)
-    oval(silkDark, -0.34, 1.40, 0.28, 0.15, 0.14, 0.16, 0, 0, 0, 0.85, 14, 0, MAT_CLOTH)
-  } else if (!shiba) {
-    oval(silkDark, 0, 1.37, 0.06, 0.47, 0.15, 0.42, 0, 0, 0, 0.8, 16, 0, MAT_CLOTH)
-    oval(silk, 0, 1.41, 0.04, 0.51, 0.14, 0.45, 0.05, 0, 0, 0.8, 16, 0, MAT_CLOTH)
-  }
-
+  const silk = [red, 0xf6ce30, 0x3d38b5, 0x226e47][id]
+  const silkDark = [0x921818, 0xc99c18, 0x26207e, 0x164430][id]
   // ============================================================================
   // 2. DYNAMIC FLOWING SPLIT RED FABRIC SCARF (`bandanna` node animated in view.ts)
   // ============================================================================
-  node('bandanna', -0.30, 1.43, 0.22)
+  if (!shiba) node('bandanna', -0.30, 1.43, 0.22)
   curMat = MAT_CLOTH
   if (hero) {
     // Sculpted, thick waving split double-tail crimson cloth scarf clearly diverging into two wind-whipped ribbons!
     for (const j of [0, 1]) {
-      const len = j ? 1.12 : 1.54
-      const width = j ? 0.105 : 0.132
+      const len = j ? .976 : 1.398
+      const width = j ? 0.072 : 0.103
       shell(
         (_u, v) => (v > 0.84 ? silkDark : v < 0.14 ? silkDark : j === 1 && v > 0.50 ? 0xb81a18 : silk),
-        14,
-        28,
+        40,
+        45,
         (u, v) => {
           const flutterBroad = 0.66 + 0.48 * sin(v * PI * 0.72)
-          const tipTaper = 1 - pow(Math.max(0, (v - 0.72) / 0.28), 1.45) * 0.72
+          const tipTaper = 1 - pow(Math.max(0, (v - 0.72) / 0.28), 1.45) * 0.44
           const ribbonW = width * flutterBroad * tipTaper
-          const thick = 0.024 * (1 - v * 0.32)
-          const sideX = -(0.16 + v * (j ? 0.66 : 1.04)) + 0.09 * sin(v * 6.8 + j * 2.2) * v
-          const elevY = (j ? 0.14 : 0.56) * pow(v, 0.84) + 0.115 * sin(v * 8.0 + j * 2.1) * v
-          const curl = 0.032 * sin(u * 2 + v * 5.2) * v
+          const thick = 0.017 * (1 - v * 0.32)
+          const sideX = -(0.09 + v * (j ? 0.64 : 0.91)) + 0.09 * sin(v * 6.8 + j * 2.2) * v
+          const elevY = (j ? .855 : .704) * pow(v, .84) + .116*sin(v*9.2 + j*2.1)*v
+          const fray = pow(v, 14) * (.032 * sin(cos(u)*29) + .014 * sin(cos(u)*42))
+          const curl = 0.025 * sin(cos(u) * 5.2 + v * 6.4) + 0.012 * sin(cos(u) * 9 + v * 10) * v
           return [
             sideX + thick * sin(u) + curl,
-            elevY + ribbonW * cos(u),
-            len * v + 0.028 * sin(u * 2) * v,
+            elevY + ribbonW * cos(u) + .039*sin(v*15.5+j*2),
+            len * v + .035 * cos(u) * v + .019 * sin(4*cos(u))*v*v + fray,
           ]
         },
         MAT_CLOTH,
@@ -671,278 +533,20 @@ export function sculpt(id = 0) {
       )
     }
   } else if (!shiba) {
-    // Sleek compact tucked racing scarf tails on rivals #1 & #2 (no awkward stiff sideways banners!)
+    // Shiba wears only the close-fitting fabric collar from the GLB.
     shell(
       (_u, v) => (v < 0.18 ? silkDark : silk),
       10,
       16,
       (u, v) => {
         const ribbonW = 0.13 * (0.8 + 0.3 * sin(v * PI))
-        return [-0.08 - 0.16 * v + 0.016 * sin(u), 0.04 * v + ribbonW * cos(u), 0.82 * v]
+        return [-0.08 - 0.16 * v + 0.016 * sin(u), 0.04 * v + ribbonW * cos(u) + .039*sin(v*15.5), 0.82 * v]
       },
       MAT_CLOTH,
       true,
     )
-  } else {
-    oval(cream, 0, -0.35, 0.08, 0.02, 0.02, 0.02, 0, 0, 0, 1, 6, 0, MAT_FUR)
   }
 
-  // ============================================================================
-  // 3. LUSH RINGED RACCOON TAIL / CURLY SHIBA TAIL (cleanly below waving red scarf!)
-  // ============================================================================
-  if (hero) {
-    node('tail', -0.34, 0.84, 0.54)
-    curMat = MAT_FUR
-    // Plush relaxed ringed raccoon tail streaming backward cleanly below the crimson scarf (smooth plush normals!)
-    shell(
-      (_u, v) => {
-        const ring = Math.floor(v * 7.2) % 2 === 0
-        return ring ? 0x352520 : 0xd7b690
-      },
-      28,
-      46,
-      (u, v) => {
-        const bulge = 0.155 + 0.135 * sin(pow(v, 0.72) * PI * 0.92)
-        const fluff = 1 + 0.018 * sin(u * 8 + v * 16)
-        const r = bulge * fluff * sqrt(Math.max(0.0004, 1 - pow(v * 0.999, 7)))
-        const cx = -0.60 * v + 0.08 * v * v
-        const cy = 0.12 * v + 0.24 * sin(v * PI * 0.88)
-        const cz = 0.94 * v - 0.08 * v * v
-        return [cx - r * sin(u), cy + r * cos(u) * 0.96, cz - r * sin(u) * 0.30 - r * cos(u) * 0.18 * v]
-      },
-      MAT_FUR,
-      true,
-    )
-  } else if (shiba) {
-    // Classic curled fluffy golden-cream Shiba Inu tail!
-    node('tail', -0.18, 0.94, 0.46)
-    curMat = MAT_FUR
-    shell(
-      (_u, v) => (v > 0.65 ? cream : fur),
-      16,
-      28,
-      (u, v) => {
-        const ang = v * PI * 1.15
-        const r = (0.14 + 0.05 * sin(v * PI)) * sqrt(Math.max(0.001, 1 - pow(v * 0.99, 6)))
-        const cx = -0.22 * v
-        const cy = 0.34 * sin(ang) + 0.16 * v
-        const cz = 0.34 * (1 - cos(ang)) + 0.18 * v
-        return [cx + r * cos(u), cy + r * sin(u), cz + r * sin(u) * 0.3]
-      },
-      MAT_FUR,
-      true,
-    )
-  } else if (id === 1) {
-    node('tail', 0, 1.02, 0.64)
-    oval(white, 0, 0.06, 0.10, 0.24, 0.22, 0.22, 0, 0, 0, 1, 14, 0, MAT_FUR)
-  } else if (id === 2) {
-    node('tail', -0.24, 0.96, 0.46)
-    shell(
-      (_u, v) => (v > 0.68 ? cream : fur),
-      16,
-      26,
-      (u, v) => {
-        const r = (0.15 + 0.10 * sin(v * PI * 0.88)) * sqrt(Math.max(0.001, 1 - pow(v * 0.99, 6)))
-        return [-0.65 * v - r * sin(u), 0.18 * v + 0.44 * v * v + r * cos(u), 0.78 * v - r * sin(u) * 0.4]
-      },
-      MAT_FUR,
-      true,
-    )
-  }
-
-  // ============================================================================
-  // 4. EXPRESSIVE SCULPTED PIXAR DRIVER HEADS
-  //    (#0 Hero Raccoon with Oversized Eye-Mounted Chrome Aviator Goggles,
-  //     #3 Joyful Shiba Inu, #1 Rabbit, #2 Fox)
-  // ============================================================================
-  node('head', 0, 1.48, 0.02)
-  curMat = MAT_FUR
-
-  if (hero) {
-    // Organic fluffy raccoon cranium (slightly wider through fluffy cheek-jowls, tapered crown)
-    shell(
-      (u, v) => {
-        const frontFace = cos(u) < -0.15
-        const topHead = v > 0.56
-        const stripe = frontFace && topHead && abs(sin(u)) < 0.24
-        if (stripe) return 0x4b352c
-        return v > 0.72 ? furMid : fur
-      },
-      44,
-      28,
-      (u, v) => {
-        const a = (v - 0.5) * (PI - 0.0001)
-        const k = spow(cos(a), 0.92)
-        // Broaden slightly across lower-mid cheeks for authentic fluffy raccoon silhouette
-        const cheekFlare = 1 + 0.16 * Math.exp(-pow((v - 0.42) / 0.18, 2)) * pow(abs(sin(u)), 1.4)
-        const furRuff = 1 + 0.018 * sin(u * 14 + v * 10) * (1 - abs(sin(a)))
-        const X = 0.76 * k * spow(sin(u), 0.92) * cheekFlare * furRuff
-        const Y = 0.56 + 0.64 * spow(sin(a), 0.92)
-        const Z = 0.67 * k * spow(cos(u), 0.92) * furRuff
-        return [X, Y, Z]
-      },
-      MAT_FUR,
-      true,
-    )
-
-    // Layered fluffy cheek-tuft puffs fanning out on both sides (Pixar silhouette breakup!)
-    for (const s of dirs) {
-      oval(cream, s * 0.58, 0.38, -0.22, 0.36, 0.22, 0.28, s * 0.20, 0, -s * 0.36, 0.92, 22, 0.14, MAT_FUR)
-      oval(furMid, s * 0.78, 0.42, -0.06, 0.22, 0.13, 0.18, s * 0.32, 0, -s * 0.15, 0.88, 16, 0.25, MAT_FUR)
-      oval(cream, s * 0.74, 0.30, -0.14, 0.21, 0.11, 0.18, s * 0.42, 0, -s * 0.22, 0.88, 16, 0.22, MAT_FUR)
-      // Forehead warm cream brow ridge above bandit mask
-      oval(cream, s * 0.34, 0.74, -0.44, 0.30, 0.15, 0.18, -s * 0.28, 0, -s * 0.42, 0.86, 20, 0, MAT_FUR)
-      // Signature raccoon dark-umber bandit mask framing each eye
-      oval(mask, s * 0.35, 0.54, -0.47, 0.37, 0.23, 0.22, -s * 0.22, 0, -s * 0.42, 0.84, 28, 0, MAT_FUR)
-
-      // Perky triangular raccoon ears: dark outer rim, fluffy cream edge, warm dusky-rose inner ear!
-      const earX = s * 0.53
-      const earTilt = -s * 0.44
-      oval(mask, earX, 1.04, 0.02, 0.23, 0.34, 0.15, earTilt, 0.08, 0, 0.76, 22, 0.34, MAT_FUR)
-      oval(cream, earX, 1.03, -0.035, 0.20, 0.30, 0.125, earTilt, 0.08, 0, 0.76, 20, 0.34, MAT_FUR)
-      oval(0xd88b7c, earX, 1.01, -0.075, 0.13, 0.21, 0.085, earTilt, 0.08, 0, 0.78, 16, 0.30, MAT_FUR)
-
-      // Expressive Pixar raccoon eyes (crisp soft-ivory sclera, warm amber-chestnut iris, glossy pupil & upper lash brow)
-      const ex = s * 0.28
-      oval(0x191216, ex, 0.625, -0.668, 0.132, 0.068, 0.072, -s * 0.12, 0, -s * 0.22, 0.9, 16, 0, MAT_TRIM)
-      oval(0xf0ebe0, ex, 0.555, -0.662, 0.126, 0.132, 0.068, 0, 0, -s * 0.22, 1, 20, 0, MAT_GLASS)
-      oval(0x94521e, ex, 0.545, -0.704, 0.090, 0.098, 0.048, 0, 0, -s * 0.20, 1, 18, 0, MAT_GLASS)
-      oval(0x130e14, ex, 0.555, -0.728, 0.056, 0.064, 0.036, 0, 0, -s * 0.20, 1, 16, 0, MAT_GLASS)
-      oval(0xffffff, ex - 0.030, 0.595, -0.758, 0.030, 0.032, 0.015, 0, 0, 0, 1, 10, 0, MAT_GLASS)
-      oval(0xffe8ba, ex + 0.028, 0.515, -0.752, 0.016, 0.016, 0.012, 0, 0, 0, 1, 8, 0, MAT_GLASS)
-    }
-
-    // Protruding fluffy cream snout, wet black button nose & clear confident Pixar racing smile!
-    oval(cream, 0, 0.32, -0.60, 0.34, 0.23, 0.24, 0, 0.08, 0, 0.94, 28, 0.12, MAT_FUR)
-    for (const s of dirs) {
-      oval(0xf4e8d2, s * 0.12, 0.34, -0.74, 0.145, 0.095, 0.10, 0, 0, 0, 0.94, 16, 0, MAT_FUR)
-    }
-    // Lower chin & clearly sculpted upbeat curved smile protruding cleanly in front of muzzle
-    oval(0xe4d2b6, 0, 0.21, -0.71, 0.17, 0.088, 0.115, 0, 0, 0, 0.92, 16, 0, MAT_FUR)
-    polyTube(
-      0x261618,
-      [
-        [-0.145, 0.290, -0.802],
-        [-0.065, 0.244, -0.848],
-        [0.045, 0.248, -0.852],
-        [0.155, 0.308, -0.796],
-      ],
-      [0.015, 0.018, 0.018, 0.015],
-      10,
-      MAT_TRIM,
-    )
-    // Glossy dark button nose with crisp highlight
-    oval(0x1b1518, 0, 0.405, -0.845, 0.108, 0.078, 0.072, 0, 0, 0, 0.85, 22, -0.24, MAT_GLASS)
-    oval(0x8c7b78, -0.028, 0.435, -0.902, 0.028, 0.014, 0.01, 0, 0, 0, 1, 10, 0, MAT_GLASS)
-
-    // OVERSIZED VINTAGE CHROME-BEZEL AVIATOR GOGGLES WORN OVER THE EYES!
-    // Dark stitched leather wraparound strap around head + rear brass buckle
-    oval(leatherStrap, 0, 0.60, 0.04, 0.785, 0.125, 0.67, 0, 0.04, 0, 0.42, 40, 0, MAT_LEATHER)
-    oval(0x6e402a, 0, 0.60, 0.04, 0.792, 0.085, 0.678, 0, 0.04, 0, 0.38, 40, 0, MAT_LEATHER)
-    oval(bronze, 0, 0.60, 0.71, 0.15, 0.115, 0.036, 0, 0, 0, 0.36, 14, 0, MAT_BRONZE)
-    oval(leatherStrap, 0, 0.60, 0.735, 0.10, 0.068, 0.028, 0, 0, 0, 0.28, 12, 0, MAT_LEATHER)
-    // Metallic hinged nose bridge between the two goggle lenses
-    oval(chrome, 0, 0.62, -0.78, 0.11, 0.048, 0.044, 0, 0, 0, 0.7, 14, 0, MAT_CHROME)
-    for (const s of dirs) {
-      const gx = s * 0.295
-      const gy = 0.585
-      const gz = -0.725
-      const yawG = -s * 0.25
-      // Side chrome strap hinge & twin metallic leather rivets
-      oval(steel, s * 0.66, 0.59, -0.44, 0.085, 0.12, 0.095, 0, 0, 0, 0.7, 12, 0, MAT_STEEL)
-      oval(chrome, s * 0.735, 0.615, -0.44, 0.024, 0.024, 0.024, 0, 0, 0, 0.8, 8, 0, MAT_CHROME)
-      oval(chrome, s * 0.735, 0.565, -0.44, 0.024, 0.024, 0.024, 0, 0, 0, 0.8, 8, 0, MAT_CHROME)
-      // Dark leather goggle cushion pad behind vintage brushed-gunmetal/chrome aviator frame
-      rim(leatherDark, gx, gy, gz + 0.045, 0.242, 0.200, 0.060, 0.04, yawG, false, 28, MAT_LEATHER)
-      // Satin brushed steel-gunmetal outer aviator bezel + crisp metallic chrome inner ring (matches reference.jpg!)
-      rim(0x4a5260, gx, gy, gz - 0.012, 0.236, 0.195, 0.042, 0.04, yawG, false, 28, MAT_STEEL)
-      rim(0xc8d2de, gx, gy, gz - 0.032, 0.214, 0.174, 0.018, 0.04, yawG, false, 24, MAT_CHROME)
-    }
-  } else if (shiba) {
-    // ==========================================================================
-    // JOYFUL UNIFIED SHIBA INU DRIVER (#3 IN EMERALD GREEN KART!)
-    // Continuous sculpted head with flush Shiba cream cheeks & brow markings (zero floating blocks!)
-    // ==========================================================================
-    shell(
-      (u, v) => {
-        const frontFace = cos(u) < -0.05
-        const sinAbs = abs(sin(u))
-        // Classic Shiba cream urajiro mask smoothly covering lower cheeks, jaw & flush brow spots!
-        const lowerMask = frontFace && (v < 0.44 + 0.10 * sinAbs * sinAbs)
-        const browSpot = frontFace && v > 0.62 && v < 0.72 && sinAbs > 0.20 && sinAbs < 0.44
-        if (lowerMask || browSpot) return cream
-        return v > 0.70 ? furMid : fur
-      },
-      38,
-      26,
-      (u, v) => {
-        const a = (v - 0.5) * (PI - 0.0001)
-        const k = spow(cos(a), 0.92)
-        // Broaden naturally through plush Shiba cheeks (integrated seamlessly into head silhouette!)
-        const cheekFlare = 1 + 0.17 * Math.exp(-pow((v - 0.39) / 0.17, 2)) * pow(abs(sin(u)), 1.35)
-        const X = 0.72 * k * spow(sin(u), 0.92) * cheekFlare
-        const Y = 0.55 + 0.61 * spow(sin(a), 0.92)
-        const Z = 0.64 * k * spow(cos(u), 0.92)
-        return [X, Y, Z]
-      },
-      MAT_FUR,
-      true,
-    )
-    for (const s of dirs) {
-      // Softly blended cheek fur tuft
-      oval(cream, s * 0.52, 0.36, -0.22, 0.28, 0.18, 0.24, s * 0.16, 0, -s * 0.34, 0.94, 18, 0.12, MAT_FUR)
-      // Perky pointed triangular Shiba ears!
-      const earX = s * 0.45
-      const earTilt = -s * 0.32
-      oval(fur, earX, 1.05, -0.02, 0.21, 0.35, 0.14, earTilt, 0.12, 0, 0.74, 20, 0.40, MAT_FUR)
-      oval(cream, earX, 1.03, -0.06, 0.16, 0.28, 0.10, earTilt, 0.12, 0, 0.74, 18, 0.40, MAT_FUR)
-      oval(0xe49c8c, earX, 1.00, -0.088, 0.10, 0.18, 0.065, earTilt, 0.12, 0, 0.76, 14, 0.36, MAT_FUR)
-      // Bright cheerful dark Pixar eyes with crisp catchlights!
-      const ex = s * 0.25
-      oval(0x1b1318, ex, 0.55, -0.60, 0.095, 0.108, 0.055, 0, 0, -s * 0.22, 1, 18, 0, MAT_GLASS)
-      oval(0xffffff, ex - 0.025, 0.59, -0.65, 0.030, 0.032, 0.014, 0, 0, 0, 1, 10, 0, MAT_GLASS)
-      oval(0xffe8c2, ex + 0.022, 0.51, -0.646, 0.015, 0.015, 0.012, 0, 0, 0, 1, 8, 0, MAT_GLASS)
-    }
-    // Tapered happy cream Shiba snout, dark wet button nose & joyful curved open smile with pink tongue!
-    oval(cream, 0, 0.34, -0.58, 0.31, 0.21, 0.24, 0, 0.06, 0, 0.94, 22, 0.16, MAT_FUR)
-    oval(0x1c1518, 0, 0.435, -0.80, 0.092, 0.066, 0.064, 0, 0, 0, 0.86, 18, -0.22, MAT_GLASS)
-    polyTube(
-      0x2b161b,
-      [
-        [-0.14, 0.31, -0.735],
-        [-0.06, 0.255, -0.785],
-        [0.06, 0.255, -0.785],
-        [0.14, 0.31, -0.735],
-      ],
-      [0.014, 0.016, 0.016, 0.014],
-      8,
-      MAT_TRIM,
-    )
-    oval(0x3a1820, 0, 0.24, -0.755, 0.12, 0.088, 0.048, 0, 0, 0, 0.86, 16, 0, MAT_TRIM)
-    oval(0xf47078, 0, 0.205, -0.778, 0.082, 0.056, 0.040, 0, 0.18, 0, 0.9, 14, 0, MAT_TRIM)
-    for (const s of dirs) {
-      oval(0xfff5e2, s * 0.11, 0.34, -0.715, 0.135, 0.090, 0.085, 0, 0, 0, 0.94, 14, 0, MAT_FUR)
-    }
-  } else {
-    // Rivals #1 (Rabbit) & #2 (Fox) with upgraded tactile rim-lit fur & Pixar proportions
-    oval(fur, 0, 0.56, 0, 0.74, 0.63, 0.65, 0, 0, 0, 0.92, 32, 0.10, MAT_FUR)
-    for (const s of dirs) {
-      const earH = id === 1 ? 0.56 : 0.40
-      const earX = s * (id === 1 ? 0.36 : 0.50)
-      const earA = -s * (id === 1 ? 0.14 : 0.42)
-      oval(id === 2 ? mask : fur, earX, 1.04, 0, 0.21, earH, 0.14, earA, 0, 0, 0.78, 20, 0.28, MAT_FUR)
-      oval(id === 2 ? fur : cream, earX, 1.03, -0.048, 0.17, earH * 0.88, 0.11, earA, 0, 0, 0.78, 18, 0.28, MAT_FUR)
-      oval(0xea8b7d, earX, 1.01, -0.085, 0.12, earH * 0.64, 0.08, earA, 0, 0, 0.78, 14, 0.24, MAT_FUR)
-      oval(cream, s * 0.42, 0.34, -0.28, 0.34, 0.20, 0.28, s * 0.14, 0, -s * 0.35, 0.94, 18, 0, MAT_FUR)
-      const ex = s * 0.27
-      oval(0x1f151e, ex, 0.54, -0.63, 0.105, 0.128, 0.055, 0, 0, -s * 0.24, 1, 18, 0, MAT_GLASS)
-      oval(0xffffff, ex - 0.028, 0.58, -0.68, 0.032, 0.034, 0.014, 0, 0, 0, 1, 10, 0, MAT_GLASS)
-    }
-    oval(cream, 0, 0.32, -0.58, 0.36, 0.22, 0.20, 0, 0, 0, 0.95, 22, 0.1, MAT_FUR)
-    oval(0x281a22, 0, 0.40, -0.76, 0.095, 0.068, 0.062, 0, 0, 0, 0.86, 18, -0.24, MAT_GLASS)
-  }
-
-  // ============================================================================
   // 5. WIDE SCULPTED TREADED RACING TIRES & DEEP-DISH METALLIC BRONZE RIMS
   // ============================================================================
   bodywork = false
@@ -950,7 +554,7 @@ export function sculpt(id = 0) {
     for (const f of dirs) {
       const isFront = f < 0
       const R = isFront ? 0.375 : 0.445
-      const halfW = isFront ? 0.265 : 0.315
+      const halfW = isFront ? 0.239 : 0.283
       node('wheel_' + (isFront ? 'f' : 'r') + (s < 0 ? 'l' : 'r'), s * (isFront ? 1.05 : 1.08), R, isFront ? -0.92 : 0.88)
       curMat = MAT_RUBBER
 
@@ -966,19 +570,19 @@ export function sculpt(id = 0) {
             sin(u * 38 + sign(v - 0.5) * dCenter * 24) > 0.84
           const dustyShoulder = dCenter > 0.27 && dCenter < 0.37
           const sidewall = dCenter >= 0.37
-          return mainGroove ? 0x121318 : fineSipe ? 0x1b1d24 : dustyShoulder ? 0x3b383a : sidewall ? 0x24262e : 0x2f313b
+          return mainGroove ? 0x121318 : fineSipe ? 0x323034 : dustyShoulder ? 0x3b383a : sidewall ? 0x24262e : 0x434241
         },
-        hero ? 56 : 32,
-        hero ? 28 : 18,
+        hero ? 96 : 40,
+        hero ? 88 : 28,
         (u, v) => {
           const t = (v - 0.5) * 2
           const at = abs(t)
           const dCenter = abs(v - 0.5)
-          const grooveDepth = abs(dCenter - 0.115) < 0.018 || abs(dCenter - 0.225) < 0.015 ? 0.013 : 0
-          const wallDrop = pow(at, 2.35)
+          const grooveDepth = abs(dCenter - 0.115) < .009 || abs(dCenter - .225) < .009 || dCenter < .006 ? .008 : 0
+          const wallDrop = pow(at, 4.16)
           const r = (R - grooveDepth) * (1 - 0.36 * wallDrop)
           const beadTuck = at > 0.86 ? ((at - 0.86) / 0.14) * 0.036 : 0
-          const x = sign(t) * (halfW * pow(at, 0.42) - beadTuck)
+          const x = sign(t) * (halfW * pow(at, 0.705) - beadTuck)
           return [x, -r * sin(u), r * cos(u)]
         },
         MAT_RUBBER,
@@ -994,7 +598,7 @@ export function sculpt(id = 0) {
       // Deep dark recessed brake cavity behind spokes (creates crisp high-contrast 5-spoke silhouette!)
       oval(0x1a1b22, s * (halfW - 0.118), 0, 0, 0.026, R * 0.56, R * 0.56, 0, 0, 0, 0.85, 20, 0, MAT_METAL)
       // 5 bold sculpted concave metallic bronze spokes radiating from recessed center hub to outer lip + lug bolts!
-      const spokeCol = hero ? 0xeab04e : rimMetal
+      const spokeCol = hero ? 0xcf8651 : rimMetal
       for (let k = 0; k < 5; k++) {
         const ang = (k * tau) / 5
         const ca = cos(ang)
