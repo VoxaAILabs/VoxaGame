@@ -9,7 +9,7 @@ import { WEB_FLAGSHIP_TEMPLATES } from "@pressmake/protocol";
 import { expect, it } from "vitest";
 import { localizedTemplate, OFFICIAL_STUDIO_TEMPLATES, templateCovers } from "../../src/create/templates.js";
 
-it("binds the eight versioned cards and reviewed 16:9 covers including Breakwater, Aegis of Glory, and Open-World Racing", async () => {
+it("binds versioned official templates to their reviewed 16:9 covers", async () => {
   expect(OFFICIAL_STUDIO_TEMPLATES.map(t => t.templateId)).toEqual(WEB_FLAGSHIP_TEMPLATES);
   for (const { templateVersion } of OFFICIAL_STUDIO_TEMPLATES) {
     expect(templateVersion).toMatch(/^[a-z0-9][a-z0-9-]+$/);
@@ -17,6 +17,7 @@ it("binds the eight versioned cards and reviewed 16:9 covers including Breakwate
   expect(Object.keys(templateCovers).sort()).toEqual([...WEB_FLAGSHIP_TEMPLATES].sort());
   for (const [id, expectedZh] of [
     ["breakwater-ops", "断潮行动"],
+    ["basalt-cove", "玄武岩海湾"],
     ["runespire-vale", "圣符峡谷"],
     ["open-world-racing", "开放世界赛车"],
   ] as const) {
