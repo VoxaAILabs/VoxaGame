@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { StudioProjectSchema, StudioRevisionSchema } from "@pressmake/cloud-contract";
+import { CLOUD_LIMITS, StudioProjectSchema, StudioRevisionSchema } from "@pressmake/cloud-contract";
 import { failureFixtures, studioStarts } from "@pressmake/cloud-contract/fixtures/web-studio-fixtures";
 import { claim, commit, heartbeat, reclaimExpired, restoreInputs } from "../../src/studio/index.js";
 import { digest } from "../../src/studio/core.js";
+import { sha256Hex } from "../../src/auth/pkce.js";
 import { StudioProgressSchema } from "../../src/studio/wire.js";
 import { api, context, data, harness, owner, portal, queued, source, template, viewer } from "./harness.js";
 
@@ -282,6 +283,51 @@ it("normalizes only bound repair evidence and replays without a second author", 
   const {command} = await restoreInputs(ctx, await claim(ctx, task.jobId, "runner"));
   expect(command).toMatchObject({change: {kind: "prompt", modelChoice, prompt: expect.stringContaining("TS2339")}});
   expect(JSON.stringify(h.db.sqlite.prepare("SELECT * FROM studio_messages").all())).not.toContain("Unknown property");
+});
+
+it("validates binary supervisor uploads before storage and preserves the digest receipt on retry", async () => {
+  const {lease} = await template(h);
+  const token = "s".repeat(40);
+  Object.assign(h.env, {STUDIO_RUNNER_TOKEN: token});
+  const put = (bytes: string, digest: string) => api(h, "/supervisor/put", {lease, bytes, digest}, token);
+  const sample = Buffer.from([0, 255, 128, 254, 1]);
+  const hash = await sha256Hex(sample);
+  const encoded = sample.toString("base64");
+  const start = h.bucket.putCalls;
+  for (const bytes of ["invalid!", btoa("wrong")]) {
+    const response = await put(bytes, hash);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({error: {code: "INVALID_SOURCE"}});
+  }
+  expect(h.bucket.putCalls).toBe(start);
+  expect(await data(put(encoded, hash))).toBe(hash);
+  expect(await data(put(encoded, hash))).toBe(hash);
+  const saved = await h.bucket.get("tenant/" + owner + "/cas/" + hash);
+  expect(Buffer.from(await saved!.arrayBuffer())).toEqual(sample);
+  h.clock.advanceSeconds(61);
+  const expired = await put("invalid!", hash);
+  expect(expired.status).toBe(409);
+  expect(await expired.json()).toMatchObject({error: {code: "STALE_LEASE"}});
+});
+
+it("accepts a full-size supervisor upload but rejects the extra decoded byte hidden by base64 padding", async () => {
+  const {lease} = await template(h);
+  const token = "s".repeat(40);
+  Object.assign(h.env, {STUDIO_RUNNER_TOKEN: token});
+  const bytes = Buffer.alloc(CLOUD_LIMITS.maxSingleFileBytes + 1, 0xff);
+  for (const value of [bytes, bytes.subarray(0, -1)]) {
+    const hash = await sha256Hex(value);
+    const response = await api(h, "/supervisor/put", {lease, digest: hash, bytes: value.toString("base64")}, token);
+    const saved = await h.bucket.head("tenant/" + owner + "/cas/" + hash);
+    if (value === bytes) {
+      expect(response.status).toBe(400);
+      expect(saved).toBeNull();
+    } else {
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ok: true, data: hash});
+      expect(saved?.size).toBe(CLOUD_LIMITS.maxSingleFileBytes);
+    }
+  }
 });
 
 it("promotes an author checkpoint and appends one stable diff before the build result", async () => {
