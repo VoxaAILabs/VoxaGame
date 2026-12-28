@@ -276,7 +276,11 @@ export function createTuningPanel(context: TuningPanelContext) {
     const syncPending = shell.isSyncPendingSnapshot(snap);
     const bridgeMode = stage.getBridgeMode();
     const subEl = document.querySelector<HTMLElement>("#view-tuning .tuning-full-only-sub");
-    if (inAb) {
+    if (stage.isCandidatePreview?.()) {
+      const hint = tr("正在试玩草稿。这里的参数只用于已保存的版本。", "You’re trying a draft. These controls apply to saved versions.");
+      dom.tuningFootHint.textContent = hint;
+      if (subEl) subEl.textContent = hint;
+    } else if (inAb) {
       dom.tuningFootHint.textContent = t("tuning.footHintAb");
       if (subEl) subEl.textContent = t("tuning.footHintAbSub");
     } else if (stageState.aiPreviewPending) {
@@ -693,7 +697,7 @@ export function createTuningPanel(context: TuningPanelContext) {
 
     const inAb = Boolean(stage.getAbState()?.active);
     const syncPending = shell.isSyncPendingSnapshot(projectState.snapshot);
-    const disabled = inAb || turnState.isMutatingTurn || stageState.aiPreviewPending || syncPending || Boolean(projectState.snapshot?.needsRepair);
+    const disabled = stage.isCandidatePreview?.() || inAb || turnState.isMutatingTurn || stageState.aiPreviewPending || syncPending || Boolean(projectState.snapshot?.needsRepair);
 
     for (const spec of specs) {
       const item = document.createElement("div");
@@ -1463,6 +1467,7 @@ export function createTuningPanel(context: TuningPanelContext) {
     renderTuningPanel,
     setDraftParam,
     syncDraftFromSnapshot,
+    syncTuningBridgeHints,
     syncFloatingTuningLayout,
   };
 }
