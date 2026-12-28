@@ -537,7 +537,6 @@ html[data-ui-mode="creator"] #appWindow[data-surface="workspace"][data-active-ta
   display: flex;
   align-items: center;
   min-height: var(--hero-height);
-
   margin-bottom: clamp(12px, 1.65vw, 27px);
 }
 .pm-home-brief {
@@ -1236,6 +1235,17 @@ html[data-ui-mode="creator"] #appWindow[data-surface="workspace"][data-active-ta
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* English project titles and tuning hints both need their own line on four-column shelves. */
+#appWindow #welcome-overlay .welcome-remix-body.pm-card-meta:lang(en) {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+}
+#appWindow #welcome-overlay .welcome-remix-tag.pm-card-sub {
+  min-width: 0;
+  max-width: 100%;
 }
 
 /* ---------- 7. Procedural Atmospheric Art for Coverless Recents (No Monograms) ---------- */

@@ -28,7 +28,7 @@ export function getHomeInspirationPrompt(key: HomeInspoKey, locale: WorkbenchLoc
   const isEn = locale === "en-US";
   if (key === "kart") {
     return isEn
-      ? "Make a 3D kart racer. A raccoon in goggles drifts around a seaside town. Hold Space to drift, then release for a boost to the finish!"
+      ? "Make a 3D kart racer. A goggled raccoon races by the sea. Hold Space to drift, then release to boost!"
       : "做个 3D 卡丁车游戏。让戴护目镜的小浣熊在海边小镇漂移过弯，按住空格漂移，松开喷火加速，冲过终点！";
   }
   if (key === "harbor") {
