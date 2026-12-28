@@ -27,6 +27,7 @@ describe("Layer 3 — Unified Archetype Catalog & One-Sentence Prompt Router", (
       "atelier-chronometer",
       "breakwater-ops",
       "open-world-racing",
+      "citrus-circuit",
       "lantern-hopper",
       "puzzle-room-3d",
       "forward-plus-3d",
@@ -56,6 +57,18 @@ describe("Layer 3 — Unified Archetype Catalog & One-Sentence Prompt Router", (
     expect(findStudioTemplate("open-world-racing")).toMatchObject({ name: "Open-World Racing", nameZh: "开放世界赛车", defaultSceneId: "main" });
     expect(findStudioTemplate("pixel-dash")).toMatchObject({ name: "Pixel Dash", nameZh: "像素跃迁" });
     expect(findStudioTemplate("gate-rush")).toMatchObject({ name: "Gatefront Legion", nameZh: "星门战团" });
+  });
+
+  it("offers Citrus Circuit locally without changing the Three.js default or the web lineup", () => {
+    const three = STUDIO_ENGINE_CATALOG.find(engine => engine.engineId === "three-3d");
+    expect(three?.defaultSkeletonId).toBe("reedlight-post");
+    expect(three?.templates.at(-1)).toMatchObject({
+      skeletonId: "citrus-circuit", engineId: "three-3d", name: "Citrus Circuit", nameZh: "橘风冲线",
+      defaultSceneId: "main", coverImage: "./media/tpl-citrus-circuit.webp",
+    });
+    expect(WEB_FLAGSHIP_TEMPLATES).not.toContain("citrus-circuit");
+    expect(resolvePromptStart("使用《橘风冲线》模板")).toEqual({ skeletonId: "citrus-circuit", engineId: "three-3d" });
+    expect(resolvePromptStart("Remix Citrus Circuit")).toEqual({ skeletonId: "citrus-circuit", engineId: "three-3d" });
   });
 
   it("routes one-sentence Chinese & English prompts to matching high-craft archetypes instead of bare blank", () => {

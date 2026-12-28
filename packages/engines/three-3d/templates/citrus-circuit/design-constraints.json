@@ -1,0 +1,210 @@
+{
+  "schemaVersion": 1,
+  "gameTitle": "Citrus Circuit",
+  "engineId": "three-3d",
+  "creatorRequest": "《橘风冲线》是一场海滨小镇的双圈卡丁车赛。浣熊驾驶默认橘黄的赛车，与白兔、赤狐和小熊争夺名次。沿弯转向并漂移蓄满后，在出弯提示亮起时松手才能强喷。单独漂移可获得小喷。支持键盘与触屏，可切换四款车漆。",
+  "coreFantasy": "在灯塔和风车之间贴弯滑行，用出弯的双股尾焰反超前车。",
+  "coreLoop": "自动起步，观察弯道箭头，转向漂移后择机松手，跑完两圈查看排名和用时。",
+  "keyChoices": [
+    "跟随弯道转向蓄满强喷，或借助辅助漂移获得小喷。",
+    "偏离路线时先回正，避开护栏再找超车机会。"
+  ],
+  "lockedRules": [],
+  "visualDirection": {
+    "palette": [
+      "#FF8205",
+      "#018E91",
+      "#FFDF22"
+    ],
+    "camera": "起跑前展示车手正面，比赛中以低角度追尾，冲线后切回正面。",
+    "readabilityHierarchy": [
+      "佩戴护目镜和红围巾的浣熊及车尾火花",
+      "弯道箭头、蓄力条与对手",
+      "海滨建筑、灯塔和风车"
+    ],
+    "uiSafeZones": "左上显示名次与圈数，顶部提示出弯时机，右侧小地图避开底部触控键。",
+    "referenceAssetHashes": []
+  },
+  "audioDirection": {
+    "mood": "轻快的街机引擎声随车速变化。",
+    "eventCues": [
+      "漂移",
+      "蓄满",
+      "喷射",
+      "碰撞",
+      "过圈",
+      "完赛"
+    ]
+  },
+  "accessibility": {
+    "reducedMotionDefault": false,
+    "reducedFlashDefault": false
+  },
+  "uiSkinRequired": false,
+  "directEditRequired": false,
+  "playDirection": {
+    "aim": "在连续弯道间抓住释放时机，用强喷超车。",
+    "chosen": "保留自动前进和回正辅助，支持方向键配合空格及单指滑动漂移。",
+    "over": "比赛重点为走线和松手时机，无需收集道具。",
+    "keep": "蓄满时后轮亮星，松手时双管喷火，围巾随加速扬起。",
+    "keyFrame": "追尾镜头中可见车手、双股尾焰和前方弯道。",
+    "implementation": {
+      "simulation": "固定步进计算赛道位置、转向蓄力、护栏碰撞和过线时间。",
+      "presentation": "弯道提示与强喷判定同步，切换车漆保留比赛进度。",
+      "reset": "按种子重置车队、计时、输入与漂移状态。"
+    }
+  },
+  "experienceProbe": {
+    "action": "首个右弯向右漂移，出现强喷提示后松开漂移键。",
+    "expected": "触发一次强喷，双管喷火并提速。",
+    "metric": {
+      "name": "strongBoosts",
+      "equals": 1
+    },
+    "desktop": [
+      {
+        "type": "chord",
+        "codes": [
+          "ArrowRight",
+          "Space"
+        ],
+        "until": {
+          "condition": {
+            "operator": "eq",
+            "metric": "exitReady",
+            "value": true
+          },
+          "timeoutMs": 3000
+        }
+      }
+    ],
+    "mobile": [
+      {
+        "type": "drag",
+        "from": {
+          "x": 0.84,
+          "y": 0.89
+        },
+        "to": {
+          "x": 0.944,
+          "y": 0.89
+        },
+        "durationMs": 138,
+        "until": {
+          "condition": {
+            "operator": "eq",
+            "metric": "exitReady",
+            "value": true
+          },
+          "timeoutMs": 3000
+        }
+      }
+    ]
+  },
+  "gameplayRule": {
+    "kind": "contrast",
+    "quote": "沿弯转向并漂移蓄满后，在出弯提示亮起时松手才能强喷。",
+    "path": "alternative",
+    "alternative": {
+      "desktop": [
+        {
+          "type": "key",
+          "code": "Space",
+          "holdMs": 1370
+        }
+      ],
+      "mobile": [
+        {
+          "type": "tap",
+          "at": {
+            "x": 0.84,
+            "y": 0.89
+          },
+          "holdMs": 1370
+        }
+      ]
+    },
+    "expected": "首弯仅漂移，不输入方向，松开后触发一次小喷且强喷次数为零。",
+    "metric": {
+      "name": "boosts",
+      "equals": 1
+    },
+    "finalState": {
+      "name": "strongBoosts",
+      "equals": 0
+    }
+  },
+  "actionProbes": [
+    {
+      "id": "corner",
+      "action": "在起步弯道持续漂移。",
+      "expected": "后轮出现火花，蓄力条超过三分之一。",
+      "desktop": [
+        {
+          "type": "key",
+          "code": "Space",
+          "holdMs": 780
+        }
+      ],
+      "mobile": [
+        {
+          "type": "tap",
+          "at": {
+            "x": 0.84,
+            "y": 0.89
+          },
+          "holdMs": 780
+        }
+      ],
+      "anchor": "held",
+      "contact": {
+        "operator": "eq",
+        "metric": "drifting",
+        "value": true
+      },
+      "outcome": {
+        "operator": "gte",
+        "metric": "charge",
+        "value": 0.33
+      },
+      "peakMs": 540,
+      "observeMs": 400
+    },
+    {
+      "id": "drift-burst",
+      "action": "短暂漂移蓄力后松手。",
+      "expected": "触发小喷并在车尾显示火焰。",
+      "desktop": [
+        {
+          "type": "key",
+          "code": "Space",
+          "holdMs": 780
+        }
+      ],
+      "mobile": [
+        {
+          "type": "tap",
+          "at": {
+            "x": 0.84,
+            "y": 0.89
+          },
+          "holdMs": 780
+        }
+      ],
+      "outcome": {
+        "operator": "gte",
+        "metric": "boosts",
+        "value": 1
+      },
+      "observeMs": 1700,
+      "anchor": "released",
+      "contact": {
+        "operator": "eq",
+        "metric": "boosting",
+        "value": true
+      },
+      "peakMs": 780
+    }
+  ],
+  "archetypeId": "custom-3d-runtime"
+}
