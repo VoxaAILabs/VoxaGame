@@ -297,6 +297,7 @@ describe("Official template instant v1 baseline seal", () => {
     { skeletonId: "brasswind-skyport", name: "Brasswind Skyport" },
     { skeletonId: "runespire-vale", name: "Aegis of Glory" },
     { skeletonId: "open-world-racing", name: "Open-World Racing" },
+    { skeletonId: "basalt-cove", name: "Basalt Cove" },
     { skeletonId: "citrus-circuit", name: "Citrus Circuit" },
   ] as const)("fast-seals 3D built-in template $skeletonId v1 without Playwright and mounts without double-building", async ({ skeletonId, name }) => {
     const tmp = await mkdtemp(path.join(os.tmpdir(), `pm-fast-v1-3d-${skeletonId}-`));
