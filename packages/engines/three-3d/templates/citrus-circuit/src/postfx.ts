@@ -57,11 +57,11 @@ const GoldenHourCinemaShader = {
 
       // Gentle chromatic vibrancy without crushing dark tarmac or shadow detail
       float lumaPost = dot(col, vec3(0.2126, 0.7152, 0.0722));
-      col = max(vec3(0.0), mix(vec3(lumaPost), col, 1.05));
+      col = max(vec3(0.0), mix(vec3(lumaPost), col, 1.005));
 
       // Gentle optical cinema lens vignette (keeps center crisp and frames the golden vista)
       float vig = 1.0 - smoothstep(0.48, 1.00, dist) * (0.14 + boostFx * 0.05);
-      col *= vig;
+      col = col * vig + vec3(.006,.004,.005);
 
       gl_FragColor = vec4(col, 1.0);
     }

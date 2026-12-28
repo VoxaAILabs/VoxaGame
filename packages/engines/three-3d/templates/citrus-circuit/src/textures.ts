@@ -11,7 +11,8 @@ export interface CitrusTextures {
   curb: PbrTextureSet
   masonry: PbrTextureSet
   dryStone: PbrTextureSet
-  rockTriplanar: PbrTextureSet
+  karst: T.Texture
+  needles: T.Texture
   stucco: PbrTextureSet
   terracotta: PbrTextureSet
   terrain: PbrTextureSet
@@ -153,7 +154,21 @@ function buildPbrSet(
   }
 }
 
-export function createCitrusTextures(maxAnisotropy: number): CitrusTextures {
+export async function loadCoastMaps() {
+  const loader = new T.TextureLoader()
+  const [karst, needles] = await Promise.all([
+    loader.loadAsync('./assets/karst.webp'),
+    loader.loadAsync('./assets/pinea.webp'),
+  ])
+  karst.wrapS = karst.wrapT = T.RepeatWrapping
+  karst.anisotropy = 4
+  karst.colorSpace = needles.colorSpace = T.SRGBColorSpace
+  return { karst, needles }
+}
+
+export type CoastMaps = Awaited<ReturnType<typeof loadCoastMaps>>
+
+export function createCitrusTextures(baked: CoastMaps, maxAnisotropy: number): CitrusTextures {
   const aniso = Math.max(1, Math.min(8, maxAnisotropy || 4))
 
   // 1. Hero Golden-Hour Coastal Mountain Asphalt (256x256 warm neutral charcoal-slate base ~0.34 sRGB
@@ -280,27 +295,6 @@ export function createCitrusTextures(maxAnisotropy: number): CitrusTextures {
     return [r, g, b, clamp01(roughness), height]
   })
 
-  // 5. Crisp High-Contrast Coastal Stratified Limestone Cliff Texture (World-Space Triplanar — 0% UV stretching!)
-  const rockTriplanar = buildPbrSet(256, 256, 3.4, aniso, (u, v, x, y) => {
-    const warp = (tileNoise(u, v, 4, 4, 911) - 0.5) * 0.15
-    const strata1 = Math.sin((v + warp) * Math.PI * 14.0) * 0.5 + 0.5
-    const strata2 = tileNoise(u, v, 5, 22, 929)
-    const crackV = 1 - smoothstep(0.0, 0.11, Math.abs(tileNoise(u, v, 12, 5, 941) - 0.5))
-    const crag = tileNoise(u, v, 20, 20, 953) * 0.55 + tileNoise(u, v, 48, 48, 967) * 0.45
-    const fine = hash2(x, y, 977)
-    const bedding = smoothstep(0.16, 0.74, strata1 * 0.46 + strata2 * 0.34 + crag * 0.20)
-    const crevice = clamp01((1 - bedding) * 0.82 + crackV * 0.56)
-    let r = 0.80 + (crag - 0.5) * 0.22 + (fine - 0.5) * 0.08
-    let g = 0.70 + (crag - 0.5) * 0.19 + (fine - 0.5) * 0.07
-    let b = 0.57 + (crag - 0.5) * 0.16 + (fine - 0.5) * 0.06
-    r = r * (1 - crevice * 0.64) + 0.24 * (crevice * 0.64)
-    g = g * (1 - crevice * 0.64) + 0.21 * (crevice * 0.64)
-    b = b * (1 - crevice * 0.64) + 0.21 * (crevice * 0.64)
-    const roughness = 0.84 + (crag - 0.5) * 0.14 + crevice * 0.12
-    const height = clamp01(0.45 + bedding * 0.38 + (crag - 0.5) * 0.24 - crackV * 0.34 + (fine - 0.5) * 0.08)
-    return [r, g, b, clamp01(roughness), height]
-  })
-
   // 6. Warm Sunlit Mediterranean Lime Plaster / Stucco
   const stucco = buildPbrSet(256, 256, 1.5, aniso, (u, v, x, y) => {
     const macro = tileNoise(u, v, 3, 3, 307)
@@ -393,19 +387,21 @@ export function createCitrusTextures(maxAnisotropy: number): CitrusTextures {
     return [r, g, b, clamp01(roughness), height]
   })
 
-  const sets = [asphalt, curb, masonry, dryStone, rockTriplanar, stucco, terracotta, terrain, wood, foliage]
+  const sets = [asphalt, curb, masonry, dryStone, stucco, terracotta, terrain, wood, foliage]
   return {
     asphalt,
     curb,
     masonry,
     dryStone,
-    rockTriplanar,
+    ...baked,
     stucco,
     terracotta,
     terrain,
     wood,
     foliage,
     dispose() {
+      baked.karst.dispose()
+      baked.needles.dispose()
       for (const s of sets) {
         s.map.dispose()
         s.normalMap.dispose()

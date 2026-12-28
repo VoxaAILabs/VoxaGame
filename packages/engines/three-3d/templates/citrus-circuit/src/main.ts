@@ -6,6 +6,8 @@ import config from "./config.json";
 
 import { getCircuitCopy, resolveInitialLocale, subscribeLocaleChange, type Locale } from './locale'
 import { Race } from './race'
+import { loadCoastMaps } from './textures'
+import { loadPaddock } from './paddock'
 import { stage } from './view'
 import { hud } from './ui'
 import { Motor } from './audio'
@@ -50,7 +52,7 @@ async function boot(root: HTMLElement) {
   }
   let play: VoxaPlayClientRuntime | undefined;
   let renderAlpha = 1;
-  const game = await mountOriginalThreeGame({
+  const game = await Promise.all([loadPaddock(), loadCoastMaps()]).then(([paddock,coastMaps]) => mountOriginalThreeGame({
     container: root,
     get title() { return copy.docTitle },
     get cameraLabel() { return copy.camera },
@@ -62,7 +64,7 @@ async function boot(root: HTMLElement) {
     onBackendRecovered(backend) { root.setAttribute("data-backend", backend.activeBackend); },
     config,
     onStart() { renderAlpha = 1; view?.resetStep(); play?.notifyStarted(); },
-    onInit(ctx){view=stage(ctx,race,copy.banner)},
+    onInit(ctx){view=stage(ctx,race,copy.banner,paddock,coastMaps)},
     onReset(ctx,seed){clear();race.reset(seed);renderAlpha=1;view?.resetStep();display.draw(ctx.phase,ctx.isMuted(),view?.kartPaint)},
     onFixedStep(ctx,dt){
       if(ctx.phase==='playing'&&!race.final){
@@ -89,7 +91,7 @@ async function boot(root: HTMLElement) {
         steering:controls().left||controls().right,rivals:race.cars.length-1},
       objects:view?[{objectId:'player-kart',kind:'vehicle',label:copy.kart,tuningKeys:['jetLength','kartPaint'],object3d:view.hero}]:[]
     }},
-  }).catch((error: unknown) => {
+  })).catch((error: unknown) => {
     root.setAttribute("role", "alert");
     root.textContent = error instanceof Error && error.message.startsWith("No supported 3D backend")
       ? copy.unsupported

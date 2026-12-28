@@ -2,7 +2,7 @@ import * as T from 'three'
 
 // Low-angle golden-hour Amalfi Coast sun glowing over the far-left coastal hills beside the lighthouse headland.
 // Casts warm amber side-rim light across karts, fur, cliffs & lighthouse without blowing out mid-frame contrast!
-export const SUN_DIRECTION = new T.Vector3(-0.94, 0.205, -0.06).normalize()
+export const SUN_DIRECTION = new T.Vector3(-1.0, 0.127, -0.108).normalize()
 
 // Dual-azimuth golden-hour horizon colors shared identically by sky dome, ocean dissolve, and distant headlands (zero seam!).
 export const HORIZON_COLOR = new T.Color(0xdcccb8)
@@ -80,6 +80,13 @@ function createMediterraneanIbl(renderer: T.WebGLRenderer): { envMap: T.Texture;
         g = (seaG * (1 - landMix) + landG * landMix) * fade
         b = (seaB * (1 - landMix) + landB * landMix) * fade
       }
+      // Broken ridge at the horizon and oblique highlights in lacquer and visors.
+      const ridge = 0.08 + .039 * Math.sin(9*phi) + .04 * Math.sin(17*phi)
+      if (dir.y < ridge && dir.y > -.17) { r *= .145; g *= .116; b *= .102 }
+      const strip = Math.exp(-(((dir.y - .44 - .17*dir.x)/.064)**2)) * Math.max(0, dir.z*4.2)
+      r += strip
+      g += strip * .89
+      b += strip * .81
       const idx = (y * w + x) * 4
       data[idx] = toHalf(r)
       data[idx + 1] = toHalf(g)
@@ -116,10 +123,10 @@ function buildSkyDome(): { mesh: T.Mesh; mat: T.ShaderMaterial; dispose(): void 
       uTime: { value: 0 },
       uSunDir: { value: SUN_DIRECTION.clone() },
       uZenith: { value: new T.Color(0x144f8f) },
-      uMidSky: { value: new T.Color(0x4c93ca) },
+      uMidSky: { value: new T.Color(0x669fc3) },
       uHorizonCool: { value: HORIZON_COLOR.clone() },
       uHorizonWarm: { value: HORIZON_SUN_COLOR.clone() },
-      uApricot: { value: new T.Color(0xf4b270) },
+      uApricot: { value: new T.Color(0xffc78b) },
       uSunCore: { value: new T.Color(0xfff4d4) },
     },
     vertexShader: /* glsl */ `
@@ -185,13 +192,13 @@ function buildSkyDome(): { mesh: T.Mesh; mat: T.ShaderMaterial; dispose(): void 
         // Multi-stop Pixar golden-hour sky gradient:
         // Pale golden horizon -> warm apricot/peach transition -> clear cerulean -> serene twilight-azure zenith
         vec3 lowSky = mix(horizonCol, uApricot, smoothstep(0.01, 0.14, y) * (1.0 - smoothstep(0.14, 0.34, y)) * (0.28 + 0.72 * sunAz));
-        vec3 sky = mix(lowSky, uMidSky, smoothstep(0.06, 0.38, y));
+        vec3 sky = mix(lowSky, uMidSky, smoothstep(0.015, 0.235, y));
         sky = mix(sky, uZenith, smoothstep(0.30, 0.86, y));
 
         // Controlled warm Mie golden sun haze (< 1.15 linear so zero milky bloom washout!) + compact HDR sun core!
         float sunDot = max(0.0, dot(d, sun));
-        float broadGlow = pow(sunDot, 5.5) * 0.24 * (1.0 - smoothstep(0.16, 0.54, y));
-        float midHalo = pow(sunDot, 28.0) * 0.36;
+        float broadGlow = pow(sunDot, 9.) * 0.11 * (1.0 - smoothstep(0.16, 0.54, y));
+        float midHalo = pow(sunDot, 38.0) * 0.22;
         float innerHalo = pow(sunDot, 160.0) * 0.85;
         float sunDisc = smoothstep(0.9965, 0.9993, sunDot) * 2.6;
         sky += vec3(1.0, 0.68, 0.32) * broadGlow;
@@ -206,9 +213,9 @@ function buildSkyDome(): { mesh: T.Mesh; mat: T.ShaderMaterial; dispose(): void 
           // Elongated coastal wind-swept cloud wisps
           float c1 = fbmCloud(cloudUv * vec2(0.55, 1.25) + drift + vec2(1.4, 2.7));
           float c2 = fbmCloud(cloudUv * vec2(1.35, 2.60) - drift * 0.6 + vec2(7.2, 3.1));
-          float wisps = smoothstep(0.52, 0.78, c1 * 0.72 + c2 * 0.28);
+          float wisps = smoothstep(0.441, 0.756, c1 * 0.72 + c2 * 0.28);
           // Secondary high cirrus streaks
-          float cirrus = smoothstep(0.58, 0.84, fbmCloud(cloudUv * vec2(0.32, 1.85) + drift * 0.4 + vec2(19.0, 4.0))) * 0.42;
+          float cirrus = smoothstep(0.46, 0.798, fbmCloud(cloudUv * vec2(0.32, 1.85) + drift * 0.4 + vec2(19.0, 4.0))) * 0.42;
           float cloudMask = clamp(wisps + cirrus, 0.0, 1.0);
           // Fade out smoothly near horizon and zenith so sky stays serene & clean
           cloudMask *= smoothstep(0.025, 0.13, d.y) * (1.0 - smoothstep(0.42, 0.78, d.y));
@@ -220,7 +227,7 @@ function buildSkyDome(): { mesh: T.Mesh; mat: T.ShaderMaterial; dispose(): void 
           vec3 cloudCol = mix(cloudShadow, cloudLit, clamp(0.35 + edgeRim * 0.65, 0.0, 1.0));
           // Silver-gold lining directly around sun direction
           cloudCol += vec3(1.15, 0.82, 0.42) * pow(sunDot, 12.0) * (1.0 - wisps * 0.45) * 0.55;
-          sky = mix(sky, cloudCol, cloudMask * 0.76);
+          sky = mix(sky, cloudCol, cloudMask * 0.605);
         }
 
         // Exact continuous match at/below horizon so distant ocean merges with zero seam!
@@ -255,10 +262,11 @@ export function createAtmosphere(scene: T.Scene, renderer: T.WebGLRenderer): Atm
   scene.environmentIntensity = 0.72
 
   // Warm golden-coastal atmospheric perspective (aerial depth across cliffs, village & lighthouse headland)
-  scene.fog = new T.FogExp2(FOG_COLOR.getHex(), 0.00165)
+  const aerial = new T.FogExp2(FOG_COLOR.getHex(), 0.00392)
+  scene.fog = aerial
 
   // Low golden late-afternoon Mediterranean sun casting crisp soft-edged sculpting shadows (tightened 24m frustum eliminates jaggies!)
-  const sunLight = new T.DirectionalLight(0xffcf88, 2.95)
+  const sunLight = new T.DirectionalLight(0xffce8a, 3.58)
   sunLight.castShadow = true
   sunLight.shadow.mapSize.set(2048, 2048)
   sunLight.shadow.bias = -0.00024
@@ -276,16 +284,16 @@ export function createAtmosphere(scene: T.Scene, renderer: T.WebGLRenderer): Atm
   scene.add(sunLight, sunLight.target)
 
   // Luminous warm-neutral Riviera sky-ground hemisphere bounce so chase tarmac & cliff shadows NEVER crush to navy-black!
-  const hemiLight = new T.HemisphereLight(0x8ec4ea, 0x9c8872, 1.15)
+  const hemiLight = new T.HemisphereLight(0xcdddf3, 0xb18770, 1.29)
   scene.add(hemiLight)
 
   // Balanced cool-neutral Riviera sea-sky fill opposite the sun (clean readable shadows without oversaturated indigo!)
-  const skyFill = new T.DirectionalLight(0x84b8dc, 0.64)
+  const skyFill = new T.DirectionalLight(0xffecdb, .93)
   skyFill.position.set(34, 22, 26)
   scene.add(skyFill)
 
   // Subtle warm limestone cliff/road grazing bounce lifting underbody suspension & tire tread detail
-  const bounceLight = new T.DirectionalLight(0xe8ad74, 0.36)
+  const bounceLight = new T.DirectionalLight(0xe8ad74, 0.53)
   bounceLight.position.set(-14, 7, 22)
   scene.add(bounceLight)
 
@@ -300,6 +308,7 @@ export function createAtmosphere(scene: T.Scene, renderer: T.WebGLRenderer): Atm
     hemiLight,
     envMap: ibl.envMap,
     update(time: number, camPos: T.Vector3, heroFocus: T.Vector3, reduced: boolean) {
+      aerial.density = .00392 / (1 + .014 * Math.max(0, camPos.y - 11))
       const sx = Math.round(heroFocus.x / texelWorld) * texelWorld
       const sy = Math.round(heroFocus.y / texelWorld) * texelWorld
       const sz = Math.round(heroFocus.z / texelWorld) * texelWorld

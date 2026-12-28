@@ -32,7 +32,7 @@ const coveIslet1 = pos(122, -22, 0)
 const coveIslet2 = pos(296, -22, 0)
 export const ISLETS = [
   // Compact terrain core strictly nested inside the 18-column angular limestone lighthouse headland (zero green waterline mound or exposed grey core!)
-  { x: -10, z: -80, r: 9.8, topY: 5.4, sheer: true },
+  { x: -39, z: -78, r: 9.8, topY: 5.4, sheer: true },
   { x: 206, z: -50, r: 11.4, topY: 1.8, sheer: false },
   { x: coveIslet1.x, z: coveIslet1.z, r: 10.4, topY: 0.8, sheer: false },
   { x: coveIslet2.x, z: coveIslet2.z, r: 10.4, topY: 0.8, sheer: false },
@@ -256,7 +256,7 @@ export function buildIslandAndSea(scene: T.Scene, textures: CitrusTextures): Ter
   const disposables: Array<{ dispose(): void }> = []
 
   // --- 1. Continuous Island & Coastal Cliff Heightfield Mesh ---
-  const minX = -56
+  const minX = -86
   const maxX = 240
   const minZ = -118
   const maxZ = 108
@@ -550,8 +550,8 @@ export function buildIslandAndSea(scene: T.Scene, textures: CitrusTextures): Ter
 
         // Rich golden-hour Mediterranean teal-sapphire ocean (NO bright noon cyan halo in overview!)
         vec3 cShallow = vec3(0.06, 0.37, 0.42);
-        vec3 cMid = vec3(0.03, 0.23, 0.37);
-        vec3 cDeep = vec3(0.02, 0.14, 0.29);
+        vec3 cMid = vec3(0.035, 0.373, 0.404);
+        vec3 cDeep = vec3(0.021, 0.246, 0.359);
         float shallowMask = exp(-depth * 0.72);
         float midMask = exp(-depth * 0.16);
         vec3 waterBody = mix(cDeep, cMid, midMask);
@@ -568,7 +568,7 @@ export function buildIslandAndSea(scene: T.Scene, textures: CitrusTextures): Ter
         vec3 R = reflect(-V, N);
         vec3 zenithRef = mix(vec3(0.14, 0.34, 0.56), vec3(0.28, 0.34, 0.44), elevCam * 0.55);
         vec3 skyRef = mix(horizonCol, zenithRef, clamp(R.y * 1.45, 0.0, 1.0));
-        vec3 col = mix(waterBody, skyRef, clamp(fresnel * 0.72 + elevCam * 0.08, 0.0, 0.84));
+        vec3 col = mix(waterBody, skyRef, clamp(fresnel * 0.258 + elevCam * 0.08, 0.0, 0.84));
 
         // Broad shimmering low-sun golden-amber glitter path + organic noise-broken sunset shimmer across western sea in overview!
         vec3 H = normalize(L + V);
@@ -579,8 +579,8 @@ export function buildIslandAndSea(scene: T.Scene, textures: CitrusTextures): Ter
         float specDiamond = pow(max(0.0, dot(Nglint, H)), 280.0) * 2.85 * smoothstep(0.42, 0.76, sp2);
         float specPath = pow(max(0.0, dot(N, H)), 12.0) * 0.52;
         float overviewNoise = wNoise(p * 0.045 + vec2(3.1, -2.2)) * 0.55 + wNoise(p * 0.14 + vec2(-1.7, 4.3)) * 0.45;
-        float overviewSunBand = elevCam * smoothstep(130.0, -160.0, p.x * 0.78 + p.y * 0.58) * (0.14 + 0.18 * overviewNoise);
-        col += vec3(1.18, 0.82, 0.40) * (specTight + specPath) + vec3(1.60, 1.28, 0.80) * specDiamond;
+        float overviewSunBand = elevCam * (1.-smoothstep(-160.0, 130.0, p.x * 0.78 + p.y * 0.58)) * (0.14 + 0.18 * overviewNoise);
+        col += vec3(1.18, 0.82, 0.40) * (specTight + specPath*.45) + vec3(1.60, 1.28, 0.80) * specDiamond;
         col += vec3(0.98, 0.62, 0.28) * overviewSunBand;
 
         // Organic broken wispy shoreline surf foam (breaks up uniform rings so zero artificial cyan island outline!)
@@ -593,16 +593,18 @@ export function buildIslandAndSea(scene: T.Scene, textures: CitrusTextures): Ter
         float ripplePhase = fract(dWarp * 0.65 - uTime * 0.30);
         float rippleRing = smoothstep(0.08, 0.16, ripplePhase) * (1.0 - smoothstep(0.20, 0.30, ripplePhase));
         float outerFoam = rippleRing * (1.0 - smoothstep(0.25, 1.35, depth)) * smoothstep(0.42, 0.70, lace) * patchBreak * 0.68;
-        float foam = clamp(innerFoam + outerFoam, 0.0, 0.88);
+        float skerry = abs(length(p - vec2(${ISLETS[0].x.toFixed(1)},${ISLETS[0].z.toFixed(1)})) - 17.2 + 1.7*sp1);
+        float breakers = (1.-smoothstep(0.,2.3,skerry)) * smoothstep(.23,.76,sp2 + .22*sp1);
+        float foam = clamp(innerFoam + outerFoam + breakers, 0.0, 0.88);
         vec3 foamCol = mix(vec3(0.88, 0.91, 0.94), vec3(1.0, 0.90, 0.76), clamp(sunAz * 0.65 + 0.15, 0.0, 1.0));
         col = mix(col, foamCol, foam);
 
         // Exact seamless horizon dissolve into golden-to-cerulean sky dome
         float horizDist = length(vWorldPos.xz - cameraPosition.xz);
-        float distFade = smoothstep(180.0, 880.0, horizDist);
+        float distFade = smoothstep(366.0, 974.0, horizDist);
         float angleFade = 1.0 - smoothstep(0.015, 0.16, abs(V.y));
-        float horizonBlend = clamp(max(distFade * distFade, angleFade * smoothstep(110.0, 320.0, horizDist)), 0.0, 1.0);
-        col = mix(col, horizonCol, horizonBlend);
+        float horizonBlend = clamp(max(distFade * distFade, angleFade * smoothstep(236.0, 686.0, horizDist)), 0.0, 1.0);
+        col = mix(col, horizonCol, horizonBlend * mix(.62,1.,max(elevCam,smoothstep(614.,936.,horizDist))));
         gl_FragColor = vec4(col, 1.0);
       }
     `,
@@ -617,7 +619,7 @@ export function buildIslandAndSea(scene: T.Scene, textures: CitrusTextures): Ter
   const distantIslands: readonly { x: number; z: number; rx: number; rz: number; h: number; rot: number }[] = [
     // Receding dramatic coastal cape framed cleanly behind the left coastal headland (wide open sea behind #7!)
     { x: -225, z: -48, rx: 125, rz: 58, h: 30, rot: 0.34 },
-    { x: -340, z: -340, rx: 220, rz: 96, h: 52, rot: 0.26 },
+    { x: -408, z: -163, rx: 174, rz: 102, h: 37, rot: 0.26 },
     { x: 245, z: -610, rx: 250, rz: 105, h: 58, rot: -0.22 },
     { x: 640, z: -300, rx: 230, rz: 100, h: 58, rot: -0.92 },
     { x: 560, z: 390, rx: 215, rz: 92, h: 50, rot: 0.62 },
@@ -664,15 +666,17 @@ export function buildIslandAndSea(scene: T.Scene, textures: CitrusTextures): Ter
         vec3 horizonCol = mix(uHorizonCool, uHorizonWarm, sunAz);
 
         // Warm golden-hour backlit distant mountain ridges & warm rose-amber sunset foothills (matched seamlessly to horizon!)
-        vec3 shadowMountain = mix(vec3(0.36, 0.38, 0.46), vec3(0.62, 0.50, 0.44), clamp(sunAz * 0.65 + elevCam * 0.35, 0.0, 1.0));
-        vec3 litMountain = mix(vec3(0.70, 0.58, 0.48), vec3(0.94, 0.72, 0.48), clamp(sunAz * 0.78 + elevCam * 0.35, 0.0, 1.0));
+        vec3 shadowMountain = mix(vec3(0.36, 0.38, 0.46), vec3(0.436, 0.32, 0.291), clamp(sunAz * 0.65 + elevCam * 0.35, 0.0, 1.0));
+        vec3 litMountain = mix(vec3(0.70, 0.58, 0.48), vec3(0.71, 0.56, 0.454), clamp(sunAz * 0.78 + elevCam * 0.35, 0.0, 1.0));
         vec3 litCol = mix(shadowMountain, litMountain, clamp(ndl * 0.72 + elev * 0.28, 0.0, 1.0));
 
         // Atmospheric golden Mie haze blending mountains gracefully into horizon mist
         float horizDist = length(vWorldPos.xz - cameraPosition.xz);
-        float haze = clamp(smoothstep(130.0, 620.0, horizDist) * 0.76 + sunAz * 0.14, 0.12, 0.90);
+        float haze = clamp(smoothstep(130.0, 673.0, horizDist) * 0.582 + sunAz * 0.091, 0.12, 0.90);
+        float heightTint = smoothstep(1.,28.,aboveSea);
+        litCol *= (.69 + .28*heightTint);
         vec3 col = mix(litCol, horizonCol, haze);
-        float baseAlpha = smoothstep(0.3, 10.5, aboveSea);
+        float baseAlpha = smoothstep(-1.0, 1.6, aboveSea)*(1.-.56*elevCam);
         gl_FragColor = vec4(col, baseAlpha);
       }
     `,

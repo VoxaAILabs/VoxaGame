@@ -1,3 +1,5 @@
+import type { CoastMaps } from './textures'
+import type { Paddock } from './paddock'
 import * as T from 'three'
 import { trails } from './trails'
 import { sculpt, finishes } from './sculpt'
@@ -205,34 +207,32 @@ function createRacingDecals(id: number): {
     polygonOffsetUnits: -3,
   })
 
-  // Exact hood-conforming curved nose decal patch computed directly from sculpt.ts's nose loft formula!
+  // Sample the hood profile from paddock.py in kart metres.
   // Guarantees upright, non-mirrored `#7` / `3` / `1` / `2` hugging the exact metallic hood (+0.015m offset, ZERO clipping!).
   const segX = 12
   const segY = 10
-  const decalW = isHero ? 0.56 : 0.42
-  const zFront = isHero ? -1.24 : -1.20
-  const zBack = isHero ? -0.60 : -0.74
+  const decalW = isHero ? 0.672 : 0.495
+  const zFront = isHero ? -1.411 : -1.341
+  const zBack = isHero ? -0.65 : -0.699
   const np: number[] = []
   const nuv: number[] = []
   const nIdx: number[] = []
   for (let iv = 0; iv <= segY; iv++) {
     const vTex = iv / segY // 0 = front/bottom, 1 = back/top toward cockpit
     const z = zFront + vTex * (zBack - zFront)
-    const vLoft = (0.58 - z) / 2.10
-    const snoutPinch = Math.pow(Math.max(0, (vLoft - 0.36) / 0.64), 1.32)
-    const halfW = 0.58 - snoutPinch * 0.24
-    const noseSlope = Math.max(0, (vLoft - 0.44) / 0.56)
-    const topH = 0.74 - Math.pow(noseSlope, 1.15) * 0.44
-    const botY = 0.24 + Math.pow(vLoft, 2.4) * 0.05
-    const midY = botY + topH * 0.42
-    const radY = topH * 0.58
+    const t = (z + 1.548) / 1.331
+    const halfW = .343 + .2*t
+    const top = .55 + .801*t - .372*t*t
+    const low = .153 + .056*t
+    const midY = (top + low)/2
+    const radY = (top - low)/2
     for (let iu = 0; iu <= segX; iu++) {
       const uTex = iu / segX // 0 = viewer's left (+X), 1 = viewer's right (-X) when facing front of kart
       const x = (0.5 - uTex) * decalW
       const ratio = clamp(Math.abs(x) / Math.max(0.08, halfW), 0, 0.90)
-      const sinU = Math.pow(ratio, 1 / 0.72)
+      const sinU = Math.pow(ratio, 1 / 0.644)
       const cosU = Math.sqrt(Math.max(0.01, 1 - sinU * sinU))
-      const ySurf = midY + Math.pow(cosU, 0.76) * radY + 0.015
+      const ySurf = midY + Math.pow(cosU, 0.644) * radY + 0.004
       np.push(x, ySurf, z)
       nuv.push(uTex, vTex)
     }
@@ -356,15 +356,15 @@ function createUpsweptExhaustFlames(parent: T.Group, scaleMult = 1.0, seed = 0) 
     new T.Vector2(0.024, 0.89),
     new T.Vector2(0.0, 1.0),
   ]
-  const flameGeo = new T.LatheGeometry(flameProfile, 16)
+  const flameGeo = new T.LatheGeometry(flameProfile, 29)
   const fp = flameGeo.getAttribute('position')
   for (let k = 0; k < fp.count; k++) {
     const x = fp.getX(k)
     const y = fp.getY(k)
     const z = fp.getZ(k)
     const a = Math.atan2(z, x)
-    const tongue = 1 + 0.30 * sin(a * 5 + y * 9.5 + seed) * clamp(y * 1.5, 0, 1)
-    fp.setXYZ(k, x * tongue, y, z * tongue)
+    const tongue = 1 + 0.52 * sin(a * 5 + y * 7.2 + seed) * clamp(y * 2, 0, 1)
+    fp.setXYZ(k, x * tongue + .055*y*sin(9*y), y*(1+.26*sin(7*a+y*3)), z * tongue + .073*y*cos(7*y))
   }
   flameGeo.computeVertexNormals()
   disposables.push(flameGeo)
@@ -394,6 +394,7 @@ function createUpsweptExhaustFlames(parent: T.Group, scaleMult = 1.0, seed = 0) 
   for (const sgn of [-1, 1]) {
     const dir = new T.Vector3(sgn * 0.06, 0.17, 0.23).normalize()
     const mouth = new T.Group()
+    mouth.name = sgn < 0 ? 'exhaust-port' : 'exhaust-starboard'
     mouth.position.set(sgn * 0.802, 0.962, 1.482)
     mouth.quaternion.setFromUnitVectors(upAxis, dir)
     group.add(mouth)
@@ -402,7 +403,7 @@ function createUpsweptExhaustFlames(parent: T.Group, scaleMult = 1.0, seed = 0) 
     layers.forEach((l, j) => {
       const fire = new T.Mesh(flameGeo, mats[j])
       fire.scale.set(l.sx * scaleMult, l.sy * scaleMult, l.sz * scaleMult)
-      fire.position.y = 0.02 + j * 0.02
+      fire.position.y = 0.034 + j * 0.02
       fire.rotation.y = j * 1.1 + sgn * 0.6 + seed
       mouth.add(fire)
     })
@@ -420,7 +421,7 @@ function createUpsweptExhaustFlames(parent: T.Group, scaleMult = 1.0, seed = 0) 
         const phase = seed + j * 4.3
         const flicker = reduced ? sideBias : sideBias * (1 + 0.16 * sin(time * (44 + j * 7) + phase) + 0.08 * cos(time * 73 + phase))
         const radPulse = reduced ? 1 : 0.90 + 0.14 * sin(time * 36 + phase * 1.7)
-        m.scale.set(radPulse, Math.max(0.16, reach * flicker), radPulse)
+        m.scale.set(radPulse * .68, Math.max(0.16, reach * flicker), radPulse * .68)
       })
     },
     dispose() {
@@ -430,9 +431,11 @@ function createUpsweptExhaustFlames(parent: T.Group, scaleMult = 1.0, seed = 0) 
   }
 }
 
-function parts(scene: T.Scene, id: number, shadow: T.Texture) {
+function parts(scene: T.Scene, id: number, shadow: T.Texture, paddock: Paddock) {
   const root = new T.Group()
+  root.name = ['raccoon', 'rabbit', 'fox', 'shiba'][id]
   const rig = new T.Group()
+  rig.name = 'body-roll'
   scene.add(root)
   root.add(rig)
   const nodes: Record<string, T.Mesh> = {}
@@ -440,9 +443,9 @@ function parts(scene: T.Scene, id: number, shadow: T.Texture) {
   const disposables: Array<{ dispose(): void }> = []
 
   const matSolid = createKartMaterial(T.FrontSide, false)
-  const matFur = createKartMaterial(T.FrontSide, true)
   const matCloth = createKartMaterial(T.DoubleSide, true)
-  disposables.push(matSolid, matFur, matCloth)
+  matCloth.color.setHex(0xc6a5a0)
+  disposables.push(matSolid, matCloth)
 
   for (const b of sculpt(id)) {
     const g = meshData(b.p, b.n, b.c, b.i, b.m)
@@ -458,12 +461,13 @@ function parts(scene: T.Scene, id: number, shadow: T.Texture) {
         colors.needsUpdate = true
       })
     }
-    const mat = b.name === 'bandanna' ? matCloth : b.name === 'head' || b.name === 'tail' ? matFur : matSolid
+    const mat = b.name === 'bandanna' ? matCloth : matSolid
     const m = new T.Mesh(g, mat)
     m.position.set(b.pivot[0], b.pivot[1], b.pivot[2])
-    m.name = b.name === 'head' ? ['raccoon', 'rabbit', 'fox', 'shiba'][id] + ' driver head' : b.name
+    m.name = b.name
     nodes[b.name] = m
-    rig.add(m)
+    if (b.name.startsWith('wheel')) root.add(m)
+    else rig.add(m)
     m.castShadow = true
     m.receiveShadow = true
   }
@@ -553,7 +557,7 @@ function parts(scene: T.Scene, id: number, shadow: T.Texture) {
     depthWrite: false,
   })
   const windscreen = new T.Mesh(wsGeo, wsMat)
-  windscreen.position.set(0, 0.965, -0.665)
+  windscreen.position.set(0, 0.965, -.793)
   windscreen.renderOrder = 2
   rig.add(windscreen)
 
@@ -563,7 +567,7 @@ function parts(scene: T.Scene, id: number, shadow: T.Texture) {
     const uNorm = (k / 16) * 2 - 1
     const x = uNorm * 0.33 * 0.85
     const y = 0.965 + 0.145 - uNorm * uNorm * 0.068
-    const z = -0.665 + uNorm * uNorm * 0.165 + 0.165
+    const z = -.793 + uNorm * uNorm * 0.165 + 0.165
     wsRimPts.push(new T.Vector3(x, y, z))
   }
   const wsRimCurve = new T.CatmullRomCurve3(wsRimPts)
@@ -578,48 +582,10 @@ function parts(scene: T.Scene, id: number, shadow: T.Texture) {
   rig.add(wsRim)
   disposables.push(wsGeo, wsMat, wsRimGeo, wsRimMat)
 
-  // Hero Raccoon oversized vintage aviator goggle translucent convex sky-reflective blue glass lenses!
-  if (id === 0 && nodes.head) {
-    const lensGeo = createPlanarConvexLensGeo(0.212, 0.072, 10, 26)
-    const lensMat = new T.MeshPhysicalMaterial({
-      color: 0x1e5c9c,
-      transparent: true,
-      opacity: 0.34,
-      roughness: 0.04,
-      metalness: 0.14,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.02,
-      envMapIntensity: 2.0,
-      depthWrite: false,
-    })
-    const specGeo = new T.SphereGeometry(0.052, 12, 8)
-    const specMat = new T.MeshBasicMaterial({
-      color: new T.Color(1.22, 1.30, 1.38),
-      transparent: true,
-      opacity: 0.48,
-      blending: T.AdditiveBlending,
-      depthWrite: false,
-    })
-    disposables.push(lensGeo, lensMat, specGeo, specMat)
-    for (const s of [-1, 1]) {
-      const gx = s * 0.295
-      const gy = 0.585
-      const gz = -0.735
-      const yawG = -s * 0.25
-      const gLens = new T.Mesh(lensGeo, lensMat)
-      gLens.position.set(gx, gy, gz)
-      gLens.rotation.set(0.04, yawG, 0, 'YXZ')
-      gLens.scale.set(1.04, 0.86, 1.0)
-      nodes.head.add(gLens)
-
-      // Subtle crisp curved sky-reflection highlight arc on upper-left of each convex goggle lens
-      const glint = new T.Mesh(specGeo, specMat)
-      glint.position.set(gx - 0.055, gy + 0.065, gz - 0.075)
-      glint.scale.set(1.4, 0.50, 0.30)
-      glint.rotation.set(0.25, yawG, 0.38)
-      nodes.head.add(glint)
-    }
-  }
+  const driver = paddock.attach(rig, id)
+  nodes.head = driver.head
+  nodes.tail = driver.tail
+  painters.push(finish => driver.paint.color.fromArray(finish[0]))
 
   // Upswept exhaust flames for every kart (hero roars on boost & glows on fast drift; rivals glow during race!)
   const flames = createUpsweptExhaustFlames(rig, id === 0 ? 1.0 : 0.80, id * 2.13)
@@ -668,7 +634,7 @@ function parts(scene: T.Scene, id: number, shadow: T.Texture) {
   const rest = cloth.array.slice()
 
   // Grounded contact AO skirt (tight 4-wheel contact ovals matching wide stance + chassis underbelly shadow)
-  const underGeo = new T.PlaneGeometry(3.55, 4.05)
+  const underGeo = new T.PlaneGeometry(3.36, 3.78)
   const underMat = new T.MeshBasicMaterial({
     map: shadow,
     transparent: true,
@@ -679,7 +645,7 @@ function parts(scene: T.Scene, id: number, shadow: T.Texture) {
   })
   const under = new T.Mesh(underGeo, underMat)
   under.rotation.x = -PI / 2
-  under.position.y = 0.024
+  under.position.y = 0.036
   root.add(under)
   disposables.push(underGeo, underMat)
 
@@ -704,11 +670,12 @@ function parts(scene: T.Scene, id: number, shadow: T.Texture) {
       forceHeroPose = false,
     ) {
       const flutter = reduced ? 0 : 1
-      rig.position.y = 0.006 + 0.007 * sin(t * 23) * min(1, v * 0.1) * flutter
+      rig.position.y = 0.002 + 0.007 * sin(t * 23) * min(1, v * 0.1) * flutter
+      driver.helm.rotation.z = -steer * .25
       nodes.head.rotation.set(
         -0.03 + 0.032 * sin(t * 3.9) * flutter,
-        forceHeroPose ? 0.18 : front ? 0.34 + 0.055 * sin(t * 2.1) * flutter : yaw * 0.29,
-        forceHeroPose ? -0.06 : -0.08 * sin(t * 2.2) * Number(front) * flutter + yaw * 0.22,
+        forceHeroPose ? .073 : front ? 0.28 + 0.055 * sin(t * 2.1) * flutter : yaw * 0.29,
+        forceHeroPose ? -0.172 : -0.08 * sin(t * 2.2) * Number(front) * flutter + yaw * 0.22,
       )
       if (nodes.tail) {
         nodes.tail.rotation.set(
@@ -718,28 +685,29 @@ function parts(scene: T.Scene, id: number, shadow: T.Texture) {
         )
       }
       // Dynamic split red cloth scarf streaming cleanly high & outward against the cerulean sky!
-      nodes.bandanna.rotation.y = forceHeroPose ? -0.16 : front ? 0.50 : -0.12 + yaw * 0.36
-      nodes.bandanna.position.set(-0.30, 1.43, 0.22)
-      nodes.bandanna.rotation.x = forceHeroPose ? 0.14 : front ? 0.06 : -0.04 - jet * 0.10
-      nodes.bandanna.scale.set(1, 1, forceHeroPose ? 1.12 : front ? 0.96 : 1.0)
+      nodes.bandanna.rotation.y = forceHeroPose ? -0.042 : front ? 0.21 : -0.12 + yaw * 0.36
+      nodes.bandanna.position.set(-0.30, 1.45, 0.18)
+      nodes.bandanna.rotation.x = forceHeroPose ? -0.097 : front ? -0.047 : -0.04 - jet * 0.10
+      nodes.bandanna.scale.set(1, 1, forceHeroPose ? 0.84 : front ? 0.96 : 1.0)
       for (let k = 0; k < cloth.count; k++) {
         const z = rest[k * 3 + 2]
         const waveSpeed = forceHeroPose ? 18 : 9 + v * 0.46
         cloth.setY(
           k,
-          rest[k * 3 + 1] + flutter * z * (0.115 - 0.035 * jet) * sin(z * 5.2 - t * waveSpeed),
+          rest[k * 3 + 1] + flutter * z * (0.072 - 0.021 * jet) * sin(z * 5.2 - t * waveSpeed),
         )
         cloth.setX(
           k,
-          rest[k * 3] + flutter * z * 0.045 * cos(z * 4.4 - t * (waveSpeed * 0.85)),
+          rest[k * 3] + flutter * z * 0.036 * cos(z * 4.4 - t * (waveSpeed * 0.85)),
         )
         cloth.setZ(k, z * (1 + jet * 0.32))
       }
       cloth.needsUpdate = true
+      nodes.bandanna.geometry.computeVertexNormals()
       for (const k of wheel) {
         const frontWheel = k.startsWith('wheel_f')
         const steerAngle = forceHeroPose
-          ? -0.34
+          ? 0.072
           : front
             ? -0.24
             : -steer * 0.34 - yaw * 0.52
@@ -810,12 +778,12 @@ function lerp(a: number, b: number, t: number): number {
   return a + (b - a) * t
 }
 
-export function stage(ctx: any, r: Race, banner: string) {
+export function stage(ctx: any, r: Race, banner: string, paddock: Paddock, coastMaps: CoastMaps) {
   const scene: T.Scene = ctx.scene
   const camera: T.PerspectiveCamera = ctx.camera
   const renderer: T.WebGLRenderer = ctx.renderer
 
-  const { updateCoast, setBanner, dispose: disposeCoast } = coast(scene, renderer, banner)
+  const { updateCoast, setBanner, dispose: disposeCoast } = coast(scene, renderer, banner, coastMaps)
   const postFx = installCitrusPostFx(renderer, scene, camera)
 
   // Sculpted ground-contact AO shadow: soft underbelly oval + crisp wide-stance 4-wheel contact footprints
@@ -831,7 +799,7 @@ export function stage(ctx: any, r: Race, banner: string) {
       for (const wz of [34, 94]) {
         const wGrad = g.createRadialGradient(wx, wz, 3, wx, wz, 20)
         wGrad.addColorStop(0, 'rgba(8,10,18,0.86)')
-        wGrad.addColorStop(0.58, 'rgba(12,14,24,0.38)')
+        wGrad.addColorStop(0.58, 'rgba(12,14,24,0.56)')
         wGrad.addColorStop(1, 'rgba(16,20,34,0)')
         g.fillStyle = wGrad
         g.fillRect(wx - 22, wz - 22, 44, 44)
@@ -839,7 +807,7 @@ export function stage(ctx: any, r: Race, banner: string) {
     }
   })
 
-  const karts = [0, 1, 2, 3].map((id) => parts(scene, id, shadow))
+  const karts = [0, 1, 2, 3].map((id) => parts(scene, id, shadow, paddock))
   const hero = karts[0]
   const trackMarks = trails(scene, hero.root, r)
   ctx.setFocalObject(hero.rig)
@@ -848,6 +816,7 @@ export function stage(ctx: any, r: Race, banner: string) {
   hero.root.add(exhaust)
   const updateSparks = createSparks(exhaust)
 
+  const gridAngle = .39
   let frontTime = 0
   const confetti = new T.Group()
   scene.add(confetti)
@@ -884,25 +853,25 @@ export function stage(ctx: any, r: Race, banner: string) {
     camera.fov = 52
     camera.near = 0.5
     camera.far = 2600
-    camera.position.set(-46, 86, 88)
+    camera.position.set(-57, 111, 118)
     camera.updateProjectionMatrix()
-    camera.lookAt(78, 4, -22)
+    camera.lookAt(68, 2, -12)
     updateCoast(1.2, camera.position, hero.root.position, false, false)
     postFx.update(0, false)
     renderer.render(scene, camera)
   }
 
   function applyReferenceStage() {
-    // Bull's-eye reference.jpg composition on the sweeping coastal cliff curve (camS = 110.2) looking WNW:
+    // Reference camera on the sweeping cliff curve at s = 110 metres.
     // - Upper-left third: sheer rocky cliff-top Lighthouse & keeper's cottages + low golden sun to its left!
     // - Center background: turquoise-to-teal Mediterranean bay, sea stacks & white sailboats!
     // - Left foreground: red-white apex curb, horizontal rustic dry-stone wall, stratified limestone cliff & overhanging Umbrella Pine!
     // - Center-left midground: Rival #3 (emerald Shiba Inu) rounding the bend in front of the stone overlook & W-beam guardrail!
     // - Right foreground: Hero #7 (fiery metallic orange raccoon) drifting toward camera against clean cerulean sky with flowing red scarf, roaring upswept exhaust flame, incandescent rear sparks & warm tire smoke!
-    const heroS = 103.8
-    const heroX = -1.62
-    const shibaS = 84.5
-    const shibaX = 1.65
+    const heroS = 104.825
+    const heroX = 0.183
+    const shibaS = 93.87
+    const shibaX = 3.865
     const refTime = 1.42
 
     for (let idx = 0; idx < karts.length; idx++) {
@@ -912,15 +881,15 @@ export function stage(ctx: any, r: Race, banner: string) {
         model.root.position.copy(pos(heroS, heroX))
         const slope = Math.atan2(pos(heroS + 2).y - pos(heroS - 2).y, 4)
         // Expressive front-3/4 drift slip angle showcasing `#7` orange nose, exposed coilovers, bronze rims, upswept steel exhaust & flame!
-        model.root.rotation.set(slope, heading(heroS) - 0.58, 0, 'YXZ')
+        model.root.rotation.set(slope*cos(.713), heading(heroS) - 0.713, slope * sin(-0.713), 'YXZ')
         model.rig.rotation.z = 0.052
         model.animate(refTime, 28, 34, -0.35, 0.6, false, 1.0, false, true)
-        model.flames.update(true, 1.32, refTime, false)
+        model.flames.update(true, 1.09, refTime, false)
       } else if (idx === 3) {
         model.root.visible = true
         model.root.position.copy(pos(shibaS, shibaX))
         const slope = Math.atan2(pos(shibaS + 2).y - pos(shibaS - 2).y, 4)
-        model.root.rotation.set(slope, heading(shibaS) - 0.22, 0, 'YXZ')
+        model.root.rotation.set(slope*cos(.267), heading(shibaS) - 0.267, slope * sin(-0.267), 'YXZ')
         model.rig.rotation.z = 0.038
         model.animate(refTime, 25, 29, -0.22, 0.35, false, 0.72, false, true)
         model.flames.update(true, 0.68, refTime + 1.37, false)
@@ -930,10 +899,10 @@ export function stage(ctx: any, r: Race, banner: string) {
     }
 
     // Low dramatic front-3/4 cinematic camera ahead of #7 looking WNW back along the sweeping coastal bend!
-    // Elevated slightly to +1.76m so the turquoise Mediterranean bay & sea stacks open cleanly under the lighthouse cliff!
-    const camAnchor = pos(110.0, 0.44, 1.76)
-    const lookAnchor = pos(94.4, -0.22, 1.06)
-    camera.fov = 44
+    // Frame the road shoulder and leave clear water behind the visor.
+    const camAnchor = pos(110.0, 2.13, 1.684)
+    const lookAnchor = pos(94.4, 0.76, 0.185)
+    camera.fov = 44.5
     camera.near = 0.14
     camera.far = 2600
     camera.position.copy(camAnchor)
@@ -997,11 +966,13 @@ export function stage(ctx: any, r: Race, banner: string) {
       if (front) {
         // Hero showcase stance framing #7 on right foreground against golden-hour lighthouse cliff & bay!
         root.position.set(1.52 * (1 - portrait) - 0.05 * portrait, 0, 0.35 * (1 - portrait))
-        root.rotation.set(0, PI - 0.66, 0)
+        root.position.applyAxisAngle(up, gridAngle)
+        root.rotation.set(0, PI - 0.66 + gridAngle, 0)
         model.rig.rotation.z = 0
       } else {
         root.position.copy(pos(cS, cX))
-        root.rotation.set(Math.atan2(pos(cS + 2).y - pos(cS - 2).y, 4), heading(cS) + cYaw, 0, 'YXZ')
+        const pitch = Math.atan2(pos(cS + 2).y - pos(cS - 2).y, 4)
+        root.rotation.set(pitch * cos(cYaw), heading(cS) + cYaw, pitch * sin(cYaw), 'YXZ')
         model.rig.rotation.z = reduced ? 0 : -cYaw * 0.052
       }
       model.animate(clockInterp, cV, cSpin, cYaw, cSteer, front, power, reduced)
@@ -1023,8 +994,8 @@ export function stage(ctx: any, r: Race, banner: string) {
     if (front) {
       const size = 4.78 + 4.18 * portrait
       camera.fov = (2 * Math.atan(size / 13) * 180) / PI
-      camera.position.set(0.68 * (1 - portrait) - 0.95 * portrait, 1.62, 6.52)
-      aim.set(-0.26 * (1 - portrait), 1.56 + 0.14 * portrait, -0.35 * (1 - portrait))
+      camera.position.set(0.68 * (1 - portrait) - 0.95 * portrait, 1.62, 6.52).applyAxisAngle(up, gridAngle)
+      aim.set(-0.26 * (1 - portrait), 1.56 + 0.14 * portrait, -0.35 * (1 - portrait)).applyAxisAngle(up, gridAngle)
     } else {
       const kick = reduced ? 0 : power * r.boostPower
       const dist = 8.51 + portrait * 1.48
@@ -1174,6 +1145,7 @@ export function stage(ctx: any, r: Race, banner: string) {
       trackMarks.dispose()
       updateSparks.dispose()
       for (const k of karts) k.dispose()
+      paddock.dispose()
       shadow.dispose()
       paper.dispose()
       for (const m of confMats) m.dispose()
@@ -1222,29 +1194,29 @@ function createSparks(exhaust: T.Group) {
     const boostMode = forceShow || !!r.boost
     for (let j = 0; j < count; j++) {
       // Deterministic per-particle hash for low tangent-streaming golden spark showers off the tire contact patches!
-      const h1 = Math.abs(sin(j * 12.9898 + 1.23))
-      const h2 = Math.abs(sin(j * 78.233 + 4.56))
+      const h1 = (sin(j * 12.9898 + 1.23) * 43758.55 + 44000) % 1
+      const h2 = (sin(j * 78.233 + 4.56) * 37237.47 + 38000) % 1
       const h3 = Math.abs(sin(j * 37.719 + 9.12))
       const speed = (boostMode ? 2.65 : 2.25) * (0.74 + h1 * 0.56)
-      const f = (j * 0.371 + h2 * 0.43 + t * speed) % 1
+      const f = Math.pow((j * 0.371 + h2 * 0.43 + t * speed) % 1, 1.512)
       // In reference hero pose, focus glowing sparks streaming fiercely backward/outward off the loaded outside rear tire (s = -1),
       // keeping zero stray vertical sparks popping upward above the viewer-left rear wheel!
       const s = forceShow ? -1 : j % 2 ? 1 : -1
       const mag = boostMode ? 1.0 : 0.48 + 0.52 * r.charge
       const vx = s * (0.48 + h2 * 1.55) * (s < 0 ? 1.18 : 0.92)
-      const vy0 = 0.24 + h3 * 0.62
+      const vy0 = 0.16 + h3 * 1.34
       const vz = (boostMode ? 3.55 : 2.45) * (0.78 + h1 * 0.60)
       const grav = 1.95
-      let py = 0.045 + vy0 * f - 0.5 * grav * f * f
+      let py = 0.021 + vy0 * f - 0.5 * grav * f * f
       let dy = vy0 - grav * f
       if (py < 0.035) {
         py = 0.035 + Math.abs(py - 0.035) * 0.35
         dy = Math.abs(dy) * 0.35
       }
-      pose.position.set(s * 1.04 + vx * f, py, 0.92 + vz * f)
+      pose.position.set(s * 1.29 + vx * f * .57, py, (forceShow && j % 3 === 0 ? -.97 : .74) + vz * f * .56)
       const fade = Math.pow(1 - f, 0.85) * mag * (reduced ? 0.55 : 1.0)
-      const streakLen = (0.28 + h3 * 0.58) * fade
-      const widthS = (0.015 + h1 * 0.013) * fade
+      const streakLen = (.039 + h3 * .137) * fade
+      const widthS = (0.0025 + h1 * 0.0053) * fade
       pose.scale.set(widthS, widthS, streakLen)
       const pitch = -Math.atan2(dy, vz)
       const yawS = Math.atan2(vx, vz)

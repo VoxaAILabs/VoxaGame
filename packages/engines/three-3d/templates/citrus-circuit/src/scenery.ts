@@ -1,7 +1,7 @@
 import * as T from 'three'
 import { pos, heading, length, gate } from './race'
 import { PIER_CENTER_S, PIER_OPEN_MAX, PIER_OPEN_MIN } from './road'
-import { HILL_PATHS, SEA_LEVEL, distanceToHillPath, sampleTerrainHeight, sampleTrackRelation } from './terrain'
+import { HILL_PATHS, ISLETS, SEA_LEVEL, distanceToHillPath, sampleTerrainHeight, sampleTrackRelation } from './terrain'
 import { SUN_DIRECTION } from './atmosphere'
 import { applyWorldBreakup, type CitrusTextures } from './textures'
 
@@ -54,9 +54,9 @@ function buildBucket(
   return m
 }
 
-// Smooth organic deformed tuft for lush stylized-realistic foliage clusters (fast 56-vert sphere -> quick boot!).
+// The citrus crown core provides depth behind the open sprays.
 function createLeafTuftGeo(wobble: number, seedInit: number): T.BufferGeometry {
-  const g = new T.SphereGeometry(1, 8, 6)
+  const g = new T.SphereGeometry(1, 12, 9)
   const p = g.getAttribute('position')
   for (let k = 0; k < p.count; k++) {
     const x = p.getX(k)
@@ -77,12 +77,12 @@ function createLeafTuftGeo(wobble: number, seedInit: number): T.BufferGeometry {
 function createGrassTuftGeo(): T.BufferGeometry {
   const pts: number[] = []
   const uvs: number[] = []
-  const blades = 7
+  const blades = 15
   for (let b = 0; b < blades; b++) {
     const a = (b / blades) * tau + (b % 2) * 0.25
     const h = 0.72 + (b % 3) * 0.18
     const spread = 0.42 + (b % 2) * 0.22
-    const w = 0.11
+    const w = 0.044
     const ca = cos(a)
     const sa = sin(a)
     const px = -sa * w
@@ -107,33 +107,28 @@ function createGrassTuftGeo(): T.BufferGeometry {
   return g
 }
 
-// High-relief craggy stratified angular coastal limestone cliff geometry (16-sided 10-tier stepped sedimentary strata
-// & vertical fracture notches — ZERO potato balls AND ZERO giant flat low-poly beige polygons up close!)
 function createStratifiedRockGeo(seedInit: number): T.BufferGeometry {
-  const sides = 16
-  const rings = 10
+  // Follow one set of dipping fracture planes through the full height of
+  // each outcrop. Vary bedding along the joint, never per triangle.
+  const sides = 34
+  const rings = 21
   const posArr: number[] = []
   const idxArr: number[] = []
-  const angR: number[] = []
-  const angShift: number[] = []
-  for (let s = 0; s < sides; s++) {
-    const a = (s / sides) * tau
-    // Angular fractured limestone perimeter with sharp vertical joint clefts
-    const cleft = sin(a * 5.0 + seedInit * 1.7) > 0.72 ? -0.14 : 0
-    angR.push(0.80 + 0.22 * sin(a * 2.0 + seedInit) + 0.14 * cos(a * 3.0 - seedInit * 1.4) + 0.09 * sin(a * 7.0 + seedInit) + cleft)
-    angShift.push(0.065 * sin(a * 4.0 + seedInit * 2.1))
-  }
-  const tierY = [-1.0, -0.78, -0.54, -0.32, -0.10, 0.12, 0.34, 0.56, 0.76, 0.94]
-  const tierR = [1.20, 1.12, 1.04, 1.08, 0.96, 1.00, 0.88, 0.78, 0.66, 0.52]
+  const phase = seedInit * 1.82
   for (let r = 0; r < rings; r++) {
-    const ty = tierY[r]
-    const tr = tierR[r]
-    for (let s = 0; s < sides; s++) {
-      const a = (s / sides) * tau + angShift[s] * (r % 2 === 0 ? 1 : -0.65)
-      const ledgeStep = 1 + 0.13 * sin(r * 2.9 + s * 1.9 + seedInit) + 0.07 * cos(r * 4.1 - s * 2.7)
-      const rad = angR[s] * tr * ledgeStep
-      const yJit = ty + (r > 0 && r < rings - 1 ? 0.055 * cos(s * 2.7 + seedInit + r * 1.5) : 0)
-      posArr.push(cos(a) * rad, yJit, sin(a) * rad)
+    const t = r / (rings - 1)
+    const shoulder = 1.12 - .34*t - .38*Math.pow(t,12)
+    for (let k = 0; k < sides; k++) {
+      const a = k*tau/sides
+      const yaw = a + .088*t + .035*sin(3*a+phase)
+      const joint = sin(5*yaw + .82*t + phase) + .46*cos(11*yaw+phase)
+      const gouge = Math.pow(Math.max(0, 1-abs(joint)*1.62), 2)
+      const layer = .032*sin(t*38+2*sin(a)+phase) + .023*sin(9*a+t*28)
+      const radius = shoulder * (1 - .21*gouge + .089*sin(4*a+phase) + .048*sin(7*yaw-2*t) + layer)
+      const y = 1.96*t - 1 + .063*sin(3*yaw+phase) + .024*cos(5*a+t*11) + .018*sin(k*3+r)
+      const x = Math.sign(cos(yaw))*Math.pow(abs(cos(yaw)),.68)
+      const z = Math.sign(sin(yaw))*Math.pow(abs(sin(yaw)),.68)
+      posArr.push(x*radius+.29*(t-.5), y, z*radius+.19*(t-.5))
     }
   }
   const topCenter = posArr.length / 3
@@ -161,10 +156,8 @@ function createStratifiedRockGeo(seedInit: number): T.BufferGeometry {
   const indexed = new T.BufferGeometry()
   indexed.setAttribute('position', new T.Float32BufferAttribute(posArr, 3))
   indexed.setIndex(idxArr)
-  const faceted = indexed.toNonIndexed()
-  indexed.dispose()
-  faceted.computeVertexNormals()
-  return faceted
+  indexed.computeVertexNormals()
+  return indexed
 }
 
 // Exact triangular prism gable geometry in local YZ plane (z in [-0.5,+0.5], y in [0,1], thickness x in [-0.5,+0.5]).
@@ -306,7 +299,7 @@ export function buildMediterraneanScenery(
   rockMat.customProgramCacheKey = () => 'citrus-coastal-limestone-triplanar-v5'
   rockMat.onBeforeCompile = (shader) => {
     shader.uniforms.uSunDir = { value: SUN_DIRECTION.clone() }
-    shader.uniforms.uRockMap = { value: textures.rockTriplanar.map }
+    shader.uniforms.uRockMap = { value: textures.karst }
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
@@ -343,8 +336,8 @@ export function buildMediterraneanScenery(
         `#include <color_fragment>
         vec3 wN = normalize(vRockWorldNorm);
         // High-contrast dual-scale world-space triplanar limestone strata & fracture relief (crisp even at 6m close-up!)
-        vec3 triMacro = sampleTriplanar(uRockMap, vRockWorldPos, wN, 0.21);
-        vec3 triFine = sampleTriplanar(uRockMap, vRockWorldPos + vec3(4.3, 1.7, -2.9), wN, 0.62);
+        vec3 triMacro = sampleTriplanar(uRockMap, vRockWorldPos, wN, 0.112);
+        vec3 triFine = sampleTriplanar(uRockMap, vRockWorldPos + vec3(4.3, 1.7, -2.9), wN, 0.378);
         vec3 triTex = mix(triMacro, triFine, 0.42);
         float sunFace = clamp(dot(wN, normalize(uSunDir)) * 0.5 + 0.5, 0.0, 1.0);
         vec3 rockTint = mix(vec3(0.80, 0.85, 0.94), vec3(1.16, 1.00, 0.82), sunFace);
@@ -353,7 +346,7 @@ export function buildMediterraneanScenery(
         vec3 finalRock = mix(triTex * rockTint, vec3(0.34, 0.43, 0.24), ledgeMoss * 0.45);
         // Deep wet dark tidal waterline band smoothly grounding cliffs into the Mediterranean sea!
         float wetBand = 1.0 - smoothstep(${(SEA_LEVEL - 0.15).toFixed(2)}, ${(SEA_LEVEL + 1.25).toFixed(2)}, vRockWorldPos.y);
-        diffuseColor.rgb *= finalRock * 1.26 * mix(1.0, 0.44, wetBand * 0.88);`,
+        diffuseColor.rgb *= finalRock * 1.02 * mix(1.0, 0.44, wetBand * 0.88);`,
       )
       .replace(
         '#include <normal_fragment_maps>',
@@ -364,7 +357,7 @@ export function buildMediterraneanScenery(
         vec3 rkDx = dFdx(vViewPosition);
         vec3 rkDy = dFdy(vViewPosition);
         vec3 rkGrad = normalize(cross(rkDy, normal) * dFdx(hRk) + cross(normal, rkDx) * dFdy(hRk) + vec3(1e-6));
-        normal = normalize(normal - rkGrad * 0.54);`,
+        normal = normalize(normal - rkGrad * 0.166);`,
       )
       .replace(
         '#include <roughnessmap_fragment>',
@@ -572,6 +565,23 @@ export function buildMediterraneanScenery(
   const bRock = createBucket()
   const bWood = createBucket()
   const bFoliage = createBucket()
+  const bNeedles = createBucket()
+  const spray = new T.PlaneGeometry(1,1,3,2)
+  const sprayP = spray.getAttribute('position')
+  for (let k = 0; k < sprayP.count; k++) {
+    sprayP.setZ(k, .22 - .55*sprayP.getX(k)**2 - .38*sprayP.getY(k)**2)
+  }
+  spray.computeVertexNormals()
+  const pineMat = new T.MeshStandardMaterial({
+    map: textures.needles, alphaTest: .36, side: T.DoubleSide,
+    vertexColors: true, roughness: .85, alphaToCoverage: true,
+  })
+  pineMat.onBeforeCompile = shader => {
+    shader.fragmentShader = shader.fragmentShader.replace('#include <opaque_fragment>',
+      `outgoingLight += diffuseColor.rgb * vec3(.31,.28,.13);
+       #include <opaque_fragment>`)
+  }
+  disposables.push(spray, pineMat)
   const bTrim = createBucket()
   const bFruit = createBucket()
   const bMetal = createBucket()
@@ -640,6 +650,10 @@ export function buildMediterraneanScenery(
       bucket.n.push(tmpNV.x, tmpNV.y, tmpNV.z)
       const hFrac = clamp01(localY + 0.5)
       let shade = (1 - aoAmt) + aoAmt * hFrac
+      if (bucket === bRock) {
+        const fault = sin(tmpV.y*2.7 + .78*tmpV.x + .35*tmpV.z)
+        shade *= (.81 + .13*fault + .09*sin(tmpV.x*5 + tmpV.z*3)) * (.78 + .22*tmpNV.y)
+      }
       if (splashAmt > 0 && hFrac < 0.16) {
         const gFac = 1 - hFrac / 0.16
         shade *= 1 - gFac * splashAmt
@@ -952,6 +966,7 @@ export function buildMediterraneanScenery(
     stamp(bWood, getCyl(0.72, 8), darkWood, 0, 0.75 * scale, 0, 0.28 * scale, 1.65 * scale, 0.28 * scale, leanX, leanZ, 0, {
       ao: 0.24,
     })
+    stamp(bWood, getCyl(.72,8), darkWood, 0,-.75*scale,0,.43*scale,2.25*scale,.43*scale)
     const crownBase = 1.55 * scale
     for (let b = 0; b < 3; b++) {
       const a = b * (tau / 3) + rand() * 0.55
@@ -996,6 +1011,11 @@ export function buildMediterraneanScenery(
       const pz = (oz + (rand() - 0.5) * 0.22) * scale
       const rX = rx * jitter * scale
       const rY = ry * jitter * scale
+      for (let sprig=0; sprig<5; sprig++) {
+        const a = sprig*1.257+k
+        stamp(bNeedles,spray,0x96a552,px+.72*rX*cos(a),py+.32*rY,pz+.72*rX*sin(a),
+          rX*1.84,rY*1.9,1,.16*sin(k),-.79,a)
+      }
       // Higher tufts receive warmer sunlit tones
       const tone = oy > 3.7 ? 0x59743a : leafTones[(k + Math.floor(rand() * 2)) % leafTones.length]
       stamp(bFoliage, k % 2 === 0 ? leafA : leafB, tone, px, py, pz, rX, rY, rX * (0.9 + rand() * 0.18), rand(), rand(), rand(), {
@@ -1046,9 +1066,7 @@ export function buildMediterraneanScenery(
     })
   }
 
-  // Authentic Gnarled Mediterranean Umbrella Pine (Italian Stone Pine):
-  // Smooth curved tapered spline trunk & arched spreading limbs (ZERO zigzag stick kinks!), supporting fuller
-  // multi-tiered sunlit flat-topped Mediterranean Umbrella Pine parasol canopies!
+  // Tapered branches share the wood batch with the gnarled trunks.
   function stampSmoothBranch(
     pts: readonly T.Vector3[],
     rStart: number,
@@ -1085,88 +1103,36 @@ export function buildMediterraneanScenery(
     const yaw = leanYaw ?? rand() * tau
     setFrame(wx, gy - 0.35, wz, yaw)
 
-    const barkA = 0x6b3e28
-    const barkB = 0x7d4b31
-    const crownX = 0.78 * scale * extraReach
-    const crownY = 5.40 * scale
-    const crownZ = 0.22 * scale
+    const jitter = makeRand(Math.round(wx * 593 + wz * 571))
+    const h = 4.12 + jitter()*.82
+    const lean = (.46 + jitter()*.66)*extraReach
+    const point = (x: number, y: number, z: number) => new T.Vector3(x*scale,y*scale,z*scale)
+    const knot = point(lean,h,.17)
+    stampSmoothBranch([point(0,0,0), point(.27,1.55,-.13), point(lean*.53,2.4,.16),
+      point(lean*.67,h-.89,.26),knot], .284*scale,.155*scale,0x654536,12,9)
 
-    // Smooth curved tapered Mediterranean Stone Pine trunk (CatmullRom TubeGeometry — ZERO segmented zigzag kinks!)
-    stampSmoothBranch(
-      [
-        new T.Vector3(0, 0, 0),
-        new T.Vector3(0.14 * scale * extraReach, 1.85 * scale, 0.08 * scale),
-        new T.Vector3(0.46 * scale * extraReach, 3.75 * scale, 0.16 * scale),
-        new T.Vector3(crownX, crownY, crownZ),
-      ],
-      0.34 * scale,
-      0.18 * scale,
-      barkA,
-      9,
-      8,
-    )
-
-    // 6 smoothly arched upper limbs supporting fuller layered parasol pine-needle canopies!
-    const padTones = [0x234427, 0x2f532c, 0x3b6131, 0x4b6e34, 0x2b4b2a, 0x3f6432]
-    for (let k = 0; k < 6; k++) {
-      const a = (k / 6) * tau + 0.35 + (rand() - 0.5) * 0.22
-      const reach = (1.65 + rand() * 0.60) * scale * (extraReach > 1.05 ? 1.12 : 1.0)
-      const px = crownX + cos(a) * reach * 1.18
-      const pz = crownZ + sin(a) * reach * 1.18
-      const py = crownY + (1.02 + (rand() - 0.5) * 0.24) * scale
-      stampSmoothBranch(
-        [
-          new T.Vector3(crownX, crownY - 0.20 * scale, crownZ),
-          new T.Vector3(crownX + cos(a) * reach * 0.56, crownY + 0.45 * scale, crownZ + sin(a) * reach * 0.56),
-          new T.Vector3(px, py - 0.10 * scale, pz),
-        ],
-        0.13 * scale,
-        0.065 * scale,
-        k % 2 === 0 ? barkA : barkB,
-        5,
-        6,
-      )
-      stamp(
-        bFoliage,
-        k % 2 === 0 ? leafA : leafB,
-        0x1d3b22,
-        px,
-        py - 0.18 * scale,
-        pz,
-        2.15 * scale,
-        0.64 * scale,
-        1.92 * scale,
-        0,
-        0,
-        rand() * PI,
-        { ao: 0.28 },
-      )
-      stamp(
-        bFoliage,
-        k % 2 === 0 ? leafB : leafA,
-        padTones[k % padTones.length],
-        px + cos(a) * 0.24 * scale,
-        py + 0.24 * scale,
-        pz + sin(a) * 0.24 * scale,
-        2.32 * scale,
-        0.66 * scale,
-        2.06 * scale,
-        0,
-        0,
-        rand() * PI,
-        { ao: 0.18 },
-      )
+    // Each fork has its own sprays. Tilt the lower boughs out and the
+    // inner ones upright so both the chase and overhead views have volume.
+    for (let k = 0; k < 9; k++) {
+      const a = k * 2.4 + .38*jitter()
+      const reach = (k < 6 ? 2.24 : .79) + jitter()*.81
+      const top = h + 2.61 - reach*.461 + jitter()*.59
+      const elbow = point(lean+cos(a)*reach*.57, h+.41+jitter()*.39, .18+sin(a)*reach*.55)
+      const end = point(lean+cos(a)*reach,top,.18+sin(a)*reach)
+      stampSmoothBranch([knot,elbow,end],.135*scale,.046*scale,0x6a4937,6,6)
+      for (const side of [-1,1]) {
+        const tip = end.clone().add(point(cos(a+side*1.42)*.76,.23+jitter()*.48,sin(a+side*1.42)*.84))
+        stampSmoothBranch([elbow,end.clone().lerp(tip,.31),tip],.054*scale,.018*scale,0x725039,4,5)
+        for (let j = 0; j < 11; j++) {
+          const az = 2.4*j+jitter()
+          const radius = .81*jitter()*scale
+          const sz = (1.38+jitter()*1.05)*scale
+          const hue = [0x747f53,0xb1b575,0x687954,0xdac982,0x849358][j%5]
+          stamp(bNeedles, spray, hue, tip.x+radius*cos(az),tip.y+(.4*jitter()-.24)*scale,
+            tip.z+radius*sin(az),sz,sz*.87,1,(jitter()-.5)*1.25,-.26-jitter()*1.22,az,{ao:.38})
+        }
+      }
     }
-    // Iconic broad multi-tiered flat-topped sunlit Mediterranean Umbrella Pine crown!
-    stamp(bFoliage, leafA, 0x385e2e, crownX, crownY + 1.48 * scale, crownZ, 3.28 * scale, 0.86 * scale, 3.04 * scale, 0, 0, rand(), {
-      ao: 0.20,
-    })
-    stamp(bFoliage, leafB, 0x4f7234, crownX - 0.34 * scale, crownY + 1.94 * scale, crownZ - 0.22 * scale, 2.58 * scale, 0.64 * scale, 2.38 * scale, 0, 0, rand(), {
-      ao: 0.14,
-    })
-    stamp(bFoliage, leafA, 0x5c7c38, crownX + 0.42 * scale, crownY + 2.16 * scale, crownZ + 0.24 * scale, 1.82 * scale, 0.48 * scale, 1.68 * scale, 0, 0, rand(), {
-      ao: 0.12,
-    })
   }
 
   // Authentic sun-baked Mediterranean olive/sage/rosemary coastal shrub (ZERO neon cartoon lime green!)
@@ -1358,12 +1324,12 @@ export function buildMediterraneanScenery(
     const cliffBot = SEA_LEVEL - 3.6
     for (let k = 0; k < 18; k++) {
       const a = (k / 18) * tau
-      const dist = 10.6 + (k % 3) * 1.05
+      const dist = 10.1 + (k % 3) * 1.05 + 1.37*sin(k*1.17)
       const rx = wx + cos(a) * dist
       const rz = wz + sin(a) * dist
       const topTarget = terraceTopY - 0.35 - (k % 2) * 0.55 + (rand() - 0.5) * 0.45
       const colH = topTarget - cliffBot
-      setFrame(rx, cliffBot + colH * 0.5, rz, a + rand() * 0.6)
+      setFrame(rx, cliffBot + colH * 0.5, rz, a + rand() * 1.24)
       stamp(
         bRock,
         k % 2 === 0 ? rockA : rockB,
@@ -1393,6 +1359,14 @@ export function buildMediterraneanScenery(
       }
     }
 
+    // Wind-pruned scrub breaks the parapet silhouette at the rock line.
+    const scrub = makeRand(1073)
+    for (let k=0; k<186; k++) {
+      const a = k*2.4
+      const r = 10.72+scrub()*2.1
+      setFrame(wx+r*cos(a),terraceTopY+.059,wz+r*sin(a),a)
+      stamp(bNeedles,spray,k%2 ? 0x879559 : 0xb9aa68,0,0,0,3,1.65+scrub()*2.47,1,.1,-.54,k*.681)
+    }
     // Clean, level dressed-limestone cliff-top terrace foundation supporting BOTH the lighthouse & keeper cottages cleanly!
     setFrame(wx - 2.2, terraceTopY, wz + 1.8, 0.42)
     stamp(bStone, getCyl(0.96, 12), warmStone, 0, -2.2, 0, 11.6, 4.4, 11.6, 0, 0, 0, { ao: 0.22, uvWorld: true })
@@ -1418,6 +1392,7 @@ export function buildMediterraneanScenery(
 
     // Monumental Red-and-White Horizontal-Banded Coastal Lighthouse seated flush atop the dressed stone terrace!
     setFrame(wx, terraceTopY + 0.15, wz, 0.42)
+    origin.scale(new T.Vector3(.695, .651, .695))
     stamp(bStone, getCyl(0.96, 14), warmStone, 0, 0.85, 0, 3.65, 2.0, 3.65, 0, 0, 0, { ao: 0.20, uvWorld: true })
     stamp(bStone, getCyl(1.0, 14), ivory, 0, 1.92, 0, 3.85, 0.28, 3.85, 0, 0, 0, { ao: 0.10 })
 
@@ -1928,7 +1903,7 @@ export function buildMediterraneanScenery(
   }
 
   // --- Place Unique Deduplicated Landmarks & Coastal Village ---
-  buildHeroLighthouse(-10, -80)
+  buildHeroLighthouse(ISLETS[0].x, ISLETS[0].z)
   buildCoastalBelvedere(206, -50)
 
   buildHeroWindmill(64, 23.0)
@@ -1951,6 +1926,8 @@ export function buildMediterraneanScenery(
   buildBoat(-22, -215, 0.56, 0.28, boatColors[1])
   buildBoat(268, -142, 0.62, 0.85, boatColors[0])
   buildBoat(252, 82, 0.60, 0.45, boatColors[2])
+  buildBoat(-92, -142, .89, .7, boatColors[2])
+  buildBoat(-114, -116, .68, .19, boatColors[0])
   buildBoat(-96, 88, 0.64, 1.12, boatColors[3])
 
   const standPositions: readonly [number, number][] = [
@@ -2113,7 +2090,7 @@ export function buildMediterraneanScenery(
 
     // Hero overhanging gnarled Umbrella Pines leaning cleanly into the upper-left corner of 05-hero-reference.png!
     // Positioned at s=95.6..91.8 so backlit pine canopy boughs frame the upper-left gracefully without looming too close!
-    const heroPineFrame = pos(95.8, 10.6, 0)
+    const heroPineFrame = pos(95.8, 11.6, 0)
     addUmbrellaPine(heroPineFrame.x, heroPineFrame.z, 0.96, heroPineFrame.y - 0.15, heading(95.8) + PI, 1.65)
     const heroPine0 = pos(91.4, 11.2, 0)
     addUmbrellaPine(heroPine0.x, heroPine0.z, 0.98, heroPine0.y + 0.15, heading(91.4) + PI + 0.18, 1.45)
@@ -2139,23 +2116,83 @@ export function buildMediterraneanScenery(
       addCoastalShrub(lp.x, lp.z, sc, undefined)
     }
 
+    // Fractures running down the roadside cut with broom growing on the shoulders.
+    for (let i = 0; i < 32; i++) {
+      const s = 69 + i*1.318
+      const base = pos(s, 10.55 + .46*sin(i*.95))
+      const ht = 3.55 + .9*sin(i*.67) + .34*cos(i*3.8)
+      setFrame(base.x, base.y+ht*.38, base.z, heading(s)+.32*sin(i))
+      stamp(bRock, i%3 ? rockA : rockB, i%2 ? 0xc8af99 : 0xbca79a, 0,0,0,
+        1.94,ht*.63,1.58,.22+.16*sin(i),-.14,.25*cos(4*i),{ao:.46})
+      for (let j = 0; j < 9; j++) {
+        stamp(bNeedles,spray,j%2 ? 0xb9ac7d : 0x82834f,-1.04+.66*sin(j),ht*.51+sin(j*7)*.34,
+          cos(j*2),1.9,1.54,1,sin(j),-.75,j,{ao:.34})
+      }
+    }
+    for (const [s,x] of [[84,10.8],[76,12.7],[72,11.3]]) {
+      const ledge = pos(s,x,3.15)
+      addUmbrellaPine(ledge.x,ledge.z,.732,ledge.y,heading(s)+1.61,1.14)
+    }
     // Secondary dramatic rocky coastal cliff spur & overhanging Umbrella Pine framing the subtle far-right coastal edge!
-    const rightCliffPt = pos(106, -24.5, 0)
+    const rightCliffPt = new T.Vector3(49,0,-111)
     for (let k = 0; k < 5; k++) {
       const rx = rightCliffPt.x + (k - 2) * 4.4
       const rz = rightCliffPt.z + (k % 2) * 3.2 - 4.0
       const h = 8.4 + (k === 2 ? 3.2 : (k % 2) * 1.6)
       setFrame(rx, SEA_LEVEL - 3.4 + h * 0.5, rz, k * 0.7)
-      stamp(bRock, k % 2 === 0 ? rockA : rockB, cliffTones[k % cliffTones.length], 0, 0, 0, 4.2, h * 0.55, 3.8, 0, 0, 0, {
+      stamp(bRock, k % 2 === 0 ? rockA : rockB, cliffTones[k % cliffTones.length], 0, 0, 0, 4.2, h * 0.72, 3.8, 0, 0, 0, {
         ao: 0.28,
         splash: 0.28,
         uvWorld: true,
       })
     }
-    addUmbrellaPine(rightCliffPt.x + 1.5, rightCliffPt.z - 3.5, 1.06, 4.2, 1.1, 1.35)
-    addCoastalShrub(rightCliffPt.x - 2.2, rightCliffPt.z - 2.0, 1.18, undefined)
+    addUmbrellaPine(rightCliffPt.x - 6.2, rightCliffPt.z - 1.7, 1.12, 2.64, 2.3, 1.19)
+    addUmbrellaPine(rightCliffPt.x + .5, rightCliffPt.z - 3.5, 1.45, 4.41, 1.1, 1.35)
+
   }
   buildCoastalCliffWalls()
+
+  // Talus overlaps the base of the cut. Split slabs share the dip of
+  // the main cliff, with different fracture widths and weathered edges.
+  const rubble = makeRand(174)
+  for (let k=0; k<68; k++) {
+    const s = 81 + k*.485
+    const bank = pos(s,8.72+rubble()*.69)
+    const ht = .98 + 1.28*rubble()
+    setFrame(bank.x,bank.y+.46*ht,bank.z,heading(s)+.22*rubble())
+    stamp(bRock,k%3 ? rockA : rockB,k%2 ? 0xb09a8d : 0xccaf99,0,0,0,.74,ht*.72,.89,
+      -.28-.13*rubble(),.21*rubble(),.37*rubble(),{ao:.42})
+    for (let i=0; i<5; i++) {
+      stamp(bNeedles,spray,i%2 ? 0x778d4b : 0xabac6f,-.1+rubble()*.48,ht*.48+.43*rubble(),
+        rubble()-.5,1.32,.89,1,rubble()-.5,-.56,i*2.4,{ao:.27})
+    }
+  }
+  // Root low scrub in the shoulder instead of leaving a bare terrain strip
+  // below the village. Keep the existing roadside clearances for stalls.
+  const vergeRand = makeRand(4651)
+  for (let j=0; j<54; j++) {
+    const s = 127 + j*.75
+    const bank = pos(s,12.67+vergeRand()*1.33)
+    const y = Math.max(bank.y,sampleTerrainHeight(bank.x,bank.z))
+    setFrame(bank.x,y-.45,bank.z,heading(s))
+    stamp(bRock,j%2 ? rockA : rockB,0xcfb995,0,0,0,1.254,1.21,1.64,.17,.18,vergeRand(),{ao:.26})
+    for (let k=0; k<6; k++) {
+      stamp(bNeedles,spray,k%2 ? 0x879f61 : 0x687847,-.65,.42+vergeRand(),vergeRand()-.4,
+        1.8,1.65,1,.34,-.64,k*2.4,{ao:.36})
+    }
+  }
+  for (let v = 0; v < 1280; v++) {
+    const s = vergeRand()*length
+    if (standPositions.some(([ss]) => abs(ss-s)<4.9)) continue
+    const point = pos(s, 8.47+vergeRand()*3.16)
+    const y = sampleTerrainHeight(point.x,point.z)
+    setFrame(point.x, y-.17, point.z, vergeRand()*tau)
+    const sz = .56 + vergeRand()*1.49
+    const tint = [0xb7b061,0x828351,0x566337,0xa59d53][v%4]
+    stamp(bNeedles,spray,tint,0,.24*sz,0,sz,sz*.96,1,.17,-.28,v*1.34)
+    stamp(bNeedles,spray,tint,0,.24*sz,0,sz,sz*.92,1,-.17,-.56,v*1.34+1.54)
+    if (v%4===0) stamp(bFoliage,grassTuft,tint,0,.05,0,sz*.46,sz*.42,sz*.47)
+  }
 
   // --- 5. Festival Bunting (Placed strictly in village zones, keeping golden coastal cliff & lighthouse vistas pure!) ---
   const buntingSpots = [148, length * 0.50, length * 0.78, length - 24]
@@ -2269,6 +2306,7 @@ export function buildMediterraneanScenery(
     buildBucket(bStone, stoneMat, worldGroup, true, true),
     buildBucket(bRock, rockMat, worldGroup, true, true),
     buildBucket(bWood, woodMat, worldGroup, true, true),
+    buildBucket(bNeedles, pineMat, worldGroup, true, true),
     buildBucket(bFoliage, foliageMat, worldGroup, true, true),
     buildBucket(bTrim, trimMat, worldGroup, true, true),
     buildBucket(bFruit, fruitMat, worldGroup, true, true),
