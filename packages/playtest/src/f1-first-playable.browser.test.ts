@@ -243,8 +243,10 @@ function makeStubPlaytestExecutor() {
       evidenceOutputDir: string;
     }): Promise<PlaytestEvidence> {
       await mkdir(params.evidenceOutputDir, { recursive: true });
-      const shot = path.join(params.evidenceOutputDir, "desktop.png");
-      await writeFile(shot, png);
+      const frameFor = (id: string) => path.join(params.evidenceOutputDir, `${id}.png`);
+      await Promise.all(params.profile.viewports.map((vp) => writeFile(frameFor(vp.id), png)));
+      const checks = new Set(params.profile.mandatoryAssertions);
+      if (params.profile.experienceProbe) checks.add("representative_action_replayed");
       return PlaytestEvidenceSchema.parse({
         evidenceId: `ev-fp-${Math.random().toString(36).slice(2, 8)}`,
         artifactDigestHex: params.artifact.artifactDigestHex,
@@ -252,8 +254,22 @@ function makeStubPlaytestExecutor() {
         seed: params.seed,
         startSceneId: params.startSceneId,
         gameplayMode: params.profile.gameplayMode ?? "action",
+        ...(params.profile.experienceProbe ? { experienceProbe: params.profile.experienceProbe } : {}),
         hookDetected: true,
         smokePromotionAuthorized: false,
+        // Match the watcher's controlled preview fixture. Chromium exercises the mounted game below.
+        uiLayoutAudit: params.profile.viewports.map((vp) => ({
+          viewportId: vp.id,
+          phase: "playing",
+          dimensions: {
+            geometryAndClipping: "passed",
+            hitOcclusion: "passed",
+            touchErgonomics: "unverified",
+            safeArea: "passed",
+            canvasCredibility: "passed",
+            contractDeclaration: "passed",
+          },
+        })),
         verificationLevel: "gameplay_verified",
         promotable: true,
         environments: params.profile.viewports.map((vp) => ({
@@ -267,16 +283,16 @@ function makeStubPlaytestExecutor() {
           viewportHeight: vp.height,
         })),
         assertions: params.profile.viewports.flatMap((vp) =>
-          params.profile.mandatoryAssertions.map((id) => ({
+          [...checks].map((id) => ({
             id,
             viewportId: vp.id,
             name: id,
             mandatory: true,
             passed: true,
-            screenshotPath: shot,
+            screenshotPath: frameFor(vp.id),
           })),
         ),
-        contactSheetPaths: [shot],
+        contactSheetPaths: params.profile.viewports.map((vp) => frameFor(vp.id)),
         consoleErrors: [],
         waivedConsoleErrors: [],
         pageErrors: [],
