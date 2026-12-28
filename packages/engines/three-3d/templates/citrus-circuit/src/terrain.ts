@@ -594,9 +594,12 @@ export function buildIslandAndSea(scene: T.Scene, textures: CitrusTextures): Ter
     { x: 560, z: 390, rx: 215, rz: 92, h: 50, rot: 0.62 },
   ]
   const islandMat = new T.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
     uniforms: {
       uSunDir: { value: SUN_DIRECTION.clone() },
       uHorizon: { value: HORIZON_COLOR.clone() },
+      uSeaLevel: { value: SEA_LEVEL },
     },
     vertexShader: `
       varying vec3 vWorldPos;
@@ -611,13 +614,15 @@ export function buildIslandAndSea(scene: T.Scene, textures: CitrusTextures): Ter
     fragmentShader: `
       uniform vec3 uSunDir;
       uniform vec3 uHorizon;
+      uniform float uSeaLevel;
       varying vec3 vWorldPos;
       varying vec3 vWorldNorm;
       void main() {
         vec3 N = normalize(vWorldNorm);
         vec3 V = normalize(cameraPosition - vWorldPos);
         float ndl = dot(N, normalize(uSunDir)) * 0.5 + 0.5;
-        float elev = clamp((vWorldPos.y + 1.5) / 62.0, 0.0, 1.0);
+        float aboveSea = vWorldPos.y - uSeaLevel;
+        float elev = clamp(aboveSea / 62.0, 0.0, 1.0);
         // Natural sunlit Mediterranean headland slopes (coastal olive-blue foothills -> warm pale limestone ridge)
         vec3 baseCol = mix(vec3(0.24, 0.50, 0.64), vec3(0.56, 0.72, 0.78), elev);
         vec3 litCol = mix(baseCol * 0.84, baseCol * vec3(1.08, 1.05, 0.96), ndl);
@@ -626,10 +631,11 @@ export function buildIslandAndSea(scene: T.Scene, textures: CitrusTextures): Ter
         float distFade = smoothstep(180.0, 880.0, horizDist);
         float angleFade = 1.0 - smoothstep(0.015, 0.16, abs(V.y));
         float horizonBlend = clamp(max(distFade * distFade, angleFade * smoothstep(110.0, 320.0, horizDist)), 0.0, 1.0);
-        // Soft coastal mist along distant waterline blended harmoniously with horizon atmosphere
         float haze = clamp(horizonBlend * 0.84 + smoothstep(260.0, 760.0, horizDist) * 0.16, 0.0, 0.94);
         vec3 col = mix(litCol, uHorizon, haze);
-        gl_FragColor = vec4(col, 1.0);
+        // Smooth waterline alpha dissolve into distant sea mist so ZERO bottom-edge line ever appears!
+        float baseAlpha = smoothstep(0.4, 15.0, aboveSea);
+        gl_FragColor = vec4(col, baseAlpha);
       }
     `,
   })
@@ -653,7 +659,7 @@ export function buildIslandAndSea(scene: T.Scene, textures: CitrusTextures): Ter
         const n = fbm2(wx * 0.0085 + 3.1, wz * 0.0085 - 2.4)
         const peak2 = 0.5 + 0.5 * Math.sin(lx * 0.022 + isl.rot * 3.0)
         const ridge = Math.pow(Math.sin(vt * Math.PI * 0.5), 1.45)
-        const y = iv === 0 ? SEA_LEVEL - 5.0 : SEA_LEVEL - 0.8 + isl.h * ridge * (0.56 + n * 0.44 + peak2 * 0.22)
+        const y = iv === 0 ? SEA_LEVEL - 8.5 : SEA_LEVEL - 1.2 + isl.h * ridge * (0.56 + n * 0.44 + peak2 * 0.22)
         ip.push(wx, y, wz)
       }
     }

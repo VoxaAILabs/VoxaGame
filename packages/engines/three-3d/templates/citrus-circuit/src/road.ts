@@ -176,8 +176,8 @@ function buildTrackExtrusion(
 // Exact wall-step-aligned harbor jetty stair opening on the seaward seawall (zero partial-block gap or floating rail!)
 const WALL_STEPS = Math.ceil(length / 2.4)
 const WALL_SEG_LEN = length / WALL_STEPS
-const PIER_STEP_START = 3 // s ~ 7.2m
-const PIER_STEP_END = 5   // s ~ 12.0m
+const PIER_STEP_START = 1 // s ~ 2.4m
+const PIER_STEP_END = 4   // s ~ 9.6m
 export const PIER_OPEN_MIN = PIER_STEP_START * WALL_SEG_LEN
 export const PIER_OPEN_MAX = PIER_STEP_END * WALL_SEG_LEN
 export const PIER_CENTER_S = ((PIER_STEP_START + PIER_STEP_END) * 0.5) * WALL_SEG_LEN
@@ -473,16 +473,16 @@ export function buildTrackAndRoadside(scene: T.Scene, textures: CitrusTextures):
   }
   const midPier = pos(PIER_CENTER_S, -7.56, 0)
   origin.makeRotationY(heading(PIER_CENTER_S)).setPosition(midPier.x, midPier.y, midPier.z)
-  const openW = PIER_OPEN_MAX - PIER_OPEN_MIN - 0.72
-  // 6 wide limestone stairs descending seamlessly from road promenade (y=0.05) right onto the timber pier deck (y=-0.89)
-  for (let st = 0; st < 6; st++) {
-    const stepX = -0.34 - st * 0.50
-    const stepY = 0.02 - st * 0.178
-    stampGeo(stoneAcc, unitBox, origin, 0xeee4d0, stepX, stepY - 0.14, 0, 0.58, 0.34, openW, 0, 0, 0, 0.12, 0.4)
+  const openW = PIER_OPEN_MAX - PIER_OPEN_MIN - 0.78
+  // 3 broad sunlit limestone stairs descending cleanly from promenade (y=0.04) flush onto the timber wharf deck (y=-0.33)
+  for (let st = 0; st < 3; st++) {
+    const stepX = -0.34 - st * 0.48
+    const stepY = 0.00 - st * 0.165
+    stampGeo(stoneAcc, unitBox, origin, 0xeee4d0, stepX, stepY - 0.16, 0, 0.54, 0.34, openW, 0, 0, 0, 0.12, 0.4)
   }
-  // Low flanking limestone stair cheek walls grounding the staircase cleanly to the pier landing
+  // Low limestone step end-curbs tucked strictly inside the two gate pillars (ZERO block protruding behind closed seawall!)
   for (const sideZ of [-1, 1]) {
-    stampGeo(stoneAcc, unitBox, origin, 0xeae0ca, -1.62, -0.44, sideZ * (openW * 0.5 + 0.18), 3.15, 0.72, 0.36, 0, 0, 0, 0.14, 0.4)
+    stampGeo(stoneAcc, unitBox, origin, 0xeae0ca, -0.82, -0.18, sideZ * (openW * 0.5 + 0.08), 1.56, 0.42, 0.22, 0, 0, 0, 0.14, 0.4)
   }
 
   const masonryMat = applyWorldBreakup(

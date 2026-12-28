@@ -1,6 +1,6 @@
 import * as T from 'three'
 import { pos, heading, length, gate } from './race'
-import { PIER_CENTER_S } from './road'
+import { PIER_CENTER_S, PIER_OPEN_MAX, PIER_OPEN_MIN } from './road'
 import { HILL_PATHS, SEA_LEVEL, distanceToHillPath, sampleTerrainHeight, sampleTrackRelation } from './terrain'
 import { applyWorldBreakup, type CitrusTextures } from './textures'
 
@@ -1538,21 +1538,57 @@ export function buildMediterraneanScenery(
     }
   }
 
-  // Timber coastal fishing jetty aligned 100% directly with the seawall gateway stairs at PIER_CENTER_S!
+  // Sunlit Mediterranean timber harbor wharf & jetty anchored flush to the foot of the limestone gateway stairs!
+  // Extends strictly outward/forward from the twin-pillar opening so ZERO pier ever sits behind the closed seawall.
   function buildHarborPier() {
-    const p = pos(PIER_CENTER_S, -14.8, 0)
-    setFrame(p.x, SEA_LEVEL + 0.56, p.z, heading(PIER_CENTER_S) - PI / 2)
-    stamp(bWood, cube, timber, 0, 0, 0, 3.6, 0.22, 9.2, 0, 0, 0, { ao: 0.16, uvWorld: true })
-    // Cross-beam deck stringers & sturdy harbor timber pilings grounded cleanly into seabed
-    for (let k = -3; k <= 3; k += 2) {
-      for (const sx of D) {
-        stamp(bWood, getCyl(0.92, 8), darkWood, sx * 1.56, -0.88, k * 1.32, 0.17, 2.5, 0.17, 0, 0, 0, { ao: 0.26 })
+    const deckY = -0.44 // Top surface -0.33 meets bottom limestone step (-0.33) seamlessly!
+    // 1. Step-foot landing strip tucked directly beneath the 3 limestone steps across the full opening width
+    const sStep = PIER_CENTER_S
+    const pStep = pos(sStep, -9.45, 0)
+    const stepSpan = PIER_OPEN_MAX - PIER_OPEN_MIN - 0.4
+    setFrame(pStep.x, deckY, pStep.z, heading(sStep))
+    stamp(bWood, cube, timber, 0, 0, 0, 1.45, 0.22, stepSpan, 0, 0, 0, { ao: 0.16, uvWorld: true })
+    for (const sz of [-0.42, 0, 0.42]) {
+      stamp(bWood, getCyl(0.92, 8), darkWood, -0.48, -1.05, sz * stepSpan, 0.16, 2.3, 0.16, 0, 0, 0, { ao: 0.26 })
+    }
+
+    // 2. Main broad harbor quay extending smoothly forward-seaward strictly inside the open gateway vista
+    const sQuayStart = PIER_OPEN_MIN + 4.4
+    const sQuayEnd = PIER_OPEN_MAX + 5.8
+    const sQuayMid = (sQuayStart + sQuayEnd) * 0.5
+    const quayLen = sQuayEnd - sQuayStart
+    const pQuay = pos(sQuayMid, -10.85, 0)
+    setFrame(pQuay.x, deckY, pQuay.z, heading(sQuayMid))
+    stamp(bWood, cube, timber, 0, 0, 0, 3.6, 0.22, quayLen, 0, 0, 0, { ao: 0.16, uvWorld: true })
+    // Subtle dark-timber curb stringers & sturdy seabed pilings along the quay edge
+    stamp(bWood, cube, darkWood, -1.72, 0.12, 0, 0.18, 0.12, quayLen, 0, 0, 0, { ao: 0.14 })
+    for (let k = -2; k <= 2; k++) {
+      const pz = (k / 2) * (quayLen * 0.44)
+      for (const sx of [-1.52, 1.35]) {
+        stamp(bWood, getCyl(0.92, 8), darkWood, sx, -1.05, pz, 0.17, 2.35, 0.17, 0, 0, 0, { ao: 0.26 })
       }
     }
-    stamp(bWood, getCyl(1, 8), darkWood, 1.32, 0.34, 3.9, 0.17, 0.56, 0.17)
-    stamp(bWood, getCyl(1, 8), darkWood, -1.32, 0.34, 3.9, 0.17, 0.56, 0.17)
-    addCrate(-0.82, 0.11, 0.85, 0.32, orangeCol, 0.88)
-    addCrate(-0.68, 0.11, 1.95, -0.24, lemonCol, 0.84)
+    // Mooring bollards & colorful harbor citrus crates resting right on the sunny timber quay outside the steps!
+    stamp(bWood, getCyl(1, 8), darkWood, -1.45, 0.34, -quayLen * 0.38, 0.18, 0.58, 0.18)
+    stamp(bWood, getCyl(1, 8), darkWood, -1.45, 0.34, 0.4, 0.18, 0.58, 0.18)
+    stamp(bWood, getCyl(1, 8), darkWood, -1.45, 0.34, quayLen * 0.36, 0.18, 0.58, 0.18)
+    addCrate(-0.55, 0.11, -1.25, 0.26, orangeCol, 0.90)
+    addCrate(-0.42, 0.11, -0.15, -0.22, lemonCol, 0.86)
+    addCrate(-0.62, 0.50, -1.18, -0.14, lemonCol, 0.78)
+
+    // 3. Seaward fishing jetty finger extending cleanly into the turquoise bay from the forward half of the quay
+    const sFinger = PIER_OPEN_MAX + 4.4
+    const pFinger = pos(sFinger, -15.3, 0)
+    setFrame(pFinger.x, deckY, pFinger.z, heading(sFinger) - PI / 2)
+    stamp(bWood, cube, timber, 0, 0, 0, 3.4, 0.22, 6.2, 0, 0, 0, { ao: 0.16, uvWorld: true })
+    for (const kz of [-2.4, 0.0, 2.4]) {
+      for (const sx of D) {
+        stamp(bWood, getCyl(0.92, 8), darkWood, sx * 1.44, -1.05, kz, 0.17, 2.35, 0.17, 0, 0, 0, { ao: 0.26 })
+      }
+    }
+    stamp(bWood, getCyl(1, 8), darkWood, 1.24, 0.34, 2.6, 0.17, 0.56, 0.17)
+    stamp(bWood, getCyl(1, 8), darkWood, -1.24, 0.34, 2.6, 0.17, 0.56, 0.17)
+    addCrate(-0.65, 0.11, 1.35, 0.34, orangeCol, 0.88)
   }
 
   interface BoatAnim {
@@ -1625,7 +1661,8 @@ export function buildMediterraneanScenery(
     addMarketStand(ss, sx)
   }
 
-  // Village streetfront row, citrus groves, spacious cafe terraces & cleanly tucked shrubs (ZERO wall/stall intersections!)
+  // Village streetfront row, citrus groves, spacious cafe terraces & cleanly tucked shrubs (ZERO wall/stall/villa intersections!)
+  const placedStreetVillas: Array<{ x: number; z: number }> = []
   const segCount = Math.floor(length / 10.5)
   for (let j = 0; j < segCount; j++) {
     const s = j * 10.5
@@ -1633,13 +1670,18 @@ export function buildMediterraneanScenery(
     const nearHeroMill = Math.hypot(pos(s, 15.5).x - heroMillPos.x, pos(s, 15.5).z - heroMillPos.z) < 20.0
 
     if (!nearHeroMill && (j < 4 || s > length - 16 || j % 7 === 0 || j % 7 === 1 || j % 7 === 4)) {
-      // Push villas cleanly back behind citrus stalls & suppress projecting awnings so ZERO intersection occurs!
+      // Push villas cleanly back behind citrus stalls & enforce world-space clearance so adjacent corners/shutters NEVER intersect!
+      const sVilla = j === 1 ? s - 2.4 : j === 2 ? s + 1.8 : s
       const setback = (nearStand ? 19.6 : 15.8) + (rand() - 0.5) * 1.5
-      const pt = pos(s, setback, 0)
+      const pt = pos(sVilla, setback, 0)
       const yawJitter = (rand() - 0.5) * 0.12
-      buildVilla(pt.x, pt.z, heading(s) - PI / 2 + 0.16 + yawJitter, j, 0.94 + rand() * 0.14, {
-        suppressAwning: nearStand,
-      })
+      const tooClose = placedStreetVillas.some((v) => Math.hypot(pt.x - v.x, pt.z - v.z) < 9.4)
+      if (!tooClose) {
+        buildVilla(pt.x, pt.z, heading(sVilla) - PI / 2 + 0.16 + yawJitter, j, 0.94 + rand() * 0.14, {
+          suppressAwning: nearStand,
+        })
+        placedStreetVillas.push({ x: pt.x, z: pt.z })
+      }
     }
 
     if (!nearStand && !nearHeroMill) {
@@ -1664,8 +1706,8 @@ export function buildMediterraneanScenery(
       }
     }
 
-    // Smooth coastal cove rocks tucked gracefully below the seaward seawall (kept clear of harbor jetty!)
-    if (j % 2 === 0 && abs(s - PIER_CENTER_S) > 9.0) {
+    // Smooth coastal cove rocks tucked gracefully below the seaward seawall (kept clear of harbor wharf & jetty!)
+    if (j % 2 === 0 && (s < 1.0 || s > PIER_OPEN_MAX + 12.0)) {
       const rp = pos(s + rand() * 4, -11.2 - rand() * 4.2, 0)
       addSeaRock(rp.x, rp.z, 1.5 + rand() * 1.5, 0.85 + rand() * 0.75, 1.4 + rand() * 1.4, 0xd8cab0)
     }
