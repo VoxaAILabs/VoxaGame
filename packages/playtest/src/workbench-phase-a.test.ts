@@ -663,7 +663,7 @@ it("keeps 3D controls available only on 3D-capable projects or when a GLB is pre
   }
 });
 
-it("keeps the Plan A Home lobby top visible at 960×620 and centered with 4 columns at taller sizes", async () => {
+it("keeps the panoramic Home flush to both edges with four visible covers at 960×620 and taller sizes", async () => {
   await openWorkbench({ hasProject: false, width: 960, height: 620 });
   const measure = () => page.locator("#welcome-overlay").evaluate((overlay) => {
     overlay.scrollTop = 0;
@@ -671,7 +671,7 @@ it("keeps the Plan A Home lobby top visible at 960×620 and centered with 4 colu
     const lobby = overlay.querySelector(".pm-lobby")!.getBoundingClientRect();
     const hero = overlay.querySelector(".pm-hero")!.getBoundingClientRect();
     const grid = overlay.querySelector("#welcome-quick-templates")!;
-    const firstCard = grid.querySelector(".welcome-quick-card")!.getBoundingClientRect();
+    const firstCard = grid.querySelector(".pm-home-tile")!.getBoundingClientRect();
     const cols = getComputedStyle(grid).gridTemplateColumns.trim().split(/\s+/).length;
     return {
       surface: document.getElementById("appWindow")?.getAttribute("data-surface"),
@@ -691,13 +691,13 @@ it("keeps the Plan A Home lobby top visible at 960×620 and centered with 4 colu
   expect(short.heroTopGap).toBeGreaterThanOrEqual(0);
   expect(short.templatesInView).toBe(true);
   expect(short.overflowX).toBeLessThanOrEqual(1);
-  expect(short.cols).toBe(2);
+  expect(short.cols).toBe(4);
   await page.setViewportSize({ width: 1440, height: 1100 });
   const tall = await measure();
   expect(tall.cols).toBe(4);
   expect(tall.templatesInView).toBe(true);
   expect(tall.lobbyWidth).toBeGreaterThan(short.lobbyWidth);
-  expect(Math.min(tall.lobbyLeftGap, tall.lobbyRightGap)).toBeGreaterThan(0);
+  expect(Math.max(tall.lobbyLeftGap, tall.lobbyRightGap)).toBeLessThanOrEqual(1);
   expect(Math.abs(tall.lobbyLeftGap - tall.lobbyRightGap)).toBeLessThanOrEqual(2);
   expect(tall.overflowX).toBeLessThanOrEqual(1);
 });
@@ -861,7 +861,7 @@ describe("Phase B — Quiet Workbench and creator flow", () => {
 
   it("opens the full template gallery from Plan A Home with a single primary CTA and filters cleanly", async () => {
     await openWorkbench({ hasProject: false, godotEnabled: true });
-    expect(await page.locator("#welcome-quick-templates .welcome-quick-card").count()).toBe(4);
+    expect(await page.locator("#welcome-quick-templates .pm-home-tile").count()).toBe(4);
     expect(await page.locator("#btn-welcome-hero-create").isVisible()).toBe(true);
     expect(await page.locator("#btn-welcome-new").count()).toBe(0);
     expect(await page.locator("#welcome-quick-templates .pm-arcade-blank-card").count()).toBe(0);
@@ -1410,7 +1410,7 @@ describe("Phase B — Quiet Workbench and creator flow", () => {
       lang: document.documentElement.lang,
       navigatorLang: navigator.language,
     }))).toEqual({ stored: null, lang: "en-US", navigatorLang: "en-US" });
-    await page.locator("#welcome-overlay").getByRole("heading", { name: "What game would you like to make?" }).waitFor();
+    await page.locator("#welcome-overlay").getByRole("heading", { name: "What will you create?" }).waitFor();
     expect(await page.locator("#welcome-overlay").textContent()).not.toContain("\u4eca\u5929\u60f3\u505a\u4ec0\u4e48\u6e38\u620f");
     await page.close();
 

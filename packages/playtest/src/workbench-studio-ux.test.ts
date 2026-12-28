@@ -3,7 +3,6 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import {
   ART_RECIPE_FAMILY_IDS,
   CANONICAL_TEMPLATE_CATALOG,
-  templateCoverFile,
   ART_RECIPE_PRESETS,
   type ArtRecipeFamilyId,
   type EnhancePromptResult,
@@ -2097,7 +2096,7 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
       ],
     });
 
-    // 1. The latest project leads the returning Home, above the playable templates.
+    // 1. The latest project is reachable in the hero, alongside the original composer.
     expect(await p.locator(".rail").count()).toBe(0);
     const recentCards = p.locator("#welcome-recents-list .pm-recent-card");
     await expect.poll(() => recentCards.count()).toBe(4);
@@ -2105,12 +2104,16 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
     const blankCard = recentCards.nth(1);
     await expect.poll(() => coveredCard.locator("img.pm-recent-cover-img").count()).toBe(1);
     expect(await coveredCard.locator("img.pm-recent-cover-img").getAttribute("src")).toBe(realCoverDataUrl);
-    const resumeBox = await coveredCard.boundingBox();
+    const resume = p.locator("#btn-home-continue");
+    expect(await resume.locator("strong").innerText()).toBe(await coveredCard.locator(".welcome-recent-name").innerText());
+    expect(await p.locator("#home-visual").isVisible()).toBe(true);
+    expect(await p.locator("#inp-welcome-hero-idea").isVisible()).toBe(true);
+    const resumeBox = await resume.boundingBox();
     const templatesBox = await p.locator("#home-templates-section").boundingBox();
     expect(resumeBox && templatesBox).toBeTruthy();
     expect(resumeBox!.y + resumeBox!.height).toBeLessThanOrEqual(templatesBox!.y);
 
-    // New game expands the original composer and restores the recent gallery.
+    // New game focuses the same composer without removing the recent gallery.
     await p.locator("#btn-home-new-game").click();
     await p.locator("#inp-welcome-hero-idea").waitFor({ state: "visible" });
     expect(await p.locator("#welcome-recents-list .pm-recent-card:visible").count()).toBe(4);
@@ -2120,29 +2123,24 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
     expect(await blankCard.locator("svg").count()).toBe(0);
     expect(await blankCard.locator(".welcome-recent-name").textContent()).toBe("\u6df1\u591c\u4fee\u8868\u94fa");
 
-    // 2. Home shows the featured 2D and 3D templates. Check each built cover, including its binding to the card.
+    // 2. Check each decoded cover against its featured game or film.
     const welcomeInputInsetLeft = await p.locator("#inp-welcome-hero-idea").evaluate((el) => {
       const form = el.closest("#welcome-hero-form")!;
       return (el.getBoundingClientRect().left - form.getBoundingClientRect().left) + parseFloat(getComputedStyle(el).paddingLeft);
     });
     expect(welcomeInputInsetLeft).toBeGreaterThanOrEqual(16);
-    expect(await p.locator("#welcome-quick-templates .welcome-quick-card").count()).toBe(4);
+    expect(await p.locator("#welcome-quick-templates .pm-home-tile").count()).toBe(4);
     expect(await p.locator("#welcome-quick-templates .welcome-remix-badge").count()).toBe(0);
     expect(await p.locator("#welcome-quick-templates .pm-arcade-blank-card").count()).toBe(0);
     expect(await p.locator('[data-quick-skeleton="harbor-post-pilot"]').count()).toBe(0);
-    const homeCovers = await p.locator("#welcome-quick-templates article img.pm-arcade-cover-img")
+    const homeCovers = await p.locator("#welcome-quick-templates .pm-home-tile img")
       .evaluateAll(images => Promise.all(images.map(async node => {
         const img = node as HTMLImageElement;
-        img.loading = "eager";
         await img.decode();
-        return [img.closest("article")?.dataset.quickSkeleton, new URL(img.currentSrc).pathname, new URL(img.src).pathname];
+        return [img.closest("button")?.dataset.feature, new URL(img.currentSrc).pathname];
       })));
-    expect(homeCovers).toEqual(["pixel-dash", "unbound-nightline", "reedlight-post", "breakwater-ops"]
-      .map((templateId) => {
-        const cover = "/media/" + templateCoverFile(templateId);
-        const displayed = templateId === "breakwater-ops" ? cover : `/home-art/${templateId}.webp`;
-        return [templateId, displayed, cover];
-      }));
+    expect(homeCovers).toEqual(["unbound-nightline", "basalt", "pixel-dash", "reedlight-post"]
+      .map(id => [id, `/home-art/${id}.webp`]));
 
     const noHorizontalOverflow = (node: Element) => node.scrollWidth <= node.clientWidth + 1;
     for (const width of [960, 560]) {

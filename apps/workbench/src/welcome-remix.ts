@@ -1,363 +1,237 @@
-import {
-  CANONICAL_TEMPLATE_CATALOG,
-  FEATURED_WEB_TEMPLATES,
-  OFFICIAL_WEB_TEMPLATES,
-  LOCAL_HARBOR_POST_SKELETON_ID,
-  type CanonicalTemplateSpec,
-} from "@pressmake/protocol";
-import type { WorkbenchLocale } from "./i18n.js";
-import {
-  KNOWN_TEMPLATE_COVER_IMAGES,
-  clearElementChildren,
-  engineShortDimensionLabel,
-  resolveTemplateCoverImage,
-} from "./rail-templates-craft/index.js";
-import { engineDisplayName } from "./state.js";
-import type { StudioEngineCatalogItem, StudioTemplateCatalogItem } from "./types.js";
+import { el } from "./dom.js";
+import { I18N_DICTIONARIES, type WorkbenchLocale } from "./i18n.js";
+import type { WorkbenchSurface } from "./types.js";
 
-export { KNOWN_TEMPLATE_COVER_IMAGES, resolveTemplateCoverImage };
+// Film entries deliberately have no template identity. Only a game can reach the project bridge.
+type HomeGame = { skeletonId: string; engineId: "three-3d" | "phaser-2d" };
+type Feature = {
+  art: string;
+  movie?: string;
+  game: HomeGame | null;
+  "zh-CN": [name: string, category: string, idea: string];
+  "en-US": [name: string, category: string, idea: string];
+};
 
-export type WelcomeRemixFilter = "all" | "three-3d" | "phaser-2d" | "godot-4";
-
-export interface WelcomeRemixCardSpec {
-  skeletonId: string;
-  engineId: "phaser-2d" | "three-3d" | "godot-4";
-  name: string;
-  nameZh: string;
-  genre: string;
-  genreEn?: string;
-  aspect: "16:9" | "9:16";
-  tagline: string;
-  taglineEn?: string;
-  coverImage: string | null;
-  palette: readonly [string, string, string];
-  remixPrompt: string;
-  initialPrompt?: string;
-  engineLabel: string;
-  badgeText: string;
-  featuredRank: number;
-}
-
-export interface BuildWelcomeRemixOptions {
-  catalog?: readonly StudioEngineCatalogItem[];
-  godotEnabled?: boolean;
-  filter?: WelcomeRemixFilter;
-  maxFeaturedAll?: number;
-  maxPerFilter?: number;
-  locale?: WorkbenchLocale;
-}
-
-export interface RenderWelcomeRemixCallbacks {
-  disabled?: boolean;
-  locale?: WorkbenchLocale;
-  onPlay: (card: WelcomeRemixCardSpec) => void;
-  onRemix: (card: WelcomeRemixCardSpec) => void;
-}
-
-const FEATURED_SKELETON_ORDER: readonly string[] = [
-  "pixel-dash",
-  "unbound-nightline",
-  "reedlight-post",
-  ...FEATURED_WEB_TEMPLATES.filter(t => t.engine === "three-3d" && t.templateId !== "reedlight-post").map(t => t.templateId),
-  "alpine-drift",
-  ...OFFICIAL_WEB_TEMPLATES.filter(t => t.engine === "phaser-2d" && t.templateId !== "pixel-dash").map(t => t.templateId),
-  "lantern-hopper",
-  "puzzle-room-3d",
-  "forward-plus-3d",
+export const HOME_FEATURES: readonly Feature[] = [
+  {
+    art: "circuit", movie: "circuit",
+    game: { skeletonId: "citrus-circuit", engineId: "three-3d" },
+    "zh-CN": ["橘风冲线", "3D 卡丁车竞速", "做个 3D 卡丁车游戏。让戴护目镜的小浣熊在海边小镇漂移过弯，松开空格喷火加速，冲过终点！"],
+    "en-US": ["Citrus Circuit", "3D kart racing", "Make a seaside kart racer with a raccoon at the wheel. Drift through turns and release to boost."],
+  },
+  {
+    art: "unbound-nightline",
+    game: { skeletonId: "unbound-nightline", engineId: "three-3d" },
+    "zh-CN": ["午夜赛线", "街头竞速", "在午夜的雨中飞驰，沿霓虹闪烁的街道连续漂移，攒满氮气后加速超车。"],
+    "en-US": ["Unbound Nightline", "Street racing", "Race through rain-soaked streets at midnight. Chain drifts to fill your nitro tank."],
+  },
+  {
+    art: "basalt", movie: "cove", game: null,
+    "zh-CN": ["玄武岩湾", "越野短片", "驾驶一辆复古越野车横穿火山岛，翻越玄武岩，冲过大西洋冰冷的海浪。"],
+    "en-US": ["Basalt Cove", "Off-road film", "Take a vintage off-roader across a volcanic island. Climb over basalt and splash through cold Atlantic surf."],
+  },
+  {
+    art: "pixel-dash",
+    game: { skeletonId: "pixel-dash", engineId: "phaser-2d" },
+    "zh-CN": ["像素跃迁", "2D 平台跳跃", "让一只像素小狐狸在雨夜的屋顶间跳跃。收集星星，冲刺越过楼间的空隙。"],
+    "en-US": ["Pixel Dash", "2D platformer", "Make a pixel fox leap between rooftops in the rain. Collect stars and dash across gaps."],
+  },
+  {
+    art: "reedlight-post",
+    game: { skeletonId: "reedlight-post", engineId: "three-3d" },
+    "zh-CN": ["苇灯邮航", "河流冒险", "划着小木船穿过芦苇荡，接上被困的水豚，把它们安全送到河边邮局。"],
+    "en-US": ["Reedlight Post", "River adventure", "Row a wooden boat through the reeds. Pick up stranded capybaras and bring them safely to the post office."],
+  },
 ];
 
-const FALLBACK_REMIX_PROMPT = "换一套全新主题配色与关卡节奏，保留顺滑操作手感与开局清晰反馈";
-const FALLBACK_REMIX_PROMPT_EN = "Restyle with a fresh color palette and stage pacing while keeping crisp controls and clear opening feedback";
+export const FIRST_FEATURE = HOME_FEATURES[0]!;
+const posterUrl = (item: Feature) => "./home-art/" + item.art + ".webp";
+const movieUrl = (item: Feature) => "./home-art/" + item.movie + ".mp4";
 
-export function resolveRemixPromptSuggestion(
-  template: Pick<StudioTemplateCatalogItem, "starterPromptRecipes" | "starterPromptRecipesEn" | "name" | "nameZh">,
-  locale: WorkbenchLocale = "zh-CN",
-): string {
-  const isEn = locale === "en-US";
-  if (isEn) {
-    const firstEn = template.starterPromptRecipesEn?.find((recipe) => typeof recipe === "string" && recipe.trim().length > 0);
-    if (firstEn) return firstEn.trim();
-    return `Remix "${template.name}": ${FALLBACK_REMIX_PROMPT_EN}`;
-  }
-  const first = template.starterPromptRecipes?.find((recipe) => typeof recipe === "string" && recipe.trim().length > 0);
-  if (first) return first.trim();
-  return `基于「${template.nameZh}」${FALLBACK_REMIX_PROMPT}`;
-}
+export function createHomeShowcase(options: {
+  input: HTMLTextAreaElement;
+  grid: HTMLElement;
+  overlay: HTMLElement;
+  getLocale: () => WorkbenchLocale;
+  getSurface: () => WorkbenchSurface;
+  hasDraft: () => boolean;
+  syncPlaceholder: () => void;
+  showToast: (message: string) => void;
+  start: (game: HomeGame, name: string, remix: boolean) => void;
+}) {
+  const { input, grid, overlay, getLocale } = options;
+  const visual = el("home-visual");
+  const poster = el<HTMLImageElement>("home-poster");
+  const preview = el<HTMLVideoElement>("home-preview");
+  const motion = el<HTMLButtonElement>("home-motion");
+  const play = el<HTMLButtonElement>("home-play");
+  const remix = el<HTMLButtonElement>("home-remix");
+  const cinema = el<HTMLDialogElement>("home-cinema");
+  const film = cinema.querySelector("video")!;
+  const template = el<HTMLTemplateElement>("home-tile");
+  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const messages = () => I18N_DICTIONARIES[getLocale()];
+  const listeners = new AbortController();
+  const { signal } = listeners;
+  let active = FIRST_FEATURE;
+  let firstVisit = true;
+  let failed = false;
 
-function collectBaseTemplates(catalog?: readonly StudioEngineCatalogItem[]): StudioTemplateCatalogItem[] {
-  if (catalog && catalog.length > 0) {
-    const merged: StudioTemplateCatalogItem[] = [];
-    const seen = new Set<string>();
-    for (const engine of catalog) {
-      for (const tpl of engine.templates ?? []) {
-        if (seen.has(tpl.skeletonId)) continue;
-        seen.add(tpl.skeletonId);
-        merged.push(tpl);
-      }
-    }
-    if (merged.length > 0) return merged;
-  }
-  return CANONICAL_TEMPLATE_CATALOG.map((spec: CanonicalTemplateSpec) => ({
-    skeletonId: spec.skeletonId,
-    engineId: spec.engineId,
-    name: spec.name,
-    nameZh: spec.nameZh,
-    genre: spec.genre,
-    ...(spec.genreEn ? { genreEn: spec.genreEn } : {}),
-    aspect: spec.aspect,
-    tagline: spec.tagline,
-    ...(spec.taglineEn ? { taglineEn: spec.taglineEn } : {}),
-    defaultSceneId: spec.defaultSceneId,
-    ...(spec.coverImage ? { coverImage: spec.coverImage } : {}),
-    palette: spec.palette,
-    highlights: spec.highlights,
-    ...(spec.highlightsEn ? { highlightsEn: spec.highlightsEn } : {}),
-    starterPromptRecipes: spec.starterPromptRecipes,
-    ...(spec.starterPromptRecipesEn ? { starterPromptRecipesEn: spec.starterPromptRecipesEn } : {}),
-  }));
-}
-
-/**
- * Deduplicated selectable template catalog.
- * Excludes blank starters and local one-shot pilots; includes Godot templates only when `godotEnabled` is true.
- */
-export function collectSelectableTemplates(
-  catalog?: readonly StudioEngineCatalogItem[],
-  godotEnabled = false,
-): StudioTemplateCatalogItem[] {
-  const base = collectBaseTemplates(catalog).filter(
-    (tpl) => (godotEnabled || tpl.engineId !== "godot-4") && tpl.skeletonId !== LOCAL_HARBOR_POST_SKELETON_ID,
-  );
-  const merged: StudioTemplateCatalogItem[] = [];
-  const seen = new Set<string>();
-  for (const tpl of base) {
-    if (seen.has(tpl.skeletonId)) continue;
-    seen.add(tpl.skeletonId);
-    merged.push(tpl);
-  }
-  return merged;
-}
-
-export function countSelectableTemplates(
-  catalog?: readonly StudioEngineCatalogItem[],
-  godotEnabled = false,
-): number {
-  return collectSelectableTemplates(catalog, godotEnabled).length;
-}
-
-function featuredRankFor(skeletonId: string): number {
-  const idx = FEATURED_SKELETON_ORDER.indexOf(skeletonId);
-  return idx === -1 ? FEATURED_SKELETON_ORDER.length + 100 : idx;
-}
-
-export function buildWelcomeRemixCards(options: BuildWelcomeRemixOptions = {}): WelcomeRemixCardSpec[] {
-  const godotEnabled = Boolean(options.godotEnabled);
-  const filter: WelcomeRemixFilter = options.filter ?? "all";
-  const locale = options.locale ?? "zh-CN";
-  const templates = collectSelectableTemplates(options.catalog, godotEnabled);
-  const cards: WelcomeRemixCardSpec[] = templates.map((tpl) => {
-    const engineShort = tpl.engineId === "three-3d" ? "3D" : tpl.engineId === "godot-4" ? "Godot 4" : "2D";
-    return {
-      skeletonId: tpl.skeletonId,
-      engineId: tpl.engineId,
-      name: tpl.name,
-      nameZh: tpl.nameZh,
-      genre: tpl.genre,
-      ...(tpl.genreEn ? { genreEn: tpl.genreEn } : {}),
-      aspect: tpl.aspect,
-      tagline: tpl.tagline,
-      ...(tpl.taglineEn ? { taglineEn: tpl.taglineEn } : {}),
-      coverImage: resolveTemplateCoverImage(tpl),
-      palette: tpl.palette,
-      remixPrompt: resolveRemixPromptSuggestion(tpl, locale),
-      engineLabel: engineDisplayName(tpl.engineId),
-      badgeText: `${engineShort} · ${tpl.aspect}`,
-      featuredRank: featuredRankFor(tpl.skeletonId),
-    };
+  const tiles = HOME_FEATURES.map(item => {
+    const button = template.content.firstElementChild!.cloneNode(true) as HTMLButtonElement;
+    button.dataset.feature = item.game?.skeletonId ?? item.art;
+    button.querySelector("img")!.src = posterUrl(item);
+    button.onclick = () => select(item);
+    return { button, item };
   });
 
-  cards.sort((a, b) => a.featuredRank - b.featuredRank);
-  return filterWelcomeRemixCards(cards, filter, options.maxFeaturedAll, options.maxPerFilter);
-}
-
-export function filterWelcomeRemixCards(
-  cards: readonly WelcomeRemixCardSpec[],
-  filter: WelcomeRemixFilter = "all",
-  maxFeaturedAll = 4,
-  maxPerFilter = 4,
-): WelcomeRemixCardSpec[] {
-  if (filter === "all") {
-    return cards.slice(0, Math.max(1, maxFeaturedAll));
+  function updateMotion() {
+    motion.hidden = !active.movie || failed;
+    const playing = !preview.paused && !preview.ended;
+    motion.classList.toggle("playing", playing);
+    motion.title = messages()[playing ? "home.pausePreview" : preview.ended ? "home.replayPreview" : "home.playPreview"];
+    motion.setAttribute("aria-label", motion.title);
   }
-  return cards.filter((card) => card.engineId === filter).slice(0, Math.max(1, maxPerFilter));
-}
 
-export function getWelcomeRemixFilterOptions(
-  _godotEnabled: boolean,
-  locale: WorkbenchLocale = "zh-CN",
-): Array<{ id: WelcomeRemixFilter; label: string; i18nKey: string }> {
-  const isEn = locale === "en-US";
-  return [
-    { id: "all", label: isEn ? "Featured" : "推荐", i18nKey: "tpl.filterAll" },
-    { id: "three-3d", label: "3D", i18nKey: "tpl.filter3d" },
-    { id: "phaser-2d", label: "2D", i18nKey: "tpl.filter2d" },
-  ];
-}
-
-export function renderWelcomeRemixFilters(
-  container: HTMLElement | null | undefined,
-  activeFilter: WelcomeRemixFilter,
-  godotEnabled: boolean,
-  onSelect: (nextFilter: WelcomeRemixFilter) => void,
-  options?: { locale?: WorkbenchLocale },
-): void {
-  if (!container) return;
-  clearElementChildren(container);
-  for (const option of getWelcomeRemixFilterOptions(godotEnabled, options?.locale ?? "zh-CN")) {
-    const pill = document.createElement("button");
-    pill.type = "button";
-    pill.className = `welcome-remix-filter-pill pm-filter-link${activeFilter === option.id ? " active is-active" : ""}`;
-    pill.dataset.remixFilter = option.id;
-    pill.setAttribute("aria-pressed", String(activeFilter === option.id));
-    pill.setAttribute("data-i18n", option.i18nKey);
-    pill.textContent = option.label;
-    pill.addEventListener("click", () => onSelect(option.id));
-    container.appendChild(pill);
+  function pause() {
+    preview.pause();
+    film.pause();
   }
-}
 
-function buildCoverFallback(card: WelcomeRemixCardSpec, locale: WorkbenchLocale = "zh-CN"): HTMLDivElement {
-  const isEn = locale === "en-US";
-  const fallback = document.createElement("div");
-  fallback.className = "welcome-remix-fallback-cover";
-  const [c0, c1, c2] = card.palette;
-  fallback.style.background = `linear-gradient(135deg, ${c0} 0%, ${c1} 58%, ${c2} 100%)`;
-  const title = document.createElement("span");
-  title.className = "welcome-remix-fallback-title";
-  title.textContent = isEn ? card.name : card.nameZh;
-  const sub = document.createElement("span");
-  sub.className = "welcome-remix-fallback-genre";
-  sub.textContent = isEn ? (card.genreEn ?? card.genre) : card.genre;
-  fallback.append(title, sub);
-  return fallback;
-}
+  function unload(video: HTMLVideoElement) {
+    if (!video.hasAttribute("src")) return;
+    video.pause();
+    video.removeAttribute("src");
+    video.load();
+  }
 
-// Use play captures on Home. The shared catalog cover remains the fallback and the project artwork.
-const HOME_GAMEPLAY_CAPTURES = new Set(["pixel-dash", "unbound-nightline", "reedlight-post"]);
+  function stop() {
+    unload(preview);
+    preview.classList.remove("live");
+    if (cinema.open) cinema.close();
+    unload(film);
+    updateMotion();
+  }
 
-export function renderWelcomeRemixGallery(
-  container: HTMLElement | null | undefined,
-  cards: readonly WelcomeRemixCardSpec[],
-  callbacks: RenderWelcomeRemixCallbacks,
-): void {
-  if (!container) return;
-  clearElementChildren(container);
-  const disabled = Boolean(callbacks.disabled);
-  const locale = callbacks.locale ?? "zh-CN";
-  const isEn = locale === "en-US";
+  function roll() {
+    if (!active.movie || options.getSurface() !== "home" || document.hidden || cinema.open) return;
+    if (!preview.hasAttribute("src")) preview.src = movieUrl(active);
+    if (preview.ended) preview.currentTime = 0;
+    preview.muted = true;
+    void preview.play().catch(updateMotion);
+  }
 
-  for (const card of cards) {
-    const article = document.createElement("article");
-    article.className = "welcome-remix-card welcome-quick-card pm-card";
-    article.dataset.remixSkeleton = card.skeletonId;
-    article.dataset.quickSkeleton = card.skeletonId;
-    article.dataset.remixEngine = card.engineId;
+  function autoplay() {
+    if (!reducedMotion.matches && !input.value && !options.hasDraft()) roll();
+  }
 
-    const media = document.createElement("div");
-    media.className = "welcome-remix-media pm-arcade-cover pm-art";
-    if (card.coverImage) {
-      const img = document.createElement("img");
-      img.className = "welcome-remix-thumb pm-arcade-cover-img";
-      if (HOME_GAMEPLAY_CAPTURES.has(card.skeletonId)) {
-        img.srcset = `./home-art/${card.skeletonId}.webp 1x`;
-      }
-      img.src = card.coverImage;
-      img.alt = isEn ? `${card.name} template` : `${card.nameZh}模板封面`;
-      img.loading = "lazy";
-      img.decoding = "async";
-      img.addEventListener("error", () => {
-        if (img.srcset) {
-          img.removeAttribute("srcset");
-          return;
-        }
-        img.remove();
-        if (!media.querySelector(".welcome-remix-fallback-cover")) {
-          media.prepend(buildCoverFallback(card, locale));
-        }
-      });
-      media.appendChild(img);
+  preview.onplaying = () => {
+    preview.classList.add("live");
+    updateMotion();
+  };
+  preview.onpause = updateMotion;
+  preview.onended = () => {
+    // The static circuit artwork matches the final frame. Never loop or start again on return.
+    preview.classList.remove("live");
+    updateMotion();
+  };
+  preview.onerror = () => {
+    if (!preview.error) return;
+    failed = true;
+    preview.classList.remove("live");
+    updateMotion();
+  };
+  motion.onclick = () => preview.paused ? roll() : pause();
+  input.addEventListener("input", pause, { signal });
+  input.addEventListener("compositionstart", pause, { signal });
+  document.addEventListener("visibilitychange", () => { if (document.hidden) pause(); }, { signal });
+  reducedMotion.addEventListener("change", () => { if (reducedMotion.matches) pause(); }, { signal });
+
+  function useIdea() {
+    if (input.disabled || input.readOnly) return;
+    if (input.value) {
+      options.showToast(messages()["home.keepDraft"]);
     } else {
-      media.appendChild(buildCoverFallback(card, locale));
+      input.value = active[getLocale()][2];
+      input.dispatchEvent(new Event("input", { bubbles: true }));
     }
-
-    // Keep both actions discoverable without hovering.
-    const actions = document.createElement("div");
-    actions.className = "pm-card-actions welcome-remix-actions";
-
-    const localizedName = isEn ? card.name : card.nameZh;
-
-    const remixBtn = document.createElement("button");
-    remixBtn.type = "button";
-    remixBtn.className = "welcome-remix-cta pm-glass-pill pm-remix-pill";
-    remixBtn.dataset.quickEngine = card.engineId;
-    remixBtn.dataset.quickSkeleton = card.skeletonId;
-    remixBtn.dataset.quickName = localizedName;
-    remixBtn.dataset.remixPrompt = card.remixPrompt;
-    remixBtn.dataset.remixAction = "remix";
-    remixBtn.setAttribute("data-i18n", "tpl.remixAction");
-    remixBtn.title = card.remixPrompt;
-    remixBtn.disabled = disabled;
-    remixBtn.textContent = isEn ? "Remix" : "改编";
-    remixBtn.addEventListener("click", (ev) => {
-      ev?.stopPropagation?.();
-      callbacks.onRemix(card);
-    });
-
-    const playBtn = document.createElement("button");
-    playBtn.type = "button";
-    playBtn.className = "welcome-remix-play-btn welcome-quick-play-cta pm-glass-pill pm-play-pill";
-    playBtn.dataset.quickEngine = card.engineId;
-    playBtn.dataset.quickSkeleton = card.skeletonId;
-    playBtn.dataset.quickName = localizedName;
-    playBtn.dataset.remixAction = "play";
-    playBtn.setAttribute("data-i18n", "tpl.playNow");
-    playBtn.disabled = disabled;
-    playBtn.textContent = isEn ? "Play" : "立即试玩";
-    playBtn.addEventListener("click", (ev) => {
-      ev?.stopPropagation?.();
-      callbacks.onPlay(card);
-    });
-
-    actions.append(remixBtn, playBtn);
-    media.appendChild(actions);
-    media.addEventListener("click", () => {
-      if (!disabled) callbacks.onPlay(card);
-    });
-
-    // Quiet below-canvas Plan A typography
-    const body = document.createElement("div");
-    body.className = "welcome-remix-body pm-card-meta";
-
-    const title = document.createElement("div");
-    title.className = "welcome-remix-title pm-card-title";
-    title.textContent = isEn ? card.name : card.nameZh;
-
-    const sub = document.createElement("div");
-    sub.className = "welcome-remix-tag pm-card-sub";
-    const dimLabel = engineShortDimensionLabel(card.engineId);
-    const rawGenre = isEn ? (card.genreEn ?? card.genre) : card.genre;
-    const cleanGenre = rawGenre.replace(new RegExp(`^${dimLabel}\\s*[·\\-]?\\s*`, "i"), "").trim() || rawGenre;
-    const adjustment = card.skeletonId === "pixel-dash"
-      ? (isEn ? "Adjust jump height" : "可调跳跃高度")
-      : card.skeletonId === "unbound-nightline"
-        ? (isEn ? "Adjust drift assist" : "可调漂移辅助")
-        : card.skeletonId === "reedlight-post"
-          ? (isEn ? "Adjust paddle power" : "可调划桨推力")
-          : cleanGenre;
-    sub.textContent = `${dimLabel} · ${adjustment}`;
-
-    body.append(title, sub);
-    article.append(media, body);
-    container.appendChild(article);
+    input.focus();
   }
+
+  function watch() {
+    if (!active.movie) return;
+    pause();
+    el("home-film-name").textContent = active[getLocale()][0];
+    cinema.showModal();
+    film.src = movieUrl(active);
+    film.muted = true;
+    void film.play().catch(() => { /* Native controls remain available if playback requires another gesture. */ });
+  }
+  cinema.querySelector("button")!.onclick = () => cinema.close();
+  cinema.onclose = () => unload(film);
+  film.onerror = () => {
+    if (!film.error) return;
+    cinema.close();
+    options.showToast(messages()["home.filmUnavailable"]);
+  };
+
+  function act(edit: boolean) {
+    pause();
+    if (active.game) options.start(active.game, active[getLocale()][0], edit);
+    else if (edit) useIdea();
+    else watch();
+  }
+  play.onclick = () => act(false);
+  remix.onclick = () => act(true);
+  overlay.querySelector<HTMLButtonElement>('[data-home-inspo="next"]')!.onclick = () => {
+    select(HOME_FEATURES[(HOME_FEATURES.indexOf(active) + 1) % HOME_FEATURES.length]!);
+  };
+
+  function render() {
+    const lang = getLocale();
+    const [name, category] = active[lang];
+    el("home-feature-name").textContent = name;
+    el("home-category").textContent = category;
+    play.querySelector("span")!.textContent = messages()[active.game ? "home.play" : "home.watch"];
+    remix.querySelector("span")!.textContent = messages()[active.game ? "home.remix" : "home.useIdea"];
+    remix.classList.toggle("film", !active.game);
+    for (const { button, item } of tiles) {
+      const [title, type] = item[lang];
+      button.querySelector("b")!.textContent = title;
+      button.querySelector("small")!.textContent = type;
+    }
+    updateMotion();
+    options.syncPlaceholder();
+  }
+
+  function select(item: Feature) {
+    const restoreFocus = grid.contains(document.activeElement);
+    stop();
+    active = item;
+    failed = false;
+    visual.dataset.feature = item.game?.skeletonId ?? item.art;
+    poster.src = posterUrl(item);
+    grid.replaceChildren(...tiles.filter(tile => tile.item !== active).map(tile => tile.button));
+    render();
+    overlay.scrollTop = 0;
+    if (restoreFocus) play.focus({ preventScroll: true });
+    if (!reducedMotion.matches) visual.animate([{ opacity: .28 }, { opacity: 1 }], { duration: 360 });
+    if (!item.game) autoplay();
+  }
+
+  grid.append(...tiles.slice(1).map(tile => tile.button));
+  render();
+  return {
+    render, pause, useIdea,
+    idea: () => active[getLocale()][2],
+    onSurfaceChange(surface: WorkbenchSurface) {
+      if (surface !== "home") stop();
+      else if (firstVisit && active === FIRST_FEATURE) autoplay();
+      firstVisit = false;
+    },
+    dispose() {
+      listeners.abort();
+      stop();
+    },
+  };
 }

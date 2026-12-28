@@ -3160,7 +3160,7 @@ describe("Lane R6-A: Shared Offline Playable Pilots & Harbor Post Welcome Channe
     const hZh = makeR5AHarness({ aiReady: false, locale: "zh-CN" });
     expect(hZh.dom.inpWelcomeHeroIdea.placeholder).toContain("做个 3D 卡丁车游戏");
     hZh.setLocale("en-US");
-    expect(hZh.dom.inpWelcomeHeroIdea.placeholder).toContain("Make a 3D kart racer");
+    expect(hZh.dom.inpWelcomeHeroIdea.placeholder).toContain("Make a seaside kart racer");
     hZh.dom.inpWelcomeHeroIdea.value = "用户已经写好的创意";
     hZh.setLocale("zh-CN");
     expect(hZh.dom.inpWelcomeHeroIdea.value).toBe("用户已经写好的创意");
