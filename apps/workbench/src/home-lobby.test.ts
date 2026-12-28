@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createHomeRecentsController, isValidHomeCoverDataUrl } from "./home-lobby.js";
+import { bindHomeInspirationChips, createHomeRecentsController, getHomeInspirationPrompt, isValidHomeCoverDataUrl } from "./home-lobby.js";
 import type { ListManagedProjectsOptions, ManagedProjectSummary, WorkbenchSurface } from "./types.js";
 
 class FakeClassList {
@@ -123,6 +123,42 @@ async function flushMicrotasks(): Promise<void> {
   await Promise.resolve();
   await Promise.resolve();
 }
+
+it("fills the kart prompt without submitting and never cycles or clears over an edited idea", () => {
+  const input = Object.assign(new EventTarget(), { value: "", focus: vi.fn(), setSelectionRange: vi.fn() });
+  const clear = { hidden: true };
+  const container = Object.assign(new EventTarget(), { querySelector: () => clear });
+  const onInput = vi.fn();
+  input.addEventListener("input", onInput);
+  const unbind = bindHomeInspirationChips({
+    container: container as unknown as HTMLElement,
+    inputEl: input as unknown as HTMLTextAreaElement,
+    getLocale: () => "zh-CN",
+  });
+  function choose(homeInspo: string) {
+    Object.assign(container, { closest: () => ({ dataset: { homeInspo } }) });
+    container.dispatchEvent(new Event("click"));
+  }
+  choose("kart");
+  expect(input.value).toBe(getHomeInspirationPrompt("kart"));
+  expect(input.value).toContain("漂移");
+  expect(clear.hidden).toBe(false);
+  choose("next");
+  expect(input.value).toBe(getHomeInspirationPrompt("harbor"));
+  choose("clear");
+  expect(input.value).toBe("");
+  choose("kart");
+  const edited = input.value + "改成双人对战";
+  input.value = edited;
+  input.dispatchEvent(new Event("input"));
+  expect(clear.hidden).toBe(true);
+  choose("next");
+  choose("kart");
+  choose("clear");
+  expect(input.value).toBe(edited);
+  expect(onInput).toHaveBeenCalledTimes(5);
+  unbind();
+});
 
 describe("home-lobby recents cover validation and cache refresh", () => {
   afterEach(() => {

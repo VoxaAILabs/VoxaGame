@@ -34,6 +34,13 @@ const staticFiles = [
   "styles/blank-stage-craft.css",
   "styles/app-updater.css",
   "styles/home-lobby.css",
+  "styles/creator-layout.css",
+  "home-art/kart.webp",
+  "home-art/wind.svg",
+  "home-art/voxa3d-logo.svg",
+  "home-art/pixel-dash.webp",
+  "home-art/reedlight-post.webp",
+  "home-art/unbound-nightline.webp",
 ];
 const bundleOutputs = ["app.js", "glb-webgl.js", "vfx-webgl.js"];
 const artStyleThumbFiles = [

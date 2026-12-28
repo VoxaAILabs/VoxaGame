@@ -21,10 +21,16 @@ import {
 const NEON_INSPO_PROMPT_ZH = "做一个快节奏 2D 霓虹战机躲避弹幕生存游戏";
 const NEON_INSPO_PROMPT_EN = "Make a fast-paced 2D neon starfighter bullet-hell survival game";
 
-export type HomeInspoKey = "harbor" | "clockwork" | "neon";
+const HOME_IDEAS = ["kart", "harbor", "clockwork", "neon"] as const;
+export type HomeInspoKey = typeof HOME_IDEAS[number];
 
 export function getHomeInspirationPrompt(key: HomeInspoKey, locale: WorkbenchLocale = "zh-CN"): string {
   const isEn = locale === "en-US";
+  if (key === "kart") {
+    return isEn
+      ? "Make a 3D kart racer. A raccoon in goggles drifts around a seaside town. Hold Space to drift, then release for a boost to the finish!"
+      : "做个 3D 卡丁车游戏。让戴护目镜的小浣熊在海边小镇漂移过弯，按住空格漂移，松开喷火加速，冲过终点！";
+  }
   if (key === "harbor") {
     const pilot = LOCAL_PLAYABLE_PILOTS[LOCAL_HARBOR_POST_SKELETON_ID];
     return isEn ? pilot.welcomeExampleEn : pilot.welcomeExampleZh;
@@ -114,34 +120,45 @@ export function bindHomeInspirationChips(options: {
   inputEl: HTMLTextAreaElement | null | undefined;
   getLocale: () => WorkbenchLocale;
   onBeforeFill?: () => void;
+  onDraftPresent?: () => void;
 }): () => void {
   const { container, inputEl, getLocale, onBeforeFill } = options;
   if (!container || !inputEl) return () => {};
 
+  let sample = "";
+  let index = 0;
+  const clear = container.querySelector<HTMLButtonElement>('[data-home-inspo="clear"]');
+  const onInput = () => {
+    // A restored, typed or edited brief belongs to the author, even if it looks like an example.
+    if (inputEl.value !== sample) sample = "";
+    if (clear) clear.hidden = !sample;
+  };
   const onClick = (ev: Event) => {
-    const target = ev.target as Element | null;
-    const chip = target?.closest?.<HTMLButtonElement>("[data-home-inspo]");
-    if (!chip) return;
-    const key = chip.dataset.homeInspo as HomeInspoKey | undefined;
-    if (key !== "harbor" && key !== "clockwork" && key !== "neon") return;
-    if (inputEl.value.trim().length > 0) {
-      // Never overwrite user's non-whitespace draft, selection, style, or attachments.
+    const chip = (ev.target as Element | null)?.closest?.<HTMLButtonElement>("[data-home-inspo]");
+    const key = chip?.dataset.homeInspo;
+    if (!key || inputEl.disabled || inputEl.readOnly) return;
+    if (inputEl.value.trim() && inputEl.value !== sample) {
+      options.onDraftPresent?.();
       inputEl.focus();
       return;
     }
+    if (key === "next") index = (index + 1) % HOME_IDEAS.length;
+    else if (key === "kart" || key === "clear") index = 0;
+    else return;
     onBeforeFill?.();
-    const prompt = getHomeInspirationPrompt(key, getLocale());
-    inputEl.value = prompt;
+    sample = key === "clear" ? "" : getHomeInspirationPrompt(HOME_IDEAS[index]!, getLocale());
+    inputEl.value = sample;
     inputEl.dispatchEvent(new Event("input", { bubbles: true }));
     inputEl.focus();
-    const end = inputEl.value.length;
-    if (typeof inputEl.setSelectionRange === "function") {
-      inputEl.setSelectionRange(end, end);
-    }
+    inputEl.setSelectionRange(sample.length, sample.length);
   };
 
+  inputEl.addEventListener("input", onInput);
   container.addEventListener("click", onClick);
-  return () => container.removeEventListener("click", onClick);
+  return () => {
+    inputEl.removeEventListener("input", onInput);
+    container.removeEventListener("click", onClick);
+  };
 }
 
 export function bindHomeFooterExternalLink(options: {

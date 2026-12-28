@@ -1,4 +1,3 @@
-<!-- Plan A: Pure Centered Single-Column Home Lobby -->
 <section
   class="home-lobby-surface"
   id="welcome-overlay"
@@ -6,92 +5,96 @@
   aria-labelledby="nav-mode-create"
 >
   <div class="pm-lobby">
-    <!-- Single Unified Hero Composer -->
-    <div class="pm-hero">
-      <h1 class="pm-hero-title" data-i18n="home.heroTitle">今天想做什么游戏？</h1>
-      <form class="pm-composer" id="welcome-hero-form" novalidate>
-        <div class="pm-home-attachments-slot" id="home-attachments-slot"></div>
-        <label class="pm-sr-only" for="inp-welcome-hero-idea" data-i18n="home.heroInputAria">用一句话创意开始制作游戏</label>
-        <textarea
-          id="inp-welcome-hero-idea"
-          class="pm-composer-input"
-          rows="2"
-          aria-describedby="home-create-note"
-          placeholder="用一句话描述你想做的玩法或画面，直接生成可玩版本…"
-          aria-label="用一句话创意开始制作游戏"
-          data-i18n-placeholder="home.heroPlaceholder"
-          data-i18n-aria-label="home.heroInputAria"
-        ></textarea>
-        <div class="pm-composer-foot">
-          <div class="pm-composer-tools" id="home-composer-tools-slot"></div>
-          <button class="pm-send-btn" id="btn-welcome-hero-create" type="submit"><span data-i18n="home.heroCreate">开始创作</span><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7" /></svg></button>
+    <div class="pm-hero" id="home-inspo-row">
+      <div class="pm-home-brief">
+        <h1 class="pm-hero-title" data-i18n="home.heroTitle">今天想做什么游戏？</h1>
+        <form class="pm-composer" id="welcome-hero-form" novalidate>
+          <div class="pm-home-attachments-slot" id="home-attachments-slot"></div>
+          <label class="pm-sr-only" for="inp-welcome-hero-idea" data-i18n="home.heroInputAria">用一句话创意开始制作游戏</label>
+          <textarea
+            id="inp-welcome-hero-idea"
+            class="pm-composer-input"
+            rows="2"
+            aria-describedby="home-create-note"
+            placeholder="用一句话描述你想做的玩法或画面，直接生成可玩版本…"
+            aria-label="用一句话创意开始制作游戏"
+            data-i18n-placeholder="home.heroPlaceholder"
+            data-i18n-aria-label="home.heroInputAria"
+          ></textarea>
+          <div class="pm-composer-foot">
+            <div class="pm-composer-tools" id="home-composer-tools-slot">
+              <button class="pm-inspo-chip" type="button" data-home-inspo="next" data-i18n-title="home.anotherIdea">
+                <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+                  <rect x="2.5" y="2.5" width="15" height="15" rx="3"/>
+                  <path stroke-linecap="round" stroke-width="2.3" d="M6.2 13.8h.01M10 10h.01M13.8 6.2h.01"/>
+                </svg>
+                <span data-i18n="home.anotherIdea">换个灵感</span>
+              </button>
+            </div>
+            <button class="pm-send-btn" id="btn-welcome-hero-create" type="submit"><span data-i18n="home.heroCreate">开始创作</span><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h18m-8-8 8 8-8 8" /></svg></button>
+          </div>
+        </form>
+        <div class="pm-idea-note">
+          <button type="button" class="pm-inspo-chip" data-home-inspo="clear" hidden>
+            <span aria-hidden="true">×</span><span data-i18n="home.clearExample">清空示例</span>
+          </button>
+          <p id="home-create-note" data-i18n="home.createNote">原创需要连接 AI。连接后由你确认发送。</p>
         </div>
-      </form>
-      <p id="home-create-note" data-i18n="home.createNote">原创需要连接 AI。连接后由你确认发送。</p>
 
-      <div
-        class="welcome-original-status hidden"
-        id="welcome-original-status"
-        role="status"
-        aria-live="polite"
-        aria-atomic="true"
-        data-stage="idle"
-      >
-        <div class="welcome-original-status-main">
-          <span class="welcome-original-status-dot" aria-hidden="true"></span>
-          <span class="welcome-original-status-text" id="welcome-original-status-text"></span>
-          <span class="welcome-original-status-elapsed" id="welcome-original-status-elapsed"></span>
+        <div
+          class="welcome-original-status hidden"
+          id="welcome-original-status"
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+          data-stage="idle"
+        >
+          <div class="welcome-original-status-main">
+            <span class="welcome-original-status-dot" aria-hidden="true"></span>
+            <span class="welcome-original-status-text" id="welcome-original-status-text"></span>
+            <span class="welcome-original-status-elapsed" id="welcome-original-status-elapsed"></span>
+          </div>
+          <button
+            class="outline-btn welcome-original-cancel-btn hidden"
+            id="btn-welcome-original-cancel"
+            type="button"
+            data-i18n="settings.cancel"
+          >取消</button>
         </div>
-        <button
-          class="outline-btn welcome-original-cancel-btn hidden"
-          id="btn-welcome-original-cancel"
-          type="button"
-          data-i18n="settings.cancel"
-        >取消</button>
+        <div
+          class="welcome-original-recovery hidden"
+          id="welcome-original-recovery"
+          role="region"
+          aria-label="未完成创意恢复"
+          data-i18n-aria-label="home.recoveryAria"
+        ></div>
+
       </div>
-      <div
-        class="welcome-original-recovery hidden"
-        id="welcome-original-recovery"
-        role="region"
-        aria-label="未完成创意恢复"
-        data-i18n-aria-label="home.recoveryAria"
-      ></div>
-
-      <div class="pm-inspo-row" id="home-inspo-row" role="group" aria-label="灵感示例" data-i18n-aria-label="home.inspoGroupAria">
-        <button
-          class="pm-inspo-chip"
-          type="button"
-          data-home-inspo="harbor"
-          data-i18n="home.inspoHarbor"
-        >港湾送信 3D 小艇</button>
-        <button
-          class="pm-inspo-chip"
-          type="button"
-          data-home-inspo="clockwork"
-          data-i18n="home.inspoClockwork"
-        >黄铜钟表机关解谜</button>
-        <button
-          class="pm-inspo-chip"
-          type="button"
-          data-home-inspo="neon"
-          data-i18n="home.inspoNeon"
-        >霓虹战机弹幕生存</button>
+      <div class="pm-kart-scene">
+        <button type="button" class="pm-kart" data-home-inspo="kart">
+          <span class="pm-speed-lines" aria-hidden="true"></span>
+          <img src="./home-art/kart.webp" alt="" draggable="false" />
+          <span class="pm-kart-caption">
+            <span data-i18n="home.kartExample">示例创意 · 浣熊卡丁车</span>
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 3 3 13M3 5v8h8"/></svg>
+          </span>
+        </button>
       </div>
     </div>
 
-    <!-- Recent Projects (Single Location, Borderless 16:9) -->
     <section class="pm-section hidden" id="welcome-recents" aria-labelledby="home-recents-heading">
-      <div class="pm-sec-head">
-        <h2 class="pm-sec-title" id="home-recents-heading" data-i18n="home.recentsTitle">最近作品</h2>
-        <button class="pm-more-link" id="btn-welcome-see-all" type="button" data-i18n="home.recentsAll">全部作品 ›</button>
-      </div>
+      <h2 class="pm-sec-title" id="home-recents-heading" data-i18n="home.recentsTitle">最近作品</h2>
       <div class="pm-grid-4 welcome-recents-list hidden" id="welcome-recents-list"></div>
+      <button class="pm-new-game" id="btn-home-new-game" type="button">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M8 2v12M2 8h12"/></svg>
+        <span data-i18n="home.newGame">新建游戏</span>
+      </button>
     </section>
 
     <!-- Curated Templates (Borderless 16:9) -->
     <section class="pm-section" id="home-templates-section" aria-labelledby="home-templates-heading">
       <div class="pm-sec-head">
-        <h2 class="pm-sec-title" id="home-templates-heading" data-i18n="home.templatesTitle">直接试玩 · 无需配置</h2>
+        <h2 class="pm-sec-title" id="home-templates-heading" data-i18n="home.templatesTitle">先玩，再改</h2>
         <div class="pm-sec-controls">
           <div class="pm-filter-strip welcome-remix-filters" id="welcome-remix-filters" role="group" aria-label="按引擎筛选精选模板" data-i18n-aria-label="home.filterTemplatesAria"></div>
           <button class="pm-more-link" id="btn-welcome-start" type="button" data-i18n="home.templatesAllCount" data-i18n-params='{"count":12}'>全部 12 套 ›</button>
@@ -101,7 +104,7 @@
     </section>
 
     <footer class="pm-lobby-footer" id="home-lobby-footer">
-      <span data-i18n="voxa3dPromo.homeFooterPrefix">由 Voxa AI Labs 打造 · 3D 模型由 </span><a
+      <span data-i18n="voxa3dPromo.homeFooterPrefix">由 Voxa AI Labs 打造</span><a
         class="pm-lobby-footer-link"
         id="home-lobby-voxa3d-link"
         href="https://voxa3d.ai/?utm_source=voxagame&amp;utm_medium=desktop_app"
@@ -111,7 +114,7 @@
         data-i18n="voxa3dPromo.homeFooterLink"
         data-i18n-title="voxa3dPromo.homeFooterTitle"
         title="在系统浏览器打开 voxa3d.ai"
-      >Voxa3D 强力驱动 ↗</a>
+      >Voxa3D 模型与动画 ↗</a>
     </footer>
   </div>
 </section>
