@@ -757,6 +757,14 @@ export function createStreamView(context: StreamViewContext) {
       }
       localState.restoredChatHistory = Array.isArray(res.items) ? res.items : [];
       localState.restoredInterruptedTurn = res.interruptedTurn ?? null;
+      const pending = res.pendingRuleChange;
+      if (pending && !turnState.isMutatingTurn && !localState.streamNotes.some(note => note.ruleTrial) &&
+          pending.candidate.baseRevision === snap.pointers.previewRev &&
+          pending.candidate.baseCasVersion === snap.pointers.casVersion) {
+        const last = localState.restoredChatHistory.at(-1);
+        if (last?.role !== "user" || last.text !== pending.prompt) addNote("user", pending.prompt);
+        context.turns.offerRuleTrial(snap.projectSessionId, pending);
+      }
       if (res.interruptedTurn?.recoveryStage) {
         try {
           if (localStorage.getItem("dismissed-interruption:" + snap.project.projectId) === res.interruptedTurn.attemptId) {
@@ -870,11 +878,12 @@ export function createStreamView(context: StreamViewContext) {
     expanded: boolean;
     headline: string;
     metrics: string;
-    overallStatus: "running" | "done" | "error" | "cancelled" | "limit_reached";
+    overallStatus: "running" | NonNullable<StreamNote["timelineStatus"]>;
     noteId: string;
   }): HTMLDivElement {
     const card = document.createElement("div");
-    card.className = `timeline-card pm-craft-step-capsule ${resolveTimelineToneClass(opts.overallStatus)}`;
+    const tone = opts.overallStatus === "choice" ? "is-choice" : resolveTimelineToneClass(opts.overallStatus);
+    card.className = `timeline-card pm-craft-step-capsule ${tone}`;
 
     const head = document.createElement("button");
     head.type = "button";
@@ -889,7 +898,7 @@ export function createStreamView(context: StreamViewContext) {
         ? "status-dot pulse"
         : opts.overallStatus === "error"
           ? "status-dot rose"
-          : opts.overallStatus === "cancelled" || opts.overallStatus === "limit_reached"
+          : opts.overallStatus === "choice" || opts.overallStatus === "cancelled" || opts.overallStatus === "limit_reached"
             ? "status-dot amber"
             : "status-dot";
     const titleEl = document.createElement("span");
@@ -946,7 +955,8 @@ export function createStreamView(context: StreamViewContext) {
   }
 
   function appendReply(wrap: HTMLElement, note: StreamEntry, trialHeadline?: string): void {
-    const { prose, trace } = splitStreamText(note.text);
+    // The creator must see the literal proposal, including Markdown punctuation.
+    const { prose, trace } = trialHeadline ? { prose: safeDetail(note.text), trace: "" } : splitStreamText(note.text);
     const sub = splitStreamText(note.subtext ?? "");
     const details = [trace, sub.trace, note.traceText].filter(Boolean).join("\n");
     const count = note.timelineStepCount ?? toolStepCount(note.timeline ?? []);
@@ -961,7 +971,7 @@ export function createStreamView(context: StreamViewContext) {
       const timeline = createTimelineCardElement({
         steps: note.timeline ?? [],
         trace: note.resumed ? [note.text, note.subtext, note.traceText].filter(Boolean).join("\n") : details,
-        expanded, headline, metrics, overallStatus: status === "choice" ? "done" : status,
+        expanded, headline, metrics, overallStatus: status,
         noteId: note.id,
       });
       if (note.resumed) timeline.classList.add("is-resumed");
@@ -971,7 +981,8 @@ export function createStreamView(context: StreamViewContext) {
     if (prose) {
       const el = document.createElement("div");
       el.className = "agent-prose";
-      renderProse(el, prose);
+      if (trialHeadline) el.textContent = prose;
+      else renderProse(el, prose);
       wrap.appendChild(el);
     }
     if (sub.prose) {

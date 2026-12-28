@@ -58,7 +58,7 @@ import {
   type ClientNaturalLanguageOutcome,
   type SyncStageProjectionOptions,
 } from "./session/creator-session-client.js";
-import type { PreviewSessionInfo, StageProjectionSnapshot, StudioProjectSnapshot } from "./types.js";
+import type { PendingRuleChange, PreviewSessionInfo, StageProjectionSnapshot, StudioProjectSnapshot } from "./types.js";
 import type { UiModeController } from "./ui-mode.js";
 import { getPendingAiSettingsWrite, waitForAiSettingsWrites } from "./settings/ai-settings-sync.js";
 import {
@@ -3234,6 +3234,35 @@ export function createTurnController(context: TurnControllerContext) {
   }
 
   let pendingRuleTrial: ReturnType<typeof createRuleTrial> | undefined;
+
+  function offerRuleTrial(sessionId: string, { candidate, prompt, ruleIds, change, durationSec }: PendingRuleChange,
+    timeline?: ReturnType<typeof captureTimelineSnapshot>) {
+    if (projectState.snapshot?.projectSessionId !== sessionId || !ruleIds.length ||
+        (pendingRuleTrial?.sessionId === sessionId && pendingRuleTrial.attemptId === candidate.attemptId)) return;
+    const { candidateSourceRev, ...baseline } = candidate;
+    const ruleNames = ruleIds
+      .map((id) => projectState.snapshot?.constraints?.lockedRules.find((r) => r.id === id)?.statement ?? id)
+      .join("；");
+    const message = change
+      ? tr(`玩法从「${change.from}」改为「${change.to}」`, `Change the rule from “${change.from}” to “${change.to}”`)
+      : tr(`试改涉及这些创作护栏：${ruleNames}`, `This draft changes the following constraints: ${ruleNames}`);
+    // Never replay the composer transaction (attachments, moment, plan,
+    // submit hooks or retry). Approval is a new local verification only.
+    const trial = createRuleTrial(context, sessionId, baseline, beforeSubmit =>
+      runAiAgentTurn(prompt, {
+        authorizedRuleChangeIds: ruleIds,
+        resumeFromCandidateSourceRev: candidateSourceRev, resumeCandidateBaseline: baseline,
+        initialPhaseLabel: tr("重新验收试改", "Verifying the draft"),
+        beforeSubmit, disableAutoRetry: true, ruleTrial: trial,
+      }));
+    pendingRuleTrial?.expire();
+    pendingRuleTrial = trial;
+    context.stream.addNote("agent", message, {
+      ...timeline, ...(durationSec ? { timelineDurationSec: durationSec } : {}),
+      timelineStatus: "choice", ruleTrial: trial.view,
+    });
+  }
+
   async function runAiAgentTurn(
     prompt: string,
     opts?: {
@@ -3678,31 +3707,11 @@ export function createTurnController(context: TurnControllerContext) {
               preview.artifactDigestHex === res.revision.artifactDigestHex) shell.showToast(tr(`已更新至 v${revision}`, `Updated to v${revision}`));
         }
       } else if (res.errorCode === "LOCKED_RULE_VIOLATION" && res.violatedRuleIds?.length && res.lockedRuleCandidate) {
-        const { candidateSourceRev, ...baseline } = res.lockedRuleCandidate;
-        const ruleIds = res.violatedRuleIds;
-        const settledTimeline = captureTimelineSnapshot("choice");
-        const ruleNames = ruleIds
-          .map((id) => projectState.snapshot?.constraints?.lockedRules.find((r) => r.id === id)?.statement ?? id)
-          .join("；");
-        const change = res.gameplayRuleChange;
-        const message = change
-          ? tr(`玩法从「${change.from}」改为「${change.to}」`, `Change the rule from “${change.from}” to “${change.to}”`)
-          : tr(`候选版本请求变更这些创作护栏：${ruleNames}`, `This draft changes the following constraints: ${ruleNames}`);
-        // Never replay the composer transaction (attachments, moment, plan,
-        // submit hooks or retry). Approval is a new local verification only.
-        const request = submitReq.originalPrompt ?? submitReq.prompt;
-        const authorizedRuleChangeIds = [...new Set([...(opts?.authorizedRuleChangeIds ?? []), ...ruleIds])];
-        const trial = createRuleTrial(context, origSessionId, baseline, beforeSubmit =>
-          runAiAgentTurn(request, {
-            authorizedRuleChangeIds,
-            resumeFromCandidateSourceRev: candidateSourceRev, resumeCandidateBaseline: baseline,
-            initialPhaseLabel: tr("重新验收试改", "Verifying the draft"),
-            beforeSubmit, disableAutoRetry: true, ruleTrial: trial,
-          }));
-        pendingRuleTrial = trial;
-        context.stream.addNote("agent", message, {
-          ...settledTimeline, timelineStatus: "choice", ruleTrial: trial.view,
-        });
+        offerRuleTrial(origSessionId, {
+          prompt: submitReq.originalPrompt ?? submitReq.prompt, candidate: res.lockedRuleCandidate,
+          ruleIds: [...new Set([...(opts?.authorizedRuleChangeIds ?? []), ...res.violatedRuleIds])],
+          ...(res.gameplayRuleChange ? { change: res.gameplayRuleChange } : {}),
+        }, captureTimelineSnapshot("choice"));
       } else {
         const termination = classifyTurnTermination(res, turnState.activeTurnCancelledLocally);
         if (termination.kind === "user_cancelled" || termination.kind === "budget_limit") {
@@ -5921,6 +5930,7 @@ export function createTurnController(context: TurnControllerContext) {
     beginTurnTimeline,
     bindEvents,
     getTurnReadyProject,
+    offerRuleTrial,
     handleCompactChatSession,
     handleComposerEnhance,
     handleComposerEnhanceUndo,

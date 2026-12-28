@@ -21,13 +21,14 @@ export function createRuleTrial(context: TrialContext, sessionId: string, baseli
   let settled: "expired" | "confirmed" | undefined;
   let unavailable = false;
   const sameSession = () => project.snapshot?.projectSessionId === sessionId && !project.projectSwitching;
-  const current = () => {
+  const matchesBase = () => {
     const snap = project.snapshot;
-    if (!sameSession() || !snap || settled || (snap.pointers.previewRev ?? 0) !== baseRevision ||
+    if (snap?.projectSessionId !== sessionId || settled || (snap.pointers.previewRev ?? 0) !== baseRevision ||
         snap.pointers.casVersion !== baseCasVersion) return false;
     const base = snap.revisions.find(r => r.revision === baseRevision);
     return !base || base.sourceRev === baseSourceRev;
   };
+  const current = () => !project.projectSwitching && matchesBase();
   const showingTrial = () => {
     const mounted = stage.getCurrentPreview();
     return mounted?.projectSessionId === sessionId && mounted.isDraft && mounted.candidateId === attemptId &&
@@ -76,7 +77,7 @@ export function createRuleTrial(context: TrialContext, sessionId: string, baseli
     ({ label, variant, onClick: () => { void choose(kind); } });
   function view(): RuleTrialView {
     if (settled === "confirmed") return { headline: tr("已确认变更", "Change confirmed") };
-    if (!current()) return { headline: tr("试改已过期", "Draft expired") };
+    if (!matchesBase()) return { headline: tr("试改已过期", "Draft expired") };
     if (busy) return { headline: busy === "trial" ? tr("正在准备试改", "Preparing draft")
       : busy === "original" ? tr("正在返回原版", "Returning to original") : tr("正在验收试改", "Checking draft") };
     const active = showingTrial();
@@ -101,5 +102,5 @@ export function createRuleTrial(context: TrialContext, sessionId: string, baseli
       extraActions: actions,
     };
   }
-  return { view, expire: () => { settled = "expired"; }, confirm: () => { settled = "confirmed"; } };
+  return { attemptId, sessionId, view, expire: () => { settled = "expired"; }, confirm: () => { settled = "confirmed"; } };
 }

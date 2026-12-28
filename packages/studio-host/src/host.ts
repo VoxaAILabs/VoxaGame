@@ -79,7 +79,7 @@ import {
 } from "@pressmake/playtest/kernel";
 import { InMemorySecretStore, type SecretStore } from "./credentials.js";
 import { DraftPreviewManager, type BuildDraftPreviewResult } from "./dev-preview.js";
-import { currentRuleTrial } from "./host/rule-trial.js";
+import { currentRuleTrial, readRuleTrial } from "./host/rule-trial.js";
 import { prepareOriginalIdea } from "./host/original-idea.js";
 import {
   createCreatorChatSession,
@@ -2983,8 +2983,12 @@ export class StudioHost {
     adapterKind: string;
     revision: number;
     interruptedTurn?: import("@pressmake/protocol").InterruptedTurnSummary;
+    pendingRuleChange?: NonNullable<Awaited<ReturnType<typeof readRuleTrial>>>;
   }> {
+    const ctx = this.activeProject;
     const res = await getChatHistoryOp(this.opsCtx, rawReq);
+    const pendingRuleChange = ctx && this.activeProject === ctx && rawReq.revision === undefined && !res.interruptedTurn
+      ? await readRuleTrial(ctx, res.items).catch(() => undefined) : undefined;
     const items = res.items.map((item) => item.role === "user" ? item : {
       ...item,
       text: sanitizePlanText(item.text),
@@ -3001,6 +3005,7 @@ export class StudioHost {
     return {
       ...res,
       items,
+      ...(pendingRuleChange && this.activeProject === ctx ? { pendingRuleChange } : {}),
       ...(interruptedTurn ? { interruptedTurn } : {}),
     };
   }
@@ -4103,6 +4108,8 @@ export class StudioHost {
       const requested = rawReq.resumeCandidateBaseline;
       const prior = ctx.ledger.getFailedCandidate(ctx.project.projectId, requested.attemptId, rawReq.resumeFromCandidateSourceRev);
       if (!prior || ctx.ledger.hasNewerAuthor(ctx.project.projectId, requested.attemptId) ||
+          (rawReq.authorizedRuleChangeIds?.length && requested.baseRevision > 0 &&
+            !currentRuleTrial(ctx, requested.attemptId, this.resolveCurrentSourceRev(ctx))) ||
           prior.baseSourceRev !== requested.baseSourceRev || prior.baseRevision !== requested.baseRevision ||
           prior.baseCasVersion !== requested.baseCasVersion) {
         return Promise.resolve({
@@ -4702,6 +4709,8 @@ export class StudioHost {
               committedRevision: res.revision?.revision ?? null,
               ...(res.revision?.sourceRev ? { newBaseRev: res.revision.sourceRev } : {}),
               commandKind: params.kind,
+              ...(params.resumeFromCandidateSourceRev && params.authorizedRuleChangeIds?.length
+                ? { approvedRuleChange: true } : {}),
               previousSession,
               ...(params.creatorPromotion ? { creatorPromotion: params.creatorPromotion } : {}),
               allocateNextEpoch: () => {

@@ -503,6 +503,14 @@ export interface TurnExecutionResult {
   };
 }
 
+export interface PendingRuleChange {
+  prompt: string;
+  candidate: NonNullable<TurnExecutionResult["lockedRuleCandidate"]>;
+  ruleIds: string[];
+  change?: { from: string; to: string };
+  durationSec?: number;
+}
+
 export interface FullShipVerificationResult {
   ok: boolean;
   revision: number;
@@ -1142,6 +1150,7 @@ export interface PressMakeDesktopBridge extends Partial<PressMakeCloudDesktopBri
     adapterKind: string;
     revision: number;
     interruptedTurn?: InterruptedTurnSummary;
+    pendingRuleChange?: PendingRuleChange;
   }>;
   generateTitlePoster(req: {
     projectId: string;
