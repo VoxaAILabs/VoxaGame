@@ -1,10 +1,13 @@
 import * as T from 'three'
 
-// Crisp 11:00 AM Amalfi Coast sun direction: warm front-left elevation sculpting facades, curbs, and hero kart.
-export const SUN_DIRECTION = new T.Vector3(-0.42, 0.78, 0.46).normalize()
-// Pure luminous sunlit azure horizon shared identically by sky dome, ocean fade, and distance haze (zero seam!).
-export const HORIZON_COLOR = new T.Color(0xb4e3fc)
-export const FOG_COLOR = new T.Color(0xb4e3fc)
+// Low-angle golden-hour Amalfi Coast sun glowing over the far-left coastal hills beside the lighthouse headland.
+// Casts warm amber side-rim light across karts, fur, cliffs & lighthouse without blowing out mid-frame contrast!
+export const SUN_DIRECTION = new T.Vector3(-0.94, 0.205, -0.06).normalize()
+
+// Dual-azimuth golden-hour horizon colors shared identically by sky dome, ocean dissolve, and distant headlands (zero seam!).
+export const HORIZON_COLOR = new T.Color(0xc4d4e0)
+export const HORIZON_SUN_COLOR = new T.Color(0xffe0aa)
+export const FOG_COLOR = new T.Color(0xdecab6)
 
 export interface AtmosphereHandle {
   sunLight: T.DirectionalLight
@@ -25,6 +28,7 @@ function createMediterraneanIbl(renderer: T.WebGLRenderer): { envMap: T.Texture;
   const toHalf = T.DataUtils.toHalfFloat
   const dir = new T.Vector3()
   const sun = SUN_DIRECTION
+  const sunHoriz = new T.Vector3(sun.x, 0, sun.z).normalize()
 
   for (let y = 0; y < h; y++) {
     const v = (y + 0.5) / h
@@ -39,32 +43,39 @@ function createMediterraneanIbl(renderer: T.WebGLRenderer): { envMap: T.Texture;
       let r = 0
       let g = 0
       let b = 0
+      const horizLen = Math.hypot(dir.x, dir.z) || 1
+      const azDot = clamp01(((dir.x / horizLen) * sunHoriz.x + (dir.z / horizLen) * sunHoriz.z) * 0.5 + 0.5)
+      const warmAz = Math.pow(azDot, 2.2)
+
       if (dir.y >= 0) {
-        // Clear sunlit Riviera azure sky gradient for crisp blue sky reflections & luminous cool shadows
+        // Golden-hour Amalfi sky: warm cream-apricot horizon near sun -> clear cerulean -> twilight azure zenith
         const elev = clamp01(dir.y)
-        const hz = Math.pow(1 - elev, 2.6)
-        const mid = Math.pow(1 - elev, 0.85)
-        r = 0.08 + mid * 0.24 + hz * 0.46
-        g = 0.34 + mid * 0.36 + hz * 0.38
-        b = 0.92 + mid * 0.22 + hz * 0.16
-        // Focused golden sun disc for crisp specular glints on clearcoat bodywork, chrome & water
+        const hz = Math.pow(1 - elev, 2.8)
+        const mid = Math.pow(1 - elev, 1.1)
+
+        // Cool azure base gradient
+        r = 0.08 + mid * 0.24 + hz * (0.48 + warmAz * 0.72)
+        g = 0.26 + mid * 0.34 + hz * (0.44 + warmAz * 0.44)
+        b = 0.64 + mid * 0.26 + hz * (0.46 - warmAz * 0.14)
+
+        // Radiant golden sun disc + broad Mie scatter lobe for crisp metallic clearcoat & goggle reflections
         const sunDot = Math.max(0, dir.dot(sun))
-        const halo = Math.pow(sunDot, 16) * 0.85
-        const core = Math.pow(sunDot, 128) * 11.0
-        r += halo * 1.08 + core * 1.12
-        g += halo * 0.96 + core * 1.02
-        b += halo * 0.74 + core * 0.84
+        const mie = Math.pow(sunDot, 7) * 0.75 + Math.pow(sunDot, 28) * 1.4
+        const core = Math.pow(sunDot, 160) * 14.0
+        r += mie * 1.35 + core * 1.35
+        g += mie * 0.88 + core * 1.08
+        b += mie * 0.42 + core * 0.72
       } else {
-        // Bright turquoise Mediterranean sea bounce on -X, warm sunlit ivory limestone bounce on +X
+        // Turquoise-teal Mediterranean sea bounce seaward (-X/-Z) & warm golden sandstone cliff bounce inland (+X/+Z)
         const down = clamp01(-dir.y)
-        const landMix = clamp01(dir.x * 0.6 + 0.5)
-        const seaR = 0.06
-        const seaG = 0.48
-        const seaB = 0.66
-        const landR = 0.52
-        const landG = 0.44
-        const landB = 0.30
-        const fade = 0.88 - down * 0.42
+        const landMix = clamp01(dir.x * 0.55 + dir.z * 0.25 + 0.5)
+        const seaR = 0.08 + warmAz * 0.22
+        const seaG = 0.34 + warmAz * 0.14
+        const seaB = 0.46
+        const landR = 0.46
+        const landG = 0.33
+        const landB = 0.22
+        const fade = 0.84 - down * 0.42
         r = (seaR * (1 - landMix) + landR * landMix) * fade
         g = (seaG * (1 - landMix) + landG * landMix) * fade
         b = (seaB * (1 - landMix) + landB * landMix) * fade
@@ -95,46 +106,126 @@ function createMediterraneanIbl(renderer: T.WebGLRenderer): { envMap: T.Texture;
   }
 }
 
-function buildSkyDome(): { mesh: T.Mesh; dispose(): void } {
-  const geo = new T.SphereGeometry(2200, 48, 32)
+function buildSkyDome(): { mesh: T.Mesh; mat: T.ShaderMaterial; dispose(): void } {
+  const geo = new T.SphereGeometry(2200, 56, 36)
   const mat = new T.ShaderMaterial({
     side: T.BackSide,
     depthWrite: false,
     fog: false,
     uniforms: {
+      uTime: { value: 0 },
       uSunDir: { value: SUN_DIRECTION.clone() },
-      uZenith: { value: new T.Color(0x1362d6) },
-      uMidSky: { value: new T.Color(0x41a8f5) },
-      uHorizon: { value: HORIZON_COLOR.clone() },
-      uSunHalo: { value: new T.Color(0xfff4d6) },
+      uZenith: { value: new T.Color(0x144f8f) },
+      uMidSky: { value: new T.Color(0x4c93ca) },
+      uHorizonCool: { value: HORIZON_COLOR.clone() },
+      uHorizonWarm: { value: HORIZON_SUN_COLOR.clone() },
+      uApricot: { value: new T.Color(0xf4b270) },
+      uSunCore: { value: new T.Color(0xfff4d4) },
     },
-    vertexShader: `
+    vertexShader: /* glsl */ `
       varying vec3 vDir;
       void main() {
         vDir = normalize(position);
         gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
       }
     `,
-    fragmentShader: `
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
       uniform vec3 uSunDir;
       uniform vec3 uZenith;
       uniform vec3 uMidSky;
-      uniform vec3 uHorizon;
-      uniform vec3 uSunHalo;
+      uniform vec3 uHorizonCool;
+      uniform vec3 uHorizonWarm;
+      uniform vec3 uApricot;
+      uniform vec3 uSunCore;
       varying vec3 vDir;
+
+      float sHash(vec2 p) {
+        p = fract(p * vec2(127.1, 311.7));
+        p += dot(p, p + 34.5);
+        return fract(p.x * p.y);
+      }
+
+      float sNoise(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        f = f * f * (3.0 - 2.0 * f);
+        return mix(
+          mix(sHash(i), sHash(i + vec2(1.0, 0.0)), f.x),
+          mix(sHash(i + vec2(0.0, 1.0)), sHash(i + vec2(1.0, 1.0)), f.x),
+          f.y
+        );
+      }
+
+      float fbmCloud(vec2 p) {
+        float sum = 0.0;
+        float amp = 0.52;
+        mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
+        for (int i = 0; i < 4; i++) {
+          sum += amp * sNoise(p);
+          p = rot * p * 2.08 + vec2(11.3, 5.7);
+          amp *= 0.48;
+        }
+        return sum;
+      }
+
       void main() {
         vec3 d = normalize(vDir);
+        vec3 sun = normalize(uSunDir);
         float y = clamp(d.y, 0.0, 1.0);
-        // Pure smooth continuous 11AM Riviera sky gradient: sunlit pale-azure horizon -> luminous azure -> cobalt zenith
-        vec3 sky = mix(uHorizon, uMidSky, smoothstep(0.0, 0.28, y));
-        sky = mix(sky, uZenith, smoothstep(0.22, 0.85, y));
-        // Subtle warm golden glow tightly around the sun direction only
-        float sunDot = max(0.0, dot(d, normalize(uSunDir)));
-        float mie = pow(sunDot, 22.0) * 0.24 + pow(sunDot, 160.0) * 0.68;
-        sky += uSunHalo * mie;
-        // Exact continuous match at and below d.y = 0 so distant ocean dissolves seamlessly with zero sky arc!
+
+        // Azimuthal warmth matching ocean horizon blend 1:1 (warm golden glow near sun, clear Riviera blue opposite)
+        vec2 dHz = normalize(d.xz + vec2(1e-5));
+        vec2 sHz = normalize(sun.xz + vec2(1e-5));
+        float azDot = clamp(dot(dHz, sHz) * 0.5 + 0.5, 0.0, 1.0);
+        float sunAz = pow(azDot, 2.6);
+
+        vec3 horizonCol = mix(uHorizonCool, uHorizonWarm, sunAz);
+
+        // Multi-stop Pixar golden-hour sky gradient:
+        // Pale golden horizon -> warm apricot/peach transition -> clear cerulean -> serene twilight-azure zenith
+        vec3 lowSky = mix(horizonCol, uApricot, smoothstep(0.01, 0.14, y) * (1.0 - smoothstep(0.14, 0.34, y)) * (0.28 + 0.72 * sunAz));
+        vec3 sky = mix(lowSky, uMidSky, smoothstep(0.06, 0.38, y));
+        sky = mix(sky, uZenith, smoothstep(0.30, 0.86, y));
+
+        // Controlled warm Mie golden sun haze (< 1.15 linear so zero milky bloom washout!) + compact HDR sun core!
+        float sunDot = max(0.0, dot(d, sun));
+        float broadGlow = pow(sunDot, 5.5) * 0.24 * (1.0 - smoothstep(0.16, 0.54, y));
+        float midHalo = pow(sunDot, 28.0) * 0.36;
+        float innerHalo = pow(sunDot, 160.0) * 0.85;
+        float sunDisc = smoothstep(0.9965, 0.9993, sunDot) * 2.6;
+        sky += vec3(1.0, 0.68, 0.32) * broadGlow;
+        sky += vec3(1.0, 0.80, 0.48) * midHalo;
+        sky = min(sky, vec3(1.22, 1.06, 0.88));
+        sky += uSunCore * (innerHalo + sunDisc);
+
+        // Delicate wispy golden-backlit coastal clouds (stratocumulus & cirrus streaks, zero clunky puff spheres!)
+        if (d.y > 0.02) {
+          vec2 cloudUv = d.xz / (d.y + 0.16);
+          vec2 drift = vec2(uTime * 0.008, -uTime * 0.004);
+          // Elongated coastal wind-swept cloud wisps
+          float c1 = fbmCloud(cloudUv * vec2(0.55, 1.25) + drift + vec2(1.4, 2.7));
+          float c2 = fbmCloud(cloudUv * vec2(1.35, 2.60) - drift * 0.6 + vec2(7.2, 3.1));
+          float wisps = smoothstep(0.52, 0.78, c1 * 0.72 + c2 * 0.28);
+          // Secondary high cirrus streaks
+          float cirrus = smoothstep(0.58, 0.84, fbmCloud(cloudUv * vec2(0.32, 1.85) + drift * 0.4 + vec2(19.0, 4.0))) * 0.42;
+          float cloudMask = clamp(wisps + cirrus, 0.0, 1.0);
+          // Fade out smoothly near horizon and zenith so sky stays serene & clean
+          cloudMask *= smoothstep(0.025, 0.13, d.y) * (1.0 - smoothstep(0.42, 0.78, d.y));
+
+          // Golden backlit cloud edges + warm cream tops + soft coastal blue-lavender shadow bases
+          float edgeRim = smoothstep(0.25, 0.85, c2) * (0.45 + 0.55 * pow(sunDot, 2.0));
+          vec3 cloudShadow = mix(vec3(0.54, 0.66, 0.82), vec3(0.84, 0.64, 0.52), sunAz * 0.72);
+          vec3 cloudLit = mix(vec3(0.96, 0.90, 0.84), vec3(1.22, 0.96, 0.66), clamp(sunAz * 0.7 + pow(sunDot, 4.0) * 0.6, 0.0, 1.0));
+          vec3 cloudCol = mix(cloudShadow, cloudLit, clamp(0.35 + edgeRim * 0.65, 0.0, 1.0));
+          // Silver-gold lining directly around sun direction
+          cloudCol += vec3(1.15, 0.82, 0.42) * pow(sunDot, 12.0) * (1.0 - wisps * 0.45) * 0.55;
+          sky = mix(sky, cloudCol, cloudMask * 0.76);
+        }
+
+        // Exact continuous match at/below horizon so distant ocean merges with zero seam!
         if (d.y < 0.0) {
-          sky = uHorizon;
+          sky = horizonCol + vec3(1.0, 0.76, 0.42) * (pow(max(0.0, dot(vec3(d.x, 0.0, d.z), sun)), 5.0) * 0.32);
         }
         gl_FragColor = vec4(sky, 1.0);
       }
@@ -144,149 +235,6 @@ function buildSkyDome(): { mesh: T.Mesh; dispose(): void } {
   mesh.renderOrder = -10
   return {
     mesh,
-    dispose() {
-      geo.dispose()
-      mat.dispose()
-    },
-  }
-}
-
-// Bright sunlit Amalfi cumulus cloud formations with crisp cream tops and soft sky-blue undersides.
-function buildCumulusDeck(): { group: T.Group; mat: T.ShaderMaterial; dispose(): void } {
-  const group = new T.Group()
-  let seed = 8191
-  const rand = () => {
-    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
-    return seed / 4294967296
-  }
-
-  const unit = new T.IcosahedronGeometry(1, 2)
-  const uPos = unit.getAttribute('position')
-  const uNorm = unit.getAttribute('normal')
-
-  const p: number[] = []
-  const n: number[] = []
-  const c: number[] = []
-  const idx: number[] = []
-  const v = new T.Vector3()
-  const nv = new T.Vector3()
-  const mat4 = new T.Matrix4()
-  const nMat = new T.Matrix3()
-
-  function addPuff(
-    cx: number, cy: number, cz: number,
-    sx: number, sy: number, sz: number,
-    ry: number, localH: number, variant: number,
-  ) {
-    mat4.makeRotationY(ry).scale(new T.Vector3(sx, sy, sz)).setPosition(cx, cy, cz)
-    nMat.getNormalMatrix(mat4)
-    const base = p.length / 3
-    for (let j = 0; j < uPos.count; j++) {
-      v.fromBufferAttribute(uPos, j)
-      const py = v.y < 0 ? v.y * 0.40 : v.y
-      const bump = 1 + 0.10 * Math.sin(v.x * 3.7 + variant * 5) * Math.cos(v.z * 3.3 - variant * 4)
-      v.set(v.x * bump, py * bump, v.z * bump).applyMatrix4(mat4)
-      p.push(v.x, v.y, v.z)
-      nv.fromBufferAttribute(uNorm, j).applyNormalMatrix(nMat).normalize()
-      n.push(nv.x, nv.y, nv.z)
-      const hNorm = clamp01((py + 0.5) * 0.65 + localH * 0.35)
-      c.push(hNorm, clamp01(0.5 + nv.y * 0.5), variant)
-    }
-    if (unit.index) {
-      for (let j = 0; j < unit.index.count; j++) idx.push(base + unit.index.getX(j))
-    } else {
-      for (let j = 0; j < uPos.count; j++) idx.push(base + j)
-    }
-  }
-
-  for (let i = 0; i < 24; i++) {
-    const a = (i / 24) * Math.PI * 2 + (rand() - 0.5) * 0.14
-    const dist = 300 + rand() * 180
-    const alt = 58 + rand() * 64
-    const cx = Math.sin(a) * dist
-    const cz = Math.cos(a) * dist
-    const puffs = 5 + Math.floor(rand() * 4)
-    const scale = 1.25 + rand() * 0.95
-    const dirX = Math.cos(a)
-    const dirZ = -Math.sin(a)
-    for (let k = 0; k < puffs; k++) {
-      const t = (k / (puffs - 1) - 0.5) * 2
-      const span = t * (17 + rand() * 7) * scale
-      const depth = (rand() - 0.5) * 9 * scale
-      const arch = Math.max(0, 1 - t * t)
-      const rx = (8.5 + arch * 8 + rand() * 4) * scale
-      const ry = (4.4 + arch * 7.2 + rand() * 2.5) * scale
-      const rz = (7.2 + arch * 5 + rand() * 3) * scale
-      addPuff(
-        cx + dirX * span + Math.sin(a) * depth,
-        alt + arch * 4.8 * scale + (rand() - 0.5) * 2.0,
-        cz + dirZ * span + Math.cos(a) * depth,
-        rx, ry, rz, a + rand(), arch, rand(),
-      )
-    }
-  }
-
-  unit.dispose()
-  const geo = new T.BufferGeometry()
-  geo.setAttribute('position', new T.Float32BufferAttribute(p, 3))
-  geo.setAttribute('normal', new T.Float32BufferAttribute(n, 3))
-  geo.setAttribute('color', new T.Float32BufferAttribute(c, 3))
-  geo.setIndex(idx)
-
-  const mat = new T.ShaderMaterial({
-    transparent: true,
-    depthWrite: false,
-    fog: false,
-    uniforms: {
-      uSunDir: { value: SUN_DIRECTION.clone() },
-      uHorizon: { value: HORIZON_COLOR.clone() },
-    },
-    vertexShader: `
-      attribute vec3 color;
-      varying vec3 vWorldNormal;
-      varying vec3 vWorldPos;
-      varying vec3 vCloudData;
-      void main() {
-        vCloudData = color;
-        vec4 wp = modelMatrix * vec4(position, 1.0);
-        vWorldPos = wp.xyz;
-        vWorldNormal = normalize(mat3(modelMatrix) * normal);
-        gl_Position = projectionMatrix * viewMatrix * wp;
-      }
-    `,
-    fragmentShader: `
-      uniform vec3 uSunDir;
-      uniform vec3 uHorizon;
-      varying vec3 vWorldNormal;
-      varying vec3 vWorldPos;
-      varying vec3 vCloudData;
-      void main() {
-        vec3 N = normalize(vWorldNormal);
-        vec3 L = normalize(uSunDir);
-        vec3 V = normalize(cameraPosition - vWorldPos);
-        float ndl = dot(N, L) * 0.5 + 0.5;
-        float top = clamp(vCloudData.x * 0.72 + (N.y * 0.5 + 0.5) * 0.28, 0.0, 1.0);
-        // Clean airy sunlit summer cumulus: warm cream-white crowns, luminous sky-azure undersides
-        vec3 shadowCol = vec3(0.68, 0.82, 0.96);
-        vec3 midCol = vec3(0.91, 0.95, 0.98);
-        vec3 litCol = vec3(0.98, 0.97, 0.93);
-        vec3 col = mix(shadowCol, midCol, smoothstep(0.16, 0.62, top));
-        col = mix(col, litCol, smoothstep(0.42, 0.92, ndl * 0.68 + top * 0.32));
-        float dist = length(vWorldPos.xz - cameraPosition.xz);
-        float haze = smoothstep(320.0, 680.0, dist);
-        col = mix(col, uHorizon, haze * 0.52);
-        float edgeSoft = smoothstep(0.05, 0.42, abs(dot(N, V)));
-        float alpha = clamp((0.88 - haze * 0.35) * mix(0.65, 1.0, edgeSoft), 0.0, 0.92);
-        gl_FragColor = vec4(col, alpha);
-      }
-    `,
-  })
-
-  const mesh = new T.Mesh(geo, mat)
-  mesh.renderOrder = -5
-  group.add(mesh)
-  return {
-    group,
     mat,
     dispose() {
       geo.dispose()
@@ -296,53 +244,56 @@ function buildCumulusDeck(): { group: T.Group; mat: T.ShaderMaterial; dispose():
 }
 
 export function createAtmosphere(scene: T.Scene, renderer: T.WebGLRenderer): AtmosphereHandle {
-  // Khronos PBR Neutral tone mapping rolls off sunlit highlights cleanly while preserving vibrant
-  // citrus orange, sunny gold, racing red, and azure chroma (eliminates ACES orange-to-peach washout!).
+  // NeutralToneMapping preserves rich fiery metallic orange & warm golden chroma while rolling off HDR sun/flames smoothly!
   renderer.toneMapping = T.NeutralToneMapping
-  renderer.toneMappingExposure = 1.02
+  renderer.toneMappingExposure = 1.04
   renderer.shadowMap.enabled = true
   renderer.shadowMap.type = T.PCFSoftShadowMap
 
-  // Matched bright Mediterranean sky IBL via PMREMGenerator.
   const ibl = createMediterraneanIbl(renderer)
   scene.environment = ibl.envMap
-  scene.environmentIntensity = 0.62
+  scene.environmentIntensity = 0.68
 
-  // Crisp light azure coastal aerial perspective (preserves crystal-clear mid-range village vibrancy).
+  // Warm golden-coastal atmospheric perspective (aerial depth across cliffs, village & lighthouse headland)
   scene.fog = new T.FogExp2(FOG_COLOR.getHex(), 0.00175)
 
-  // Bright 11:00 AM warm Amalfi sunlight casting crisp sculpting shadows.
-  const sunLight = new T.DirectionalLight(0xfff5de, 2.55)
+  // Low golden late-afternoon Mediterranean sun casting long dramatic sculpting shadows & amber highlights
+  const sunLight = new T.DirectionalLight(0xffc674, 3.25)
   sunLight.castShadow = true
   sunLight.shadow.mapSize.set(2048, 2048)
-  sunLight.shadow.bias = -0.00038
-  sunLight.shadow.normalBias = 0.032
-  const frustum = 30
+  sunLight.shadow.bias = -0.00035
+  sunLight.shadow.normalBias = 0.028
+  const frustum = 36
   Object.assign(sunLight.shadow.camera, {
     left: -frustum,
     right: frustum,
     top: frustum,
     bottom: -frustum,
     near: 2,
-    far: 125,
+    far: 155,
   })
   scene.add(sunLight, sunLight.target)
 
-  // Luminous Riviera sky-azure hemisphere light + warm sunlit limestone bounce (shadows glow cool blue!).
-  const hemiLight = new T.HemisphereLight(0x7ac7ff, 0xd8a872, 1.08)
+  // Cool luminous Mediterranean teal-azure hemisphere sky bounce + warm golden sandstone cliff/road bounce!
+  // Keeps every shadow side rich, painterly, and dimensional (never muddy grey or flat black!).
+  const hemiLight = new T.HemisphereLight(0x5faae6, 0x9c643c, 0.84)
   scene.add(hemiLight)
 
-  // Subtle azure sea-sky fill opposite the sun so shadowed facades & kart undersides stay clean & luminous.
-  const skyFill = new T.DirectionalLight(0x74c2ff, 0.56)
-  skyFill.position.set(22, 16, -28)
+  // Cool Mediterranean sea-sky fill light opposite the low golden sun for Pixar cool-shadow / warm-key modeling
+  const skyFill = new T.DirectionalLight(0x4c9ad8, 0.62)
+  skyFill.position.set(34, 18, 26)
   scene.add(skyFill)
 
+  // Warm cliff/road grazing bounce fill gently lifting underside suspension & wheel-well detail
+  const bounceLight = new T.DirectionalLight(0xe89852, 0.28)
+  bounceLight.position.set(-14, 5, 22)
+  scene.add(bounceLight)
+
   const sky = buildSkyDome()
-  const clouds = buildCumulusDeck()
-  scene.add(sky.mesh, clouds.group)
+  scene.add(sky.mesh)
 
   const texelWorld = (frustum * 2) / 2048
-  const sunOffset = SUN_DIRECTION.clone().multiplyScalar(56)
+  const sunOffset = SUN_DIRECTION.clone().multiplyScalar(68)
 
   return {
     sunLight,
@@ -357,14 +308,12 @@ export function createAtmosphere(scene: T.Scene, renderer: T.WebGLRenderer): Atm
       sunLight.target.updateMatrixWorld()
 
       sky.mesh.position.copy(camPos)
-      clouds.group.position.set(camPos.x, 0, camPos.z)
       if (!reduced) {
-        clouds.group.rotation.y = time * 0.004
+        sky.mat.uniforms.uTime.value = time
       }
     },
     dispose() {
       sky.dispose()
-      clouds.dispose()
       ibl.dispose()
       if (scene.environment === ibl.envMap) scene.environment = null
     },
