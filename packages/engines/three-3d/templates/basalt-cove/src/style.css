@@ -1,0 +1,287 @@
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+.game-shell,
+.three-root {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  max-width: 100vw;
+  max-height: 100dvh;
+  overflow: hidden;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.three-root canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+}
+body {
+  font:
+    14px system-ui,
+    sans-serif;
+  background: #101717;
+  color: #f7f5eb;
+}
+.splash {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  letter-spacing: 0.14em;
+}
+section {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  text-shadow: 0 1px 5px #000a;
+}
+#badge,
+#dial {
+  position: absolute;
+  top: 24px;
+  left: 28px;
+  font-weight: 650;
+  letter-spacing: 0.16em;
+}
+#badge span {
+  font: 11px monospace;
+  opacity: 0.74;
+}
+#badge {
+  background: transparent;
+  border: 0;
+  color: inherit;
+  padding: 0;
+  min-height: 0;
+  font-size: inherit;
+}
+#badge:hover {
+  color: #e4cca3;
+}
+dialog {
+  margin: auto;
+  padding: 24px;
+  width: min(92vw, 520px);
+  background: #12201f;
+  color: white;
+  border: 1px solid #fff3;
+  border-radius: 8px;
+  line-height: 1.5;
+  touch-action: pan-y;
+  user-select: text;
+}
+dialog::backdrop {
+  background: #0008;
+}
+dialog p {
+  margin: 16px 0;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+#dial {
+  left: auto;
+  right: 26px;
+  letter-spacing: 0.03em;
+  font: 15px monospace;
+  white-space: pre;
+}
+#actions,
+#hint,
+#mobile {
+  position: absolute;
+  bottom: 55px;
+  width: 100%;
+  display: flex;
+  gap: 6px;
+  justify-content: center;
+}
+#hint {
+  bottom: 21px;
+  font-size: 12px;
+  font-weight: 500;
+}
+button {
+  cursor: pointer;
+  padding: 11px 16px;
+  border: 1px solid #fff2;
+  border-radius: 5px;
+  background: #12201fec;
+  color: white;
+  pointer-events: auto;
+  touch-action: none;
+  font: 500 13px system-ui;
+}
+button:hover,
+button:active,
+#go {
+  background: #e4cca3;
+  color: #151915;
+}
+#mobile {
+  display: none;
+}
+@media (pointer: coarse), (max-width: 800px) {
+  #badge,
+  #dial {
+    font-size: 11px;
+    left: 10px;
+    top: 15px;
+  }
+  #dial {
+    left: auto;
+    right: 10px;
+  }
+  #mobile {
+    display: flex;
+    bottom: 18px;
+    padding: 0 8px;
+  }
+  #mobile i {
+    flex: 1;
+  }
+  #mobile button {
+    font-size: 15px;
+    padding: 18px 12px;
+  }
+  #hint,
+  #badge span {
+    display: none;
+  }
+  #actions {
+    bottom: auto;
+    top: 43px;
+    gap: 3px;
+    flex-wrap: wrap;
+  }
+  button {
+    font-size: 11px;
+    padding: 9px 6px;
+  }
+}
+#more {
+  display: none;
+}
+@media (pointer: coarse), (max-width: 800px) {
+  button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  #actions {
+    top: 48px;
+    padding: 0 12px;
+    gap: 9px;
+  }
+  section:not(.drive) #mobile,
+  section.open #mobile,
+  section.drive:not(.open) #actions {
+    display: none;
+  }
+  section.drive #more {
+    display: block;
+    position: absolute;
+    right: 15px;
+    top: 40px;
+  }
+  section.open #actions {
+    top: 99px;
+  }
+}
+
+section {
+  background: linear-gradient(#06131532, transparent 12%, transparent 93%, #0613154a);
+}
+#run {
+  position: absolute;
+  white-space: pre;
+  left: 28px;
+  top: 50px;
+  font: 550 15px/1.64 system-ui;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.04em;
+}
+#map {
+  position: absolute;
+  right: 23px;
+  top: 85px;
+  width: 123px;
+  filter: drop-shadow(0 1px 2px #102021);
+}
+#dial {
+  text-align: right;
+  line-height: 1.6;
+}
+@media (min-width: 801px) and (pointer: fine) {
+  section.drive #actions {
+    display: none;
+  }
+  section.drive #sound {
+    display: block;
+  }
+  #hint {
+    font-size: clamp(10px, 1vw, 13px);
+  }
+}
+@media (max-width: 800px), (pointer: coarse) {
+  #run {
+    top: 42px;
+    left: 10px;
+    font: 600 11px/1.55 system-ui;
+  }
+  #map {
+    width: 75px;
+    top: 100px;
+    right: 12px;
+  }
+  #actions {
+    top: 90px;
+  }
+  #more {
+    top: 51px !important;
+  }
+  #badge {
+    letter-spacing: 0.065em;
+  }
+  #dial {
+    font-size: 10px;
+  }
+  section.open #map,
+  section:not(.drive) #map {
+    display: none;
+  }
+  #actions button {
+    min-width: 52px;
+  }
+}
+
+#badge,
+#dial,
+#run {
+  text-shadow:
+    0 1px 2px #06121bd9,
+    0 1px 6px #040e17b8,
+    0 0 12px #030d18a8;
+}
+section {
+  background:
+    radial-gradient(ellipse 38% 14% at 0% 0%, #04101e70, transparent),
+    radial-gradient(ellipse 30% 13% at 100% 0%, #04101e74, transparent),
+    linear-gradient(#06131524, transparent 12%, transparent 93%, #0613154a);
+}
