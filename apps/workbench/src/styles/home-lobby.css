@@ -618,8 +618,8 @@ html[data-ui-mode="creator"] #appWindow[data-surface="workspace"][data-active-ta
 .pm-visual[data-feature="unbound-nightline"] img { transform: scale(1.28) translate(6%, -10%); object-position: center 61%; }
 .pm-visual[data-feature="pixel-dash"] img { transform: scale(1.32) translateX(6%); object-position: center 61%; }
 .pm-visual[data-feature="reedlight-post"] img { transform: scale(1.17) translateX(6%); object-position: center 61%; }
-.pm-visual[data-feature="basalt"] img { object-position: center 66%; }
-.pm-visual[data-feature="basalt"] video { object-position: center 52%; }
+.pm-visual[data-feature="basalt-cove"] img { object-position: center 66%; }
+.pm-visual[data-feature="basalt-cove"] video { object-position: center 52%; }
 .pm-panorama::after {
   content: "";
   position: absolute;
@@ -769,7 +769,7 @@ html[data-ui-mode="creator"] #appWindow[data-surface="workspace"][data-active-ta
 }
 #home-feature-name { font-size: clamp(21px, 1.65vw, 32px); }
 .pm-feature-actions { gap: 10px; }
-#welcome-overlay #home-motion {
+#welcome-overlay :is(#home-motion, #home-watch) {
   width: 30px;
   height: 30px;
   border-radius: 50%;
@@ -777,9 +777,8 @@ html[data-ui-mode="creator"] #appWindow[data-surface="workspace"][data-active-ta
   border: 1px solid #ffffff38;
   font-size: 13px;
 }
-#welcome-overlay #home-motion:hover { background: #ffffff22; }
-#home-motion.playing .pm-replay, #home-motion:not(.playing) .pm-pause,
-#home-remix.film .pm-fork, #home-remix:not(.film) .pm-use-idea { display: none; }
+#welcome-overlay :is(#home-motion, #home-watch):hover { background: #ffffff22; }
+#home-motion.playing .pm-replay, #home-motion:not(.playing) .pm-pause { display: none; }
 #welcome-overlay #home-play { background: #fafafa; color: #141518; }
 #welcome-overlay #home-play svg { width: 14px; }
 #welcome-overlay #home-play:hover { background: #f1f1f1; box-shadow: 0 0 16px #ffffff24; }

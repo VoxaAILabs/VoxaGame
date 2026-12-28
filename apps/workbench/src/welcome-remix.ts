@@ -2,13 +2,12 @@ import { el } from "./dom.js";
 import { I18N_DICTIONARIES, type WorkbenchLocale } from "./i18n.js";
 import type { WorkbenchSurface } from "./types.js";
 
-// Film entries deliberately have no template identity. Only a game can reach the project bridge.
 type HomeGame = { skeletonId: string; engineId: "three-3d" | "phaser-2d" };
 type Feature = {
   art: string;
   poster?: string;
   movie?: string;
-  game: HomeGame | null;
+  game: HomeGame;
   "zh-CN": [name: string, category: string, idea: string];
   "en-US": [name: string, category: string, idea: string];
 };
@@ -27,9 +26,10 @@ export const HOME_FEATURES: readonly Feature[] = [
     "en-US": ["Unbound Nightline", "Street racing", "Race through rain-soaked streets at midnight. Chain drifts to fill your nitro tank."],
   },
   {
-    art: "basalt", movie: "cove", game: null,
-    "zh-CN": ["玄武岩湾", "越野短片", "驾驶一辆复古越野车横穿火山岛，翻越玄武岩，冲过大西洋冰冷的海浪。"],
-    "en-US": ["Basalt Cove", "Off-road film", "Take a vintage off-roader across a volcanic island. Climb over basalt and splash through cold Atlantic surf."],
+    art: "basalt-cove", movie: "cove", poster: "./media/tpl-basalt-cove.webp",
+    game: { skeletonId: "basalt-cove", engineId: "three-3d" },
+    "zh-CN": ["玄武岩海湾", "3D 海岸越野", "开一辆越野车横穿火山岛，在湿滑的玄武岩上找路，冲过大西洋的海浪。"],
+    "en-US": ["Basalt Cove", "Off-road driving", "Take a survey truck across a volcanic island. Climb over wet basalt and splash through the Atlantic surf."],
   },
   {
     art: "pixel-dash",
@@ -65,6 +65,7 @@ export function createHomeShowcase(options: {
   const poster = el<HTMLImageElement>("home-poster");
   const preview = el<HTMLVideoElement>("home-preview");
   const motion = el<HTMLButtonElement>("home-motion");
+  const expand = el<HTMLButtonElement>("home-watch");
   const play = el<HTMLButtonElement>("home-play");
   const remix = el<HTMLButtonElement>("home-remix");
   const cinema = el<HTMLDialogElement>("home-cinema");
@@ -80,7 +81,7 @@ export function createHomeShowcase(options: {
 
   const tiles = HOME_FEATURES.map(item => {
     const button = template.content.firstElementChild!.cloneNode(true) as HTMLButtonElement;
-    button.dataset.feature = item.game?.skeletonId ?? item.art;
+    button.dataset.feature = item.game.skeletonId;
     button.querySelector("img")!.src = posterUrl(item);
     button.onclick = () => select(item);
     return { button, item };
@@ -88,6 +89,7 @@ export function createHomeShowcase(options: {
 
   function updateMotion() {
     motion.hidden = !active.movie || failed;
+    expand.hidden = motion.hidden;
     const playing = !preview.paused && !preview.ended;
     motion.classList.toggle("playing", playing);
     motion.title = messages()[playing ? "home.pausePreview" : preview.ended ? "home.replayPreview" : "home.playPreview"];
@@ -163,6 +165,7 @@ export function createHomeShowcase(options: {
     if (!active.movie) return;
     pause();
     el("home-film-name").textContent = active[getLocale()][0];
+    film.poster = posterUrl(active);
     cinema.showModal();
     film.src = movieUrl(active);
     film.muted = true;
@@ -176,11 +179,10 @@ export function createHomeShowcase(options: {
     options.showToast(messages()["home.filmUnavailable"]);
   };
 
+  expand.onclick = watch;
   function act(edit: boolean) {
     pause();
-    if (active.game) options.start(active.game, active[getLocale()][0], edit);
-    else if (edit) useIdea();
-    else watch();
+    options.start(active.game, active[getLocale()][0], edit);
   }
   play.onclick = () => act(false);
   remix.onclick = () => act(true);
@@ -193,9 +195,10 @@ export function createHomeShowcase(options: {
     const [name, category] = active[lang];
     el("home-feature-name").textContent = name;
     el("home-category").textContent = category;
-    play.querySelector("span")!.textContent = messages()[active.game ? "home.play" : "home.watch"];
-    remix.querySelector("span")!.textContent = messages()[active.game ? "home.remix" : "home.useIdea"];
-    remix.classList.toggle("film", !active.game);
+    play.querySelector("span")!.textContent = messages()["home.play"];
+    remix.querySelector("span")!.textContent = messages()["home.remix"];
+    expand.title = messages()["home.watch"];
+    expand.setAttribute("aria-label", expand.title);
     for (const { button, item } of tiles) {
       const [title, type] = item[lang];
       button.querySelector("b")!.textContent = title;
@@ -210,14 +213,14 @@ export function createHomeShowcase(options: {
     stop();
     active = item;
     failed = false;
-    visual.dataset.feature = item.game?.skeletonId ?? item.art;
+    visual.dataset.feature = item.game.skeletonId;
     poster.src = posterUrl(item);
     grid.replaceChildren(...tiles.filter(tile => tile.item !== active).map(tile => tile.button));
     render();
     overlay.scrollTop = 0;
     if (restoreFocus) play.focus({ preventScroll: true });
     if (!reducedMotion.matches) visual.animate([{ opacity: .28 }, { opacity: 1 }], { duration: 360 });
-    if (!item.game) autoplay();
+    if (item.movie) autoplay();
   }
 
   grid.append(...tiles.slice(1).map(tile => tile.button));

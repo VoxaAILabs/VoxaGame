@@ -2139,8 +2139,8 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
         await img.decode();
         return [img.closest("button")?.dataset.feature, new URL(img.currentSrc).pathname];
       })));
-    expect(homeCovers).toEqual(["unbound-nightline", "basalt", "pixel-dash", "reedlight-post"]
-      .map(id => [id, `/home-art/${id}.webp`]));
+    expect(homeCovers).toEqual(["unbound-nightline", "basalt-cove", "pixel-dash", "reedlight-post"]
+      .map(id => [id, id === "basalt-cove" ? "/media/tpl-basalt-cove.webp" : `/home-art/${id}.webp`]));
 
     const noHorizontalOverflow = (node: Element) => node.scrollWidth <= node.clientWidth + 1;
     for (const width of [960, 560]) {

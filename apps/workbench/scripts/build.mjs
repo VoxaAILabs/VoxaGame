@@ -36,7 +36,6 @@ const staticFiles = [
   "styles/home-lobby.css",
   "styles/creator-layout.css",
   "home-art/circuit.mp4",
-  "home-art/basalt.webp",
   "home-art/cove.mp4",
   "home-art/voxa3d-logo.svg",
   "home-art/pixel-dash.webp",

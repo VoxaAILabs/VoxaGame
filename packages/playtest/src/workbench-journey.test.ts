@@ -492,7 +492,7 @@ it("completes a creator journey through the built Workbench using Chromium UI an
     expect(await welcome.locator("#home-preview").getAttribute("src")).toBeNull();
     expect(await welcome.locator("#welcome-quick-templates button")
       .evaluateAll(cards => cards.map(card => card.dataset.feature)))
-      .toEqual(["unbound-nightline", "basalt", "pixel-dash", "reedlight-post"]);
+      .toEqual(["unbound-nightline", "basalt-cove", "pixel-dash", "reedlight-post"]);
     expect(await firstQuickCard.innerText()).toContain("午夜赛线");
     expect(await welcome.locator("#home-play").isVisible()).toBe(true);
     expect(await welcome.locator("#home-remix").isVisible()).toBe(true);
@@ -840,10 +840,11 @@ it("Home showcase keeps drafts and references local through Play, Remix, navigat
     await next.click();
     expect(await input.getAttribute("placeholder")).toContain("rain-soaked streets");
     await next.click();
-    expect(await play.innerText()).toBe("Watch");
-    expect(await remix.innerText()).toBe("Use idea");
+    expect(await play.innerText()).toBe("Play");
+    expect(await remix.innerText()).toBe("Remix");
+    expect(await page.locator("#home-watch").isVisible()).toBe(true);
     expect(await input.inputValue()).toBe("");
-    await remix.click();
+    await page.locator("#btn-welcome-hero-create").click();
     expect(await input.inputValue()).toContain("volcanic island");
     expect(activity).toEqual([]);
 
@@ -876,7 +877,7 @@ it("Home showcase keeps drafts and references local through Play, Remix, navigat
       }),
     );
     await page.locator("#btn-rail-home").click();
-    for (const [id, engine] of [["unbound-nightline", "three-3d"], ["pixel-dash", "phaser-2d"], ["reedlight-post", "three-3d"]]) {
+    for (const [id, engine] of [["unbound-nightline", "three-3d"], ["basalt-cove", "three-3d"], ["pixel-dash", "phaser-2d"], ["reedlight-post", "three-3d"]]) {
       await page.locator(`.pm-home-tile[data-feature="${id}"]`).click();
       await play.click();
       await expect.poll(() => activity.findLast(a => a.kind === "create")).toMatchObject({
@@ -887,7 +888,7 @@ it("Home showcase keeps drafts and references local through Play, Remix, navigat
       await chip.waitFor();
       expect(await input.inputValue()).toBe(draft);
     }
-    expect(activity.filter(entry => entry.kind === "create")).toHaveLength(5);
+    expect(activity.filter(entry => entry.kind === "create")).toHaveLength(6);
     expect(activity.filter(entry => entry.kind === "turn" || entry.kind === "bootstrap")).toEqual([]);
     expect(errors).toEqual([]);
   } finally {
@@ -912,10 +913,10 @@ it("preserves an offline original and its image through setup until the creator 
     const reference = page.locator("#home-attachments-slot .composer-att-chip");
     await reference.waitFor();
     await page.locator('[data-home-inspo="next"]').click();
-    await page.locator('.pm-home-tile[data-feature="basalt"]').click();
-    expect(await page.locator("#home-play").innerText()).toBe("观看");
-    expect(await page.locator("#home-remix").innerText()).toBe("使用灵感");
-    await page.locator("#home-remix").click();
+    await page.locator('.pm-home-tile[data-feature="basalt-cove"]').click();
+    expect(await page.locator("#home-play").innerText()).toBe("开玩");
+    expect(await page.locator("#home-remix").innerText()).toBe("改编");
+    expect(await page.locator("#home-watch").isVisible()).toBe(true);
     expect(await idea.inputValue()).toBe(prompt);
     expect(await reference.count()).toBe(1);
     expect(activity).toEqual([]);

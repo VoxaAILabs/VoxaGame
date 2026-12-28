@@ -5,21 +5,19 @@ import { TEMPLATE_TUNING_SPEC_LABELS, localizeTuningSpecLabel } from "./tuning.j
 import { FIRST_FEATURE, HOME_FEATURES } from "./welcome-remix.js";
 
 describe("Home showcase", () => {
-  it("keeps one film separate from four local games and pairs their names with their covers", () => {
+  it("opens every featured game from its own template and pairs it with the right cover", () => {
     expect(FIRST_FEATURE.game).toEqual({ skeletonId: "citrus-circuit", engineId: "three-3d" });
     expect(HOME_FEATURES.map(item => item.art)).toEqual([
-      "circuit", "unbound-nightline", "basalt", "pixel-dash", "reedlight-post",
+      "circuit", "unbound-nightline", "basalt-cove", "pixel-dash", "reedlight-post",
     ]);
-    expect(HOME_FEATURES.filter(item => !item.game).map(item => item.movie)).toEqual(["cove"]);
+    expect(HOME_FEATURES.find(item => item.movie === "cove")?.game.skeletonId).toBe("basalt-cove");
     for (const item of HOME_FEATURES) {
       expect(item["en-US"].join(" ")).not.toMatch(/[一-龥]/);
       expect(item["zh-CN"].every(text => /[一-龥]/.test(text))).toBe(true);
-      if (item.game) {
-        expect(findStudioTemplate(item.game.skeletonId)).toMatchObject({
-          engineId: item.game.engineId, name: item["en-US"][0], nameZh: item["zh-CN"][0],
-          ...(item.poster && { coverImage: item.poster }),
-        });
-      }
+      expect(findStudioTemplate(item.game.skeletonId)).toMatchObject({
+        engineId: item.game.engineId, name: item["en-US"][0], nameZh: item["zh-CN"][0],
+        ...(item.poster && { coverImage: item.poster }),
+      });
     }
   });
 

@@ -88,6 +88,11 @@
               <path class="pm-pause" d="M8 5v14m8-14v14"/>
             </svg>
           </button>
+          <button id="home-watch" type="button" aria-haspopup="dialog" aria-controls="home-cinema" hidden>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M4 9V4h5m6 0h5v5m0 6v5h-5M9 20H4v-5"/>
+            </svg>
+          </button>
           <div aria-live="polite" aria-atomic="true">
             <span id="home-category"></span>
             <h2 id="home-feature-name"></h2>
@@ -101,7 +106,6 @@
           <button type="button" id="home-remix">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path class="pm-fork" d="M5 8v8m0 0c0-6 14-1 14-8M8 5a3 3 0 1 1-6 0 3 3 0 0 1 6 0M8 19a3 3 0 1 1-6 0 3 3 0 0 1 6 0M22 5a3 3 0 1 1-6 0 3 3 0 0 1 6 0"/>
-              <path class="pm-use-idea" d="M3 12h18m-8-8 8 8-8 8"/>
             </svg>
             <span></span>
           </button>
@@ -141,7 +145,7 @@
         <strong id="home-film-name"></strong>
         <button type="button" data-i18n-aria-label="home.closeFilm">×</button>
       </div>
-      <video controls muted playsinline preload="none" poster="./home-art/basalt.webp"></video>
+      <video controls muted playsinline preload="none"></video>
     </dialog>
 
     <footer class="pm-lobby-footer" id="home-lobby-footer">
