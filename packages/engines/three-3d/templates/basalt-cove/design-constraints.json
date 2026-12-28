@@ -1,0 +1,65 @@
+{
+  "schemaVersion": 1,
+  "gameTitle": "Basalt Cove",
+  "engineId": "three-3d",
+  "coreFantasy": "Drive a two-ton survey truck through a tidal rock pool.",
+  "coreLoop": "Cross seven gates against the clock or explore the tidal pools, using low range and the winch on steep ground.",
+  "keyChoices": [
+    "Trail run or free roam",
+    "Approach speed and steering",
+    "Gear range and winch anchors",
+    "Camera placement"
+  ],
+  "lockedRules": [],
+  "visualDirection": {
+    "palette": [
+      "#737961",
+      "#404040",
+      "#236067"
+    ],
+    "camera": "Damped chase, wheel, tripod and orbit views",
+    "readabilityHierarchy": [
+      "Vehicle",
+      "Wake",
+      "Coast"
+    ],
+    "uiSafeZones": "Action bar above the touch controls",
+    "referenceAssetHashes": []
+  },
+  "audioDirection": {
+    "mood": "Wind and surf",
+    "eventCues": [
+      "Engine",
+      "Gravel",
+      "Splash"
+    ]
+  },
+  "accessibility": {
+    "reducedMotionDefault": false,
+    "reducedFlashDefault": false
+  },
+  "experienceProbe": {
+    "action": "Accelerate down the pebble slope",
+    "expected": "The truck exceeds 1.4 m/s under power",
+    "metric": {
+      "name": "driving",
+      "equals": true
+    },
+    "desktop": [
+      {
+        "type": "key",
+        "code": "KeyW",
+        "holdMs": 700
+      }
+    ],
+    "mobile": [
+      {
+        "type": "tap",
+        "at": {
+          "target": "drive"
+        },
+        "holdMs": 700
+      }
+    ]
+  }
+}

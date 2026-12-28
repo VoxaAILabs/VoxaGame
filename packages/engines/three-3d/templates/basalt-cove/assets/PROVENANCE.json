@@ -1,0 +1,612 @@
+{
+  "license": "CC0-1.0 for all Poly Haven sources",
+  "terms": "https://polyhaven.com/license",
+  "cc0": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "Westfjords": {
+    "notice": "produced using Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved.",
+    "disclaimer": "The organisations in charge of the Copernicus programme by law or by delegation do not incur any liability for any use of the Copernicus WorldDEM-30.",
+    "terms": "https://documentation.dataspace.copernicus.eu/APIs/SentinelHub/Data/DEM/resources/license/License-COPDEM-30.pdf",
+    "reference": [
+      66.103,
+      -22.76
+    ],
+    "bearing": -99.0,
+    "metresPerSample": 30,
+    "uniformScale": 0.425,
+    "nearestLandMetres": 1521.9035777604308,
+    "additionalCape": {
+      "lat": 66.137,
+      "lon": -22.995,
+      "azimuth": 67,
+      "uniformScale": 0.486
+    },
+    "source": "Surveyed GLO-30 tiles. Rotated primary terrain plus a second offset Westfjords cape. Contrast-enhanced height curvature, directional visibility and potential snow deposition.",
+    "redistribution": "If you share or redistribute the terrain, modified or not, you must preserve the attribution and disclaimer, avoid implying endorsement and require recipients to follow the same obligations in Article 6 of the linked licence."
+  },
+  "description": "Basalt Cove uses an original survey truck, coastal simulation and effects, Poly Haven scans and lighting, and modified Copernicus WorldDEM-30 terrain. Source URLs and licences refer to the original inputs. File sizes and SHA-256 hashes refer to the distributed files. The _4k suffix identifies the source resolution.",
+  "sources": [
+    {
+      "asset": "ganges_river_pebbles",
+      "source": "https://polyhaven.com/a/ganges_river_pebbles",
+      "license": "CC0-1.0"
+    },
+    {
+      "asset": "boulder_01",
+      "source": "https://polyhaven.com/a/boulder_01",
+      "license": "CC0-1.0"
+    },
+    {
+      "asset": "coastal_cliff_02",
+      "source": "https://polyhaven.com/a/coastal_cliff_02",
+      "license": "CC0-1.0"
+    },
+    {
+      "asset": "rock_face_04",
+      "source": "https://polyhaven.com/a/rock_face_04",
+      "license": "CC0-1.0"
+    },
+    {
+      "asset": "rocks_ground_01",
+      "source": "https://polyhaven.com/a/rocks_ground_01",
+      "license": "CC0-1.0"
+    },
+    {
+      "asset": "cliff_side",
+      "source": "https://polyhaven.com/a/cliff_side",
+      "license": "CC0-1.0"
+    },
+    {
+      "asset": "coast_rocks_01",
+      "source": "https://polyhaven.com/a/coast_rocks_01",
+      "license": "CC0-1.0"
+    },
+    {
+      "asset": "coastal_cliff_01",
+      "source": "https://polyhaven.com/a/coastal_cliff_01",
+      "license": "CC0-1.0"
+    },
+    {
+      "asset": "mountainside",
+      "source": "https://polyhaven.com/a/mountainside",
+      "license": "CC0-1.0"
+    },
+    {
+      "asset": "rock_face_02",
+      "source": "https://polyhaven.com/a/rock_face_02",
+      "license": "CC0-1.0"
+    },
+    {
+      "asset": "muddy_tracks",
+      "source": "https://polyhaven.com/a/muddy_tracks",
+      "license": "CC0-1.0"
+    },
+    {
+      "asset": "grass_ground",
+      "source": "https://polyhaven.com/a/grass_ground",
+      "license": "CC0-1.0"
+    },
+    {
+      "asset": "rocky_gravel",
+      "source": "https://polyhaven.com/a/rocky_gravel",
+      "license": "CC0-1.0"
+    },
+    {
+      "asset": "brown_mud_02",
+      "source": "https://polyhaven.com/a/brown_mud_02",
+      "license": "CC0-1.0"
+    },
+    {
+      "asset": "wasteland_clouds_puresky",
+      "source": "https://polyhaven.com/a/wasteland_clouds_puresky",
+      "license": "CC0-1.0"
+    },
+    {
+      "asset": "kloppenheim_06_puresky",
+      "source": "https://polyhaven.com/a/kloppenheim_06_puresky",
+      "license": "CC0-1.0"
+    },
+    {
+      "asset": "rock_face_01",
+      "source": "https://polyhaven.com/a/rock_face_01",
+      "license": "CC0-1.0"
+    },
+    {
+      "asset": "namaqualand_cliff_02",
+      "source": "https://polyhaven.com/a/namaqualand_cliff_02",
+      "license": "CC0-1.0"
+    },
+    {
+      "asset": "rock_07",
+      "source": "https://polyhaven.com/a/rock_07",
+      "license": "CC0-1.0"
+    },
+    {
+      "asset": "rock_moss_set_01",
+      "source": "https://polyhaven.com/a/rock_moss_set_01",
+      "license": "CC0-1.0"
+    },
+    {
+      "asset": "coast_rocks_05",
+      "source": "https://polyhaven.com/a/coast_rocks_05",
+      "license": "CC0-1.0"
+    },
+    {
+      "asset": "Westfjords",
+      "source": "https://registry.opendata.aws/copernicus-dem/",
+      "license": "Copernicus WorldDEM-30",
+      "url": "https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N66_00_W024_00_DEM/Copernicus_DSM_COG_10_N66_00_W024_00_DEM.tif"
+    },
+    {
+      "asset": "Westfjords",
+      "source": "https://registry.opendata.aws/copernicus-dem/",
+      "license": "Copernicus WorldDEM-30",
+      "url": "https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N66_00_W023_00_DEM/Copernicus_DSM_COG_10_N66_00_W023_00_DEM.tif"
+    },
+    {
+      "asset": "Westfjords",
+      "source": "https://registry.opendata.aws/copernicus-dem/",
+      "license": "Copernicus WorldDEM-30",
+      "url": "https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N65_00_W024_00_DEM/Copernicus_DSM_COG_10_N65_00_W024_00_DEM.tif"
+    },
+    {
+      "asset": "Westfjords",
+      "source": "https://registry.opendata.aws/copernicus-dem/",
+      "license": "Copernicus WorldDEM-30",
+      "url": "https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N65_00_W023_00_DEM/Copernicus_DSM_COG_10_N65_00_W023_00_DEM.tif"
+    }
+  ],
+  "files": [
+    {
+      "path": "assets/atlas.glb.u8z",
+      "sha256": "0895f9a867c5f847959193c959573cdaffb613d71dab343ff19df71ed9080ef0",
+      "bytes": 15489763,
+      "encoding": "gzip",
+      "source": "Original Cairn-76 survey truck, suspension rig and driver."
+    },
+    {
+      "path": "assets/bedding.jpg",
+      "sha256": "d4e79deb16ac66fad9c082011f4919893864a6228e5a8ae1747a344ed6a12197",
+      "bytes": 277279,
+      "encoding": "Resized JPEG",
+      "source": "cliff_side world projection"
+    },
+    {
+      "path": "assets/beddingN.jpg",
+      "sha256": "ae6e9c4687d26bb335185551142bfc7768b52fda1a6ad687b876c20b0a2a0f66",
+      "bytes": 595913,
+      "encoding": "Resized JPEG",
+      "source": "cliff_side world projection"
+    },
+    {
+      "path": "assets/block.jpg",
+      "sha256": "22f8bc71baabf1968bbce5eaa9beedf94f44fa03a5cd3e2c2bf915fe2ea9bfd3",
+      "bytes": 349562,
+      "encoding": "Resized JPEG",
+      "source": "boulder_01"
+    },
+    {
+      "path": "assets/blue-noise.bin",
+      "sha256": "ff49ad779a96140bf03f92743f458212f2e32693f24994b789abe4fb49b6b5ce",
+      "bytes": 16384,
+      "source": "Original periodic 128x128 void and cluster rank mask, seed 20261224, R8."
+    },
+    {
+      "path": "assets/boulder_01.glb",
+      "sha256": "a9e88a3975e6c854e08fcc00378ddf2a9e0578b6e28ac6f457da9a22899f090a",
+      "bytes": 168556,
+      "source": "boulder_01"
+    },
+    {
+      "path": "assets/brown_mud_02_ao_4k.jpg",
+      "sha256": "b4ff75e43996ddf607b922d6ef6bd0571e2a2fcf9782f1b8799b1a29ce9e0721",
+      "bytes": 517839,
+      "encoding": "Resized JPEG",
+      "source": "brown_mud_02_ao"
+    },
+    {
+      "path": "assets/brown_mud_02_diff_4k.jpg",
+      "sha256": "2ec086dbc1722e3969fc5c0aeee30dd1b41fa67e05cd86806fb3240009d61ca2",
+      "bytes": 519941,
+      "encoding": "Resized JPEG",
+      "source": "brown_mud_02_diff"
+    },
+    {
+      "path": "assets/brown_mud_02_disp_4k.jpg",
+      "sha256": "c234164cbd17c48c4aa6b841a706377cf0b07c999fcd0385aaca12f730809348",
+      "bytes": 177480,
+      "encoding": "Resized JPEG",
+      "source": "brown_mud_02_disp"
+    },
+    {
+      "path": "assets/brown_mud_02_nor_gl_4k.jpg",
+      "sha256": "9674ff2ce7266ca33ca5cf9ace860741f6b60ab2f7cddec0353030a746e5cdd6",
+      "bytes": 1375234,
+      "encoding": "Resized JPEG",
+      "source": "brown_mud_02_nor_gl"
+    },
+    {
+      "path": "assets/brown_mud_02_rough_4k.jpg",
+      "sha256": "5ab9648f5efc8fdd703c94b705518c046d5163c42b68a42f1ad099489e7dd80c",
+      "bytes": 391438,
+      "encoding": "Resized JPEG",
+      "source": "brown_mud_02_rough"
+    },
+    {
+      "path": "assets/chip.glb",
+      "sha256": "d2c39fd99c59c9bb58131dc6a700cf2ed55a19e486b217d969e87a0709eebd06",
+      "bytes": 21036,
+      "source": "boulder_01"
+    },
+    {
+      "path": "assets/cliff_side_diff_4k.jpg",
+      "sha256": "bf1301884d593212d6869fc48eeea3236922cc70701c6abdcf46d217d95c32cb",
+      "bytes": 426403,
+      "encoding": "Resized JPEG",
+      "source": "cliff_side_diff"
+    },
+    {
+      "path": "assets/cliff_side_nor_gl_4k.jpg",
+      "sha256": "54082a16192fdd6c89bc29508d759fe904018b1cad2823528da225e2abad0bed",
+      "bytes": 888353,
+      "encoding": "Resized JPEG",
+      "source": "cliff_side_nor_gl"
+    },
+    {
+      "path": "assets/coastal_cliff_02.glb.u8z",
+      "sha256": "bdc4738aa945dbd4dd445b246afdc53b42a1a4f88f17ce5ab10389c72606e981",
+      "bytes": 2466504,
+      "encoding": "gzip",
+      "source": "Blender 5.3 100% CC0 Poly Haven 3D photogrammetry kitbash (coastal_cliff_02 + namaqualand_cliff_02 + rock_face_01 + coast_rocks_05), UV-seam welded before decimation with closed back-to-back coastal ridge geometry and baked real scan vertex attributes."
+    },
+    {
+      "path": "assets/face.jpg",
+      "sha256": "77ca254063f859c1d6f08007ab53467c59ae178de2c4a376ddde1904463ebd25",
+      "bytes": 344889,
+      "encoding": "Resized JPEG",
+      "source": "mountainside"
+    },
+    {
+      "path": "assets/faults.bin.u8z",
+      "sha256": "2ccd9cde115cbfa7828be7519b3d164b433befafb31c4a3b3403ade7ea5badd9",
+      "bytes": 4318417,
+      "encoding": "gzip",
+      "source": "Original curvature, wear and mineral fields derived from shelf.bin and authored coast."
+    },
+    {
+      "path": "assets/ganges_river_pebbles_ao_4k.jpg",
+      "sha256": "183642c8f4c2129f784158be1ca958df8f27faa0717d6b785e10004e58dd54a8",
+      "bytes": 478322,
+      "encoding": "Resized JPEG",
+      "source": "ganges_river_pebbles_ao"
+    },
+    {
+      "path": "assets/ganges_river_pebbles_diff_4k.jpg",
+      "sha256": "88d7fdd7c50b51e669a981c4413c992321a00b3f579f1bd9c18af356a1e34e7f",
+      "bytes": 457369,
+      "encoding": "Resized JPEG",
+      "source": "ganges_river_pebbles_diff"
+    },
+    {
+      "path": "assets/ganges_river_pebbles_disp_4k.jpg",
+      "sha256": "61b82499a4289dda45f46192e4c832a627adda826ea182c823faa827498ba81d",
+      "bytes": 215405,
+      "encoding": "Resized JPEG",
+      "source": "ganges_river_pebbles_disp"
+    },
+    {
+      "path": "assets/ganges_river_pebbles_nor_gl_4k.jpg",
+      "sha256": "ab635d7f53e1fc698a036cc3d408480b9bdad72ba468a844134d982db60bea41",
+      "bytes": 1229871,
+      "encoding": "Resized JPEG",
+      "source": "ganges_river_pebbles_nor_gl"
+    },
+    {
+      "path": "assets/ganges_river_pebbles_rough_4k.jpg",
+      "sha256": "95fc193e65f82673ab61aab1408afcf85f468d615e98ee7a989d1d22d1be90fd",
+      "bytes": 237468,
+      "encoding": "Resized JPEG",
+      "source": "ganges_river_pebbles_rough"
+    },
+    {
+      "path": "assets/grass_ground_ao_4k.jpg",
+      "sha256": "0df2d214524192ffaf212af4e30acc97b8ea9344e7eaeb2c274d826f538ea5eb",
+      "bytes": 704117,
+      "encoding": "Resized JPEG",
+      "source": "grass_ground_ao"
+    },
+    {
+      "path": "assets/grass_ground_diff_4k.jpg",
+      "sha256": "282557748494a6fd87ca280e5e03750f59bfb96f379bc8830668e1ac3557f974",
+      "bytes": 453669,
+      "encoding": "Resized JPEG",
+      "source": "grass_ground_diff"
+    },
+    {
+      "path": "assets/grass_ground_disp_4k.jpg",
+      "sha256": "f64502a2456baebf2128f8357d9ad1c0a6daecab40b01f8d8a123f00a3f8a948",
+      "bytes": 442635,
+      "encoding": "Resized JPEG",
+      "source": "grass_ground_disp"
+    },
+    {
+      "path": "assets/grass_ground_nor_gl_4k.jpg",
+      "sha256": "322b53f8edf55951b04ef784f1d7cfad8be4236fcdf413ca2aae16f2dbf7e596",
+      "bytes": 1739085,
+      "encoding": "Resized JPEG",
+      "source": "grass_ground_nor_gl"
+    },
+    {
+      "path": "assets/grass_ground_rough_4k.jpg",
+      "sha256": "70992ebd1dd519d85e0ddbf9d3c482ba82c585057fd8685f9ebd74d9380f0220",
+      "bytes": 89735,
+      "encoding": "Resized JPEG",
+      "source": "grass_ground_rough"
+    },
+    {
+      "path": "assets/headlands.glb.u8z",
+      "sha256": "c173dfa4d597fbc7454be2248f2978d392305d6cede41fa81820049ab3751b6b",
+      "bytes": 15656402,
+      "encoding": "gzip",
+      "source": "Blender 5.3 100% CC0 Poly Haven 3D photogrammetry kitbash"
+    },
+    {
+      "path": "assets/illumination.exr",
+      "sha256": "783529dd3696812847b5ed430afee7b089dd629a13e88f2d1a770303251af361",
+      "bytes": 711071,
+      "source": "wasteland_clouds_puresky low-pass linear IBL, clipped solar disc, 1024 x 512."
+    },
+    {
+      "path": "assets/lace.jpg",
+      "sha256": "06b14b298b634546119f63d1d3078e26cd25197cec60dc187dc22b8c7443adb7",
+      "bytes": 325529,
+      "source": "Original toroidal Voronoi foam lamellae"
+    },
+    {
+      "path": "assets/moor.jpg",
+      "sha256": "25c3213630c919ae11f023b558843428d7142c1dda550bbe3b1e5a5e8d89dc86",
+      "bytes": 297651,
+      "encoding": "Resized JPEG",
+      "source": "Four Poly Haven materials, in tile order brown_mud_02 / grass_ground / muddy_tracks / rocky_gravel. albedo with baked AO and displacement modulation, protected borders."
+    },
+    {
+      "path": "assets/moorN.jpg",
+      "sha256": "fb6e91567fc9f4a9e7cb7562904d160bc8c02160628339faea4d41f7d911616e",
+      "bytes": 898060,
+      "encoding": "Resized JPEG",
+      "source": "Four Poly Haven materials, in tile order brown_mud_02 / grass_ground / muddy_tracks / rocky_gravel. linear normal XY and roughness atlas."
+    },
+    {
+      "path": "assets/mountainside_diff_4k.jpg",
+      "sha256": "3c0719716a8c4d0394317c3ae4636a343cfbf72d8b9c739945cb6ccde83d69f4",
+      "bytes": 521937,
+      "encoding": "Resized JPEG",
+      "source": "mountainside_diff"
+    },
+    {
+      "path": "assets/muddy_tracks_ao_4k.jpg",
+      "sha256": "77259d3552ff45f30a9a7d9317a6c527ac334d53b365972138a384346f1729eb",
+      "bytes": 648212,
+      "encoding": "Resized JPEG",
+      "source": "muddy_tracks_ao"
+    },
+    {
+      "path": "assets/muddy_tracks_diff_4k.jpg",
+      "sha256": "ab29fe51b57dc67af18a59982a696180c63993087f2db97b7e19889d1fdabf8c",
+      "bytes": 328289,
+      "encoding": "Resized JPEG",
+      "source": "muddy_tracks_diff"
+    },
+    {
+      "path": "assets/muddy_tracks_disp_4k.jpg",
+      "sha256": "88c3e595c7405c9c5e636bf61faefa9b000e1a62acac235a0809846533ec2a27",
+      "bytes": 248028,
+      "encoding": "Resized JPEG",
+      "source": "muddy_tracks_disp"
+    },
+    {
+      "path": "assets/muddy_tracks_nor_gl_4k.jpg",
+      "sha256": "adf45e0b5bbae2a4a759695722759dafd495403ae5823efa99d63a852755feb5",
+      "bytes": 1539507,
+      "encoding": "Resized JPEG",
+      "source": "muddy_tracks_nor_gl"
+    },
+    {
+      "path": "assets/muddy_tracks_rough_4k.jpg",
+      "sha256": "b9e5841d28d03f6c5bd63e45b41174ebd2213a4cd9203e26713681fd363c2327",
+      "bytes": 460037,
+      "encoding": "Resized JPEG",
+      "source": "muddy_tracks_rough"
+    },
+    {
+      "path": "assets/optics.jpg",
+      "sha256": "0ff4a0b22ac1172c7a2624936619f34e149771c3c2d8f282b875abd4aba9964e",
+      "bytes": 350493,
+      "source": "Original refracted ray density bake"
+    },
+    {
+      "path": "assets/rock.jpg",
+      "sha256": "944c528a4271c94ba5eda308d39b30cde6bda38e0a86b2e132daac3e78315b6b",
+      "bytes": 341146,
+      "encoding": "Resized JPEG",
+      "source": "rock_face_04"
+    },
+    {
+      "path": "assets/rockN.jpg",
+      "sha256": "1cfae2745323e54dbfeb2c75273ae3bf7a2d99ba83a26abbccad6367d3541c46",
+      "bytes": 761741,
+      "encoding": "Resized JPEG",
+      "source": "rock_face_04"
+    },
+    {
+      "path": "assets/rockP.jpg",
+      "sha256": "b1afe90dadc11ff58b897b3d312ec57320313ad43ce4b2ec1a50f132ed86ff4d",
+      "bytes": 275829,
+      "encoding": "Resized JPEG",
+      "source": "rock_face_04"
+    },
+    {
+      "path": "assets/rock_face_04_ao_4k.jpg",
+      "sha256": "9bf7659626aafe3eab5cbbd2e94485ee7118a6238325a32370bb7649f269c557",
+      "bytes": 288917,
+      "encoding": "Resized JPEG",
+      "source": "rock_face_04_ao"
+    },
+    {
+      "path": "assets/rock_face_04_diff_4k.jpg",
+      "sha256": "0b7be247839e39f2e2d721a16233452b9ee6e180a5e4d66eb081c06f696ac80a",
+      "bytes": 522048,
+      "encoding": "Resized JPEG",
+      "source": "rock_face_04_diff"
+    },
+    {
+      "path": "assets/rock_face_04_disp_4k.jpg",
+      "sha256": "56bbbad9edb2eaf8b31ab7c1141bcfd1b42b7e3ee496638392a2e0a3e870a5e3",
+      "bytes": 105830,
+      "encoding": "Resized JPEG",
+      "source": "rock_face_04_disp"
+    },
+    {
+      "path": "assets/rock_face_04_nor_gl_4k.jpg",
+      "sha256": "e02c756c4dd259ff6a10238133f761be2a97c9c5a1acccf6288b1560227585dd",
+      "bytes": 1182063,
+      "encoding": "Resized JPEG",
+      "source": "rock_face_04_nor_gl"
+    },
+    {
+      "path": "assets/rock_face_04_rough_4k.jpg",
+      "sha256": "0ba53c86fb13bba94eacf6ec6aac7417979b1352edca4a7f55d4f86fa1e899df",
+      "bytes": 199178,
+      "encoding": "Resized JPEG",
+      "source": "rock_face_04_rough"
+    },
+    {
+      "path": "assets/rocks_ground_01_ao_4k.jpg",
+      "sha256": "ba1feb018e7a08169557e810a1774175741e25340230b53949211610a4eb542a",
+      "bytes": 540626,
+      "encoding": "Resized JPEG",
+      "source": "rocks_ground_01_ao"
+    },
+    {
+      "path": "assets/rocks_ground_01_diff_4k.jpg",
+      "sha256": "8518a5851e5d2589ed758260dc8adb7ed4638d0aff0777af36c3b360e6682e9d",
+      "bytes": 632203,
+      "encoding": "Resized JPEG",
+      "source": "rocks_ground_01_diff"
+    },
+    {
+      "path": "assets/rocks_ground_01_disp_4k.jpg",
+      "sha256": "0f146c3fe5bfd6fd351e3c2c98cecbd2a63f87a7c04d66c8785a3b239c9a99cc",
+      "bytes": 200482,
+      "encoding": "Resized JPEG",
+      "source": "rocks_ground_01_disp"
+    },
+    {
+      "path": "assets/rocky_gravel_ao_4k.jpg",
+      "sha256": "0fd5aa5bc904165695d9d2c123aa88353b1f4ccc93b5d32b00496a1850a48dde",
+      "bytes": 822033,
+      "encoding": "Resized JPEG",
+      "source": "rocky_gravel_ao"
+    },
+    {
+      "path": "assets/rocky_gravel_diff_4k.jpg",
+      "sha256": "fa5403e44eef35c773bfbb42b648c40b50411d919307687d959dd889a33a4c95",
+      "bytes": 750564,
+      "encoding": "Resized JPEG",
+      "source": "rocky_gravel_diff"
+    },
+    {
+      "path": "assets/rocky_gravel_disp_4k.jpg",
+      "sha256": "9ee83d758e4683b6b1e2d5414dcfbeb789b95906aafdcc14623a654d4591ac4d",
+      "bytes": 390332,
+      "encoding": "Resized JPEG",
+      "source": "rocky_gravel_disp"
+    },
+    {
+      "path": "assets/rocky_gravel_nor_gl_4k.jpg",
+      "sha256": "dd026dcb0a263a906549e97a8e0285c7172a6a2011bd7da3e15d7cf62fd08eb5",
+      "bytes": 1907809,
+      "encoding": "Resized JPEG",
+      "source": "rocky_gravel_nor_gl"
+    },
+    {
+      "path": "assets/rocky_gravel_rough_4k.jpg",
+      "sha256": "aa7e541cdd4197b6f6526fc2737f805f8964bba5f5541747d1c4da4c90b0b51f",
+      "bytes": 211218,
+      "encoding": "Resized JPEG",
+      "source": "rocky_gravel_rough"
+    },
+    {
+      "path": "assets/sand.jpg",
+      "sha256": "8481a8f374a5dc399c18a2500a637ff85fa38d321de3616cf4e0cb4354eed0e1",
+      "bytes": 433929,
+      "encoding": "Resized JPEG",
+      "source": "rocks_ground_01"
+    },
+    {
+      "path": "assets/sandP.jpg",
+      "sha256": "cf9d941643e50cf9262920cf96e0da34793d9426be84974dff04c5bb992cd686",
+      "bytes": 582887,
+      "encoding": "Resized JPEG",
+      "source": "rocks_ground_01"
+    },
+    {
+      "path": "assets/scree.bin",
+      "sha256": "6d54f82908bab9575c0b394bdc5ebbe70bb2400676944cd1a4909c5b3d9b740d",
+      "bytes": 1594220,
+      "source": "Deterministic scree and sculpted shingle scatter locations"
+    },
+    {
+      "path": "assets/shelf.bin.u8z",
+      "sha256": "e2b29818cc446a1585fc388b2092a9686e0706aca292ca8bf5f962671b25d03d",
+      "bytes": 4421416,
+      "encoding": "gzip",
+      "source": "Original coastal elevation and puddles."
+    },
+    {
+      "path": "assets/shore.jpg",
+      "sha256": "c97477fdddb5dd6f600e8da17cea70b1975268382038b8818c4ba4b30a5f17ef",
+      "bytes": 306386,
+      "encoding": "Resized JPEG",
+      "source": "Ganges River Pebbles, original projection at 2.16 metres. P = AO, roughness, displacement."
+    },
+    {
+      "path": "assets/shoreN.jpg",
+      "sha256": "fe8626f79ca45902dd5f80c14e8f3d54edeee06af58471779445ce5ddabd6ca5",
+      "bytes": 794379,
+      "encoding": "Resized JPEG",
+      "source": "Ganges River Pebbles, original projection at 2.16 metres. P = AO, roughness, displacement."
+    },
+    {
+      "path": "assets/shoreP.jpg",
+      "sha256": "fe170b54a524bb00547099768ee26b3a9d3356b78c908593a5bd87617a46fe72",
+      "bytes": 445436,
+      "encoding": "Resized JPEG",
+      "source": "Ganges River Pebbles, original projection at 2.16 metres. P = AO, roughness, displacement."
+    },
+    {
+      "path": "assets/sky.exr",
+      "sha256": "12fe6dea429b9a2412e0fc79275eec198dd61db58e6222b52268bc29b03bb473",
+      "bytes": 10267008,
+      "source": "kloppenheim_06_puresky, adjusted for a marine horizon and downsampled to 4096 x 2048."
+    },
+    {
+      "path": "assets/surf.jpg",
+      "sha256": "658e0b922ba96d7719fa2e47ede6ee59bed7190d5f72f6a875e6deb2915bd41c",
+      "bytes": 1144782,
+      "source": "Original water-only FBM density and capillary slope fields"
+    },
+    {
+      "path": "assets/transmittance.bin",
+      "sha256": "c506da2076ce59c776a0eacfca68ab050aec31e5a7f7c2f6a7cdad0382dcb45c",
+      "bytes": 1048576,
+      "source": "Original solar transmittance projection, advected in world space."
+    },
+    {
+      "path": "assets/westfjords.bin.u8z",
+      "sha256": "6f9349ef83be9fc4447366bc3f1c67d68a70aa95134f18e70f9ec823d92a80c9",
+      "bytes": 716988,
+      "encoding": "gzip",
+      "source": "Westfjords. See Westfjords above for attribution and terms."
+    }
+  ]
+}

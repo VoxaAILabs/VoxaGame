@@ -495,6 +495,7 @@ const ALLOWED_SKELETONS = new Set<string>([
   "atelier-chronometer",
   "breakwater-ops",
   "open-world-racing",
+  "basalt-cove",
   "citrus-circuit",
   ...LOCAL_PLAYABLE_PILOT_SKELETON_IDS,
 ]);
@@ -552,6 +553,7 @@ const DEFAULT_SCENE_BY_SKELETON: Record<string, string> = {
   "atelier-chronometer": "main",
   "breakwater-ops": "main",
   "open-world-racing": "main",
+  "basalt-cove": "main",
   "citrus-circuit": "main",
   ...Object.fromEntries(
     LOCAL_PLAYABLE_PILOT_SKELETON_IDS.map((skeletonId) => [
@@ -1782,6 +1784,7 @@ export class Three3DEngineAdapter implements EngineAdapter {
       project.skeletonId === "atelier-chronometer" ||
       project.skeletonId === "breakwater-ops" ||
       project.skeletonId === "open-world-racing" ||
+      project.skeletonId === "basalt-cove" ||
       project.skeletonId === "citrus-circuit";
     return {
       engineId: this.id,

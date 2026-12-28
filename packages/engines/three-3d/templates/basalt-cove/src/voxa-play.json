@@ -1,0 +1,55 @@
+{
+  "viewportMode": "responsive",
+  "minViewport": {
+    "width": 320,
+    "height": 320
+  },
+  "safeArea": true,
+  "fit": "contain",
+  "inputCapabilities": [
+    {
+      "devices": [
+        "touch"
+      ],
+      "touchPoints": 2,
+      "gestures": [
+        "tap",
+        "hold",
+        "drag"
+      ]
+    },
+    {
+      "devices": [
+        "keyboard",
+        "pointer"
+      ],
+      "touchPoints": 0,
+      "gestures": []
+    }
+  ],
+  "graphics": {
+    "backend": "webgl2",
+    "memoryRisk": "medium"
+  },
+  "audio": {
+    "required": false,
+    "supportsMute": true
+  },
+  "requiredFeatures": [],
+  "lifecycle": {
+    "version": 1,
+    "pause": true,
+    "resume": true,
+    "teardown": true,
+    "timeoutMs": 5000
+  },
+  "replay": {
+    "mode": "native"
+  },
+  "experience": {
+    "start": "Start or drive with W",
+    "coreAction": "Hold W or Go to accelerate through seven flagged gates. Use low range and the winch to climb.",
+    "observableResult": "The timer splits, the winch loads, tyres displace the water and a best time is saved.",
+    "restart": "Press R or Reset"
+  }
+}

@@ -19,6 +19,7 @@ const stageAppModulePath = path.join(repoRoot, "apps", "desktop", "scripts", "st
 const PHYSICAL_THREE_TEMPLATES = [
   "alpine-drift",
   "atelier-chronometer",
+  "basalt-cove",
   "blank",
   "brasswind-skyport",
   "breakwater-ops",
