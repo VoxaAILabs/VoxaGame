@@ -31,7 +31,8 @@ for (let i = 0; i < SAMPLE_COUNT; i++) {
 const coveIslet1 = pos(122, -22, 0)
 const coveIslet2 = pos(296, -22, 0)
 export const ISLETS = [
-  { x: -10, z: -80, r: 14.8, topY: 5.4, sheer: true },
+  // Compact terrain core strictly nested inside the 18-column angular limestone lighthouse headland (zero green waterline mound or exposed grey core!)
+  { x: -10, z: -80, r: 9.8, topY: 5.4, sheer: true },
   { x: 206, z: -50, r: 11.4, topY: 1.8, sheer: false },
   { x: coveIslet1.x, z: coveIslet1.z, r: 10.4, topY: 0.8, sheer: false },
   { x: coveIslet2.x, z: coveIslet2.z, r: 10.4, topY: 0.8, sheer: false },
@@ -222,16 +223,17 @@ function sampleTerrainHeightFromRel(x: number, z: number, rel: TrackRelation): n
     }
   }
 
+  // Submerged shallow coral/rock shoals strictly BELOW SEA_LEVEL (-2.65m) so zero smooth green mounds poke above water!
   const reefs: readonly [number, number, number, number][] = [
-    [-28, -70, 5.4, -1.25],
-    [8, -75, 5.4, -1.20],
-    [-4, -62, 4.4, -1.35],
-    [-22, 10, 4.6, -1.55],
-    [-28, -36, 4.4, -1.65],
-    [32, -74, 5.2, -1.30],
-    [168, -88, 5.2, -1.45],
-    [194, -10, 4.6, -1.55],
-    [136, 36, 5.4, -1.45],
+    [-28, -70, 5.4, -3.05],
+    [8, -75, 5.4, -3.00],
+    [-4, -62, 4.4, -3.15],
+    [-22, 10, 4.6, -3.35],
+    [-28, -36, 4.4, -3.45],
+    [32, -74, 5.2, -3.10],
+    [168, -88, 5.2, -3.25],
+    [194, -10, 4.6, -3.35],
+    [136, 36, 5.4, -3.25],
   ]
   for (const [rx, rz, rr, rh] of reefs) {
     const d = Math.hypot(x - rx, z - rz)
@@ -519,11 +521,12 @@ export function buildIslandAndSea(scene: T.Scene, textures: CitrusTextures): Ter
         vec3 L = normalize(uSunDir);
         float dist = length(cameraPosition - vWorldPos);
 
-        // Azimuthal horizon match 1:1 with sky dome (ZERO horizon seam!)
+        // Exact 1:1 azimuthal horizon match with sky dome (ZERO horizon seam in overview OR chase!)
         vec2 rayHz = normalize((vWorldPos.xz - cameraPosition.xz) + vec2(1e-5));
         vec2 sunHz = normalize(L.xz + vec2(1e-5));
         float azDot = clamp(dot(rayHz, sunHz) * 0.5 + 0.5, 0.0, 1.0);
         float sunAz = pow(azDot, 2.6);
+        float elevCam = smoothstep(24.0, 72.0, cameraPosition.y);
         vec3 horizonCol = mix(uHorizonCool, uHorizonWarm, sunAz);
         horizonCol += vec3(1.0, 0.76, 0.42) * pow(max(0.0, dot(vec3(rayHz.x, 0.0, rayHz.y), L)), 5.0) * 0.32;
 
@@ -560,13 +563,14 @@ export function buildIslandAndSea(scene: T.Scene, textures: CitrusTextures): Ter
         float sss = pow(max(0.0, dot(V, -L + N * 0.45)), 2.8) * 0.30 + max(0.0, hC) * 0.06;
         waterBody += vec3(0.04, 0.18, 0.20) * sss;
 
-        // Golden-hour sky reflection via Fresnel (catches warm apricot-gold reflections even in elevated 04-overview!)
-        float fresnel = 0.05 + 0.95 * pow(1.0 - max(0.0, dot(N, V)), 3.8);
+        // Golden-hour sky reflection via Fresnel (rich deep sapphire-teal ocean with warm golden-apricot sunset sheen — zero milky wash!)
+        float fresnel = 0.05 + 0.95 * pow(1.0 - max(0.0, dot(N, V)), 3.6);
         vec3 R = reflect(-V, N);
-        vec3 skyRef = mix(horizonCol, vec3(0.14, 0.34, 0.56), clamp(R.y * 1.4, 0.0, 1.0));
-        vec3 col = mix(waterBody, skyRef, clamp(fresnel * 0.74, 0.0, 0.86));
+        vec3 zenithRef = mix(vec3(0.14, 0.34, 0.56), vec3(0.28, 0.34, 0.44), elevCam * 0.55);
+        vec3 skyRef = mix(horizonCol, zenithRef, clamp(R.y * 1.45, 0.0, 1.0));
+        vec3 col = mix(waterBody, skyRef, clamp(fresnel * 0.72 + elevCam * 0.08, 0.0, 0.84));
 
-        // Broad shimmering low-sun golden-amber glitter path across both chase bay & elevated overview sea!
+        // Broad shimmering low-sun golden-amber glitter path + organic noise-broken sunset shimmer across western sea in overview!
         vec3 H = normalize(L + V);
         float sp1 = wNoise(p * 1.65 + vec2(uTime * 1.1, -uTime * 0.8));
         float sp2 = wNoise(p * 3.90 + vec2(-uTime * 1.35, uTime * 1.05));
@@ -574,7 +578,10 @@ export function buildIslandAndSea(scene: T.Scene, textures: CitrusTextures): Ter
         float specTight = pow(max(0.0, dot(Nglint, H)), 72.0) * 1.75;
         float specDiamond = pow(max(0.0, dot(Nglint, H)), 280.0) * 2.85 * smoothstep(0.42, 0.76, sp2);
         float specPath = pow(max(0.0, dot(N, H)), 12.0) * 0.52;
+        float overviewNoise = wNoise(p * 0.045 + vec2(3.1, -2.2)) * 0.55 + wNoise(p * 0.14 + vec2(-1.7, 4.3)) * 0.45;
+        float overviewSunBand = elevCam * smoothstep(130.0, -160.0, p.x * 0.78 + p.y * 0.58) * (0.14 + 0.18 * overviewNoise);
         col += vec3(1.18, 0.82, 0.40) * (specTight + specPath) + vec3(1.60, 1.28, 0.80) * specDiamond;
+        col += vec3(0.98, 0.62, 0.28) * overviewSunBand;
 
         // Organic broken wispy shoreline surf foam (breaks up uniform rings so zero artificial cyan island outline!)
         float fn1 = wNoise(p * 0.48 + vec2(uTime * 0.32, -uTime * 0.24));
@@ -653,11 +660,12 @@ export function buildIslandAndSea(scene: T.Scene, textures: CitrusTextures): Ter
         vec2 sunHz = normalize(L.xz + vec2(1e-5));
         float azDot = clamp(dot(rayHz, sunHz) * 0.5 + 0.5, 0.0, 1.0);
         float sunAz = pow(azDot, 2.6);
+        float elevCam = smoothstep(24.0, 72.0, cameraPosition.y);
         vec3 horizonCol = mix(uHorizonCool, uHorizonWarm, sunAz);
 
-        // Warm golden-hour backlit distant mountain ridges & cool slate-violet foothills
-        vec3 shadowMountain = mix(vec3(0.28, 0.36, 0.48), vec3(0.56, 0.48, 0.44), sunAz * 0.65);
-        vec3 litMountain = mix(vec3(0.62, 0.58, 0.52), vec3(0.92, 0.72, 0.50), sunAz * 0.78);
+        // Warm golden-hour backlit distant mountain ridges & warm rose-amber sunset foothills (matched seamlessly to horizon!)
+        vec3 shadowMountain = mix(vec3(0.36, 0.38, 0.46), vec3(0.62, 0.50, 0.44), clamp(sunAz * 0.65 + elevCam * 0.35, 0.0, 1.0));
+        vec3 litMountain = mix(vec3(0.70, 0.58, 0.48), vec3(0.94, 0.72, 0.48), clamp(sunAz * 0.78 + elevCam * 0.35, 0.0, 1.0));
         vec3 litCol = mix(shadowMountain, litMountain, clamp(ndl * 0.72 + elev * 0.28, 0.0, 1.0));
 
         // Atmospheric golden Mie haze blending mountains gracefully into horizon mist

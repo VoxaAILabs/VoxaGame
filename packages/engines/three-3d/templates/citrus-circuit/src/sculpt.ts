@@ -384,23 +384,23 @@ export function sculpt(id = 0) {
   oval(coal, 0, 0.25, 0.08, 0.44, 0.072, 1.10, 0, 0, 0, 0.40, 16, 0, MAT_TRIM)
   oval(gunmetal, 0, 0.34, 0.10, 0.38, 0.12, 1.00, 0, 0, 0, 0.46, 16, 0, MAT_METAL)
 
-  // Sculpted aerodynamic Formula-kart tapered nose & cockpit cowl (cleanly slopes down like reference.jpg so `#7` pops!)
-  // Loft runs from rear bulkhead (v=0, z=+0.58) smoothly forward down to rounded nose snout (v=1, z=-1.52)
+  // Sculpted aerodynamic Formula-kart tapered nose & cockpit cowl (clean rounded front snout, ZERO vertical pinch slit!)
+  // Loft runs from rear bulkhead (v=0, z=+0.58) smoothly forward to rounded Formula snout (v=1, z=-1.49)
   bodywork = hero
   shell(
     paint,
-    hero ? 36 : 24,
-    hero ? 22 : 14,
+    hero ? 40 : 24,
+    hero ? 24 : 14,
     (u, v) => {
-      const z = 0.58 - v * 2.10
-      const snoutPinch = pow(Math.max(0, (v - 0.36) / 0.64), 1.32)
-      const tipRound = Math.max(0.06, sqrt(Math.max(0.0036, 1 - pow(Math.max(0, (v - 0.88) / 0.12), 2.1))))
+      const z = 0.58 - v * 2.07
+      const snoutPinch = pow(Math.max(0, (v - 0.34) / 0.66), 1.24)
+      const tipRound = sqrt(Math.max(0.06, 1 - pow(Math.max(0, (v - 0.85) / 0.15), 2.2) * 0.86))
       const rearRound = sqrt(Math.max(0.0004, 1 - pow(Math.max(0, (0.08 - v) / 0.08), 2.0)))
-      const halfW = (0.58 - snoutPinch * 0.24) * tipRound * rearRound
-      // Sleek forward-sloping Formula hood crown (y ~ 0.90 at dash -> 0.44 at snout tip)
-      const noseSlope = Math.max(0, (v - 0.44) / 0.56)
-      const topH = (0.74 - pow(noseSlope, 1.15) * 0.44) * (0.42 + 0.58 * tipRound) * (0.5 + 0.5 * rearRound)
-      const botY = 0.24 + pow(v, 2.4) * 0.05
+      const halfW = (0.58 - snoutPinch * 0.25) * tipRound * rearRound
+      // Sleek forward-sloping Formula hood crown (y ~ 0.90 at dash -> 0.46 at rounded snout front)
+      const noseSlope = Math.max(0, (v - 0.42) / 0.58)
+      const topH = (0.74 - pow(noseSlope, 1.12) * 0.40) * (0.48 + 0.52 * tipRound) * (0.5 + 0.5 * rearRound)
+      const botY = 0.24 + pow(v, 2.4) * 0.04
       const midY = botY + topH * 0.42
       const radY = topH * 0.58
       const cx = spow(sin(u), 0.72) * halfW
@@ -429,44 +429,47 @@ export function sculpt(id = 0) {
     oval(darkMetal, s * 0.76, 0.26, 0.06, 0.18, 0.055, 0.54, 0, 0, 0, 0.42, 12, 0, MAT_METAL)
   }
 
-  // Painted curved tubular front U-bumper bar locked solidly into chassis mounts (recolors dynamically with kartPaint!)
+  // Beefy painted curved tubular front U-bumper bar visibly bolted to solid nose flank brackets (recolors with kartPaint!)
   const bumperPts: readonly (readonly [number, number, number])[] = [
-    [-0.26, 0.27, -1.16],
-    [-0.38, 0.28, -1.36],
-    [-0.39, 0.31, -1.55],
-    [-0.28, 0.345, -1.65],
-    [-0.12, 0.355, -1.67],
-    [0.12, 0.355, -1.67],
-    [0.28, 0.345, -1.65],
-    [0.39, 0.31, -1.55],
-    [0.38, 0.28, -1.36],
-    [0.26, 0.27, -1.16],
+    [-0.31, 0.28, -1.22],
+    [-0.41, 0.29, -1.42],
+    [-0.41, 0.32, -1.58],
+    [-0.29, 0.365, -1.69],
+    [-0.12, 0.375, -1.71],
+    [0.12, 0.375, -1.71],
+    [0.29, 0.365, -1.69],
+    [0.41, 0.32, -1.58],
+    [0.41, 0.29, -1.42],
+    [0.31, 0.28, -1.22],
   ]
-  polyTube(paint, bumperPts, [0.040, 0.042, 0.043, 0.044, 0.045, 0.045, 0.044, 0.043, 0.042, 0.040], 14, MAT_LACQUER)
+  polyTube(paint, bumperPts, [0.050, 0.053, 0.055, 0.056, 0.057, 0.057, 0.056, 0.055, 0.053, 0.050], 16, MAT_LACQUER)
+  // Painted integrated rounded-trapezoid nose intake cowl lip smoothly capping front snout!
+  oval(paint, 0, 0.375, -1.478, 0.255, 0.118, 0.072, 0, -0.14, 0, 0.44, 22, 0, MAT_LACQUER)
   for (const s of dirs) {
-    // Sturdy forged chassis mounting struts anchoring U-bumper solidly to nose rails (zero floating ends!)
-    tube(darkMetal, [s * 0.24, 0.34, -1.63], [s * 0.21, 0.34, -1.34], 0.024, 0.024, 8, MAT_METAL)
-    oval(gunmetal, s * 0.26, 0.27, -1.16, 0.058, 0.055, 0.068, 0, 0, 0, 0.5, 10, 0, MAT_METAL)
+    // Solid bolted orange + chrome chassis side-flange mounting brackets locking U-bumper to nose flanks!
+    oval(paint, s * 0.32, 0.285, -1.22, 0.088, 0.078, 0.095, 0, 0, 0, 0.52, 12, 0, MAT_LACQUER)
+    oval(chrome, s * 0.38, 0.295, -1.22, 0.026, 0.026, 0.026, 0, 0, 0, 0.7, 8, 0, MAT_CHROME)
+    tube(steel, [s * 0.24, 0.36, -1.67], [s * 0.21, 0.35, -1.40], 0.026, 0.026, 8, MAT_STEEL)
   }
 
   bodywork = false
-  // Sleek recessed lower front radiator air-intake grille tucked strictly UNDER the tapered nose snout (zero protruding pill!)
-  oval(darkMetal, 0, 0.305, -1.438, 0.185, 0.056, 0.034, 0, -0.06, 0, 0.42, 16, 0, MAT_METAL)
-  oval(coal, 0, 0.305, -1.458, 0.165, 0.044, 0.020, 0, -0.06, 0, 0.42, 16, 0, MAT_RUBBER)
-  for (const gy of [-0.022, 0.0, 0.022]) {
-    tube(steel, [-0.148, 0.305 + gy, -1.474], [0.148, 0.305 + gy, -1.474], 0.007, 0.007, 6, MAT_STEEL)
+  // Crisp recessed dark trapezoidal honeycomb/slatted front air-intake opening framed proudly inside the orange intake lip!
+  oval(darkMetal, 0, 0.372, -1.515, 0.218, 0.088, 0.042, 0, -0.14, 0, 0.42, 20, 0, MAT_METAL)
+  oval(coal, 0, 0.372, -1.538, 0.194, 0.072, 0.022, 0, -0.14, 0, 0.42, 18, 0, MAT_RUBBER)
+  for (const gy of [-0.036, -0.012, 0.012, 0.036]) {
+    tube(gunmetal, [-0.172, 0.372 + gy, -1.554], [0.172, 0.372 + gy, -1.554], 0.008, 0.008, 6, MAT_METAL)
   }
-  for (const gx of [-0.10, -0.05, 0.0, 0.05, 0.10]) {
-    tube(gunmetal, [gx, 0.272, -1.474], [gx, 0.338, -1.474], 0.006, 0.006, 6, MAT_METAL)
+  for (const gx of [-0.135, -0.090, -0.045, 0.0, 0.045, 0.090, 0.135]) {
+    tube(gunmetal, [gx, 0.320, -1.554], [gx, 0.424, -1.554], 0.007, 0.007, 6, MAT_METAL)
   }
 
-  // Dark leather cockpit interior, wraparound bucket seat backrest & anodized windscreen base trim
+  // Dark leather cockpit interior, wraparound bucket seat backrest & brushed-anodized windscreen base bezel
   oval(leatherDark, 0, 0.56, 0.16, 0.48, 0.22, 0.54, 0, 0, 0, 0.72, 16, 0, MAT_LEATHER)
   oval(leatherDark, 0, 0.86, 0.50, 0.48, 0.42, 0.16, 0, -0.22, 0, 0.68, 18, 0, MAT_LEATHER)
   // Rolled leather cockpit bolster trim rim
   rim(0x3a2522, 0, 0.84, 0.42, 0.46, 0.26, 0.055, 0.32, 0, false, 22, MAT_LEATHER)
-  // Low brushed-gunmetal mounting strip for translucent smoked aero windscreen (attached in view.ts)
-  oval(darkMetal, 0, 0.825, -0.52, 0.34, 0.032, 0.068, 0, -0.42, 0, 0.62, 16, 0, MAT_METAL)
+  // Sleek curved base gasket strip anchoring the curved smoked-glass mini aero windscreen ahead of steering wheel
+  oval(darkMetal, 0, 0.825, -0.62, 0.35, 0.030, 0.072, 0, -0.36, 0, 0.62, 18, 0, MAT_METAL)
 
   // Twin Circular Vintage Chrome Headlights flanking the nose (glowing emissive bulb domes added in view.ts!)
   for (const s of dirs) {
@@ -690,22 +693,22 @@ export function sculpt(id = 0) {
   if (hero) {
     node('tail', -0.34, 0.84, 0.54)
     curMat = MAT_FUR
-    // Plush relaxed ringed raccoon tail streaming backward cleanly below the crimson scarf (zero collision!)
+    // Plush relaxed ringed raccoon tail streaming backward cleanly below the crimson scarf (smooth plush normals!)
     shell(
       (_u, v) => {
         const ring = Math.floor(v * 7.2) % 2 === 0
         return ring ? 0x352520 : 0xd7b690
       },
-      24,
-      44,
+      28,
+      46,
       (u, v) => {
-        const bulge = 0.15 + 0.135 * sin(pow(v, 0.72) * PI * 0.92)
-        const fluff = 1 + 0.042 * sin(u * 9 + v * 20)
+        const bulge = 0.155 + 0.135 * sin(pow(v, 0.72) * PI * 0.92)
+        const fluff = 1 + 0.018 * sin(u * 8 + v * 16)
         const r = bulge * fluff * sqrt(Math.max(0.0004, 1 - pow(v * 0.999, 7)))
         const cx = -0.60 * v + 0.08 * v * v
         const cy = 0.12 * v + 0.24 * sin(v * PI * 0.88)
         const cz = 0.94 * v - 0.08 * v * v
-        return [cx - r * sin(u), cy + r * cos(u) * 0.92, cz - r * sin(u) * 0.35 - r * cos(u) * 0.22 * v]
+        return [cx - r * sin(u), cy + r * cos(u) * 0.96, cz - r * sin(u) * 0.30 - r * cos(u) * 0.18 * v]
       },
       MAT_FUR,
       true,
@@ -951,30 +954,29 @@ export function sculpt(id = 0) {
       node('wheel_' + (isFront ? 'f' : 'r') + (s < 0 ? 'l' : 'r'), s * (isFront ? 1.05 : 1.08), R, isFront ? -0.92 : 0.88)
       curMat = MAT_RUBBER
 
-      // TRUE HOLLOW TOROIDAL RACING TIRE: open circular wheel cavity (r >= R*0.64) unveils our recessed 5-spoke bronze rims!
+      // TRUE HOLLOW TOROIDAL RACING TIRE: sleek crisp circumferential semi-slick rain grooves (zero chunky stripes!)
+      // and open circular wheel cavity (r >= R*0.64) unveiling our recessed 5-spoke metallic bronze rims!
       shell(
         (u, v) => {
           const dCenter = abs(v - 0.5)
-          const groove =
-            abs(dCenter - 0.11) < 0.026 ||
-            abs(dCenter - 0.22) < 0.022 ||
-            (dCenter < 0.28 && sin(u * 26 + sign(v - 0.5) * dCenter * 18) > 0.62)
-          const dustyShoulder = dCenter > 0.25 && dCenter < 0.36
-          const sidewall = dCenter >= 0.36
-          return groove ? 0x13141a : dustyShoulder ? 0x3e3b3c : sidewall ? 0x262831 : 0x31333d
+          const mainGroove = abs(dCenter - 0.115) < 0.020 || abs(dCenter - 0.225) < 0.017
+          const fineSipe =
+            dCenter > 0.14 &&
+            dCenter < 0.29 &&
+            sin(u * 38 + sign(v - 0.5) * dCenter * 24) > 0.84
+          const dustyShoulder = dCenter > 0.27 && dCenter < 0.37
+          const sidewall = dCenter >= 0.37
+          return mainGroove ? 0x121318 : fineSipe ? 0x1b1d24 : dustyShoulder ? 0x3b383a : sidewall ? 0x24262e : 0x2f313b
         },
-        hero ? 44 : 32,
-        hero ? 24 : 18,
+        hero ? 56 : 32,
+        hero ? 28 : 18,
         (u, v) => {
-          // Cross-section parameter s in [-1, 1]: flat tread + smoothly beveled sidewall curving into rim bead at r = R*0.64!
-          const t = (v - 0.5) * 2 // -1 (left bead) .. 0 (tread center) .. +1 (right bead)
+          const t = (v - 0.5) * 2
           const at = abs(t)
           const dCenter = abs(v - 0.5)
-          const grooveDepth = abs(dCenter - 0.11) < 0.022 || abs(dCenter - 0.22) < 0.018 ? 0.014 : 0
-          // Blend radial height smoothly from R at tread crown down to R*0.64 at the bead edge (at=1)
+          const grooveDepth = abs(dCenter - 0.115) < 0.018 || abs(dCenter - 0.225) < 0.015 ? 0.013 : 0
           const wallDrop = pow(at, 2.35)
           const r = (R - grooveDepth) * (1 - 0.36 * wallDrop)
-          // Slight inward tuck right at the bead rim (at > 0.86) so tire hugs the bronze rim lip cleanly!
           const beadTuck = at > 0.86 ? ((at - 0.86) / 0.14) * 0.036 : 0
           const x = sign(t) * (halfW * pow(at, 0.42) - beadTuck)
           return [x, -r * sin(u), r * cos(u)]

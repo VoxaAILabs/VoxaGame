@@ -402,7 +402,7 @@ function createUpsweptExhaustFlames(parent: T.Group, scaleMult = 1.0, seed = 0) 
     layers.forEach((l, j) => {
       const fire = new T.Mesh(flameGeo, mats[j])
       fire.scale.set(l.sx * scaleMult, l.sy * scaleMult, l.sz * scaleMult)
-      fire.position.y = -0.02 + j * 0.015
+      fire.position.y = 0.02 + j * 0.02
       fire.rotation.y = j * 1.1 + sgn * 0.6 + seed
       mouth.add(fire)
     })
@@ -526,36 +526,57 @@ function parts(scene: T.Scene, id: number, shadow: T.Texture) {
     rig.add(lens)
   }
 
-  // Sleek compact dark-tinted curved mini aero cockpit windscreen ahead of steering wheel (matches reference.jpg!)
-  const wsGeo = new T.PlaneGeometry(0.70, 0.28, 16, 6)
+  // Sleek visible curved dark-tinted mini aero cockpit windscreen + polished top glass rim lip (matches reference.jpg!)
+  const wsGeo = new T.PlaneGeometry(0.66, 0.29, 18, 6)
   const wp = wsGeo.getAttribute('position')
   for (let k = 0; k < wp.count; k++) {
     const x = wp.getX(k)
     const y = wp.getY(k)
-    const uNorm = x / 0.35
-    const vNorm = (y + 0.14) / 0.28
-    const archY = y - uNorm * uNorm * 0.055 * vNorm
-    const curveZ = uNorm * uNorm * 0.155 + vNorm * 0.145
-    wp.setXYZ(k, x * (1 - 0.14 * vNorm), archY, curveZ)
+    const uNorm = x / 0.33
+    const vNorm = (y + 0.145) / 0.29
+    // Gracefully arched aero dome sweeping forward of the steering wheel with crisp visible upper curve
+    const archY = y - uNorm * uNorm * 0.068 * vNorm
+    const curveZ = uNorm * uNorm * 0.165 + vNorm * 0.165
+    wp.setXYZ(k, x * (1 - 0.15 * vNorm), archY, curveZ)
   }
   wsGeo.computeVertexNormals()
   const wsMat = new T.MeshPhysicalMaterial({
-    color: 0x0e1926,
+    color: 0x16283e,
     transparent: true,
-    opacity: 0.74,
-    roughness: 0.04,
-    metalness: 0.16,
+    opacity: 0.78,
+    roughness: 0.03,
+    metalness: 0.18,
     clearcoat: 1.0,
     clearcoatRoughness: 0.02,
-    envMapIntensity: 2.0,
+    envMapIntensity: 2.35,
     side: T.DoubleSide,
     depthWrite: false,
   })
   const windscreen = new T.Mesh(wsGeo, wsMat)
-  windscreen.position.set(0, 0.96, -0.555)
+  windscreen.position.set(0, 0.965, -0.665)
   windscreen.renderOrder = 2
   rig.add(windscreen)
-  disposables.push(wsGeo, wsMat)
+
+  // Crisp curved glass-edge chrome specular rim highlighting the arched mini windscreen top edge!
+  const wsRimPts: T.Vector3[] = []
+  for (let k = 0; k <= 16; k++) {
+    const uNorm = (k / 16) * 2 - 1
+    const x = uNorm * 0.33 * 0.85
+    const y = 0.965 + 0.145 - uNorm * uNorm * 0.068
+    const z = -0.665 + uNorm * uNorm * 0.165 + 0.165
+    wsRimPts.push(new T.Vector3(x, y, z))
+  }
+  const wsRimCurve = new T.CatmullRomCurve3(wsRimPts)
+  const wsRimGeo = new T.TubeGeometry(wsRimCurve, 18, 0.012, 8, false)
+  const wsRimMat = new T.MeshStandardMaterial({
+    color: 0xb6c8dc,
+    roughness: 0.18,
+    metalness: 0.88,
+    envMapIntensity: 1.6,
+  })
+  const wsRim = new T.Mesh(wsRimGeo, wsRimMat)
+  rig.add(wsRim)
+  disposables.push(wsGeo, wsMat, wsRimGeo, wsRimMat)
 
   // Hero Raccoon oversized vintage aviator goggle translucent convex sky-reflective blue glass lenses!
   if (id === 0 && nodes.head) {
@@ -1200,28 +1221,30 @@ function createSparks(exhaust: T.Group) {
     if (!mesh.visible) return
     const boostMode = forceShow || !!r.boost
     for (let j = 0; j < count; j++) {
-      // Deterministic per-particle hash for organic randomized streak lengths, spray spread & ballistic bounce arcs!
+      // Deterministic per-particle hash for low tangent-streaming golden spark showers off the tire contact patches!
       const h1 = Math.abs(sin(j * 12.9898 + 1.23))
       const h2 = Math.abs(sin(j * 78.233 + 4.56))
       const h3 = Math.abs(sin(j * 37.719 + 9.12))
-      const speed = (boostMode ? 2.55 : 2.15) * (0.72 + h1 * 0.62)
+      const speed = (boostMode ? 2.65 : 2.25) * (0.74 + h1 * 0.56)
       const f = (j * 0.371 + h2 * 0.43 + t * speed) % 1
-      const s = j % 2 ? 1 : -1
+      // In reference hero pose, focus glowing sparks streaming fiercely backward/outward off the loaded outside rear tire (s = -1),
+      // keeping zero stray vertical sparks popping upward above the viewer-left rear wheel!
+      const s = forceShow ? -1 : j % 2 ? 1 : -1
       const mag = boostMode ? 1.0 : 0.48 + 0.52 * r.charge
-      const vx = s * (0.35 + h2 * 1.45) * (s < 0 ? 1.18 : 0.88)
-      const vy0 = 0.65 + h3 * 1.65
-      const vz = (boostMode ? 2.9 : 2.1) * (0.75 + h1 * 0.65)
-      const grav = 2.65
-      let py = 0.06 + vy0 * f - 0.5 * grav * f * f
+      const vx = s * (0.48 + h2 * 1.55) * (s < 0 ? 1.18 : 0.92)
+      const vy0 = 0.24 + h3 * 0.62
+      const vz = (boostMode ? 3.55 : 2.45) * (0.78 + h1 * 0.60)
+      const grav = 1.95
+      let py = 0.045 + vy0 * f - 0.5 * grav * f * f
       let dy = vy0 - grav * f
-      if (py < 0.04) {
-        py = 0.04 + Math.abs(py - 0.04) * 0.42
-        dy = Math.abs(dy) * 0.42
+      if (py < 0.035) {
+        py = 0.035 + Math.abs(py - 0.035) * 0.35
+        dy = Math.abs(dy) * 0.35
       }
-      pose.position.set(s * 1.02 + vx * f, py, 0.90 + vz * f)
+      pose.position.set(s * 1.04 + vx * f, py, 0.92 + vz * f)
       const fade = Math.pow(1 - f, 0.85) * mag * (reduced ? 0.55 : 1.0)
-      const streakLen = (0.24 + h3 * 0.54) * fade
-      const widthS = (0.015 + h1 * 0.014) * fade
+      const streakLen = (0.28 + h3 * 0.58) * fade
+      const widthS = (0.015 + h1 * 0.013) * fade
       pose.scale.set(widthS, widthS, streakLen)
       const pitch = -Math.atan2(dy, vz)
       const yawS = Math.atan2(vx, vz)

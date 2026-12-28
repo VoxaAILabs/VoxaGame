@@ -156,23 +156,21 @@ function buildPbrSet(
 export function createCitrusTextures(maxAnisotropy: number): CitrusTextures {
   const aniso = Math.max(1, Math.min(8, maxAnisotropy || 4))
 
-  // 1. Hero Golden-Hour Coastal Mountain Asphalt (256x256 gritty charcoal-slate base ~0.34 sRGB
-  //    so chase views stay crisp slate-grey while backlit hero shots retain dark grainy mountain tarmac — ZERO mud waves!)
-  const asphalt = buildPbrSet(256, 256, 1.85, aniso, (u, v, x, y) => {
-    const macro = tileNoise(u, v, 3, 6, 11) * 0.65 + tileNoise(u, v, 6, 12, 19) * 0.35
+  // 1. Hero Golden-Hour Coastal Mountain Asphalt (256x256 warm neutral charcoal-slate base ~0.34 sRGB
+  //    with isotropic fine aggregate normal — ZERO corduroy/washboard ridges and ZERO denim-blue cast!)
+  const asphalt = buildPbrSet(256, 256, 1.05, aniso, (u, v, x, y) => {
+    const macro = tileNoise(u, v, 4, 4, 11) * 0.65 + tileNoise(u, v, 8, 8, 19) * 0.35
     const fineGrit = tileNoise(u, v, 56, 56, 53)
     const pebble = tileNoise(u, v, 112, 112, 67)
     const micro = hash2(x, y, 71)
     const micro2 = hash2(x + 137, y + 89, 97)
-    // Rich granular coastal mountain tarmac (~0.34 sRGB) with crisp stone aggregate speckles
-    const base = 0.340 + (macro - 0.5) * 0.038 + (fineGrit - 0.5) * 0.072 + (pebble - 0.5) * 0.068 + (micro - 0.5) * 0.080
-    const r = base * 0.99
-    const g = base * 0.99
-    const b = base * 1.02
-    // Matte granular tarmac roughness (0.78..0.94) so grazing golden sun sparkles on grit instead of washing out pale beige!
+    // Warm neutral coastal mountain charcoal tarmac (legible in chase views & rich dark mountain grit in hero shots!)
+    const base = 0.342 + (macro - 0.5) * 0.036 + (fineGrit - 0.5) * 0.068 + (pebble - 0.5) * 0.064 + (micro - 0.5) * 0.078
+    const r = base * 1.015
+    const g = base * 0.995
+    const b = base * 0.970
     const roughness = 0.85 + (fineGrit - 0.5) * 0.12 + (micro2 - 0.5) * 0.10
-    // Strictly high-frequency mineral aggregate height -> crisp gritty asphalt, ZERO low-frequency mud waves!
-    const height = micro * 0.48 + pebble * 0.32 + fineGrit * 0.20
+    const height = micro * 0.50 + pebble * 0.32 + fineGrit * 0.18
     return [r, g, b, clamp01(roughness), height]
   })
 
@@ -282,23 +280,23 @@ export function createCitrusTextures(maxAnisotropy: number): CitrusTextures {
     return [r, g, b, clamp01(roughness), height]
   })
 
-  // 5. Crisp High-Frequency Coastal Stratified Limestone Cliff Texture (World-Space Triplanar — 0% UV stretching!)
-  const rockTriplanar = buildPbrSet(256, 256, 2.8, aniso, (u, v, x, y) => {
-    const warp = (tileNoise(u, v, 3, 3, 911) - 0.5) * 0.14
-    const strata1 = Math.sin((v + warp) * Math.PI * 10.0) * 0.5 + 0.5
-    const strata2 = tileNoise(u, v, 4, 16, 929)
-    const crackV = 1 - smoothstep(0.0, 0.10, Math.abs(tileNoise(u, v, 9, 4, 941) - 0.5))
-    const crag = tileNoise(u, v, 18, 18, 953) * 0.6 + tileNoise(u, v, 42, 42, 967) * 0.4
+  // 5. Crisp High-Contrast Coastal Stratified Limestone Cliff Texture (World-Space Triplanar — 0% UV stretching!)
+  const rockTriplanar = buildPbrSet(256, 256, 3.4, aniso, (u, v, x, y) => {
+    const warp = (tileNoise(u, v, 4, 4, 911) - 0.5) * 0.15
+    const strata1 = Math.sin((v + warp) * Math.PI * 14.0) * 0.5 + 0.5
+    const strata2 = tileNoise(u, v, 5, 22, 929)
+    const crackV = 1 - smoothstep(0.0, 0.11, Math.abs(tileNoise(u, v, 12, 5, 941) - 0.5))
+    const crag = tileNoise(u, v, 20, 20, 953) * 0.55 + tileNoise(u, v, 48, 48, 967) * 0.45
     const fine = hash2(x, y, 977)
-    const bedding = smoothstep(0.18, 0.78, strata1 * 0.48 + strata2 * 0.34 + crag * 0.18)
-    const crevice = clamp01((1 - bedding) * 0.75 + crackV * 0.45)
-    let r = 0.78 + (crag - 0.5) * 0.16 + (fine - 0.5) * 0.05
-    let g = 0.69 + (crag - 0.5) * 0.14 + (fine - 0.5) * 0.04
-    let b = 0.58 + (crag - 0.5) * 0.12 + (fine - 0.5) * 0.04
-    r = r * (1 - crevice * 0.48) + 0.32 * (crevice * 0.48)
-    g = g * (1 - crevice * 0.48) + 0.30 * (crevice * 0.48)
-    b = b * (1 - crevice * 0.48) + 0.31 * (crevice * 0.48)
-    const roughness = 0.84 + (crag - 0.5) * 0.14 + crevice * 0.10
+    const bedding = smoothstep(0.16, 0.74, strata1 * 0.46 + strata2 * 0.34 + crag * 0.20)
+    const crevice = clamp01((1 - bedding) * 0.82 + crackV * 0.56)
+    let r = 0.80 + (crag - 0.5) * 0.22 + (fine - 0.5) * 0.08
+    let g = 0.70 + (crag - 0.5) * 0.19 + (fine - 0.5) * 0.07
+    let b = 0.57 + (crag - 0.5) * 0.16 + (fine - 0.5) * 0.06
+    r = r * (1 - crevice * 0.64) + 0.24 * (crevice * 0.64)
+    g = g * (1 - crevice * 0.64) + 0.21 * (crevice * 0.64)
+    b = b * (1 - crevice * 0.64) + 0.21 * (crevice * 0.64)
+    const roughness = 0.84 + (crag - 0.5) * 0.14 + crevice * 0.12
     const height = clamp01(0.45 + bedding * 0.38 + (crag - 0.5) * 0.24 - crackV * 0.34 + (fine - 0.5) * 0.08)
     return [r, g, b, clamp01(roughness), height]
   })

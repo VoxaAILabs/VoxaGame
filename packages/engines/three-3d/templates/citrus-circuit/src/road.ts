@@ -218,7 +218,7 @@ export function buildTrackAndRoadside(scene: T.Scene, textures: CitrusTextures):
     const kBehind = bend(s - 6)
     const curveLoad = clamp01(max(abs(kNow), abs(kAhead) * 0.85, abs(kBehind) * 0.75) * 30)
     const apexSign = Math.sign(abs(kNow) >= abs(kAhead) ? kNow : kAhead)
-    const vCoord = (k * roadSegLen) / 3.8
+    const vCoord = (k * roadSegLen) / 3.6
 
     for (let j = 0; j < colsPerRow; j++) {
       const x = xs[j]
@@ -226,7 +226,8 @@ export function buildTrackAndRoadside(scene: T.Scene, textures: CitrusTextures):
       const pt = f.c.clone().addScaledVector(f.right, x).addScaledVector(f.up, camber)
       rp.push(pt.x, pt.y, pt.z)
       rn.push(f.up.x, f.up.y, f.up.z)
-      ruv.push(us[j] * 2.2, vCoord)
+      // Exact 1:1 isotropic world-meter asphalt UV aspect ratio (12.44m / 3.6m = 3.45 -> ZERO washboard stretch!)
+      ruv.push(us[j] * 3.45, vCoord)
       rSkid.push(curveLoad, us[j], vCoord)
 
       // Subtle corner apex rubber darkening + warm coastal shoulder dust feathering near curbs
@@ -261,14 +262,14 @@ export function buildTrackAndRoadside(scene: T.Scene, textures: CitrusTextures):
   const roadMat = new T.MeshStandardMaterial({
     map: textures.asphalt.map,
     normalMap: textures.asphalt.normalMap,
-    normalScale: new T.Vector2(0.82, 0.82),
+    normalScale: new T.Vector2(0.38, 0.38),
     roughnessMap: textures.asphalt.roughnessMap,
     roughness: 0.90,
     metalness: 0.0,
     envMapIntensity: 0.22,
     vertexColors: true,
   })
-  roadMat.customProgramCacheKey = () => 'citrus-asphalt-golden-pass2-v7'
+  roadMat.customProgramCacheKey = () => 'citrus-asphalt-golden-pass3-v8'
   roadMat.onBeforeCompile = (shader) => {
     shader.uniforms.uSunDir = { value: SUN_DIRECTION.clone() }
     shader.vertexShader = shader.vertexShader
@@ -312,43 +313,45 @@ export function buildTrackAndRoadside(scene: T.Scene, textures: CitrusTextures):
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
-        // Rich gritty coastal mountain tarmac + high-frequency mineral aggregate breakup!
+        // Rich isotropic coastal mountain tarmac + high-frequency mineral aggregate breakup!
         float m1 = rNoise(vRoadWorldPos.xz * 0.075);
         float m2 = rNoise(vRoadWorldPos.xz * 0.34 + vec2(5.2, 8.7));
         float distFade = 1.0 - smoothstep(18.0, 68.0, length(cameraPosition - vRoadWorldPos));
         float fine1 = rNoise(vRoadWorldPos.xz * 18.0 + vec2(3.1, 1.7));
         float fine2 = rNoise(vRoadWorldPos.xz * 48.0 - vec2(7.4, 2.9));
         float gritMix = mix(0.5, fine1 * 0.52 + fine2 * 0.48, distFade);
-        diffuseColor.rgb *= (0.88 + m1 * 0.14 + (m2 - 0.5) * 0.09 + (gritMix - 0.5) * 0.28);
+        diffuseColor.rgb *= (0.89 + m1 * 0.12 + (m2 - 0.5) * 0.08 + (gritMix - 0.5) * 0.24);
 
-        // Pronounced concentric sweeping multi-lane dark rubber drift & braking skid arcs (matches reference.jpg!)
+        // Pronounced concentric sweeping dark rubber drift & braking skid arcs right along foreground apex curbs!
         float curveLoad = clamp(vRoadMeta.x, 0.0, 1.0);
         float uL = vRoadMeta.y;
         float vT = vRoadMeta.z * 0.5;
-        float driftShift = sin(vT * 0.38) * 0.042;
-        float s1 = exp(-pow((uL - (0.14 + driftShift)) / 0.017, 2.0));
-        float s2 = exp(-pow((uL - (0.22 + driftShift)) / 0.016, 2.0));
-        float s3 = exp(-pow((uL - (0.35 + driftShift * 0.6)) / 0.019, 2.0));
-        float s4 = exp(-pow((uL - (0.47 - driftShift * 0.4)) / 0.018, 2.0));
-        float s5 = exp(-pow((uL - (0.62 - driftShift * 0.7)) / 0.019, 2.0));
-        float s6 = exp(-pow((uL - (0.73 - driftShift)) / 0.017, 2.0));
-        float s7 = exp(-pow((uL - (0.83 - driftShift)) / 0.016, 2.0));
-        float skNoise = 0.62 + 0.38 * rNoise(vec2(uL * 64.0, vT * 2.4));
-        float skidArcs = clamp((s1 + s2 + s3 * 0.94 + s4 * 0.88 + s5 * 0.94 + s6 + s7) * skNoise, 0.0, 1.0);
-        float skidAmt = skidArcs * mix(0.38, 0.92, smoothstep(0.04, 0.58, curveLoad));
-        diffuseColor.rgb *= (1.0 - skidAmt * 0.64);
+        float driftShift = sin(vT * 0.38) * 0.036;
+        float s0 = exp(-pow((uL - (0.095 + driftShift * 0.5)) / 0.015, 2.0));
+        float s1 = exp(-pow((uL - (0.155 + driftShift)) / 0.018, 2.0));
+        float s2 = exp(-pow((uL - (0.230 + driftShift)) / 0.017, 2.0));
+        float s3 = exp(-pow((uL - (0.350 + driftShift * 0.6)) / 0.019, 2.0));
+        float s4 = exp(-pow((uL - (0.475 - driftShift * 0.4)) / 0.018, 2.0));
+        float s5 = exp(-pow((uL - (0.625 - driftShift * 0.7)) / 0.019, 2.0));
+        float s6 = exp(-pow((uL - (0.745 - driftShift)) / 0.018, 2.0));
+        float s7 = exp(-pow((uL - (0.835 - driftShift)) / 0.016, 2.0));
+        float s8 = exp(-pow((uL - (0.905 - driftShift * 0.5)) / 0.015, 2.0));
+        float skNoise = 0.66 + 0.34 * rNoise(vec2(uL * 58.0, vT * 2.2));
+        float skidArcs = clamp((s0 * 0.95 + s1 * 1.12 + s2 * 1.08 + s3 * 0.95 + s4 * 0.88 + s5 * 0.95 + s6 * 1.10 + s7 * 1.12 + s8 * 0.95) * skNoise, 0.0, 1.0);
+        float skidAmt = skidArcs * mix(0.42, 0.96, smoothstep(0.03, 0.52, curveLoad));
+        diffuseColor.rgb *= (1.0 - skidAmt * 0.72);
 
         // Subtle lighter warm dusty coastal gravel feathering right beside inner & outer curbs
-        float shoulderDust = (1.0 - smoothstep(0.02, 0.11, min(uL, 1.0 - uL))) * (0.45 + 0.55 * m2);
-        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.38, 0.33, 0.27), shoulderDust * 0.32);`,
+        float shoulderDust = (1.0 - smoothstep(0.018, 0.095, min(uL, 1.0 - uL))) * (0.45 + 0.55 * m2);
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.39, 0.34, 0.28), shoulderDust * 0.30);`,
       )
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
-        // Matte gritty tarmac (0.80..0.95) prevents pale grazing glare washout; worn rubber arcs sheen slightly smoother!
+        // Matte gritty tarmac (0.80..0.95) with subtly smoother worn dark rubber drift arcs!
         float cRoughVar = (rNoise(vRoadWorldPos.xz * 0.11) - 0.5) * 0.10;
-        float fineR = (rNoise(vRoadWorldPos.xz * 34.0) - 0.5) * 0.12;
-        roughnessFactor = clamp(roughnessFactor + cRoughVar + fineR, 0.78, 0.95);`,
+        float fineR = (rNoise(vRoadWorldPos.xz * 34.0) - 0.5) * 0.11;
+        roughnessFactor = clamp(roughnessFactor + cRoughVar + fineR - skidAmt * 0.14, 0.66, 0.95);`,
       )
       .replace(
         '#include <opaque_fragment>',
@@ -562,16 +565,17 @@ export function buildTrackAndRoadside(scene: T.Scene, textures: CitrusTextures):
     (step) => tmpCol.copy(cDry).multiplyScalar(0.92 + 0.08 * sin(step * 1.67 + 1.4)),
   )
 
-  // Staggered 3D protruding weathered fieldstone blocks along the rustic dry-stone wall face (breaks straight CAD lines!)
+  // Staggered subtle 3D weathered fieldstone relief blocks hugging the dry-stone wall face tightly (zero jutting boxes on tight curves!)
   const origin = new T.Matrix4()
   const blockTones = [0xd8c4a2, 0xcab28e, 0xe0ceb0, 0xbea686, 0xd2bd9c]
-  for (let s = 2.0; s < length; s += 2.35) {
-    const ptB = pos(s, 7.10, 0)
+  for (let s = 2.0; s < length; s += 2.65) {
+    if (abs(bend(s)) > 0.040) continue
+    const ptB = pos(s, 7.11, 0)
     origin.makeRotationY(heading(s)).setPosition(ptB.x, ptB.y, ptB.z)
-    const courseY = 0.22 + (Math.floor(s * 1.7) % 3) * 0.21
-    const stoneL = 0.52 + rand() * 0.46
-    const stoneH = 0.16 + rand() * 0.06
-    const protrude = 0.035 + rand() * 0.035
+    const courseY = 0.22 + (Math.floor(s * 1.7) % 3) * 0.20
+    const stoneL = 0.34 + rand() * 0.32
+    const stoneH = 0.15 + rand() * 0.05
+    const protrude = 0.016 + rand() * 0.018
     stampGeo(
       dryStoneAcc,
       unitBox,
@@ -580,12 +584,12 @@ export function buildTrackAndRoadside(scene: T.Scene, textures: CitrusTextures):
       -protrude,
       courseY,
       0,
-      0.16,
+      0.11,
       stoneH,
       stoneL,
-      (rand() - 0.5) * 0.04,
-      (rand() - 0.5) * 0.04,
-      (rand() - 0.5) * 0.05,
+      (rand() - 0.5) * 0.025,
+      (rand() - 0.5) * 0.025,
+      (rand() - 0.5) * 0.03,
       0.24,
       0.32,
     )

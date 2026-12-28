@@ -5,9 +5,9 @@ import * as T from 'three'
 export const SUN_DIRECTION = new T.Vector3(-0.94, 0.205, -0.06).normalize()
 
 // Dual-azimuth golden-hour horizon colors shared identically by sky dome, ocean dissolve, and distant headlands (zero seam!).
-export const HORIZON_COLOR = new T.Color(0xc4d4e0)
+export const HORIZON_COLOR = new T.Color(0xdcccb8)
 export const HORIZON_SUN_COLOR = new T.Color(0xffe0aa)
-export const FOG_COLOR = new T.Color(0xdecab6)
+export const FOG_COLOR = new T.Color(0xe2ceb8)
 
 export interface AtmosphereHandle {
   sunLight: T.DirectionalLight

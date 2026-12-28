@@ -209,13 +209,14 @@ export function trails(scene: T.Scene, root: T.Group, r: Race) {
     return star
   })
 
-  // HDR incandescent exhaust bloom halo aligned directly to our upswept brushed-steel tailpipes!
+  // HDR incandescent exhaust bloom halo decaying smoothly to pure zero well inside quad bounds (ZERO hard quad clip!)
   const haze = canvasTexture(128, 128, (c) => {
     c.clearRect(0, 0, 128, 128)
-    const g = c.createRadialGradient(64, 64, 0, 64, 64, 42)
-    g.addColorStop(0.0, 'rgba(255,250,214,0.96)')
-    g.addColorStop(0.32, 'rgba(255,168,36,0.62)')
-    g.addColorStop(0.72, 'rgba(255,88,12,0.14)')
+    const g = c.createRadialGradient(64, 64, 0, 64, 64, 48)
+    g.addColorStop(0.0, 'rgba(255,250,214,0.88)')
+    g.addColorStop(0.24, 'rgba(255,180,52,0.50)')
+    g.addColorStop(0.54, 'rgba(255,108,18,0.16)')
+    g.addColorStop(0.80, 'rgba(255,76,8,0.03)')
     g.addColorStop(1.0, 'rgba(255,64,0,0)')
     c.fillStyle = g
     c.fillRect(0, 0, 128, 128)
@@ -224,15 +225,17 @@ export function trails(scene: T.Scene, root: T.Group, r: Race) {
     const m = new T.Sprite(
       new T.SpriteMaterial({
         map: haze,
-        color: new T.Color(1.45, 1.08, 0.72),
+        color: new T.Color(1.32, 0.98, 0.64),
         transparent: true,
         depthWrite: false,
+        depthTest: false,
         blending: T.AdditiveBlending,
-        opacity: 0.85,
+        opacity: 0.56,
         toneMapped: false,
       }),
     )
-    m.position.set(0.84 * s, 1.12, 1.66)
+    // Positioned cleanly aft of tailpipe mouth with depthTest:false to eliminate hard depth-intersection cuts!
+    m.position.set(0.86 * s, 1.12, 1.92)
     m.renderOrder = 5
     root.add(m)
     return m
@@ -265,31 +268,32 @@ export function trails(scene: T.Scene, root: T.Group, r: Race) {
       stars[j].visible = !front && !forceHeroEffects && r.full
       stars[j].scale.setScalar(reduced ? 0.72 : 0.92 + 0.16 * Math.sin(time * 19 + j * 3.14))
       glows[j].visible = showFx && activeJet > 0.04
-      glows[j].scale.setScalar(1.38 * Math.min(1.8, activeJet))
+      glows[j].scale.setScalar(0.88 * Math.min(1.42, activeJet))
     }
 
     const showSmoke = showFx && !reduced && (activeDrift || activeJet > 0.25 || (r.wide && r.player.v > 8))
     smokeGroup.visible = showSmoke
     if (showSmoke) {
-      const maxOp = forceHeroEffects ? 0.38 : activeDrift ? 0.34 : 0.22
+      const maxOp = forceHeroEffects ? 0.48 : activeDrift ? 0.36 : 0.24
       for (let k = 0; k < smokeCount; k++) {
         const sp = smokeSprites[k]
         const sm = smokeMats[k]
         const f = (k / smokeCount + time * 1.18) % 1
-        const side = k % 2 === 0 ? -1 : 1
-        const driftPush = forceHeroEffects ? -0.42 : (r.drifting || 0) * -0.32
+        // In hero drift pose, weight billowing sunlit coastal smoke toward the loaded rear-outside wheel (matches reference.jpg!)
+        const side = forceHeroEffects ? (k % 3 === 0 ? 1 : -1) : k % 2 === 0 ? -1 : 1
+        const driftPush = forceHeroEffects ? -0.58 : (r.drifting || 0) * -0.32
         const swirlX = Math.sin(k * 2.3 + time * 2.6) * 0.28
-        const riseY = 0.22 + f * 1.05 + Math.sin(f * Math.PI) * 0.26
-        const backZ = 0.90 + f * 3.65
+        const riseY = 0.24 + f * 1.12 + Math.sin(f * Math.PI) * 0.28
+        const backZ = 0.88 + f * 3.75
         sp.position.set(
-          side * (1.04 + f * 0.62) + swirlX + driftPush * f,
+          side * (1.04 + f * 0.66) + swirlX + driftPush * f,
           riseY,
           backZ,
         )
-        const envelope = Math.pow(Math.sin(f * Math.PI), 1.25)
-        const sc = (0.95 + f * 1.65) * (activeDrift ? 1.16 : 0.85)
+        const envelope = Math.pow(Math.sin(f * Math.PI), 1.2)
+        const sc = (1.08 + f * 1.75) * (activeDrift ? 1.18 : 0.88)
         sp.scale.setScalar(sc)
-        sm.opacity = envelope * (1 - f * 0.38) * maxOp
+        sm.opacity = envelope * (1 - f * 0.36) * maxOp
         sm.rotation = k * 1.17 + f * 1.35
       }
     }
