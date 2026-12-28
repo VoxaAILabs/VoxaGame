@@ -777,7 +777,8 @@ function startWorkbench(): void {
           scheduleCommunityIdlePrefetch();
         }
         if (opts?.focus) {
-          dom.inpWelcomeHeroIdea.focus();
+          if (dom.inpWelcomeHeroIdea.offsetHeight) dom.inpWelcomeHeroIdea.focus();
+          else dom.welcomeRecentsList.querySelector("button")?.focus({ preventScroll: true });
         }
       } else {
         cancelScheduledCommunityPrefetch();
@@ -1166,6 +1167,8 @@ function startWorkbench(): void {
     const currentPreview = stage.getCurrentPreview();
     const isPilot = projects.isLocalPlayablePilot(snap);
     const ab = stage.getAbState();
+    // The controls belong to the saved game, not the separately mounted trial.
+    const previewingCandidate = Boolean(currentPreview?.isDraft && currentPreview.candidateId);
     const inAb = Boolean(ab?.active);
     const bridgeMode = stage.getBridgeMode();
     const isLegacy = bridgeMode === "legacy";
@@ -1178,6 +1181,7 @@ function startWorkbench(): void {
     const hasProject = Boolean(snap);
     const canCommit = Boolean(
       snap &&
+        !previewingCandidate &&
         (snap.pointers.previewRev !== null || snap.project.skeletonId !== "blank") &&
         !snap.busyByOtherProcess &&
         !projectState.projectSwitching &&
@@ -1192,7 +1196,7 @@ function startWorkbench(): void {
     dom.stagePane.dataset.hasProject = String(hasProject);
     dom.stageStatePill.classList.toggle("hidden", isBlankPreV1 && isAnyWriteRunning() && !syncPending && !snap?.needsRepair);
     const hasSliders = snap?.config?.specs.some(spec => spec.type === "number");
-    dom.quickTuneStrip.classList.toggle("hidden", !snap || (!hasSliders && !hasDirty && shellState.activeTab !== "tuning"));
+    dom.quickTuneStrip.classList.toggle("hidden", !snap || previewingCandidate || (!hasSliders && !hasDirty && shellState.activeTab !== "tuning"));
     const activeLocale = controllersReady ? settings.getLocale() : "zh-CN";
     const displayedProjectName = snap
       ? projects.getCreationTitle() ?? resolveDisplayedProjectName(snap.project, activeLocale, projectState.engineCatalog)
@@ -1221,9 +1225,9 @@ function startWorkbench(): void {
     dom.btnChatNew.disabled = chatOpsDisabled;
     versionHistory.syncPill();
     const quickDisabled = projectState.projectSwitching || turnState.isBootstrapping;
-    for (const card of dom.welcomeQuickTemplates.querySelectorAll<HTMLButtonElement>("[data-quick-skeleton], [data-remix-action]")) {
-      card.disabled = quickDisabled;
-    }
+    dom.homePlay.disabled = quickDisabled;
+    dom.homeRemix.disabled = quickDisabled;
+    dom.homeContinue.disabled = quickDisabled;
     dom.btnWelcomeHeroCreate.disabled = quickDisabled;
     dom.btnStageTitle.disabled = !currentPreview;
     dom.stagePane.dataset.hasPreview = String(!!currentPreview);
@@ -1330,34 +1334,14 @@ function startWorkbench(): void {
     const canEditValues = Boolean(
       currentPreview && snap && !turnState.isMutatingTurn && !stageState.aiPreviewPending && !inAb && !syncPending && !snap.needsRepair,
     );
-    tuning.renderQuickSliders(!canEditValues || isLegacy);
+    tuning.renderQuickSliders(!canEditValues || isLegacy || previewingCandidate);
 
-    const tuningSubEl = document.querySelector<HTMLElement>("#view-tuning .tuning-full-only-sub");
-    if (inAb) {
-      dom.tuningFootHint.textContent = settings.t("tuning.footHintAb");
-      if (tuningSubEl) tuningSubEl.textContent = settings.t("tuning.footHintAbSub");
-    } else if (stageState.aiPreviewPending) {
-      const pendingHint = settings.t("tuning.footHintAiPending", { version: snap?.pointers.previewRev ?? "" });
-      dom.tuningFootHint.textContent = pendingHint;
-      if (tuningSubEl) tuningSubEl.textContent = pendingHint;
-    } else if (syncPending) {
-      const syncHint = settings.t("tuning.footHintSyncPending");
-      dom.tuningFootHint.textContent = syncHint;
-      if (tuningSubEl) tuningSubEl.textContent = syncHint;
-    } else if (bridgeMode === "connected") {
-      const liveHint = settings.t("tuning.footHintLive");
-      dom.tuningFootHint.textContent = liveHint;
-      if (tuningSubEl) tuningSubEl.textContent = liveHint;
-    } else {
-      const offlineHint = settings.t("tuning.footHintOffline");
-      dom.tuningFootHint.textContent = offlineHint;
-      if (tuningSubEl) tuningSubEl.textContent = offlineHint;
-    }
+    tuning.syncTuningBridgeHints();
 
     const nextRevNum = Math.max(0, ...(snap?.revisions.map((r) => r.revision) ?? [])) + 1;
     const showQuickActions = hasDirty || syncPending || inAb || turnState.isBootstrapping;
     dom.quickTuneStrip.classList.toggle("has-dirty-actions", showQuickActions);
-    dom.btnQuickReset.disabled = !hasDirty || turnState.isMutatingTurn || stageState.aiPreviewPending || inAb || syncPending;
+    dom.btnQuickReset.disabled = !hasDirty || previewingCandidate || turnState.isMutatingTurn || stageState.aiPreviewPending || inAb || syncPending;
     dom.btnQuickReset.textContent = settings.t("tuning.reset");
     dom.btnQuickSave.disabled = !hasDirty || !canCommit;
     dom.btnQuickSave.classList.toggle("is-dirty", hasDirty && canCommit);
@@ -1599,6 +1583,7 @@ function startWorkbench(): void {
       homeSharedTools.mountForSurface("home");
       turns.setAttachmentOwner("home");
       await settings.applySavedLocale();
+      projects.refreshWelcomeOriginalRecovery();
       studioUx.refreshLocale();
       uiMode.refreshLabels();
       if (uiMode.isCreatorMode()) {
@@ -2155,7 +2140,7 @@ function startWorkbench(): void {
             ev.preventDefault();
             void creatorSession.undo().then((out) => {
               if (out.ok) {
-                showToast(tr(`已撤销实时编辑（r${out.snapshot?.documentRevision ?? 0}）`, `Undid live edit (r${out.snapshot?.documentRevision ?? 0})`), 2200);
+                showToast(tr("已撤销上一步", "Change undone"), 2200);
               }
             });
             return;
@@ -2180,7 +2165,7 @@ function startWorkbench(): void {
           ev.preventDefault();
           void creatorSession.redo().then((out) => {
             if (out.ok) {
-              showToast(tr(`已重做实时编辑（r${out.snapshot?.documentRevision ?? 0}）`, `Redid live edit (r${out.snapshot?.documentRevision ?? 0})`), 2200);
+              showToast(tr("已重做上一步", "Change redone"), 2200);
             }
           });
           return;

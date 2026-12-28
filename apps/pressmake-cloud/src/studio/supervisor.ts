@@ -163,6 +163,22 @@ const cas = (ctx: StudioContext, hash: string) => {
   return tenant(ctx) + "/cas/" + hash;
 };
 
+function decodeUpload(encoded: string): Uint8Array {
+  try {
+    if ("fromBase64" in Uint8Array && typeof Uint8Array.fromBase64 === "function") {
+      return Uint8Array.fromBase64(encoded);
+    }
+    // TypedArray.from on a string materializes an iterator entry per byte.
+    // Keep a single packed destination even on runtimes without fromBase64.
+    const binary = atob(encoded);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return bytes;
+  } catch {
+    throw new StudioError("INVALID_SOURCE", 400);
+  }
+}
+
 // A successful private author candidate hands the same writer to the build
 // stage. Only the explicit owner keep command may change best.
 async function promoteDraft(ctx: StudioContext, lease: StudioLease, j: StudioJob, manifest: SourceManifest, cp: Body, phase: Body) {
@@ -468,7 +484,7 @@ async function dispatch(req: FeatureRequest, env: CloudWorkerEnv, action: string
         requireStudio(file, "PROJECT_FORBIDDEN", 404);
         const data = await readVerified(ctx, buildFileKey(ownerId, target.targetBuildId, file.path), hash, file.bytes);
         await leasedJob(ctx, lease);
-        return new Response(new Uint8Array(data), {
+        return new Response(data, {
           headers: {"cache-control": "no-store", "content-type": "application/octet-stream"},
         });
       }
@@ -483,7 +499,7 @@ async function dispatch(req: FeatureRequest, env: CloudWorkerEnv, action: string
       const current = await leasedJob(ctx, lease);
       requireStudio(current.checkpointDigest === j.checkpointDigest && current.baseRevision === j.baseRevision,
         "STALE_LEASE", 409);
-      return new Response(new Uint8Array(data), {
+      return new Response(data, {
         headers: { "cache-control": "no-store", "content-type": "application/octet-stream" },
       });
     }
@@ -492,8 +508,9 @@ async function dispatch(req: FeatureRequest, env: CloudWorkerEnv, action: string
       requireStudio(
         typeof body.bytes === "string" && body.bytes.length <= (CLOUD_LIMITS.maxSingleFileBytes * 4) / 3 + 4,
       );
-      const bytes = Uint8Array.from(atob(body.bytes), (ch) => ch.charCodeAt(0));
-      requireStudio((await sha256Hex(bytes)) === hash);
+      const bytes = decodeUpload(body.bytes);
+      delete body.bytes;
+      requireStudio(bytes.byteLength <= CLOUD_LIMITS.maxSingleFileBytes && (await sha256Hex(bytes)) === hash);
       await store(ctx, cas(ctx, hash), bytes, hash);
       return hash;
     }
@@ -649,7 +666,7 @@ async function dispatch(req: FeatureRequest, env: CloudWorkerEnv, action: string
           requireStudio(part, "PROJECT_FORBIDDEN", 404);
           const data = await readVerified(ctx, cas(ctx, hash), hash, part.bytes);
           await leasedJob(ctx, lease);
-          return new Response(new Uint8Array(data), {headers: {"cache-control": "no-store"}});
+          return new Response(data, {headers: {"cache-control": "no-store"}});
         }
         if (!body.state) return {state, etag: saved?.etag ?? null};
         const next = parse(MediaJobCheckpointSchema, body.state);

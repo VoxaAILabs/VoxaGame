@@ -49,6 +49,8 @@ export function probePlan(input: ProbeInput): ProbePlan {
       });
     case "reedlight-post":
       return sequence(mobile ? touch("forward", "right", 480) : keys(480, "KeyW", "KeyD"));
+    case "basalt-cove":
+      return sequence(mobile ? touch("drive", undefined, 704) : keys(704, "KeyW"));
     case "brasswind-skyport":
       // Switch vehicles in both arms so the delta must come from flight.
       return {

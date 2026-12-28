@@ -485,17 +485,17 @@ it("completes a creator journey through the built Workbench using Chromium UI an
 
     const welcome = page.locator("#welcome-overlay");
     const heading = welcome.getByRole("heading", { name: "今天想做什么游戏？" });
-    const firstQuickCard = welcome.locator("#welcome-quick-templates .welcome-quick-card").first();
+    const firstQuickCard = welcome.locator("#welcome-quick-templates .pm-home-tile").first();
     await heading.waitFor();
     await firstQuickCard.waitFor();
-    const featured = ["pixel-dash", "unbound-nightline", "reedlight-post", "breakwater-ops"];
-    expect(await welcome.locator("#welcome-quick-templates article[data-quick-skeleton]")
-      .evaluateAll(cards => cards.map(card => card.getAttribute("data-quick-skeleton"))))
-      .toEqual(featured);
-    expect(await welcome.locator('article[data-quick-skeleton="harbor-post-pilot"]').count()).toBe(0);
-    expect(await welcome.locator("#welcome-quick-templates .welcome-quick-card").count()).toBe(4);
-    expect(await firstQuickCard.locator(".pm-card-actions").evaluate(node => getComputedStyle(node).opacity)).toBe("1");
-    expect(await firstQuickCard.innerText()).toContain("可调跳跃高度");
+    expect(await welcome.locator("#home-feature-name").textContent()).toBe("橘风冲线");
+    expect(await welcome.locator("#home-preview").getAttribute("src")).toBeNull();
+    expect(await welcome.locator("#welcome-quick-templates button")
+      .evaluateAll(cards => cards.map(card => card.dataset.feature)))
+      .toEqual(["unbound-nightline", "basalt-cove", "pixel-dash", "reedlight-post"]);
+    expect(await firstQuickCard.innerText()).toContain("午夜赛线");
+    expect(await welcome.locator("#home-play").isVisible()).toBe(true);
+    expect(await welcome.locator("#home-remix").isVisible()).toBe(true);
     expect(await page.locator("#welcome-recents").isVisible()).toBe(false);
     const [welcomeBounds, titleBounds, quickBounds] = await Promise.all(
       [welcome, heading, firstQuickCard].map((el) => el.boundingBox()),
@@ -509,14 +509,15 @@ it("completes a creator journey through the built Workbench using Chromium UI an
       .filter(engine => !id || engine.engineId === id)
       .reduce((n, engine) => n + engine.templates.length, 0);
     // In Creator Mode (default), Godot 4 is hidden as an optional plugin.
-    await welcome.getByRole("button", { name: `全部 ${webTemplateCount()} 套 ›` }).waitFor();
+    const gallery = welcome.getByRole("button", { name: "全部模板" });
+    await expect.poll(() => gallery.getAttribute("title")).toBe(`全部 ${webTemplateCount()} 套模板`);
     // Enable Godot 4 optional plugin + switch to Developer Mode via real Settings to exercise the full journey (incl. Godot & Code Explorer).
     await page.locator("#btn-rail-ai-settings").click();
     await page.locator('[data-settings-tab="studio"]').click();
     await page.locator("#studio-dev-mode-switch").click();
     await page.locator("#chk-plugin-godot4").check();
     await page.locator("#btn-close-ai-modal").click();
-    const gallery = welcome.getByRole("button", { name: `全部 ${templateCount()} 套 ›` });
+    await expect.poll(() => gallery.getAttribute("title")).toBe(`全部 ${templateCount()} 套模板`);
     await gallery.waitFor();
     await gallery.click();
     const templates = page.locator("#new-proj-template-grid .template-card");
@@ -813,6 +814,88 @@ it("completes a creator journey through the built Workbench using Chromium UI an
   }
 }, 120_000);
 
+it("Home showcase keeps drafts and references local through Play, Remix, navigation and film ideas", async () => {
+  const browser = await launchJourneyBrowser();
+  try {
+    const page = await browser.newPage(createWorkbenchContextOptions({
+      viewport: { width: 1280, height: 800 }, reducedMotion: "reduce", locale: "en-US",
+    }));
+    page.setDefaultTimeout(5000);
+    const activity: Activity[] = [];
+    const errors: string[] = [];
+    page.on("pageerror", error => errors.push(error.message));
+    await Promise.all([routeBuiltWorkbench(page, activity), installFixtureHost(page, activity, undefined, true)]);
+    await page.goto(WORKBENCH_ORIGIN);
+    const input = page.locator("#inp-welcome-hero-idea");
+    await page.locator("#home-feature-name").getByText("Citrus Circuit").waitFor();
+    const play = page.locator("#home-play");
+    const remix = page.locator("#home-remix");
+    const next = page.locator('[data-home-inspo="next"]');
+    const stage = page.frameLocator("#stage-frame");
+    expect(await page.locator("#home-preview").getAttribute("src")).toBeNull();
+    await page.locator("#btn-welcome-hero-create").click();
+    expect(await input.inputValue()).toContain("seaside kart");
+    expect(activity).toEqual([]);
+    await input.fill("");
+    await next.click();
+    expect(await input.getAttribute("placeholder")).toContain("rain-soaked streets");
+    await next.click();
+    expect(await play.innerText()).toBe("Play");
+    expect(await remix.innerText()).toBe("Remix");
+    expect(await page.locator("#home-watch").isVisible()).toBe(true);
+    expect(await input.inputValue()).toBe("");
+    await page.locator("#btn-welcome-hero-create").click();
+    expect(await input.inputValue()).toContain("volcanic island");
+    expect(activity).toEqual([]);
+
+    const draft = "My own idea\nwith a second line.";
+    await input.fill(draft);
+    await page.locator("#home-composer-tools-slot #inp-composer-file").setInputFiles({
+      name: "safe.png", mimeType: "image/png", buffer: REFERENCE_PNG,
+    });
+    const chip = page.locator("#home-attachments-slot .composer-att-chip");
+    await chip.waitFor();
+    await page.locator('.pm-home-tile[data-feature="citrus-circuit"]').click();
+    expect(await input.inputValue()).toBe(draft);
+    expect(await chip.count()).toBe(1);
+    await play.click();
+    await stage.locator("#game-revision").waitFor();
+    expect(await page.locator("#stage-pane").getAttribute("data-active-tab")).toBe("game");
+    expect(await page.locator("#composer-input").inputValue()).toBe("");
+    expect(await page.locator("#ws-attachments-slot .composer-att-chip").count()).toBe(0);
+
+    await page.locator("#btn-rail-home").click();
+    await chip.waitFor();
+    expect(await input.inputValue()).toBe(draft);
+    await remix.click();
+    await page.locator('#stage-tabs [data-tab="tuning"].active').waitFor();
+    expect(await page.locator("#composer-input").inputValue()).toBe("");
+    expect(activity.filter(entry => entry.kind === "create").map(entry => entry.request)).toEqual(
+      Array(2).fill({
+        name: "Citrus Circuit", engineId: "three-3d", skeletonId: "citrus-circuit",
+        autoBootstrapV1: false, bootstrapMode: "template_fast",
+      }),
+    );
+    await page.locator("#btn-rail-home").click();
+    for (const [id, engine] of [["unbound-nightline", "three-3d"], ["basalt-cove", "three-3d"], ["pixel-dash", "phaser-2d"], ["reedlight-post", "three-3d"]]) {
+      await page.locator(`.pm-home-tile[data-feature="${id}"]`).click();
+      await play.click();
+      await expect.poll(() => activity.findLast(a => a.kind === "create")).toMatchObject({
+        request: { skeletonId: id, engineId: engine, autoBootstrapV1: false, bootstrapMode: "template_fast" },
+      });
+      await stage.locator("#game-revision").waitFor();
+      await page.locator("#btn-rail-home").click();
+      await chip.waitFor();
+      expect(await input.inputValue()).toBe(draft);
+    }
+    expect(activity.filter(entry => entry.kind === "create")).toHaveLength(6);
+    expect(activity.filter(entry => entry.kind === "turn" || entry.kind === "bootstrap")).toEqual([]);
+    expect(errors).toEqual([]);
+  } finally {
+    await browser.close();
+  }
+});
+
 it("preserves an offline original and its image through setup until the creator explicitly submits", async () => {
   const browser = await launchJourneyBrowser();
   try {
@@ -829,6 +912,14 @@ it("preserves an offline original and its image through setup until the creator 
     });
     const reference = page.locator("#home-attachments-slot .composer-att-chip");
     await reference.waitFor();
+    await page.locator('[data-home-inspo="next"]').click();
+    await page.locator('.pm-home-tile[data-feature="basalt-cove"]').click();
+    expect(await page.locator("#home-play").innerText()).toBe("开玩");
+    expect(await page.locator("#home-remix").innerText()).toBe("改编");
+    expect(await page.locator("#home-watch").isVisible()).toBe(true);
+    expect(await idea.inputValue()).toBe(prompt);
+    expect(await reference.count()).toBe(1);
+    expect(activity).toEqual([]);
     await idea.press("Enter");
     const modal = page.locator("#ai-settings-modal.open");
     await modal.waitFor();

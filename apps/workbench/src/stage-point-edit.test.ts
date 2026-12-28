@@ -362,7 +362,7 @@ describe("Batch 1A Stage Point-and-Edit ('指哪改哪')", () => {
   // RED-TEAM #1: Stale generation / project switch mid-drag
   // =========================================================================
   describe("Red-Team #1: stale mountGeneration & project switch mid-drag discard", () => {
-    function buildControllerHarness() {
+    function buildControllerHarness(wantsReference = false) {
       const overlay = new FakeElement();
       overlay.classList.add("hidden");
       const frameCanvas = new FakeElement();
@@ -422,6 +422,7 @@ describe("Batch 1A Stage Point-and-Edit ('指哪改哪')", () => {
         pickBridgeObject,
         captureStageFrame,
         onAttachSample,
+        wantsCleanReference: () => wantsReference,
         showToast,
         loadImage: async () => ({ width: 1600, height: 900 }),
         createCanvas,
@@ -531,6 +532,33 @@ describe("Batch 1A Stage Point-and-Edit ('指哪改哪')", () => {
       expect(h.controller.isActive()).toBe(false);
       expect(h.showToast).toHaveBeenCalledWith(expect.stringContaining("重新选取"), 3200);
       h.controller.dispose();
+    });
+
+    it("suggests controls on an aligned multi-canvas frame without granting direct edit access", async () => {
+      const object = {
+        objectId: "prop", label: "Prop", kind: "prop", sceneId: "arena-main",
+        tuningKeys: ["finish"], screenBounds: { x: .4, y: .4, w: .2, h: .2 },
+      };
+      for (const [width, overlap] of [[800, false], [800, true], [680, false]] as const) {
+        const h = buildControllerHarness(true);
+        h.setProjection(makeProjection({
+          viewport: { cssWidth: width, cssHeight: 450, dpr: 2 },
+          objects: overlap ? [object, { ...object, objectId: "other" }] : [object],
+        }));
+        const open = h.controller.open();
+        await vi.waitFor(() => expect(h.captureStageFrame).toHaveBeenCalled());
+        await h.resolveCapture(VALID_PNG_DATA_URL);
+        expect(await open).toBe(true);
+        h.overlay.dispatch("pointerdown", { pointerId: 1, button: 0, clientX: 500, clientY: 285 });
+        h.overlay.dispatch("pointerup", { pointerId: 1, clientX: 500, clientY: 285 });
+        const result = h.onAttachSample.mock.calls[0]![0];
+        expect(result.suggestedControls).toEqual(!overlap && width === 800 ? ["finish"] : undefined);
+        expect(result.cleanReference).toBe(VALID_PNG_DATA_URL);
+        expect(result.sample).not.toHaveProperty("cleanReference");
+        expect(result.verifiedEntityBinding).toBeUndefined();
+        expect(result.sample.selectedObject).toBeUndefined();
+        h.controller.dispose();
+      }
     });
 
     it("keeps a newer selection after an older capture returns and allows a pixel region if objects move", async () => {

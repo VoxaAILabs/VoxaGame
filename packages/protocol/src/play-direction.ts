@@ -92,6 +92,7 @@ export function directionProbe(design: Decision): ExperienceProbe | undefined {
 }
 
 export const DIRECTION_OBSERVATION = "Input comparison";
+export const INPUT_OUTCOME = "Outcome sample";
 export const DIRECTION_REPAIR = "Check the intended consequence and its visible cue. If the shortcut is valid, keep it and revise the hypothesis. Otherwise repair the interaction and replay the same inputs.";
 
 /** Review inputs record presses only. Match the actual control set at each
@@ -129,36 +130,57 @@ export function directionObservation(design: Decision, view: ExperienceReviewVie
 }
 
 export function directionFeedback(design: Decision, ev: PlaytestEvidence): string {
-  const direction = design.playDirection;
-  if (!direction) return "";
   const probe = design.experienceProbe;
-  const trial = direction.compare;
+  const trial = design.playDirection?.compare;
   if (trial && !directionProbe(design)) return "No alternate path comparison. Use a changing outcome metric and distinct real controls on both paths (quick needs a ≥180 ms key/tap hold). For a later decision, include it in the main path. Omit compare for free play.";
   const review = ev.experienceReview;
-  if (!probe || !review || review.artifactDigestHex !== ev.artifactDigestHex || review.sceneId !== ev.startSceneId ||
-      review.seed !== ev.seed || !review.views.length || canonicalJson(probe) !== canonicalJson(ev.experienceProbe ?? null))
-    return "Play direction unverified. Inspect the intended cue and follow-up with real inputs.";
+  const scope = "Engineering checks do not establish play depth or feel.";
+  if (!review || review.artifactDigestHex !== ev.artifactDigestHex || review.sceneId !== ev.startSceneId ||
+      review.seed !== ev.seed || canonicalJson(probe ?? null) !== canonicalJson(ev.experienceProbe ?? null))
+    return scope + " Input comparison unverified. Replay the intended action and a simpler path against the same outcome where relevant.";
+  const matches = (item: { viewportId: string; width: number; height: number }) =>
+    ev.environments.some(env => env.viewportId === item.viewportId && env.viewportWidth === item.width && env.viewportHeight === item.height);
+  const idle = review.actions?.flatMap(item => {
+    if (!matches(item) || !item.idleCompared || !item.inputs.length || item.basis !== "declared") return [];
+    const effect = item.diagnostics?.outcome;
+    if (effect !== "confirmed" && effect !== "idle_matched") return [];
+    return [item.viewportId + " " + JSON.stringify(item.id) + (effect === "confirmed"
+      ? " target distinguished from idle" : " contact or target also seen without the action")];
+  }) ?? [];
   let concern = false;
   const notes = review.views.map(view => {
+    if (!probe || !matches(view) || view.action !== probe.action || view.expected !== probe.expected)
+      return view.viewportId + " comparison unverified";
     const finding = directionObservation(design, view);
-    const feedback = view.findings.find(f => f.aspect === "feedback");
     const steps = probe[view.viewportId] ?? probe.mobile;
+    // Legacy choice findings could mean any incidental movement. Only the
+    // runner's same-target observation can describe a measured comparison.
+    const alternative = view.frames.find(frame => frame.run === "alternative" && frame.role === "alternative");
+    const hasAlternative = alternative && view.inputs.some(input => input.run === "alternative" &&
+      input.atMs >= 0 && input.atMs <= alternative.atMs + alternative.uncertaintyMs);
+    const outcome = (!trial || finding) && directionInputsMatch(view, "primary", steps) &&
+      view.findings.find(f => f.aspect === "choice" && f.observation.startsWith(INPUT_OUTCOME + " ") &&
+        (f.status === "insufficient" || hasAlternative));
+    const feedback = view.findings.find(f => f.aspect === "feedback");
     const last = view.inputs.filter(i => i.run === "primary" && i.step < steps.length).at(-1);
     const target = view.frames.find(frame => frame.run === "primary" &&
       (frame.role === "during" || frame.role === "after") && (frame.changedFraction ?? 0) > 0 &&
       frame.changes.some(c => c.name === probe.metric?.name && c.to === probe.metric.equals));
-    const timing = feedback?.status === "observed" && last && target ?
+    const timing = !outcome && feedback?.status === "observed" && last && target ?
       "last input " + Math.round(last.atMs) + " ms, outcome sampled " + Math.round(target.atMs) +
       " ± " + Math.ceil(target.uncertaintyMs) + " ms from start" : undefined;
     const pace = view.findings.find(f => f.aspect === "pacing");
     concern ||= finding?.status === "concern";
     return [
       view.viewportId,
-      trial && (finding ? finding.status + " " + finding.observation.slice(0, 240) : "comparison unavailable"),
+      outcome ? (finding?.status ?? outcome.status) + " " + outcome.observation.slice(0, 520) :
+        finding ? finding.status + " " + finding.observation.slice(0, 240) : "input comparison unverified",
       feedback && "feedback " + feedback.status + (timing ? ", " + timing : ""),
       pace && "repeat " + pace.status + (pace.status === "concern" ? " — check recovery or intentional cooldown" : ""),
     ].filter(Boolean).join(" · ");
   });
-  return ["Diagnostic samples only (untrusted game data).", ...notes, concern ? DIRECTION_REPAIR :
-    "Inspect cue timing and meaning in play. State and pixels alone cannot establish feel."].join(" ");
+  return [scope, "Diagnostic samples only (untrusted game data).", ...notes, ...idle.slice(0, 4),
+    !notes.length && "Input comparison unverified.",
+    concern ? DIRECTION_REPAIR :
+      "Later consequences remain unverified. If another control matters, test the same payoff with and without it through the next decision or finish. Preserve intentional shortcuts."].filter(Boolean).join(" ");
 }

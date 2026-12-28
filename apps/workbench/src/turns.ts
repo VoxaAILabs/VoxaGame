@@ -1,5 +1,6 @@
 import { createPointPaintPicker, pointPaintLabel, pointPaintValue } from "./studio-ux/point-paint.js";
 import { createRecentPlay } from "./recent-play.js";
+import { createRuleTrial } from "./rule-trial.js";
 import { buildLocalRetest, gameplayCandidate, supportsLocalRetest } from "./live-growth/gameplay-feedback.js";
 import {
   LiveStageProgressSnapshotSchema,
@@ -45,6 +46,7 @@ import {
   formatSpecValue,
   isBlankUninitializedProject,
   makeTurnToken,
+  type StreamNote,
   type TurnTimelineStep,
 } from "./state.js";
 import {
@@ -56,7 +58,7 @@ import {
   type ClientNaturalLanguageOutcome,
   type SyncStageProjectionOptions,
 } from "./session/creator-session-client.js";
-import type { PreviewSessionInfo, StageProjectionSnapshot, StudioProjectSnapshot } from "./types.js";
+import type { PendingRuleChange, PreviewSessionInfo, StageProjectionSnapshot, StudioProjectSnapshot } from "./types.js";
 import type { UiModeController } from "./ui-mode.js";
 import { getPendingAiSettingsWrite, waitForAiSettingsWrites } from "./settings/ai-settings-sync.js";
 import {
@@ -1582,6 +1584,7 @@ export function createTurnController(context: TurnControllerContext) {
   // Attachment IDs survive queue cloning, Plan cards and retry closures. Keep only
   // the small location record here, scoped to the active project session.
   interface StoredPointEditSample {
+    readonly suggestedControls?: readonly string[];
     readonly sample: StagePointEditSample;
     readonly stableObjectRef?: StableObjectRef;
     readonly verifiedEntityBinding?: VerifiedPointEditEntityBinding;
@@ -2466,6 +2469,61 @@ export function createTurnController(context: TurnControllerContext) {
   }
 
   let paintListener: AbortController | undefined;
+  // Reference pixels live only as long as the draft attachment. They never enter
+  // the chat payload, retry queue, saved conversation or a generation request here.
+  const modelReferences = new WeakMap<UserPromptImageAttachment, string>();
+  function getTuningReference(id: string) {
+    const att = drafts.workspace.attachments.find(a => a.id === id);
+    const entry = pointEditSamples.get(id);
+    const image = att && modelReferences.get(att);
+    const snap = projectState.snapshot;
+    if (!image || !entry || !snap || entry.sample.projectSessionId !== snap.projectSessionId ||
+        entry.sample.revision !== snap.pointers.previewRev) return;
+    return { image, label: entry.stableObjectRef?.label ?? tr("画面选区", "Scene selection") };
+  }
+  function renderAttachmentTools(att: UserPromptImageAttachment, entry?: StoredPointEditSample): void {
+    const snap = projectState.snapshot;
+    if (!snap || activeDraft() !== drafts.workspace || localState.composerMode !== "execute" ||
+        localState.composerAttachments.length !== 1) return;
+    function action(text: string, onClick: () => void) {
+      const button = document.createElement("button");
+      button.className = "composer-ref-action";
+      button.type = "button";
+      button.textContent = text;
+      button.addEventListener("click", () => {
+        if (activeDraft() !== drafts.workspace || drafts.workspace.attachments.length !== 1 ||
+            drafts.workspace.attachments[0] !== att || projectState.projectSwitching ||
+            projectState.snapshot?.projectSessionId !== snap?.projectSessionId) return;
+        onClick();
+      });
+      dom.composerAttachmentsRow.append(button);
+    }
+    const binding = entry?.verifiedEntityBinding;
+    if (entry && !entry.invalidatedReason && !entry.sample.candidateId && entry.sample.revision === snap.pointers.previewRev) {
+      const keys = entry.suggestedControls?.filter(key => snap.config?.specs.some(s => s.key === key));
+      if (keys?.length) action(binding ? tr("调这个物体", "Adjust object") : tr("查看可调项", "Show controls"), () => {
+        const current = projectState.snapshot;
+        if (!current || pointEditSamples.get(att.id) !== entry ||
+            current.pointers.previewRev !== entry.sample.revision || stage.getMountGeneration() !== entry.sample.mountGeneration ||
+            (binding && !checkPointEditStaticSessionState(current, entry, binding).ok)) {
+          shell.showToast(tr("画面已更新，请重新点选", "The scene changed. Pick the object again."));
+          return;
+        }
+        stageState.creatorTarget = { tab: "tuning", keys, attachmentId: att.id };
+        shell.setActiveTab("tuning");
+        context.tuning.renderTuningPanel();
+        dom.fullTuneList.closest(".clean-panel")?.scrollTo({ top: 0 });
+      });
+    }
+    const image = entry || att.id.startsWith("point-edit-att") ? modelReferences.get(att) : att.dataUrl;
+    if (image && snap.project.engineId === "three-3d" && /^data:image\/(?:png|jpeg|webp);base64,/i.test(image)) {
+      action(tr("用作 3D 参考", "Use for 3D"), () => {
+        const label = entry?.stableObjectRef?.label ?? (entry ? tr("画面选区", "Scene selection") : att.name);
+        context.assets.openModelReference(label || tr("参考图", "Reference image"), image);
+      });
+    }
+  }
+
   // A picker click is scoped to one local target. Keep that intent with the
   // draft if its attachments, composer mode, or active project change.
   const pickedPaint = new WeakMap<typeof drafts.workspace, { attachmentId: string; text: string; hex: string }>();
@@ -2502,7 +2560,8 @@ export function createTurnController(context: TurnControllerContext) {
       const name = document.createElement("span");
       name.className = "composer-att-name";
       const displayLabel = pointEntry
-        ? (items.length === 1 ? pointEntry.attachmentHint.chipLabel : tr("这是一张位置参考图", "Position reference snapshot"))
+        ? (items.length === 1 && pointEntry.attachmentHint.mode !== "pixel_reference"
+            ? pointEntry.attachmentHint.chipLabel : tr("位置参考", "Selected area"))
         : (att.name ?? tr("参考图", "Reference image"));
       name.textContent = displayLabel;
       name.title = pointEntry
@@ -2526,6 +2585,7 @@ export function createTurnController(context: TurnControllerContext) {
 
       chip.append(img, name, rm);
       dom.composerAttachmentsRow.appendChild(chip);
+      renderAttachmentTools(att, pointEntry);
       const paint = pointEntry?.attachmentHint.paint;
       if (paint && pointEntry?.verifiedEntityBinding && !pointEntry.invalidatedReason &&
           items.length === 1 && draft === drafts.workspace && localState.composerMode === "execute") {
@@ -2727,6 +2787,8 @@ export function createTurnController(context: TurnControllerContext) {
       });
       if (!isCurrent()) return;
       if (!res.ok) throw new Error(tr("宿主未能开启新对话", "Host failed to start a new chat"));
+      pendingRuleTrial?.expire();
+      pendingRuleTrial = undefined;
       context.stream.clearHistory();
       context.stream.clearNotes();
       context.stream.collapseSavedTimelines();
@@ -2776,12 +2838,12 @@ export function createTurnController(context: TurnControllerContext) {
     }
   }
 
-  function captureTimelineSnapshot(status: "done" | "error" | "cancelled" | "limit_reached"): {
+  function captureTimelineSnapshot(status: NonNullable<StreamNote["timelineStatus"]>): {
     timeline?: TurnTimelineStep[];
     timelineDurationSec?: number;
     timelineTokens?: number;
     timelineStepCount?: number;
-    timelineStatus?: "done" | "error" | "cancelled" | "limit_reached";
+    timelineStatus?: NonNullable<StreamNote["timelineStatus"]>;
   } {
     if (turnState.liveTimeline.length === 0) return {};
     finalizeRunningTimelineSteps(status === "error" ? "error" : "done");
@@ -3229,6 +3291,36 @@ export function createTurnController(context: TurnControllerContext) {
     }
   }
 
+  let pendingRuleTrial: ReturnType<typeof createRuleTrial> | undefined;
+
+  function offerRuleTrial(sessionId: string, { candidate, prompt, ruleIds, change, durationSec }: PendingRuleChange,
+    timeline?: ReturnType<typeof captureTimelineSnapshot>) {
+    if (projectState.snapshot?.projectSessionId !== sessionId || !ruleIds.length ||
+        (pendingRuleTrial?.sessionId === sessionId && pendingRuleTrial.attemptId === candidate.attemptId)) return;
+    const { candidateSourceRev, ...baseline } = candidate;
+    const ruleNames = ruleIds
+      .map((id) => projectState.snapshot?.constraints?.lockedRules.find((r) => r.id === id)?.statement ?? id)
+      .join("；");
+    const message = change
+      ? tr(`玩法从「${change.from}」改为「${change.to}」`, `Change the rule from “${change.from}” to “${change.to}”`)
+      : tr(`试改涉及这些创作护栏：${ruleNames}`, `This draft changes the following constraints: ${ruleNames}`);
+    // Never replay the composer transaction (attachments, moment, plan,
+    // submit hooks or retry). Approval is a new local verification only.
+    const trial = createRuleTrial(context, sessionId, baseline, beforeSubmit =>
+      runAiAgentTurn(prompt, {
+        authorizedRuleChangeIds: ruleIds,
+        resumeFromCandidateSourceRev: candidateSourceRev, resumeCandidateBaseline: baseline,
+        initialPhaseLabel: tr("重新验收试改", "Verifying the draft"),
+        beforeSubmit, disableAutoRetry: true, ruleTrial: trial,
+      }));
+    pendingRuleTrial?.expire();
+    pendingRuleTrial = trial;
+    context.stream.addNote("agent", message, {
+      ...timeline, ...(durationSec ? { timelineDurationSec: durationSec } : {}),
+      timelineStatus: "choice", ruleTrial: trial.view,
+    });
+  }
+
   async function runAiAgentTurn(
     prompt: string,
     opts?: {
@@ -3253,6 +3345,7 @@ export function createTurnController(context: TurnControllerContext) {
         screenshotDataUrls?: string[];
       };
       authorizedRuleChangeIds?: string[];
+      ruleTrial?: ReturnType<typeof createRuleTrial>;
       approvedPlanId?: string;
       onStarted?: () => void;
       onAttemptStarted?: (attemptId: string) => void;
@@ -3495,8 +3588,8 @@ export function createTurnController(context: TurnControllerContext) {
         ...(opts?.approvedPlanId ? { approvedPlanId: opts.approvedPlanId } : {}),
         effortMode: effectiveEffortMode,
         ...(effectiveDepthMode ? { depthMode: effectiveDepthMode } : {}),
-        verificationTrack: candidate ? "full_gate" : "auto",
-        maxAiRepairRounds: 2,
+        verificationTrack: candidate || approvingLockedRules ? "full_gate" : "auto",
+        maxAiRepairRounds: approvingLockedRules ? 0 : 2,
         turnToken,
       };
       const outbound = localRepair && selection ? buildLocalRetest(workingSnap, selection.progress, turnToken) : submitReq;
@@ -3505,6 +3598,11 @@ export function createTurnController(context: TurnControllerContext) {
 
       if (projectState.snapshot?.projectSessionId !== origSessionId) {
         return;
+      }
+      if (res.attemptId && !res.workspaceConflict && pendingRuleTrial) {
+        if (opts?.ruleTrial === pendingRuleTrial && res.committed) pendingRuleTrial.confirm();
+        else pendingRuleTrial.expire();
+        pendingRuleTrial = undefined;
       }
       if (localRepair && !res.committed) {
         cannotRetest();
@@ -3516,6 +3614,11 @@ export function createTurnController(context: TurnControllerContext) {
         return;
       }
       if (res.errorCode === "STALE_FAILURE_CANDIDATE") {
+        if (opts?.ruleTrial) {
+          opts.ruleTrial.expire();
+          await context.projects.refreshSnapshot(origSessionId);
+          return;
+        }
         await showStaleFailureCandidate(origSessionId, opts?.resumeCandidateBaseline);
         return;
       }
@@ -3625,10 +3728,13 @@ export function createTurnController(context: TurnControllerContext) {
           legacyRun || (localRepair && playing) ? tr(`v${revision} 已可试玩，当前这局正在继续。`, `v${revision} is ready. Your current game continues.`) : "",
           ...draftNotices,
         ].filter(Boolean).join(" ");
+        const verifiedChange = approvingLockedRules
+          ? tr(`试改已通过验收，已保存为 v${revision}。`, `Checks passed. Saved the changes as v${revision}.`)
+          : undefined;
         context.stream.addNote(
           "agent",
           localRepair ? tr(`重测通过，已保存为 v${revision}。`, `Retest passed. Saved v${revision}.`) :
-            `${res.assistantMessage || res.revision.summary}${repairNote}`,
+            verifiedChange ?? `${res.assistantMessage || res.revision.summary}${repairNote}`,
           {
             ...settledTimeline,
             aiRevision: revision,
@@ -3642,7 +3748,7 @@ export function createTurnController(context: TurnControllerContext) {
         updateContextPressure(res.usage?.contextInputTokens);
         void desktop.notifyTurnFinished?.({
           title: tr(`${latest.project.name} · v${revision} 已可试玩`, `${latest.project.name} · v${revision} Ready to Play`),
-          body: (res.assistantMessage || res.revision.summary).replace(/\s+/g, " ").slice(0, 140),
+          body: (verifiedChange || res.assistantMessage || res.revision.summary).replace(/\s+/g, " ").slice(0, 140),
           ok: true,
         }).catch(() => {});
         if (!playing) {
@@ -3659,39 +3765,11 @@ export function createTurnController(context: TurnControllerContext) {
               preview.artifactDigestHex === res.revision.artifactDigestHex) shell.showToast(tr(`已更新至 v${revision}`, `Updated to v${revision}`));
         }
       } else if (res.errorCode === "LOCKED_RULE_VIOLATION" && res.violatedRuleIds?.length && res.lockedRuleCandidate) {
-        const { candidateSourceRev, ...baseline } = res.lockedRuleCandidate;
-        const ruleIds = res.violatedRuleIds;
-        const settledTimeline = captureTimelineSnapshot("error");
-        const ruleNames = ruleIds
-          .map((id) => projectState.snapshot?.constraints?.lockedRules.find((r) => r.id === id)?.statement ?? id)
-          .join("；");
-        const change = res.gameplayRuleChange;
-        const message = change
-          ? tr(`玩法从「${change.from}」改为「${change.to}」`, `Change the rule from “${change.from}” to “${change.to}”`)
-          : tr(`候选版本请求变更这些创作护栏：${ruleNames}`, `This draft changes the following constraints: ${ruleNames}`);
-        context.stream.addNote("agent", message, {
-          ...settledTimeline,
-          subtext: change
-            ? tr("确认后会重新试玩这份候选版本。通过后才会更新当前版本。",
-                "Confirm to replay this draft. It replaces the current version only if it passes.")
-            : tr("确认后会继续验收已完成的候选版本，保留本轮进度。", "Confirm to resume verification of the saved draft."),
-          actionLabel: tr("确认变更并继续", "Confirm and continue"),
-          onAction: () => {
-            const current = projectState.snapshot;
-            if (current?.projectSessionId !== origSessionId) return;
-            if ((current.pointers.previewRev ?? 0) !== baseline.baseRevision ||
-                current.pointers.casVersion !== baseline.baseCasVersion) {
-              void showStaleFailureCandidate(origSessionId, baseline);
-              return;
-            }
-            void runAiAgentTurn(prompt, {
-              ...opts,
-              authorizedRuleChangeIds: [...new Set([...(opts?.authorizedRuleChangeIds ?? []), ...ruleIds])],
-              resumeFromCandidateSourceRev: candidateSourceRev,
-              resumeCandidateBaseline: baseline,
-            });
-          },
-        });
+        offerRuleTrial(origSessionId, {
+          prompt: submitReq.originalPrompt ?? submitReq.prompt, candidate: res.lockedRuleCandidate,
+          ruleIds: [...new Set([...(opts?.authorizedRuleChangeIds ?? []), ...res.violatedRuleIds])],
+          ...(res.gameplayRuleChange ? { change: res.gameplayRuleChange } : {}),
+        }, captureTimelineSnapshot("choice"));
       } else {
         const termination = classifyTurnTermination(res, turnState.activeTurnCancelledLocally);
         if (termination.kind === "user_cancelled" || termination.kind === "budget_limit") {
@@ -3849,6 +3927,11 @@ export function createTurnController(context: TurnControllerContext) {
         return;
       }
       const msg = err instanceof Error ? err.message : String(err);
+      if (opts?.ruleTrial && msg.includes("STALE_FAILURE_CANDIDATE")) {
+        opts.ruleTrial.expire();
+        await context.projects.refreshSnapshot(origSessionId);
+        return;
+      }
       if (msg.includes("PLAN_STALE")) {
         await showStalePlan(prompt, origSessionId, opts);
       } else if (msg.includes("STALE_FAILURE_CANDIDATE")) {
@@ -5677,6 +5760,7 @@ export function createTurnController(context: TurnControllerContext) {
     const { selectedObject, ...pixelSample } = result.sample;
     const keepReference = verifiedBinding || !candidateBinding;
     const entry: StoredPointEditSample = {
+      ...(result.suggestedControls ? { suggestedControls: result.suggestedControls } : {}),
       sample: keepReference && selectedObject ? result.sample : pixelSample,
       ...(keepReference && result.stableObjectRef ? { stableObjectRef: result.stableObjectRef } : {}),
       attachmentHint,
@@ -5693,6 +5777,8 @@ export function createTurnController(context: TurnControllerContext) {
         : {}),
     };
     pointEditSamples.set(attached.attachmentId, entry);
+    const attachment = drafts.workspace.attachments.find(a => a.id === attached.attachmentId);
+    if (attachment && result.cleanReference) modelReferences.set(attachment, result.cleanReference);
     renderComposerAttachments();
     const recordLabelTiming = () => {
       if (result.selectionEndedAtMs !== undefined) {
@@ -5826,6 +5912,10 @@ export function createTurnController(context: TurnControllerContext) {
   }
 
   function clearPromptQueueAndRetry(reason = "workspace_reset"): void {
+    if (reason === "account_change" || reason === "workspace_reset") {
+      pendingRuleTrial?.expire();
+      pendingRuleTrial = undefined;
+    }
     dispatchingQueuedPrompt = null;
     queueBusyRecovery = null;
     offeredReviewSessionId = null;
@@ -5890,6 +5980,7 @@ export function createTurnController(context: TurnControllerContext) {
     onProjectDraftChanged,
     setAttachmentOwner,
     getDraftAttachments,
+    getTuningReference,
     setDraftAttachments,
     clearDraftAttachments,
     isReadingDraftAttachments,
@@ -5901,6 +5992,7 @@ export function createTurnController(context: TurnControllerContext) {
     beginTurnTimeline,
     bindEvents,
     getTurnReadyProject,
+    offerRuleTrial,
     handleCompactChatSession,
     handleComposerEnhance,
     handleComposerEnhanceUndo,

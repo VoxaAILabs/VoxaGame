@@ -38,7 +38,7 @@ it("requires explicit retry after interruption and stops a session after repeate
   const storage = createMemoryStorageAdapter({"voxa:play:unfinished":"prior"});
   const client = new FakePlayFeedClient({pages:[{batchId:"batch",catalogRevision:1,nextCursor:null,cards:[makeFixtureCard(0)]}]});
   const mountFactory = new FakePlayMountFactory(clock,{autoHandshake:false,autoReveal:false});
-  const controller = new PlayFeedController({clock,client,mountFactory,storage});
+  const controller = new PlayFeedController({clock,client,mountFactory,storage,bootTimeoutMs:8_000});
   await controller.start();
   expect(mountFactory.createdMounts).toHaveLength(0);
   for (let i=0;i<2;i++) {

@@ -29,10 +29,10 @@ function example(): Parameters<typeof reviewFindings>[0] {
   };
 }
 
-it("distinguishes scope, repeated frozen feedback, possible bypass and missing real failure",()=>{
+it("distinguishes frozen feedback from a verified bypass or a real failure",()=>{
   const findings=reviewFindings(example());
   expect(Object.fromEntries(findings.map(f=>[f.aspect,f.status]))).toEqual({
-    intent:"insufficient",feedback:"observed",pacing:"concern",choice:"insufficient",skip:"concern",
+    intent:"insufficient",feedback:"observed",pacing:"concern",choice:"insufficient",skip:"insufficient",
     "failure-restart":"insufficient",audio:"not-applicable",
   });
   expect(findings.find(f=>f.aspect==="choice")!.suggestion).toContain("save fuel");
@@ -71,7 +71,8 @@ it("does not attribute state drift to identical controls or a missing alternativ
   data.distinctInputs = true;
   expect(reviewFindings(data).find(f => f.aspect === "choice")!.status).toBe("insufficient");
   outcome.phase = "failed";
-  expect(reviewFindings(data).find(f => f.aspect === "choice")!.status).toBe("observed");
+  // A different phase alone cannot verify the effect on the named outcome.
+  expect(reviewFindings(data).find(f => f.aspect === "choice")!.status).toBe("insufficient");
   outcome.phase = outcome.tick = null;
   expect(reviewFindings(data).find(f => f.aspect === "choice")!.status).toBe("insufficient");
 });
@@ -86,12 +87,15 @@ it("compares delivered holds and the same metric, without equating a shorter sam
     schemaVersion: 1 as const, seed: 1, sceneId: "main", tick, phase: "playing" as const,
     metrics: { committed }, objects: [], recentEvents: [],
   });
-  const primary = { start: snapshot(1, false), end: snapshot(7, true), holds: [410], horizonMs: 510 };
-  const other = { ...primary, holds: [35] };
-  const status = (patch: Partial<typeof other>) => reviewFindings({ ...data, paired: { primary, other: { ...other, ...patch } } })
+  const primary = { start: snapshot(1, false), end: snapshot(7, true), delivered: true, holds: [410], horizonMs: 510 };
+  const other = { ...primary, holds: [35], outcome: "sampled" as const };
+  const status = (patch: Partial<typeof other>) => reviewFindings({ ...data,
+    primary, alternate: { sample: { ...other, ...patch }, probe: data.request.alternative! } })
     .find(f => f.observation.startsWith("Input comparison"));
   expect(status({})).toMatchObject({ status: "concern", observation: expect.stringContaining("410 vs 35 ms") });
   expect(status({ holds: [405] })?.status).toBe("insufficient");
+  expect(status({ delivered: false })?.status).toBe("insufficient");
+  expect(status({ end: { ...other.end, seed: 2 } })?.status).toBe("insufficient");
   expect(status({ start: snapshot(1, true) })?.status).toBe("insufficient");
   expect(status({ horizonMs: 150 })?.status).toBe("insufficient");
   const earlier = data.view.frames.find(f => f.run === "alternative" && f.role === "during")!;

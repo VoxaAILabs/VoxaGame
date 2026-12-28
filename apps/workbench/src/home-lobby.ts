@@ -1,8 +1,3 @@
-import {
-  LOCAL_HARBOR_POST_SKELETON_ID,
-  LOCAL_PLAYABLE_PILOTS,
-  LOCAL_RULE_PUZZLE_SKELETON_ID,
-} from "@pressmake/protocol";
 import type { WorkbenchLocale } from "./i18n.js";
 import { engineShortDimensionLabel } from "./rail-templates-craft/index.js";
 import { formatAbsoluteTimestamp, formatRelativeTime } from "./state.js";
@@ -17,24 +12,6 @@ import {
   openVoxa3dExternal,
   type ExternalUrlOpenerLike,
 } from "./voxa3d-promo.js";
-
-const NEON_INSPO_PROMPT_ZH = "做一个快节奏 2D 霓虹战机躲避弹幕生存游戏";
-const NEON_INSPO_PROMPT_EN = "Make a fast-paced 2D neon starfighter bullet-hell survival game";
-
-export type HomeInspoKey = "harbor" | "clockwork" | "neon";
-
-export function getHomeInspirationPrompt(key: HomeInspoKey, locale: WorkbenchLocale = "zh-CN"): string {
-  const isEn = locale === "en-US";
-  if (key === "harbor") {
-    const pilot = LOCAL_PLAYABLE_PILOTS[LOCAL_HARBOR_POST_SKELETON_ID];
-    return isEn ? pilot.welcomeExampleEn : pilot.welcomeExampleZh;
-  }
-  if (key === "clockwork") {
-    const pilot = LOCAL_PLAYABLE_PILOTS[LOCAL_RULE_PUZZLE_SKELETON_ID];
-    return isEn ? pilot.welcomeExampleEn : pilot.welcomeExampleZh;
-  }
-  return isEn ? NEON_INSPO_PROMPT_EN : NEON_INSPO_PROMPT_ZH;
-}
 
 export interface SharedComposerNodes {
   readonly homeAttachmentsSlot: HTMLElement;
@@ -109,41 +86,6 @@ export function createHomeSharedToolsController(
   };
 }
 
-export function bindHomeInspirationChips(options: {
-  container: HTMLElement | null | undefined;
-  inputEl: HTMLTextAreaElement | null | undefined;
-  getLocale: () => WorkbenchLocale;
-  onBeforeFill?: () => void;
-}): () => void {
-  const { container, inputEl, getLocale, onBeforeFill } = options;
-  if (!container || !inputEl) return () => {};
-
-  const onClick = (ev: Event) => {
-    const target = ev.target as Element | null;
-    const chip = target?.closest?.<HTMLButtonElement>("[data-home-inspo]");
-    if (!chip) return;
-    const key = chip.dataset.homeInspo as HomeInspoKey | undefined;
-    if (key !== "harbor" && key !== "clockwork" && key !== "neon") return;
-    if (inputEl.value.trim().length > 0) {
-      // Never overwrite user's non-whitespace draft, selection, style, or attachments.
-      inputEl.focus();
-      return;
-    }
-    onBeforeFill?.();
-    const prompt = getHomeInspirationPrompt(key, getLocale());
-    inputEl.value = prompt;
-    inputEl.dispatchEvent(new Event("input", { bubbles: true }));
-    inputEl.focus();
-    const end = inputEl.value.length;
-    if (typeof inputEl.setSelectionRange === "function") {
-      inputEl.setSelectionRange(end, end);
-    }
-  };
-
-  container.addEventListener("click", onClick);
-  return () => container.removeEventListener("click", onClick);
-}
-
 export function bindHomeFooterExternalLink(options: {
   linkEl: HTMLElement | null | undefined;
   desktop: ExternalUrlOpenerLike | null | undefined;
@@ -203,6 +145,7 @@ export function isValidHomeCoverDataUrl(url: string | null | undefined): url is 
 }
 
 export interface HomeRecentsControllerOptions {
+  readonly resume?: { container: HTMLElement; button: HTMLButtonElement; name: HTMLElement };
   readonly sectionEl: HTMLElement | null | undefined;
   readonly listEl: HTMLElement | null | undefined;
   readonly getSurface: () => WorkbenchSurface;
@@ -445,6 +388,14 @@ export function createHomeRecentsController(options: HomeRecentsControllerOption
     const locale = options.getLocale();
     const allProjects = options.getManagedProjects();
     const topFour = allProjects.filter((p) => !p.missing).slice(0, 4);
+    if (options.resume) {
+      const { container, button, name } = options.resume;
+      const latest = topFour[0];
+      container.hidden = !latest;
+      name.textContent = latest ? resolveDisplayedProjectName(latest, locale) : "";
+      button.title = name.textContent;
+      button.onclick = latest ? () => options.onOpenProject(latest) : null;
+    }
     const identity = JSON.stringify(topFour.map((p) => [makeRecentKey(p), p.previewRev ?? null, p.updatedAt]));
     const coverChanged = opts?.notifyOrdinaryRefresh && invalidateIfOrdinaryCoverChanged(topFour);
     if (identity !== topFourIdentity || coverChanged) {

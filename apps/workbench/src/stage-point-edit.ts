@@ -161,6 +161,8 @@ export interface StagePointEditAttachmentResult {
   readonly captureStartedAtMs?: number;
   readonly selectionEndedAtMs?: number;
   readonly croppedPngDataUrl: string;
+  readonly cleanReference?: string;
+  readonly suggestedControls?: readonly string[];
   readonly stableObjectRef?: StableObjectRef;
   readonly verifiedEntityBinding?: VerifiedPointEditEntityBinding;
 }
@@ -189,6 +191,7 @@ export interface StagePointEditControllerDeps {
   readonly onBeforeOpen?: () => void;
   readonly onActiveChange?: (active: boolean) => void;
   readonly onAttachSample: (result: StagePointEditAttachmentResult) => boolean;
+  readonly wantsCleanReference?: () => boolean;
   readonly showToast: (message: string, durationMs?: number) => void;
   readonly loadImage?: (dataUrl: string) => Promise<CanvasImageSource | AnnotatorImageSource>;
   readonly createCanvas?: (width: number, height: number) => PointEditCropCanvasLike;
@@ -479,6 +482,7 @@ function defaultCreatePointEditCanvas(width: number, height: number): PointEditC
 }
 
 export function renderPointEditCroppedPng(params: {
+  readonly unmarked?: boolean;
   readonly baseImage: CanvasImageSource | AnnotatorImageSource;
   readonly layout: ImageCropLayout;
   readonly interactionKind: PointEditInteractionKind;
@@ -497,6 +501,8 @@ export function renderPointEditCroppedPng(params: {
   const { x: sx, y: sy, width: sw, height: sh } = params.layout.cropPx;
   ctx.clearRect(0, 0, width, height);
   ctx.drawImage(params.baseImage, sx, sy, sw, sh, 0, 0, width, height);
+  // Keep any guides for the conversational edit out of image-to-model input.
+  if (params.unmarked) return canvas.toDataURL("image/png");
 
   ctx.save();
   const t = params.layout.targetInCropPx;
@@ -1711,7 +1717,24 @@ export function createStagePointEditController(
       return;
     }
 
+    // Legacy games may draw a map and other HUD layers on separate canvases.
+    // A single projected owner can suggest controls or a crop. This never
+    // qualifies as a verified pick or changes the scope of an edit command.
+    const aligned = resolvedProjection && (activeSession.coordSpace === "game-content" ||
+      (!resolvedProjection.viewport.contentRect &&
+        Math.abs(resolvedProjection.viewport.cssWidth - activeSession.contentRect.width) <= 1 &&
+        Math.abs(resolvedProjection.viewport.cssHeight - activeSession.contentRect.height) <= 1));
+    const objects = aligned ? resolvedProjection?.objects ?? [] : [];
+    const targets = point ? objects.filter(o => {
+      const b = o.screenBounds;
+      return b && o.visible !== false && o.kind !== "scene" && o.kind !== "camera" &&
+        point.x >= b.x && point.x <= b.x + b.w && point.y >= b.y && point.y <= b.y + b.h;
+    }) : [];
+    const subject = verifiedEntityBinding ? objects.find(o => o.objectId === verifiedEntityBinding?.entityId)
+      : targets.length === 1 ? targets[0] : undefined;
+    const suggestedControls = subject?.tuningKeys?.filter(key => objects.filter(o => o.tuningKeys?.includes(key)).length === 1);
     let croppedPngDataUrl: string;
+    let cleanReference: string | undefined;
     try {
       const layout = mapNormalizedRectToImageCrop({
         normalizedRect: selection.normalizedRect,
@@ -1737,6 +1760,22 @@ export function createStagePointEditController(
       return;
     }
 
+    if (deps.wantsCleanReference?.()) {
+      try {
+        const reference = renderPointEditCroppedPng({
+          baseImage: activeSession.baseImage,
+          layout: mapNormalizedRectToImageCrop({
+            normalizedRect: subject?.screenBounds ?? selection.normalizedRect,
+            contentRect: activeSession.contentRect, captureRect: activeSession.captureRect,
+            imagePx: activeSession.imagePx, contextPaddingRatio: 0.05, minPaddingPx: 4,
+          }),
+          interactionKind: selection.interactionKind, createCanvas: createCanvasFn, unmarked: true,
+        });
+        if (validateAnnotatedPngDataUrl(reference).ok) cleanReference = reference;
+      } catch {
+        // The conversational selection remains usable if generating the optional reference fails.
+      }
+    }
     const sample: StagePointEditSample = {
       projectSessionId: activeSession.projectSessionId,
       mountGeneration: activeSession.mountGeneration,
@@ -1766,6 +1805,8 @@ export function createStagePointEditController(
       captureStartedAtMs: activeSession.captureStartedAtMs,
       selectionEndedAtMs,
       croppedPngDataUrl,
+      ...(cleanReference ? { cleanReference } : {}),
+      ...(suggestedControls?.length ? { suggestedControls } : {}),
       ...(selectedMatch ? { stableObjectRef: selectedMatch.stableObjectRef } : {}),
       ...(verifiedEntityBinding ? { verifiedEntityBinding } : {}),
     });

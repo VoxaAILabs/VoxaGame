@@ -1,0 +1,189 @@
+/* Stage first, with the same preview frame and chat session across tabs and modes. */
+html[data-ui-mode="creator"] #appWindow[data-surface="workspace"] {
+  --stream-width: clamp(300px, 26.67vw, 420px);
+  --stage-gutter: clamp(12px, 1.4vw, 22px);
+  --hl-titlebar-h: clamp(48px, 6.67vh, 60px);
+  --selection-line: #ffda43;
+  &[data-theme="light"] { --selection-line: #946100; }
+
+  &:not(.stage-fullscreen, .stage-theatre, [data-active-tab="assets"]) > #creator-workspace.workspace {
+    grid-template-columns: minmax(0, 1fr) var(--stream-width);
+  }
+  & #stage-pane { order: -1; }
+
+  /* Assets takes the full width before the tab classes settle. Hide the iframe
+     in that same layout pass so a hidden game never receives a spurious resize. */
+  &[data-active-tab="assets"] #view-game { display: none; }
+
+  & .chat-pane {
+    border-right: none;
+    border-left: 1px solid var(--pm-line);
+  }
+
+  /* Keep the three stage controls in one stable location, including full-width Assets. */
+  & > #workbench-titlebar {
+    background: var(--pm-pane);
+    border-color: var(--pm-line);
+  }
+  & #btn-rail-home {
+    width: 34px;
+    height: 34px;
+    padding: 0;
+    justify-content: center;
+    border-radius: 9px;
+    background: var(--pm-craft-tonal-btn);
+    color: var(--pm-text);
+  }
+  & #btn-rail-home:hover { background: var(--pm-craft-tonal-btn-hover); }
+  & #btn-rail-home .pm-back-chevron { font-size: 24px; font-weight: 400; }
+  & #btn-rail-home span:last-child {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  & #btn-open-project-top { font-size: 15px; }
+  & #tb-ws-left { gap: 10px; }
+  & #btn-export-zip {
+    height: 33px;
+    padding: 0 14px;
+    gap: 8px;
+    border-radius: 9px;
+    font-size: 13px;
+  }
+  & #btn-export-zip::before {
+    content: "";
+    width: 15px;
+    height: 15px;
+    background: currentColor;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 18' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round' fill='none'%3E%3Cpath d='M5 7H2v9h14V7h-3M9 11V1m-4 4 4-4 4 4'/%3E%3C/svg%3E") center / contain no-repeat;
+  }
+  & #stage-tabs {
+    padding: 0;
+    gap: 12px;
+    background: transparent;
+    border: none;
+  }
+  & #stage-tabs .tab {
+    padding: 0 10px;
+    height: 32px;
+    font-size: 14px;
+    color: var(--pm-text-2);
+    background: none;
+  }
+  & #stage-tabs .tab:is(:hover, .active) { color: var(--pm-text); }
+  & #stage-tabs .tab.active::before {
+    content: "";
+    position: absolute;
+    left: 50%;
+    bottom: -5px;
+    transform: translateX(-50%);
+    width: 28px;
+    height: 2px;
+    background: var(--selection-line);
+  }
+
+  /* Leave the live progress surface and its visibility rules intact. */
+  & #stage-floating-hud {
+    order: -1;
+    min-height: 48px;
+    padding: 0 var(--stage-gutter);
+    border: 0;
+  }
+  & #stage-hud-hint { font-size: 12px; color: var(--pm-text-2); }
+  & .stage-hud-actions > button { height: 31px; font-size: 13px; }
+  & #btn-stage-point-edit {
+    background: var(--pm-craft-tonal-btn);
+    color: var(--pm-text);
+  }
+  & #btn-stage-point-edit:is(:hover, [aria-pressed="true"]) {
+    background: var(--pm-craft-tonal-btn-active);
+  }
+  &:not(.stage-fullscreen, .stage-theatre) #stage-canvas-shell {
+    padding: 10px var(--stage-gutter);
+  }
+  & #quick-tune-strip {
+    border-top: none;
+    min-height: 34px;
+    height: 34px;
+    padding: 3px var(--stage-gutter) 6px;
+    background: var(--pm-craft-stage-glass);
+  }
+  & #quick-sliders {
+    gap: 22px;
+    overflow-x: auto;
+    padding-block: 5px;
+    scrollbar-width: thin;
+  }
+  & .quick-slider-item {
+    flex: 0 1 auto;
+    min-width: 144px;
+    gap: 8px;
+  }
+  & .quick-slider-item.quick-choice-item { flex: 1 1 340px; }
+  &[data-active-tab="game"] .stream-result-play[aria-current="true"]:not(:has(img)) { display: none; }
+  & .stream-result-play[aria-current="true"] span::before { content: none; }
+  & .quick-slider-item label { font-size: 12px; }
+  & .quick-slider-item input[type="range"] { max-width: 108px; }
+  & .quick-slider-item .val { font: 12px var(--hl-font); color: var(--pm-text-2); min-width: 0; }
+
+  & .chat-pane > .chat-pane-header {
+    min-height: 48px;
+    border-bottom: 1px solid var(--pm-line);
+    padding: 0 12px 0 20px;
+    color: var(--pm-text);
+    font-size: 14px;
+    font-weight: 620;
+  }
+  & .chat-pane-header #btn-chat-new { color: var(--pm-text-2); font-size: 12px; }
+  & .chat-pane-header #btn-chat-new:disabled { color: var(--pm-stream-disabled); }
+  & .chat-scroll { padding-inline: 18px; }
+  & .msg-user, & .msg-agent, & #composer-input {
+    font-size: 14px;
+    line-height: 1.65;
+  }
+  & .composer-wrap { padding: 10px 16px 16px; }
+  & #composer-box { padding: 13px; }
+  & #btn-composer-send { width: 32px; height: 32px; }
+
+  @media (max-width: 1050px), (max-height: 680px) {
+    --stage-gutter: 10px;
+    & #stage-floating-hud, & .chat-pane > .chat-pane-header { min-height: 38px; }
+    & #stage-tabs { gap: 2px; }
+    & #stage-tabs .tab { font-size: 13px; padding: 0 8px; }
+    & #tb-ws-left { gap: 4px; }
+    & .stage-hud-actions > button { height: 28px; font-size: 12px; }
+    & #quick-sliders { gap: 12px; }
+    & .chat-scroll { padding-inline: 14px; }
+    & .composer-wrap { padding: 8px 10px 10px; }
+    & #composer-box { padding: 10px; }
+  }
+
+  /* HUD width also changes with the tuning drawer. Keep icons named and reachable. */
+  @container (max-width: 450px) {
+    & .stage-hud-actions .stage-hud-btn-label {
+      position: absolute;
+      clip-path: inset(50%);
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+    }
+    & .stage-hud-actions > button:not(#btn-stage-more) { width: 29px; padding: 0; }
+    & #stage-hud-hint { display: none; }
+  }
+  @media (max-width: 680px) {
+    &:not(.stage-fullscreen, .stage-theatre, [data-active-tab="assets"]) > #creator-workspace.workspace {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: minmax(0, 3fr) minmax(220px, 2fr);
+    }
+    & .chat-pane { border: none; border-top: 1px solid var(--pm-line); }
+    & .chat-pane > .chat-pane-header { min-height: 30px; height: 30px; }
+    & .chat-scroll { padding-block: 8px; }
+    & #btn-export-zip { padding: 0 10px; }
+    & #btn-export-zip::before { display: none; }
+    & #stage-tabs .tab { padding: 0 6px; }
+    & #btn-open-project-top { font-size: 13px; padding-inline: 3px; }
+    & #btn-rail-home { width: 26px; height: 28px; }
+  }
+}

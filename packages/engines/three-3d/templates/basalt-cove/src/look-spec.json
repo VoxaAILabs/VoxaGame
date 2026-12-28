@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "presetId": "standard-pbr",
+  "iblPreset": "golden-coast",
+  "worldTheme": "daylight-general",
+  "lighting": "daylight",
+  "setting": "land",
+  "postProcess": {
+    "bloom": false,
+    "grade": "aces-clean"
+  },
+  "outlines": "none",
+  "wetReflections": "planar-coplanar",
+  "directorBrief": "Basalt Cove. Natural coastal daylight, wet stratified stone, scanned gravel, AgX and planar reflections. Use the independent shallow-water and chassis solvers."
+}

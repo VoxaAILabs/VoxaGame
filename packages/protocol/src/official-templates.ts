@@ -80,6 +80,16 @@ export const OFFICIAL_WEB_TEMPLATES = Object.freeze([
     gradient: "linear-gradient(135deg, #121a2a 0%, #e64663 55%, #4fd1ff 100%)",
     starterPrompt: "Add a midnight coastal highway tunnel with neon checkpoint gates and a fourth widebody drift coupe.",
   },
+  {
+    templateId: "basalt-cove",
+    featuredRank: 8,
+    templateVersion: "wave-c2-v1",
+    title: "Basalt Cove",
+    engine: "three-3d",
+    description: "Drive a survey truck over wet basalt and through the Atlantic surf.",
+    gradient: "linear-gradient(135deg, #13232b 0%, #36636a 52%, #b88b55 100%)",
+    starterPrompt: "Add a trail of rescue flares along the coast and a stranded crew to reach before the tide rises.",
+  },
 ] as const);
 
 export type WebFlagshipId = typeof OFFICIAL_WEB_TEMPLATES[number]["templateId"];

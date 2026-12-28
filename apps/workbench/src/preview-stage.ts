@@ -476,6 +476,7 @@ export function createPreviewStage(context: PreviewStageContext) {
     hintText: dom.pointEditHintText,
     cancelButton: dom.btnPointEditCancel,
     toggleButton: dom.btnStagePointEdit,
+    wantsCleanReference: () => projectState.snapshot?.project.engineId === "three-3d",
     stageFrameBox: dom.stageFrameBox,
     stageFrame: dom.stageFrame,
     getProjectSessionId: () => projectState.snapshot?.projectSessionId ?? null,
@@ -509,7 +510,9 @@ export function createPreviewStage(context: PreviewStageContext) {
         return false;
       }
       clearSelectionUi();
-      shell.showToast(tr("已附上选区。请在对话中描述想改的内容。", "Selection attached. Describe what you'd like to change in chat."), 3200);
+      if (shellState.activeTab === "tuning" && stageState.creatorTarget?.tab === "tuning" && stageState.creatorTarget.attachmentId) {
+        shell.setActiveTab("game");
+      }
       return true;
     },
     showToast: (msg, durationMs) => shell.showToast(msg, durationMs),
@@ -4591,6 +4594,10 @@ export function createPreviewStage(context: PreviewStageContext) {
     });
     stage.bridge.onProjection((proj) => {
       if (localState.stageTransitioning) return;
+      if (proj.phase === "playing") {
+        const preview = stage.getCurrentPreview();
+        if (preview?.candidateId && preview.revision === null) context.liveGrowth?.noteDraftPlaying?.(preview);
+      }
       const now = performance.now();
       viewportSync.onProjection(proj, now);
       const sessionId = projectState.snapshot?.projectSessionId ?? null;

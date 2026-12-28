@@ -360,6 +360,65 @@ export const CANONICAL_TEMPLATE_CATALOG: readonly CanonicalTemplateSpec[] = [
     cameraStyle: "third-person open-world street racing chase",
   },
   {
+    ...flagshipSpec("basalt-cove"),
+    archetypeId: "custom-3d-runtime",
+    nameZh: "玄武岩海湾",
+    genre: "3D 海岸越野",
+    genreEn: "3D Coastal Off-Road Driving",
+    aspect: "16:9",
+    tagline: "驾驶四驱勘探车穿越七道旗门，在潮池和陡坡间切换低速挡，用绞盘脱困。",
+    taglineEn: "Drive a survey truck through seven gates, ford tidal pools and winch your way up the basalt cliffs.",
+    defaultSceneId: "main",
+    palette: ["#13232B", "#36636A", "#B88B55"],
+    highlights: ["七道旗门计时赛与自由探索", "独立悬挂、低速四驱与绞盘", "车轮涉水与落石激浪"],
+    highlightsEn: ["Seven-gate time trial and free roam", "Independent suspension, low range and winch", "Tyre wakes and boulder splashes"],
+    starterPromptRecipes: [
+      "在海岸沿线布置救援信号弹，在涨潮前找到被困的勘探队",
+      "为陡坡新增一条需要绞盘接力攀登的支线，标出可挂钩的锚点",
+      "把计时赛改成黄昏越野，点亮车灯和旗门上的反光条",
+    ],
+    starterPromptRecipesEn: [
+      "Add rescue flares along the coast and a stranded survey team to reach before the tide rises",
+      "Add a steep detour with marked anchors that require a sequence of winch climbs",
+      "Move the time trial to dusk and light up the headlights and reflective gate markers",
+    ],
+    runtimePackages: ["three", "@pressmake/game-sdk", "@pressmake/three-runtime"],
+    recommendedSkills: ["game-studio", "three-3d-creator", "3d-asset-pipeline", "visual-juice-vfx", "game-playtest-qa"],
+    coreVerbs: ["drive", "steer", "ford", "winch"],
+    cameraStyle: "third-person chase with wheel, roof and orbit views",
+  },
+  {
+    skeletonId: "citrus-circuit",
+    engineId: "three-3d",
+    archetypeId: "custom-3d-runtime",
+    name: "Citrus Circuit",
+    nameZh: "橘风冲线",
+    genre: "3D 卡丁车竞速",
+    genreEn: "3D Kart Racing",
+    aspect: "16:9",
+    tagline: "驾驶浣熊卡丁车挑战三位对手，沿海岸漂移两圈，出弯松手强喷超车。",
+    taglineEn: "Race three rivals around the coast for two laps. Drift into each bend and release for a burst of speed.",
+    defaultSceneId: "main",
+    coverImage: "./media/tpl-citrus-circuit.webp",
+    palette: ["#FF8205", "#018E91", "#FFDF22"],
+    highlights: ["海滨小镇双圈赛", "跟弯漂移与出弯强喷", "四款车身涂装"],
+    highlightsEn: ["Two-lap coastal race", "Drift and boost out of corners", "Four kart colors"],
+    starterPromptRecipes: [
+      "把赛道改成黄昏海岸，点亮灯塔和沿街的橘子摊",
+      "增加一个计时模式，第二圈显示第一圈的赛车残影",
+      "让连续强喷点亮车身星纹，冲线后显示最长连击",
+    ],
+    starterPromptRecipesEn: [
+      "Set the race at sunset and light up the lighthouse and fruit stalls",
+      "Add a time trial with a ghost of the first lap to chase on lap two",
+      "Light up stars on the kart for consecutive boosts and show the longest streak at the finish",
+    ],
+    runtimePackages: ["three", "@pressmake/game-sdk", "@pressmake/three-runtime"],
+    recommendedSkills: ["game-studio", "three-3d-creator", "visual-juice-vfx", "game-playtest-qa"],
+    coreVerbs: ["steer", "drift", "boost", "overtake"],
+    cameraStyle: "third-person kart chase",
+  },
+  {
     skeletonId: "lantern-hopper",
     engineId: "godot-4",
     archetypeId: "godot-action-2d",
@@ -1013,6 +1072,8 @@ export function meetsGodotMinimumVersion(version: string | undefined, minimum: s
   return Number(installed[1]) > major || (Number(installed[1]) === major && Number(installed[2]) >= minor);
 }
 
+const threeTemplates = STUDIO_TEMPLATE_CATALOG.filter((t) => t.engineId === "three-3d");
+
 export const STUDIO_ENGINE_CATALOG: readonly StudioEngineCatalogItem[] = [
   {
     engineId: "phaser-2d",
@@ -1029,14 +1090,14 @@ export const STUDIO_ENGINE_CATALOG: readonly StudioEngineCatalogItem[] = [
   {
     engineId: "three-3d",
     displayName: "Three.js 3D",
-    tagline: "内置 8 款 3D 旗舰可玩模板（断潮行动 / 开放世界赛车 / 圣符峡谷 / 铜风浮港 / 星晷工坊 / 苇灯邮航 / 午夜赛线 / 极雪御行），支持 @pressmake/three-runtime 底座与实时调参",
+    tagline: `内置 ${threeTemplates.length} 款 3D 模板，包括《玄武岩海湾》和《橘风冲线》，可边玩边调`,
     defaultSkeletonId: "reedlight-post",
     defaultProjectName: "Reedlight Post",
     blankSkeletonId: "blank",
     blankProjectName: "My 3D Game",
     blankTagline: "纯净 3D 立体场景，开箱即用，适合赛车、探索与动作游戏",
     requiresLocalRuntime: false,
-    templates: STUDIO_TEMPLATE_CATALOG.filter((t) => t.engineId === "three-3d"),
+    templates: threeTemplates,
   },
   {
     engineId: "godot-4",

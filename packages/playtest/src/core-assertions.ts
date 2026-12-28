@@ -248,9 +248,10 @@ function formatSnapshotDiffSummary(diffs: readonly string[], maxItems = 6): stri
 }
 
 // At the same simulation tick two paints can have different interpolation phases.
-// Allow up to 1% of a viewport on replay only. Never hide a collapsed small target.
+// Apply the same presentation tolerance before and after a gesture. A change
+// small enough for an idle replay cannot by itself prove that input worked.
 const PROJECTION_TOLERANCE = 0.005;
-const RESTART_PROJECTION_TOLERANCE = 0.01;
+const REPLAY_PROJECTION_TOLERANCE = 0.01;
 
 function describeObjectsDiff(
   a: GameSnapshot,
@@ -306,7 +307,7 @@ function describeObjectsDiff(
     if (ba && bb) {
       for (const field of ["x", "y", "w", "h"] as const) {
         let tolerance = oa.kind === "camera" ? PROJECTION_TOLERANCE : projectionTolerance;
-        if (projectionTolerance === RESTART_PROJECTION_TOLERANCE && (field === "w" || field === "h")) {
+        if (projectionTolerance === REPLAY_PROJECTION_TOLERANCE && (field === "w" || field === "h")) {
           tolerance = Math.min(tolerance, Math.max(ba[field], bb[field]) * 0.1);
         }
         if (valuesDiffer(ba[field], bb[field], tolerance)) {
@@ -385,24 +386,20 @@ export function describeInteractiveSnapshotDiff(
   return diffs;
 }
 
-function interactiveSnapshotsDiffer(a: GameSnapshot, b: GameSnapshot): boolean {
+function interactiveSnapshotsDiffer(a: GameSnapshot, b: GameSnapshot, projectionTolerance: number): boolean {
   // A browser unlocking Web Audio on any gesture cannot establish that a
   // control worked. Keep these fields strict for baseline and restart checks.
   const gameplay = (s: GameSnapshot) => {
     const { audioUnlocked, audioContextState, audioCueCount, audioMuted, ...metrics } = s.metrics;
     return { ...s, metrics };
   };
-  return describeInteractiveSnapshotDiff(gameplay(a), gameplay(b)).length > 0;
+  return describeInteractiveSnapshotDiff(gameplay(a), gameplay(b), "ctrl", "input", false, projectionTolerance).length > 0;
 }
 
 export const GENERIC_IDLE_REPLAY_BUDGET_MS = 4500;
 
 const MISSING_BOUNDARY_CONTROL = "No same-tick control observation at the trusted input boundary";
 const MISSING_POST_INPUT_CONTROL = "No same-tick control observations after trusted interactive input";
-
-function sameInteractiveBaseline(control: GameSnapshot, input: GameSnapshot): boolean {
-  return describeInteractiveSnapshotDiff(control, input, "ctrl", "input", true).length === 0;
-}
 
 /** Recover sparse frame sampling without treating neighboring simulation ticks as evidence. */
 export async function recoverGenericControlCoverage(
@@ -455,8 +452,8 @@ export async function recoverGenericControlCoverage(
     for (const sample of [retry.start, ...retry.control.points.map(point => point.snapshot)]) {
       const first = observed.get(sample.tick);
       if (!first) continue;
-      if (!sameInteractiveBaseline(first, sample)) {
-        const diffs = describeInteractiveSnapshotDiff(first, sample, "ctrl", "replay", true);
+      const diffs = describeInteractiveSnapshotDiff(first, sample, "ctrl", "replay", true, REPLAY_PROJECTION_TOLERANCE);
+      if (diffs.length) {
         return {
           ok: false,
           reason: `Independent idle replays disagreed at the same simulation tick ${sample.tick}: ${formatSnapshotDiffSummary(diffs)}`,
@@ -516,6 +513,7 @@ function evaluateInteractiveDifferential(
     return { ok: false, reason: "Missing pre-input state from the trusted input boundary" };
   }
 
+  const projectionTolerance = mode === "generic-interactive" ? REPLAY_PROJECTION_TOLERANCE : PROJECTION_TOLERANCE;
   const baselineObservations = [
     inputStart,
     ...inputPoints.filter(pt => pt.tick < delivery.tick).map(pt => pt.snapshot),
@@ -524,7 +522,7 @@ function evaluateInteractiveDifferential(
   for (const input of baselineObservations) {
     const control = controlByTick.get(input.tick);
     if (control) {
-      const diffs = describeInteractiveSnapshotDiff(control, input, "ctrl", "input", true);
+      const diffs = describeInteractiveSnapshotDiff(control, input, "ctrl", "input", true, projectionTolerance);
       if (diffs.length > 0) {
         return {
           ok: false,
@@ -545,7 +543,7 @@ function evaluateInteractiveDifferential(
     const added = appendedEvents(previousInputEvents, recentEvents);
     previousInputEvents = recentEvents;
     matchedTicks.add(tick);
-    if (interactiveSnapshotsDiffer(snapshot, control) || added.some(event =>
+    if (interactiveSnapshotsDiffer(snapshot, control, projectionTolerance) || added.some(event =>
       countOccurrences(recentEvents, event) > countOccurrences(control.recentEvents, event),
     )) return { ok: true };
   }
@@ -1073,7 +1071,7 @@ export function evaluateRestartCleanliness(
         "ctrl",
         "postRestart",
         false,
-        RESTART_PROJECTION_TOLERANCE,
+        REPLAY_PROJECTION_TOLERANCE,
       );
       if (diffs.length > 0) {
         return {
@@ -1090,7 +1088,7 @@ export function evaluateRestartCleanliness(
         reason: `Insufficient restart evidence: no exact control sample at end tick ${postEnd.tick} (lastControlTick=${ctrlPoints.at(-1)?.tick})`,
       };
     }
-    const postRestartObjDiffs = describeObjectsDiff(baselineRef, postEnd, "ctrl", "postRestart", RESTART_PROJECTION_TOLERANCE);
+    const postRestartObjDiffs = describeObjectsDiff(baselineRef, postEnd, "ctrl", "postRestart", REPLAY_PROJECTION_TOLERANCE);
     if (postRestartObjDiffs.length > 0) {
       return {
         ok: false,

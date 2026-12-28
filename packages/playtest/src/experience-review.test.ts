@@ -26,6 +26,7 @@ const playDirection = { aim: "Lock", chosen: "Hold", over: "Tap", keep: "Click",
 
 async function inspect(probe: ExperienceProbe, options: {
   saved?: ExperienceProbe;
+  automatic?: boolean; regression?: ExperienceProbe; needPair?: boolean;
   touch?: boolean; shortcutWorks?: boolean; required?: boolean; missingState?: boolean; delayMs?: number;
   closeAfterMs?: number; missingDuring?: boolean;
 } = {}) {
@@ -39,13 +40,13 @@ async function inspect(probe: ExperienceProbe, options: {
     viewport, bootTimeoutMs: 5000,
     url: "data:text/html," + encodeURIComponent(`<meta name="viewport" content="width=device-width,initial-scale=1">
       <style>*{touch-action:none}</style><body><script>
-      let down, tick=0, latched=false, contacts=0;
+      let down, tick=0, latched=false, contacts=0, presses=0;
       requestAnimationFrame(function advance(){ tick++; requestAnimationFrame(advance) });
-      onkeydown=onpointerdown=e=>{ if(e.isTrusted) down=performance.now() };
+      onkeydown=onpointerdown=e=>{ if(e.isTrusted) { down=performance.now(); presses++ } };
       onkeyup=onpointerup=e=>{
         if(!e.isTrusted || down===undefined) return;
         document.body.style.background="navy";
-        const held=performance.now()-down>=250;
+        const held=performance.now()-down>=250 && (!${!!options.needPair} || presses>=2);
         down=undefined;
         if(held) contacts++;
         if(held || ${!!options.shortcutWorks}) setTimeout(()=>{
@@ -87,8 +88,9 @@ async function inspect(probe: ExperienceProbe, options: {
       artifact: { artifactDigestHex: "a".repeat(64), builtFromSourceRev: "b".repeat(64) },
       seed: 17, startSceneId: "switch", evidenceOutputDir: root,
       profile: { engineId: "phaser-2d", viewports: [viewport], mandatoryAssertions: [], experienceProbe: probe,
+        ...(options.regression ? { regressionProbes: [options.regression] } : {}),
         bootTimeoutMs: 5000, requiresWebGL: false, requiresPressMakeHook: true, defaultSceneId: "switch", defaultSeed: 17 },
-      experienceReviewRequest: { audio: "unavailable", alternative,
+      experienceReviewRequest: { audio: "unavailable", ...(options.automatic ? {} : { alternative }),
         ...(options.saved ? { prior: { sourceRev: "c".repeat(64), evidenceId: "saved", probe: options.saved } } : {}) },
     }, [source], ["real_input_moves_player", "representative_action_replayed"].map(id =>
       ({ id, name: id, mandatory: true, passed: true, viewportId: viewport.id })), []);
@@ -98,6 +100,45 @@ async function inspect(probe: ExperienceProbe, options: {
       alternativePauses: pauses.at(-1)! };
   } finally { await rm(root, { recursive: true, force: true }); }
 }
+
+it.each([true, false])("tests a simultaneous action against a single control, required pair %s", async needPair => {
+  const probe: ExperienceProbe = { ...primary,
+    desktop: [{ type: "chord", codes: ["KeyE", "Space"], holdMs: 450 }, wait] };
+  const { view, runs, comparison } = await inspect(probe, { automatic: true, needPair });
+  expect(runs).toBe(2);
+  expect(view.inputs.filter(e => e.run === "alternative").map(e => e.control)).toEqual(["Space"]);
+  const choice = view.findings.find(f => f.aspect === "choice")!;
+  expect(choice.status).toBe("observed");
+  expect(choice.observation).toContain("KeyE+Space vs Space");
+  expect(choice.observation).toContain(needPair ? '"latched" true vs false' : '"latched" true vs true');
+  expect(choice.observation).toContain("Primary repeated (unpaired, playing");
+  expect(comparison.status).not.toBe("concern");
+  expect(probe.desktop).toHaveLength(2);
+});
+
+it("reuses the short regression, preserves its own frame and samples the primary target later", async () => {
+  const regression: ExperienceProbe = { ...primary, metric: undefined, desktop: [{ ...key, holdMs: 55 }] };
+  const { view, runs } = await inspect(primary, { automatic: true, regression, shortcutWorks: true, delayMs: 380 });
+  expect(runs).toBe(2);
+  expect(view.frames.find(f => f.role === "alternative")?.changes.some(c => c.name === "latched")).toBe(false);
+  expect(view.findings.find(f => f.aspect === "choice")?.observation)
+    .toMatch(/Space only .*ms held.*Same reported outcome for "latched" true vs true/);
+});
+
+it("compares an omitted first control against the same outcome and flags a possible shortcut", async () => {
+  const probe: ExperienceProbe = { ...primary, desktop: [{ type: "key", code: "KeyE", holdMs: 40 }, key, wait] };
+  const { comparison, runs } = await inspect(probe, { automatic: true });
+  expect(runs).toBe(2);
+  expect(comparison).toMatchObject({ status: "concern", observation: expect.stringContaining("Same reported outcome") });
+});
+
+it("reports only the verified idle difference for a single path without opening another page", async () => {
+  const { view, runs } = await inspect(primary, { automatic: true });
+  expect(runs).toBe(1);
+  expect(view.findings.find(f => f.aspect === "choice")).toMatchObject({
+    status: "insufficient", observation: expect.stringContaining("independent same-tick idle check passed"),
+  });
+});
 
 it("replays only the displaced device input, including a completed path that misses its previous outcome", async () => {
   const saved = { ...primary, action: "Old press", desktop: [{ ...key, holdMs: 20 }] };

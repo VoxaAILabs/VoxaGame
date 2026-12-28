@@ -39,6 +39,8 @@ export interface BuildDraftPreviewParams {
   projectSessionId: string;
   baseRevision: number | null;
   baseSourceRev: string;
+  /** Host-resolved immutable source. Keep the published base distinct from the trial. */
+  ruleTrial?: { attemptId: string; sourceRev: string };
   store: LocalCasStore;
   engine: EngineAdapter;
   profile: Pick<PlaytestProfile, "defaultSeed" | "defaultSceneId">;
@@ -396,7 +398,7 @@ export class DraftPreviewManager {
 
     const prevGen = this.draftGeneration;
     const myGen = ++this.draftGeneration;
-    const draftId = `draft-${myGen}-${randomUUID()}`;
+    const draftId = params.ruleTrial?.attemptId ?? `draft-${myGen}-${randomUUID()}`;
     const buildController = new AbortController();
     const inFlight: InFlightDraftBuild = {
       projectSessionId: params.projectSessionId,
@@ -432,7 +434,7 @@ export class DraftPreviewManager {
       buildController.signal.throwIfAborted();
       const ownedRoot = await mkdtemp(path.join(tempRoot, `pressmake-draft-${process.pid}-`));
       stagingRoot = ownedRoot;
-      const staging = await params.store.createIsolatedStagingFromSourceRev(params.baseSourceRev, {
+      const staging = await params.store.createIsolatedStagingFromSourceRev(params.ruleTrial?.sourceRev ?? params.baseSourceRev, {
         externalBaseDir: ownedRoot,
         signal: buildController.signal,
       });
@@ -614,6 +616,7 @@ export class DraftPreviewManager {
 
         const info: DraftPreviewSessionInfo = {
           draftId,
+          ...(params.ruleTrial ? { candidateId: draftId, turnToken: params.ruleTrial.attemptId } : {}),
           draftGeneration: myGen,
           isDraft: true,
           projectId: params.projectId,

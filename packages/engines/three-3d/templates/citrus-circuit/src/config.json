@@ -1,0 +1,71 @@
+{
+  "schemaVersion": 1,
+  "specs": [
+    {
+      "key": "reducedMotion",
+      "label": "减少动态效果",
+      "type": "boolean",
+      "defaultValue": false,
+      "category": "accessibility",
+      "labelEn": "Reduced motion"
+    },
+    {
+      "liveFeel": {
+        "axis": "impact",
+        "higher": "more"
+      },
+      "key": "jetLength",
+      "label": "喷火长度",
+      "labelEn": "Boost flame length",
+      "type": "number",
+      "min": 0.6,
+      "max": 2.2,
+      "step": 0.1,
+      "defaultValue": 1.4,
+      "category": "feel"
+    },
+    {
+      "key": "kartPaint",
+      "label": "车身涂装",
+      "labelEn": "Kart paint",
+      "type": "number",
+      "min": 0,
+      "max": 3,
+      "step": 1,
+      "defaultValue": 0,
+      "category": "feel",
+      "choices": [
+        {
+          "value": 0,
+          "label": "橘黄",
+          "labelEn": "Tangerine",
+          "color": "#FF8205"
+        },
+        {
+          "value": 1,
+          "label": "海蓝",
+          "labelEn": "Ocean Blue",
+          "color": "#0755CC"
+        },
+        {
+          "value": 2,
+          "label": "莓红",
+          "labelEn": "Berry Red",
+          "color": "#C81047"
+        },
+        {
+          "value": 3,
+          "label": "香芋紫",
+          "labelEn": "Taro Purple",
+          "color": "#7641D1"
+        }
+      ]
+    }
+  ],
+  "values": {
+    "reducedMotion": false,
+    "jetLength": 1.4,
+    "kartPaint": 0
+  },
+  "playtestMode": "generic-interactive"
+}

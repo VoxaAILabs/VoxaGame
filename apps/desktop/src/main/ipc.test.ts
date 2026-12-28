@@ -1149,6 +1149,7 @@ it("M5: registers and validates all 8 new IPC channels and invalidates Codex pro
   });
   const secretStore = new InMemorySecretStore();
   await secretStore.setSecret("fixture", legacyProviderSecret);
+  const pendingRuleChange = { prompt: "Change steering", ruleIds: ["steer"], candidate: { attemptId: crypto.randomUUID() } };
   let shouldReduce = true;
   const call = vi.fn(async (method: string, req?: unknown) => {
     if (method === "openProject") {
@@ -1169,6 +1170,7 @@ it("M5: registers and validates all 8 new IPC channels and invalidates Codex pro
     };
     if (method === "getChatHistory") return {
       items: legacyItems.map((item) => ({ ...item, toolSummary: `Legacy request to ${legacyProxy}` })),
+      ...((req as { revision?: number }).revision === undefined ? { pendingRuleChange } : {}),
       adapterKind: "codex-cli", revision: 1,
     };
     if (method === "getRevisionSummary") return { request: req };
@@ -1440,6 +1442,11 @@ it("M5: registers and validates all 8 new IPC channels and invalidates Codex pro
       toolSummary: "Legacy request to http://[REDACTED_SECRET]@proxy.local:8080",
     }] });
     expect(legacyItems[0]?.text).toContain(legacyProviderSecret);
+    const history = () => invoke(IPC_CHANNELS.getChatHistory, { projectId: "proj-m5", projectSessionId });
+    await expect(history()).resolves.toMatchObject({ pendingRuleChange });
+    pendingRuleChange.prompt += " " + legacyProviderSecret;
+    await expect(history()).resolves.not.toHaveProperty("pendingRuleChange");
+    expect(pendingRuleChange.prompt).toContain(legacyProviderSecret);
     expect(call).toHaveBeenCalledWith("getChatHistory", {
       projectId: "proj-m5",
       projectSessionId,

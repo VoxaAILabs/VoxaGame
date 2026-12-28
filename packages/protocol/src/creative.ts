@@ -1225,6 +1225,13 @@ const TuningCategorySchema = z.preprocess(
 );
 
 export const NumberTuningParamSpecBaseSchema = z.object({
+  // Display hints only. Numeric values, step, saved patches and the live API stay unchanged.
+  choices: z.array(z.object({
+    value: z.number().finite(),
+    label: z.string().min(1),
+    labelEn: z.string().optional(),
+    color: z.string().optional(),
+  })).optional().catch(undefined),
   // Optional direction of a live control. The stage must independently expose
   // its owner and actual value before the editor may offer a relative change.
   liveFeel: z.object({

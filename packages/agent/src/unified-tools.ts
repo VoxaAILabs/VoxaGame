@@ -206,6 +206,10 @@ export function formatUnifiedToolGuidance<T extends UnifiedToolAvailability>(ctx
   const lines = [ctx.mode === "plan"
     ? "[Plan Mode — Read-Only] " + names
     : "[Registered Press Make Unified Tools (Execute Mode)] " + names];
+  if (ctx.mode === "execute" && ctx.engineId === "three-3d" && ctx.bootstrapDepth &&
+      specs.some(spec => spec.name === "pressmake_verify" && extractRegisteredActionEnum(spec).includes("playtest_candidate"))) {
+    lines.push("Run playtest_candidate on the first working loop before polishing. Opening a play session alone only checks startup.");
+  }
   const blocked = blockedMediaKinds(ctx.mediaPolicy, ctx.blockedMediaKinds);
   const localMusic = !proceduralAudioBlocked(ctx.mediaPolicy, "music");
   const localSfx = !proceduralAudioBlocked(ctx.mediaPolicy, "sfx");

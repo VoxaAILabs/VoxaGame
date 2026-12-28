@@ -32,6 +32,82 @@ function edit(session: CreatorSession, operationId: string, value: number) {
 }
 
 describe("Phase 1 architecture review regressions", () => {
+  it("publishes a clean creator session after undoing a single parameter on a blank 3D project", async () => {
+    const root = await temp();
+    const host = new StudioHost({ playtest: { suiteVersion: "review", run: async () => { throw new Error("unexpected build"); } },
+      prepareTelemetryDir: root, mediaJobsDbPath: path.join(root, "media.sqlite") });
+    try {
+      const project = await host.createProject({ targetDir: path.join(root, "game"), name: "Undo",
+        engineId: "three-3d", skeletonId: "blank", autoBootstrapV1: false });
+      const ids = { projectId: project.project.projectId, projectSessionId: project.projectSessionId };
+      const initial = await host.getCreatorSessionState(ids);
+      const edited = await host.dispatchEditCommand({ ...ids, command: {
+        operationId: "motion", projectSessionEpoch: initial.projectSessionEpoch, expectedDocumentRevision: initial.documentRevision,
+        source: "slider", target: { kind: "param" }, patch: { reducedMotion: true },
+      } });
+      expect(edited.snapshot.dirty).toBe(true);
+      await host.undoEditCommand(ids);
+      expect(await host.getCreatorSessionState(ids)).toMatchObject({ dirty: false, undoCount: 0, redoCount: 1,
+        documentView: { values: initial.documentView.values } });
+    } finally { await host.close(); }
+  });
+
+  it("restores the clean parameter baseline after a coalesced drag, reopen and redo", async () => {
+    const { dir, session } = await openModel();
+    for (const value of [42, 46]) {
+      const { result } = await session.dispatchEditCommand({
+        operationId: `drag-${value}`, projectSessionEpoch: 1, expectedDocumentRevision: session.getDocumentRevision(),
+        source: "slider", target: { kind: "param", key: "topSpeed" }, patch: { topSpeed: value }, coalesceKey: "drag",
+      });
+      expect(result.status).toBe("accepted");
+    }
+    expect(session.getSnapshot()).toMatchObject({ dirty: true, undoCount: 1 });
+    session.close();
+    const restored = await CreatorSession.open({ workspaceDir: dir, projectId: "review", projectSessionEpoch: 2, engineId: "three-3d" });
+    const clean = { dirty: false, undoCount: 0, redoCount: 1, documentView: { values: { topSpeed: 38 } } };
+    expect((await restored.undo()).snapshot).toMatchObject(clean);
+    expect(restored.hasUnsealedEdits()).toBe(false);
+    expect((await restored.redo()).snapshot).toMatchObject({ dirty: true, undoCount: 1, redoCount: 0, documentView: { values: { topSpeed: 46 } } });
+    expect((await restored.undo()).snapshot).toMatchObject(clean);
+    restored.close();
+  });
+
+  it("preserves pending edits when undoing a parameter and removes only a reverted tuning mirror", async () => {
+    const { session } = await openModel();
+    await session.dispatchEditCommand({ operationId: "zoom", projectSessionEpoch: 1, expectedDocumentRevision: 0,
+      source: "slider", target: { kind: "param" }, patch: { chaseDistance: 7 } });
+    await edit(session, "speed", 42);
+    expect((await session.undo()).snapshot).toMatchObject({ dirty: true, undoCount: 1,
+      entityPatchOverlay: { "main-camera": { chaseDistance: 7 } }, documentView: { values: { topSpeed: 38 } } });
+    expect((await session.undo()).snapshot).toMatchObject({ dirty: false, documentView: { values: { chaseDistance: 5.8 } } });
+    expect(session.hasUnsealedEdits()).toBe(false);
+    session.close();
+  });
+
+  it("keeps an unsealed draft after parameter undo even when an older checkpoint cleared its dirty flag", async () => {
+    const { session } = await openModel();
+    await edit(session, "first", 42);
+    await session.createCheckpoint();
+    expect(session.getSnapshot().dirty).toBe(false);
+    expect(session.hasUnsealedEdits()).toBe(true);
+    await edit(session, "second", 46);
+    expect((await session.undo()).snapshot).toMatchObject({ dirty: true, documentView: { values: { topSpeed: 42 } } });
+    session.close();
+  });
+
+  it("marks undo across a saved parameter revision dirty and redo back to that revision clean", async () => {
+    const { session } = await openModel();
+    await edit(session, "first", 42);
+    await session.createCheckpoint({ persistToCas: async () => ({ committedRevision: 1, sourceRev: session.getBaseSourceRev() }) });
+    await edit(session, "second", 46);
+    const saved = { dirty: false, undoCount: 1, documentView: { values: { topSpeed: 42 } } };
+    expect((await session.undo()).snapshot).toMatchObject(saved);
+    expect((await session.undo()).snapshot).toMatchObject({ dirty: true, undoCount: 0, documentView: { values: { topSpeed: 38 } } });
+    expect((await session.redo()).snapshot).toMatchObject(saved);
+    expect((await session.redo()).snapshot).toMatchObject({ dirty: true, documentView: { values: { topSpeed: 46 } } });
+    session.close();
+  });
+
   it("preserves a missed tuning key across a reopen even if a new process reused the epoch", async () => {
     const { dir, session } = await openModel();
     await edit(session, "speed", 42);

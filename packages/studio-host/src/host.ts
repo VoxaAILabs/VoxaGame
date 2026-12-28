@@ -79,6 +79,7 @@ import {
 } from "@pressmake/playtest/kernel";
 import { InMemorySecretStore, type SecretStore } from "./credentials.js";
 import { DraftPreviewManager, type BuildDraftPreviewResult } from "./dev-preview.js";
+import { currentRuleTrial, readRuleTrial } from "./host/rule-trial.js";
 import { prepareOriginalIdea } from "./host/original-idea.js";
 import {
   createCreatorChatSession,
@@ -2772,6 +2773,24 @@ export class StudioHost {
         sync.workerEpoch === candidate.workerEpoch;
     };
     if (req.deferActivation && !req.candidateId) throw new Error("Deferred activation requires a candidate ID");
+    // A sealed edit awaiting consent outlives the in-turn build. Rebuild only
+    // its own bytes, with neither live audio nor editor overrides applied.
+    if (req.candidateId && !requestedCandidate && req.deferActivation && !hasDraftOverrides &&
+        req.expectedBaseRevision === revision && req.expectedBaseCasVersion === casVersion) {
+      const base = { revision, sourceRev, casVersion };
+      const trial = currentRuleTrial(ctx, req.candidateId, base);
+      if (trial) {
+        const gen = ++this.previewGeneration;
+        return this.draftPreviewManager.buildAndStartDraftPreview({
+          projectId: ctx.project.projectId, projectSessionId: ctx.projectSessionId,
+          baseRevision: revision, baseSourceRev: sourceRev, ruleTrial: trial,
+          store: ctx.store, engine: ctx.engine, profile, compilationCache: this.compilationCache,
+          frameAncestorsOrigin: req.frameAncestorsOrigin, deferActivation: true,
+          canPublish: () => gen === this.previewGeneration && this.activeProject === ctx &&
+            !this.closingProjects.has(ctx) && currentRuleTrial(ctx, trial.attemptId, base)?.sourceRev === trial.sourceRev,
+        });
+      }
+    }
     if (req.candidateId && (!requestedCandidate || !canPublishCandidate(requestedCandidate) || hasDraftOverrides)) {
       throw new Error("这个试玩候选已不可用。");
     }
@@ -2964,8 +2983,12 @@ export class StudioHost {
     adapterKind: string;
     revision: number;
     interruptedTurn?: import("@pressmake/protocol").InterruptedTurnSummary;
+    pendingRuleChange?: NonNullable<Awaited<ReturnType<typeof readRuleTrial>>>;
   }> {
+    const ctx = this.activeProject;
     const res = await getChatHistoryOp(this.opsCtx, rawReq);
+    const pendingRuleChange = ctx && this.activeProject === ctx && rawReq.revision === undefined && !res.interruptedTurn
+      ? await readRuleTrial(ctx, res.items).catch(() => undefined) : undefined;
     const items = res.items.map((item) => item.role === "user" ? item : {
       ...item,
       text: sanitizePlanText(item.text),
@@ -2982,6 +3005,7 @@ export class StudioHost {
     return {
       ...res,
       items,
+      ...(pendingRuleChange && this.activeProject === ctx ? { pendingRuleChange } : {}),
       ...(interruptedTurn ? { interruptedTurn } : {}),
     };
   }
@@ -3553,7 +3577,11 @@ export class StudioHost {
     let totalBytes = bytes;
     for (const entry of this.interactiveCandidates.values()) totalBytes += entry.artifact.manifest.totalBytes;
     const evictions: InteractiveCandidate[] = [];
-    for (const entry of this.interactiveCandidates.values()) {
+    // A player on another tab may not have mounted the tested build yet.
+    // Recycle compile-only frames first, without reserving extra slots or bytes.
+    const entries = [...this.interactiveCandidates.values()];
+    entries.sort((a, b) => Number(!!a.desktopControlsChecked) - Number(!!b.desktopControlsChecked));
+    for (const entry of entries) {
       if (count <= MAX_IN_TURN_CANDIDATES && totalBytes <= MAX_IN_TURN_ARTIFACT_BYTES) break;
       if (this.isCandidatePinned(entry)) continue;
       evictions.push(entry);
@@ -4084,6 +4112,8 @@ export class StudioHost {
       const requested = rawReq.resumeCandidateBaseline;
       const prior = ctx.ledger.getFailedCandidate(ctx.project.projectId, requested.attemptId, rawReq.resumeFromCandidateSourceRev);
       if (!prior || ctx.ledger.hasNewerAuthor(ctx.project.projectId, requested.attemptId) ||
+          (rawReq.authorizedRuleChangeIds?.length && requested.baseRevision > 0 &&
+            !currentRuleTrial(ctx, requested.attemptId, this.resolveCurrentSourceRev(ctx))) ||
           prior.baseSourceRev !== requested.baseSourceRev || prior.baseRevision !== requested.baseRevision ||
           prior.baseCasVersion !== requested.baseCasVersion) {
         return Promise.resolve({
@@ -4683,6 +4713,8 @@ export class StudioHost {
               committedRevision: res.revision?.revision ?? null,
               ...(res.revision?.sourceRev ? { newBaseRev: res.revision.sourceRev } : {}),
               commandKind: params.kind,
+              ...(params.resumeFromCandidateSourceRev && params.authorizedRuleChangeIds?.length
+                ? { approvedRuleChange: true } : {}),
               previousSession,
               ...(params.creatorPromotion ? { creatorPromotion: params.creatorPromotion } : {}),
               allocateNextEpoch: () => {

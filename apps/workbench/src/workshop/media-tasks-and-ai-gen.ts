@@ -1084,6 +1084,22 @@ export function createMediaTasksAndAiGenController(
     }
   }
 
+  function renderReferencePreview(selected: Ai3dReferenceImageSelection | null): void {
+    const figure = document.getElementById("studio3d-reference-preview");
+    const image = figure?.querySelector("img");
+    const caption = figure?.querySelector("figcaption");
+    if (!figure || !image || !caption) return;
+    const ready = selected && RASTER_PREVIEW_URL_RE.test(selected.previewUrl);
+    figure.classList.toggle("has-image", Boolean(ready));
+    if (ready) {
+      if (image.getAttribute("src") !== selected.previewUrl) image.src = selected.previewUrl;
+      caption.textContent = tr("参考图", "Reference image");
+    } else {
+      image.removeAttribute("src");
+      caption.textContent = "";
+    }
+  }
+
   function renderReferenceImageUi(): void {
     const emptyEl = document.getElementById("ai-3d-ref-empty");
     const selectedEl = document.getElementById("ai-3d-ref-selected");
@@ -1103,6 +1119,7 @@ export function createMediaTasksAndAiGenController(
     if (!emptyEl || !selectedEl) return;
     const isLocalEngine = Boolean(callbacks.isLocal3dEngineActive?.());
     const selected = selectedRefImage;
+    renderReferencePreview(selected);
     if (!selected) {
       emptyEl.classList.remove("hidden");
       selectedEl.classList.add("hidden");
@@ -1139,6 +1156,7 @@ export function createMediaTasksAndAiGenController(
                 projectState.snapshot?.projectSessionId === snap.projectSessionId
               ) {
                 selectedRefImage = { ...selectedRefImage, previewUrl: payload.dataUrl };
+                renderReferencePreview(selectedRefImage);
                 thumbEl.src = payload.dataUrl;
                 thumbEl.classList.remove("hidden");
               }

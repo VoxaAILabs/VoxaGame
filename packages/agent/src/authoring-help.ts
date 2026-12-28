@@ -34,6 +34,7 @@ export function tuningHelp(engineId?: string) {
     configExample: structuredClone(tuningExample),
     usage: [
       "Pass patch only for existing values. Edit src/config.json specs directly to declare optional liveFeel. Adapt to the creator's main cue.",
+      'For named alternatives like finishes, keep the numeric control and supply choices for every value, e.g. [{"value":0,"label":"海蓝","labelEn":"Ocean","color":"#1967cf"},{"value":1,"label":"珊瑚红","labelEn":"Coral","color":"#fe5252"}]. Match swatches to actual materials. Omit color for non-color choices.',
       "higher describes increasing the number. More recoil gives more impact (更有冲击力一点), a longer interval gives less pace (节奏快一点 shortens it). Other axes are response and vitality.",
       bindingHelp(engineId, '"kick","gap"'),
       "Compare the same action at two legal values and undo. A config write or readback alone cannot verify the effect.",

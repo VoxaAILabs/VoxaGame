@@ -275,6 +275,8 @@ export interface BuiltInteractiveCandidate {
   tmpDir: string;
   seed?: number;
   sceneId?: string;
+  /** Local input replay on a first original. Carries no promotion authority. */
+  desktopControlsChecked?: true;
   verified?: boolean;
   sourceRevocationSignal?: AbortSignal;
 }

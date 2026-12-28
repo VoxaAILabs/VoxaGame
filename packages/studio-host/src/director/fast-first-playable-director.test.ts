@@ -41,6 +41,8 @@ it("separates the playable slice from refinement without truncating the brief", 
     expect(message.split(originalPrompt)).toHaveLength(2);
     expect(message).not.toMatch(/mountOriginalThreeGame|experienceProbe/);
     expect(message).toContain("playtest_candidate");
+    expect(message).toContain("desktop and touch controls");
+    expect(message.indexOf("small complete loop")).toBeLessThan(message.indexOf("playtest_candidate"));
     expect(message.includes("Phase 2")).toBe(depthMode !== "fast-prototype");
     const staged = bootstrapPlayableScope(originalPrompt, ["compile_environment_asset"], depthMode, true);
     expect(staged).toContain("experienceProbe");

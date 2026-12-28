@@ -169,7 +169,7 @@
             </span>
           </div>
           <p id="blank-stage-desc" class="blank-stage-desc" data-i18n="stage.blankDesc">
-            在左侧直接描述你的游戏想法，或点选下方灵感快速填入。
+            在对话中描述你的游戏想法，或点选下方灵感快速填入。
           </p>
           <div class="blank-creating-rail" id="blank-creating-rail" role="list" aria-label="游戏创建工序" data-i18n-aria-label="stage.creatingRailAria">
             <div class="blank-creating-node active" data-creating-step="0" role="listitem">
@@ -382,6 +382,10 @@
           <button class="quiet-btn hidden" id="btn-tuning-float-close" type="button" title="收起悬浮手感抽屉回到试玩" aria-label="关闭悬浮调手感" data-i18n-title="tuning.closeFloatTitle" data-i18n-aria-label="tuning.closeFloatAria">×</button>
         </div>
       </div>
+      <figure id="tuning-reference" class="hidden">
+        <img alt="" />
+        <figcaption></figcaption>
+      </figure>
       <div class="tune-list" id="full-tune-list"></div>
       <div class="panel-foot">
         <span id="tuning-foot-hint" style="font-size:11px;color:var(--pm-text-3);" data-i18n="tuning.footHintDefault">
@@ -391,6 +395,14 @@
           <button class="outline-btn" id="btn-full-reset" disabled data-i18n="tuning.reset">还原</button>
           <button class="primary-btn" id="btn-full-save" disabled data-i18n="tuning.saveParams">保存参数</button>
         </div>
+      </div>
+      <div class="hidden" id="tuning-model-tools">
+        <strong><svg width="20" height="20" viewBox="0 0 80 80" fill="none" aria-hidden="true">
+          <rect width="80" height="80" rx="18" fill="#2563EB"/>
+          <path d="M22 21L40 60L58 21" stroke="#fff" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>Voxa3D</strong>
+        <span></span>
+        <button class="outline-btn" type="button" id="btn-tuning-model"></button>
       </div>
       <section class="pm-feel-ab-section hidden" id="studio-feel-ab-panel" aria-label="固定书签手感 A/B 对比" data-i18n-aria-label="tuning.feelAbAria"></section>
       <details class="adv-details tuning-adv-details" id="tuning-adv-details">
@@ -626,6 +638,10 @@
           <div class="studio3d-viewport-canvas-wrap" id="studio3d-viewport-canvas-wrap">
             <canvas class="studio3d-inline-canvas hidden" id="studio3d-inline-canvas" width="640" height="320" aria-label="3D 模型交互预览" data-i18n-aria-label="studio3d.canvasAria"></canvas>
             <div class="studio3d-viewport-empty" id="studio3d-viewport-empty" style="display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;text-align:center;padding:20px;">
+              <figure class="studio3d-reference-preview" id="studio3d-reference-preview">
+                <img alt="" />
+                <figcaption></figcaption>
+              </figure>
               <div class="studio3d-empty-emblem" aria-hidden="true">
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round">
                   <path d="M12 2.8L20 7.2v9.6L12 21.2 4 16.8V7.2L12 2.8z" />

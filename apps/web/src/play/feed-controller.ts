@@ -61,7 +61,8 @@ import {
 } from "./types.js";
 
 export const DEFAULT_TEARDOWN_TIMEOUT_MS = 400;
-export const DEFAULT_BOOT_TIMEOUT_MS = 8_000;
+// One cold start includes fetching the scene and compiling its first frame.
+export const DEFAULT_BOOT_TIMEOUT_MS = 60_000;
 export const DEFAULT_MAX_RETRIES_PER_RELEASE = 2;
 
 const SNAP_DISTANCE_RATIO = 0.22;
@@ -1509,11 +1510,8 @@ export class PlayFeedController {
         // Always start every newly mounted card strictly muted.
         this.muteEnforced = true;
         this.sendToActiveMount("SET_MUTED", { muted: true });
-        const boundedTimeout = Math.min(
-          this.bootTimeoutMs,
-          envelope.payload.declarations.lifecycle.timeoutMs,
-        );
-        this.startBootTimer(expectedIdentity, boundedTimeout);
+        // Keep the original boot deadline through FIRST_FRAME and INPUT_READY.
+        // A cross-site WebGPU renderer can still be compiling shaders here.
         this.emit();
         return;
       }

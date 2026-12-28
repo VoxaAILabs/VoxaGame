@@ -40,6 +40,7 @@ const WORKBENCH_DIST_MIME: Readonly<Record<string, string>> = {
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
   ".webp": "image/webp",
+  ".mp4": "video/mp4",
   ".json": "application/json; charset=utf-8",
   ".wasm": "application/wasm",
 };

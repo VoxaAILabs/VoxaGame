@@ -1,6 +1,6 @@
 import { authorShotIndex, type AuthorShot, type AuthorReference } from "@pressmake/core/authoring";
 import { VISUAL_ACTION_GUIDANCE } from "./iteration-plan.js";
-import { ASSET_PRIORITY, BOOTSTRAP_HEADER, bootstrapRules, firstPlayablePolicy, parseCreationConstraints, playableCheckRule, renderCreationRules } from "@pressmake/protocol";
+import { ASSET_PRIORITY, bootstrapPlayableHeader, bootstrapRules, firstPlayablePolicy, parseCreationConstraints, playableCheckRule, renderCreationRules } from "@pressmake/protocol";
 import type { LocalAssetTool } from "./stage-model-router.js";
 import { performance } from "node:perf_hooks";
 import { z } from "zod";
@@ -1272,7 +1272,7 @@ export function buildBootstrapTurnPrompt(input: {
   const message = userPrompt === originalPrompt ? brief
     : userPrompt.includes(originalPrompt) ? userPrompt : brief + "\n\n" + userPrompt;
   return [
-    BOOTSTRAP_HEADER,
+    bootstrapPlayableHeader(input.engineId),
     playableCheckRule(input.toolSurface).text,
     input.depthMode === "fast-prototype" ? "" : "Phase 2 — refine from evidence against the full brief.",
     message,

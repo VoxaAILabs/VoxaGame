@@ -85,6 +85,7 @@ export function reviewClockScript(mode: ExperienceReviewRequest["audio"]) {
       Object.defineProperty(window, "__pmReviewClock", {value: Object.freeze({
         start(target) { if (!began) { began = now(); active = true; watch = target; } },
         step(index) { step = index; },
+        elapsed() { return inputs.length ? now() - inputs[0].atMs : null; },
         now,
         finish() { if (!active) return null; active = false; return {inputs, releases, windows, outcome}; }
       })});

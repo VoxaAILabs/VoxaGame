@@ -179,15 +179,17 @@ it("requires actual hold duration and a changing two-finger span for pinch", () 
   expect(() => checkCapabilities({ ...multi, action: spread })).not.toThrow();
 });
 
-it("keeps the original lifecycle declaration while allowing software rendering wall time", () => {
+it("allows cold scene loading on both renderers without extending control deadlines", () => {
   expect(renderTimeout(input)).toBe(1000);
   expect(renderTimeout({ ...input, softwareRendering: true })).toBe(60_000);
   expect(input.declarations.lifecycle.timeoutMs).toBe(1000);
   const software = { ...input, softwareRendering: true, declarations: {
     ...input.declarations, lifecycle: { ...input.declarations.lifecycle, timeoutMs: 5000 },
   } };
-  for (const type of ["HELLO", "READY", "FIRST_FRAME", "INPUT_READY", "STARTED"] as const) {
-    expect(protocolTimeout(input, type)).toBe(1000);
+  expect(protocolTimeout(input, "HELLO")).toBe(60_000);
+  expect(protocolTimeout(software, "HELLO")).toBe(60_000);
+  for (const type of ["READY", "FIRST_FRAME", "INPUT_READY", "START", "STARTED"] as const) {
+    expect(protocolTimeout(input, type)).toBe(30_000);
     expect(protocolTimeout(software, type)).toBe(30_000);
   }
   for (const type of ["SET_MUTED", "AUDIO_STATE", "PAUSE", "PAUSED", "RESUME", "RESUMED", "TEARDOWN", "DISPOSED"] as const) {
@@ -199,6 +201,9 @@ it("keeps the original lifecycle declaration while allowing software rendering w
 
 it("tracks the active official flagships and binds legacy Linux seals to reviewed plans only for the exact digest and policy", () => {
   expect(Object.keys(flagshipDigests).sort()).toEqual([...WEB_FLAGSHIP_TEMPLATES].sort());
+  const cove = { ...input, artifactDigest: flagshipDigests["basalt-cove"], policyVersion: "v1" };
+  expect(probePlan({ ...cove, deviceProfile: "desktop_pointer" }).strokes[0]?.keys).toEqual(["KeyW"]);
+  expect(probePlan({ ...cove, deviceProfile: "touch_portrait" }).strokes[0]?.primary?.control).toBe("drive");
   const plan = (artifactDigest: string, policyVersion = "v1") => probePlan({ ...input, artifactDigest, policyVersion });
   for (const [id, legacy] of [
     ["breakwater-ops", "667c9031b9e09facdeaf1719e07c8b8f09f5d3fb4395819c9d2c3d50abbf6ee2"],

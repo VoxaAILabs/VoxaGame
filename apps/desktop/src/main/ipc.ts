@@ -1801,10 +1801,18 @@ export function registerDesktopIpc(params: {
     const projectSessionId = currentSessionFor(req);
     const secrets = await readChatSecrets();
     try {
-      const history = await params.worker.call<{ items: ChatHistoryItem[]; adapterKind: string; revision: number }>(
+      const history = await params.worker.call<{
+        items: ChatHistoryItem[]; adapterKind: string; revision: number; pendingRuleChange?: unknown;
+      }>(
         "getChatHistory", { ...req, projectSessionId },
       );
-      return redactStructuredStrings(history, secrets);
+      const safe = redactStructuredStrings(history, secrets);
+      // This card resubmits the original request on approval. Redacted text
+      // is display-only and cannot stand in for the sealed proposal.
+      if (JSON.stringify(safe.pendingRuleChange) !== JSON.stringify(history.pendingRuleChange)) {
+        delete safe.pendingRuleChange;
+      }
+      return safe;
     } catch (err) {
       throw new Error(redactSecrets(err instanceof Error ? err.message : String(err), secrets));
     }

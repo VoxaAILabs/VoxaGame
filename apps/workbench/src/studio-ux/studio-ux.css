@@ -1,5 +1,105 @@
 /* Press Make Phase 2/3 Modular Studio UX — Standalone Stylesheet (zero edits to styles.css) */
 
+.quick-slider-item.quick-choice-item {
+  container-type: inline-size;
+  flex: 1.45 1 160px;
+}
+.tune-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+.quick-choice-item .tune-choices { display: none; flex-wrap: nowrap; }
+.quick-choice-item select, .tune-choices button, .composer-ref-action {
+  min-width: 0;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: var(--pm-accent-soft);
+  color: var(--pm-text-2);
+  font: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  padding: 4px 8px;
+  cursor: pointer;
+}
+.quick-choice-item select { flex: 1 0 64px; max-width: 65%; }
+.tune-choices button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  overflow-wrap: anywhere;
+}
+.tune-choices .has-swatch::before {
+  content: "";
+  flex: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  box-shadow: inset 0 0 0 1px #8885;
+  background: var(--choice-color);
+}
+.tune-choices button:hover, .composer-ref-action:hover { color: var(--pm-text); border-color: var(--pm-accent-border); }
+.tune-choices button[aria-pressed="true"] {
+  background: var(--pm-accent);
+  color: var(--pm-accent-fg);
+}
+.tune-choices button:disabled { opacity: .5; cursor: default; }
+.quick-choice-item .tune-choices button { white-space: nowrap; padding: 3px 6px; }
+@container (min-width: 440px) {
+  .quick-choice-item.has-buttons select { display: none; }
+  .quick-choice-item.has-buttons .tune-choices { display: flex; }
+  .quick-choice-item.has-buttons label { max-width: 22%; }
+}
+#tuning-reference { display: grid; margin: 0; gap: 7px; text-align: center; }
+#tuning-reference img {
+  display: block;
+  width: 100%;
+  object-fit: contain;
+  max-height: min(22vh, 220px);
+  border-radius: 10px;
+  background: var(--pm-accent-soft);
+}
+#tuning-reference figcaption { color: var(--pm-text-3); font-size: 12px; }
+#tuning-model-tools {
+  display: grid;
+  gap: 10px;
+  border-top: 1px solid var(--pm-line);
+  padding: 17px 0;
+  color: var(--pm-text-2);
+  font-size: 13px;
+  line-height: 1.6;
+}
+#tuning-model-tools strong { display: flex; align-items: center; gap: 9px; font-size: 14px; color: var(--pm-text); }
+#tuning-model-tools button { width: 100%; height: 36px; }
+#tuning-model-tools.hidden, #tuning-reference.hidden { display: none; }
+#view-tuning .tune-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(105px, 100%), 1fr)); gap: 6px; }
+#view-tuning .tune-choices button { justify-content: center; min-height: 32px; }
+#view-tuning .tune-item:has(.tune-choices) { container-type: inline-size; }
+@container (min-width: 310px) {
+  #view-tuning .tune-choices:has(> .has-swatch:nth-child(4):last-child) {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    & button { padding-inline: 4px; min-height: 36px; }
+  }
+}
+html[data-ui-mode="creator"] #appWindow[data-surface="workspace"]:not(.stage-fullscreen, .stage-theatre)
+  #creator-workspace.workspace:has(#stage-pane.is-tuning-docked #view-tuning.active #tuning-reference:not(.hidden)) {
+  grid-template-columns: minmax(0, 1fr);
+  & > .chat-pane { display: none; }
+  & #stage-pane { grid-template-columns: minmax(0, 1fr) var(--stream-width, 360px); }
+  & #view-tuning {
+    width: auto;
+    & .clean-panel { padding: 18px 20px; gap: 16px; }
+    & #full-tune-list { gap: 16px; overflow: visible; flex: none; }
+    & .creator-target-focus { order: -1; outline: none; background: transparent; }
+    & .tune-item:has(.tune-choices) { order: -2; }
+    & .tune-row { font-size: 13px; color: var(--pm-text); }
+    & .tune-item:has(input[type="checkbox"]) { display: flex; flex-direction: row; justify-content: space-between; }
+    & .tune-item:has(input[type="checkbox"]) .tune-row span:last-child { display: none; }
+    & #btn-full-save:enabled { background: #ffd43b; color: #18170e; }
+    & #btn-full-save, & #btn-full-reset { height: 36px; }
+  }
+}
 .pm-studio-muted {
   margin: 0;
   font-size: 11.5px;

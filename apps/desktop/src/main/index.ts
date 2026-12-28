@@ -3,7 +3,7 @@ import { readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { BrowserWindow, app, dialog, protocol, session, type Session, type WebContents, type WebFrameMain } from "electron";
+import { BrowserWindow, app, dialog, net, protocol, session, type Session, type WebContents, type WebFrameMain } from "electron";
 import { resolveHealthyTempDir } from "@pressmake/core";
 import { redactMediaProviderText } from "@pressmake/agent";
 import {
@@ -117,7 +117,7 @@ protocol.registerSchemesAsPrivileged([
       secure: true,
       supportFetchAPI: true,
       corsEnabled: false,
-      stream: false,
+      stream: true,
     },
   },
 ]);
@@ -148,6 +148,7 @@ const RENDERER_MIME: Record<string, string> = {
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
   ".webp": "image/webp",
+  ".mp4": "video/mp4",
   ".json": "application/json; charset=utf-8",
   ".wasm": "application/wasm",
 };
@@ -163,7 +164,7 @@ function buildDesktopWorkbenchCsp(
     "script-src 'self' 'wasm-unsafe-eval'",
     "style-src 'self' 'unsafe-inline'",
     `img-src 'self' data: blob: ${cloudCsp.imgSrc.join(" ")}`,
-    "media-src data: blob:",
+    "media-src 'self' data: blob:",
     "font-src 'self'",
     "connect-src 'none'",
     `frame-src http://127.0.0.1:* ${cloudCsp.frameSrc.join(" ")}`,
@@ -389,6 +390,19 @@ function registerWorkbenchProtocol(
       }
       const ext = path.extname(candidate).toLowerCase();
       const contentType = RENDERER_MIME[ext] ?? "application/octet-stream";
+      if (ext === ".mp4") {
+        // Let Electron stream and seek within the packaged file, forwarding only byte ranges.
+        const range = request.headers.get("range");
+        const media = await net.fetch(pathToFileURL(candidate).href, {
+          headers: range ? { Range: range } : {},
+          signal: request.signal,
+        });
+        const headers = new Headers(media.headers);
+        headers.set("content-type", contentType);
+        headers.set("content-security-policy", workbenchCsp);
+        headers.set("x-content-type-options", "nosniff");
+        return new Response(media.body, { status: media.status, headers });
+      }
       const body = await readFile(candidate);
       return new Response(body, {
         status: 200,

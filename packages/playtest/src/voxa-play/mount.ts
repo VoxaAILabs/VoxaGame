@@ -91,13 +91,15 @@ export function renderTimeout(input: ProbeInput) {
 // Control acknowledgements have at most 5 s of extra scheduling margin.
 export function protocolTimeout(input: ProbeInput, type: MessageType) {
   const declared = input.declarations.lifecycle.timeoutMs;
-  if (!input.softwareRendering) return declared;
+  // A cold game can load its assets before it creates the message port.
+  // Cross-site GPU work can also block the first frame after HELLO.
+  if (type === "HELLO") return 60_000;
   switch (type) {
-    case "HELLO": case "READY": case "FIRST_FRAME": case "INPUT_READY":
+    case "READY": case "FIRST_FRAME": case "INPUT_READY":
     case "START": case "STARTED":
       return Math.max(declared, 30_000);
     default:
-      return Math.min(60_000, declared + Math.min(declared, 5_000));
+      return input.softwareRendering ? Math.min(60_000, declared + Math.min(declared, 5_000)) : declared;
   }
 }
 

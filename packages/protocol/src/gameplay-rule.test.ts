@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { ExperienceProbeSchema, GameplayRuleSchema } from "./creative.js";
-import { directionProbe, directionFeedback, directionInputsMatch } from "./play-direction.js";
+import { directionProbe, directionFeedback, directionInputsMatch, INPUT_OUTCOME } from "./play-direction.js";
 import { boundGameplayContrast, summarizeGameplayRule } from "./gameplay-rule.js";
 import { PlaytestEvidenceSchema, hasPlayableCheckpointEvidence, type PlaytestEvidence } from "./playtest.js";
 
@@ -61,6 +61,34 @@ it("checks every chord and simultaneous touch without treating a repeat as the m
     expect(directionInputsMatch(view, "primary", path)).toBe(true);
     view.inputs[1]!.atMs = 99;
     expect(directionInputsMatch(view, "primary", path)).toBe(false);
+  }
+});
+
+it("delivers scoped comparison feedback without requiring an author hypothesis or changing an open rule", () => {
+  const ev = evidence();
+  const view = ev.experienceReview!.views[0]!;
+  const open = { ...design, gameplayRule: { kind: "open" as const } };
+  view.findings.push({ aspect: "choice", status: "observed", suggestion: "Keep valid solutions.",
+    observation: INPUT_OUTCOME + ' KeyE → Space vs Space. Same reported outcome for "result" 1 vs 1.' });
+  const before = structuredClone(ev);
+  const feedback = directionFeedback(open, ev);
+  expect(feedback).toContain('Same reported outcome for "result" 1 vs 1');
+  expect(feedback).toContain("Engineering checks do not establish play depth");
+  expect(feedback).toContain("Preserve intentional shortcuts");
+  expect(feedback).toContain("mobile · input comparison unverified");
+  expect(summarizeGameplayRule(ev, { ...binding, design: open }).status).toBe("open");
+  expect(ev).toEqual(before);
+  for (const change of [
+    (e: PlaytestEvidence) => { e.experienceReview!.views[0]!.inputs.shift(); },
+    (e: PlaytestEvidence) => { e.experienceReview!.views[0]!.inputs.pop(); },
+    (e: PlaytestEvidence) => { e.experienceReview!.views[0]!.width++; },
+    (e: PlaytestEvidence) => { e.experienceReview!.seed++; },
+    (e: PlaytestEvidence) => { e.experienceReview!.artifactDigestHex = sourceRev; },
+    (e: PlaytestEvidence) => { delete e.experienceReview; },
+  ]) {
+    const stale = structuredClone(ev);
+    change(stale);
+    expect(directionFeedback(open, stale)).not.toContain("Same reported outcome");
   }
 });
 

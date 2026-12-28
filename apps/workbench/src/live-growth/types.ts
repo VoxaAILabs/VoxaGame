@@ -101,6 +101,7 @@ export interface LiveGrowthController {
   isSuppressingDraftBar(mountedPreview: PreviewSessionInfo | null): boolean;
   hasLivePreview(): boolean;
   isPlayingDraft?(): boolean;
+  noteDraftPlaying?(preview: PreviewSessionInfo): void;
   hasMilestoneCandidate(candidateId: string): boolean;
   hasSeenCandidate(candidateId: string, artifactDigestHex?: string): boolean;
   setDeepStageProgress(snapshot: LiveStageProgressSnapshot | null): boolean;

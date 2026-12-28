@@ -89,6 +89,7 @@ export function createLiveGrowthController(deps: LiveGrowthControllerDeps): Live
   let failure: LiveStagePresentation["failure"] = null;
   let engaged = false;
   let engagedAtFence: PreviewSessionInfo | null = null;
+  let controlTrialId: string | null = null;
   let autoUpgradeUsed = false;
   let quietProbe = false;
   let focusEpoch = 0;
@@ -164,6 +165,7 @@ export function createLiveGrowthController(deps: LiveGrowthControllerDeps): Live
     focusEpoch++;
     manual = null;
     failure = null;
+    controlTrialId = null;
     engaged = autoUpgradeUsed = quietProbe = false;
     inFlightMount?.controller.abort();
     inFlightMount = null;
@@ -231,6 +233,7 @@ export function createLiveGrowthController(deps: LiveGrowthControllerDeps): Live
     const project = deps.getSnapshot();
     return {
       mounted: !!deps.getMountedPreview(),
+      controlTrial: !!controlTrialId && controlTrialId === snap.activeLiveCandidateId,
       opening: !!inFlightMount,
       switching: !!inFlightMount?.switching,
       blocked: guard(),
@@ -524,6 +527,10 @@ export function createLiveGrowthController(deps: LiveGrowthControllerDeps): Live
 
       const project = deps.getSnapshot();
       if (!project || project.projectSessionId !== seqEv.projectSessionId || project.project.projectId !== seqEv.projectId) return false;
+      // A hidden or busy stage should open the tested build when it returns.
+      // Later file events can describe compile-only frames with no input replay.
+      if (parsed.type === "live_preview_updated" && controlTrialId && !deps.getMountedPreview() &&
+          parsed.candidateId !== controlTrialId && store.candidate(controlTrialId)) return true;
       const result = store.handleEvent(parsed, { projectSessionId: seqEv.projectSessionId, turnToken: activeTurnToken });
       if (!result.handled) return false;
       if (parsed.type === "live_preview_updated") candidateChanged();
@@ -538,6 +545,11 @@ export function createLiveGrowthController(deps: LiveGrowthControllerDeps): Live
       if (!currentTurn() || !turnToken || !artifactDigestHex) return false;
       const upgraded = verified && !store.isVerified(candidateId);
       if (!store.recordCandidate(candidateId, artifactDigestHex, turnToken, !!verified).handled) return false;
+      // In a blank 3D creation the host reserves ready receipts for an input
+      // replay or a full check. A compile milestone alone never earns this action.
+      const project = deps.getSnapshot();
+      if (!verified && project?.project.engineId === "three-3d" && project.project.skeletonId === "blank" &&
+          !project.pointers.previewRev && !controlTrialId) controlTrialId = candidateId;
       if (upgraded && quietProbe && failure?.retryId === candidateId) failure = null;
       // A pending visual probe may never draw. The confirmed grant, an
       // explicit user selection and an occupied stage always take precedence.
@@ -560,6 +572,7 @@ export function createLiveGrowthController(deps: LiveGrowthControllerDeps): Live
 
     handleCandidateEvicted(candidateId, turnToken) {
       if (disposed || turnToken !== store.getSnapshot().activeTurnToken) return;
+      if (candidateId === controlTrialId) controlTrialId = null;
       const queued = manual?.candidate.candidateId === candidateId;
       if (queued) manual = null;
       if (inFlightMount?.id === candidateId) inFlightMount.controller.abort();
@@ -643,6 +656,15 @@ export function createLiveGrowthController(deps: LiveGrowthControllerDeps): Live
     isPlayingDraft() {
       const preview = deps.getMountedPreview();
       return !!preview?.candidateId && (engaged || preview === engagedAtFence);
+    },
+
+    noteDraftPlaying(preview) {
+      // Playing can start via touch or controller without a focus event. Keep
+      // the session even if the player returns to the composer or finishes.
+      if (engaged || !currentTurn() || preview !== deps.getMountedPreview() ||
+          !store.isLiveGrowthDraftActive(preview)) return;
+      engaged = true;
+      timeline.render();
     },
 
     hasLivePreview() {

@@ -62,7 +62,8 @@ export interface StreamNote {
   timelineDurationSec?: number;
   timelineTokens?: number;
   timelineStepCount?: number;
-  timelineStatus?: "done" | "error" | "cancelled" | "limit_reached";
+  timelineStatus?: "done" | "error" | "cancelled" | "limit_reached" | "choice";
+  ruleTrial?: () => import("./rule-trial.js").RuleTrialView;
   preserveOwnTurnMetrics?: boolean;
   actionLabel?: string;
   onAction?: () => void;
@@ -203,7 +204,7 @@ export function createWorkbenchState() {
       theatreMode: false,
       lanPreview: null as LanPreviewSessionInfo | null,
       selectedObject: null as ProjectedStageObject | null,
-      creatorTarget: null as { tab: "tuning"; keys: string[] } | { tab: "assets"; slotId: string | null } | null,
+      creatorTarget: null as { tab: "tuning"; keys: string[]; attachmentId?: string } | { tab: "assets"; slotId: string | null } | null,
       coverCaptureBusy: false,
     },
     turn: {

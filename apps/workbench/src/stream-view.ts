@@ -65,11 +65,12 @@ import type { RevisionEvidenceResponse, StudioProjectSnapshot } from "./types.js
 import { mountedSavedRevision } from "./version-history/turn-changes.js";
 
 export function formatRunTraceHeadline(
-  status: "done" | "error" | "cancelled" | "limit_reached",
+  status: NonNullable<StreamNote["timelineStatus"]>,
   _stepCount: number,
   _lastStepLabel?: string,
 ): string {
   if (status === "error") return tr("未能完成", "Couldn’t finish");
+  if (status === "choice") return tr("待选择", "Your choice");
   if (status === "limit_reached") {
     return tt("stream.trace.limitReached");
   }
@@ -388,6 +389,7 @@ export function createStreamView(context: StreamViewContext) {
         | "timelineTokens"
         | "timelineStepCount"
         | "timelineStatus"
+        | "ruleTrial"
         | "preserveOwnTurnMetrics"
         | "actionLabel"
         | "onAction"
@@ -452,6 +454,7 @@ export function createStreamView(context: StreamViewContext) {
       ...(opts?.timelineStepCount ? { timelineStepCount: opts.timelineStepCount } : {}),
       ...(opts?.timelineTokens ? { timelineTokens: opts.timelineTokens } : {}),
       ...(opts?.timelineStatus ? { timelineStatus: opts.timelineStatus } : {}),
+      ...(opts?.ruleTrial ? { ruleTrial: opts.ruleTrial } : {}),
       ...(opts?.preserveOwnTurnMetrics ? { preserveOwnTurnMetrics: true } : {}),
       ...(opts?.actionLabel && opts?.onAction
         ? { actionLabel: opts.actionLabel, onAction: opts.onAction }
@@ -754,6 +757,14 @@ export function createStreamView(context: StreamViewContext) {
       }
       localState.restoredChatHistory = Array.isArray(res.items) ? res.items : [];
       localState.restoredInterruptedTurn = res.interruptedTurn ?? null;
+      const pending = res.pendingRuleChange;
+      if (pending && !turnState.isMutatingTurn && !localState.streamNotes.some(note => note.ruleTrial) &&
+          pending.candidate.baseRevision === snap.pointers.previewRev &&
+          pending.candidate.baseCasVersion === snap.pointers.casVersion) {
+        const last = localState.restoredChatHistory.at(-1);
+        if (last?.role !== "user" || last.text !== pending.prompt) addNote("user", pending.prompt);
+        context.turns.offerRuleTrial(snap.projectSessionId, pending);
+      }
       if (res.interruptedTurn?.recoveryStage) {
         try {
           if (localStorage.getItem("dismissed-interruption:" + snap.project.projectId) === res.interruptedTurn.attemptId) {
@@ -867,11 +878,12 @@ export function createStreamView(context: StreamViewContext) {
     expanded: boolean;
     headline: string;
     metrics: string;
-    overallStatus: "running" | "done" | "error" | "cancelled" | "limit_reached";
+    overallStatus: "running" | NonNullable<StreamNote["timelineStatus"]>;
     noteId: string;
   }): HTMLDivElement {
     const card = document.createElement("div");
-    card.className = `timeline-card pm-craft-step-capsule ${resolveTimelineToneClass(opts.overallStatus)}`;
+    const tone = opts.overallStatus === "choice" ? "is-choice" : resolveTimelineToneClass(opts.overallStatus);
+    card.className = `timeline-card pm-craft-step-capsule ${tone}`;
 
     const head = document.createElement("button");
     head.type = "button";
@@ -886,7 +898,7 @@ export function createStreamView(context: StreamViewContext) {
         ? "status-dot pulse"
         : opts.overallStatus === "error"
           ? "status-dot rose"
-          : opts.overallStatus === "cancelled" || opts.overallStatus === "limit_reached"
+          : opts.overallStatus === "choice" || opts.overallStatus === "cancelled" || opts.overallStatus === "limit_reached"
             ? "status-dot amber"
             : "status-dot";
     const titleEl = document.createElement("span");
@@ -942,16 +954,18 @@ export function createStreamView(context: StreamViewContext) {
     return card;
   }
 
-  function appendReply(wrap: HTMLElement, note: StreamEntry): void {
-    const { prose, trace } = splitStreamText(note.text);
+  function appendReply(wrap: HTMLElement, note: StreamEntry, trialHeadline?: string): void {
+    // The creator must see the literal proposal, including Markdown punctuation.
+    const { prose, trace } = trialHeadline ? { prose: safeDetail(note.text), trace: "" } : splitStreamText(note.text);
     const sub = splitStreamText(note.subtext ?? "");
     const details = [trace, sub.trace, note.traceText].filter(Boolean).join("\n");
     const count = note.timelineStepCount ?? toolStepCount(note.timeline ?? []);
     const metrics = traceMetrics(note.timelineDurationSec ?? 0, false, note.resumed ? 0 : count, note.timelineTokens);
-    if (metrics || details || note.resumed || note.timeline?.length) {
+    if (trialHeadline || metrics || details || note.resumed || note.timeline?.length) {
       const status = note.resumed ? "done" : note.timelineStatus ?? "done";
       const expanded = localState.expandedTimelineNoteIds.has(note.id);
       const headline = note.resumed ? tr("已继续", "Resumed")
+        : trialHeadline ? trialHeadline
         : metrics ? formatRunTraceHeadline(status, count)
         : tr("技术详情", "Technical details");
       const timeline = createTimelineCardElement({
@@ -967,7 +981,8 @@ export function createStreamView(context: StreamViewContext) {
     if (prose) {
       const el = document.createElement("div");
       el.className = "agent-prose";
-      renderProse(el, prose);
+      if (trialHeadline) el.textContent = prose;
+      else renderProse(el, prose);
       wrap.appendChild(el);
     }
     if (sub.prose) {
@@ -1787,7 +1802,9 @@ export function createStreamView(context: StreamViewContext) {
         }
       : {};
     const fromStorage = note.timeline?.length ? {} : turnHistory.read(rev);
-    const restored: StreamEntry = { ...fromLedger, ...fromStorage, ...note };
+    const restored: StreamEntry = { ...fromLedger, ...fromStorage, ...note,
+      ...(rev.commandId?.startsWith("studio-approve-") && note.text === rev.summary ? { text: revisionTitle(rev) } : {}),
+    };
     const progress = settledProgress;
     const hasOwnLiveMetrics =
       note.timelineDurationSec !== undefined ||
@@ -2423,7 +2440,12 @@ export function createStreamView(context: StreamViewContext) {
           wrap.dataset.streamKey = item.id;
           const toolSummary = item.toolSummary?.replace(/^执行了 (\d+) 次工具调用(?:（(.+)）)?$/, (raw, count, tools) =>
             tr(raw, `${count} tool calls${tools ? " (" + tools.replaceAll("、", ", ") + ")" : ""}`));
-          const note: StreamEntry = { id: item.id, role: "agent", text: item.text,
+          // Older approval receipts can share the original version's author leaf.
+          // Localize only the host's own receipt, without pairing ambiguous revisions.
+          const approval = !result && item.text === "Approved changes to locked rules"
+            ? snap.revisions.find(r => r.commandId?.startsWith("studio-approve-") && r.summary === item.text)
+            : undefined;
+          const note: StreamEntry = { id: item.id, role: "agent", text: approval ? revisionTitle(approval) : item.text,
             ...(toolSummary ? { traceText: toolSummary } : {}) };
           appendReply(wrap, result ? revisionReply(result, note) : note);
           if (result) appendResult(wrap, snap, result);
@@ -2739,7 +2761,9 @@ export function createStreamView(context: StreamViewContext) {
     }
 
     let resumedGroup: StreamEntry[] = [];
-    for (const [index, note] of localState.streamNotes.entries()) {
+    for (const [index, entry] of localState.streamNotes.entries()) {
+      const trial = entry.ruleTrial?.();
+      const note = trial ? { ...entry, ...trial } : entry;
       if (note.resumed) {
         resumedGroup.push(note);
         if (localState.streamNotes[index + 1]?.resumed) continue;
@@ -2805,7 +2829,7 @@ export function createStreamView(context: StreamViewContext) {
         }
         const revision = note.aiRevision !== undefined && completions.get(note.aiRevision) === note.id
           ? snap.revisions.find(record => record.revision === note.aiRevision) : undefined;
-        appendReply(wrap, revision ? revisionReply(revision, note) : note);
+        appendReply(wrap, revision ? revisionReply(revision, note) : note, trial?.headline);
         if (revision) appendResult(wrap, snap, revision, note.onAction);
         if (note.aiErrorDiagnosis) {
           wrap.appendChild(

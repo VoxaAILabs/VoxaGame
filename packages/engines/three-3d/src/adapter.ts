@@ -495,6 +495,8 @@ const ALLOWED_SKELETONS = new Set<string>([
   "atelier-chronometer",
   "breakwater-ops",
   "open-world-racing",
+  "basalt-cove",
+  "citrus-circuit",
   ...LOCAL_PLAYABLE_PILOT_SKELETON_IDS,
 ]);
 
@@ -551,6 +553,8 @@ const DEFAULT_SCENE_BY_SKELETON: Record<string, string> = {
   "atelier-chronometer": "main",
   "breakwater-ops": "main",
   "open-world-racing": "main",
+  "basalt-cove": "main",
+  "citrus-circuit": "main",
   ...Object.fromEntries(
     LOCAL_PLAYABLE_PILOT_SKELETON_IDS.map((skeletonId) => [
       skeletonId,
@@ -1779,7 +1783,9 @@ export class Three3DEngineAdapter implements EngineAdapter {
       project.skeletonId === "brasswind-skyport" ||
       project.skeletonId === "atelier-chronometer" ||
       project.skeletonId === "breakwater-ops" ||
-      project.skeletonId === "open-world-racing";
+      project.skeletonId === "open-world-racing" ||
+      project.skeletonId === "basalt-cove" ||
+      project.skeletonId === "citrus-circuit";
     return {
       engineId: this.id,
       skeletonId: project.skeletonId,
@@ -1792,6 +1798,9 @@ export class Three3DEngineAdapter implements EngineAdapter {
         { id: "mobile", width: 390, height: 844, isMobile: true, hasTouch: true },
       ],
       bootTimeoutMs: 30_000,
+      // Preserve the coastal project's independent visual review. Dense instanced
+      // shingle is diagnostic, and formal delivery still needs a reviewed capture.
+      ...(project.skeletonId === "basalt-cove" ? { visualGateMode: "visual-review-v2" as const } : {}),
       requiresWebGL:
         project.skeletonId === "blank" ||
         isDrivingDemo ||
