@@ -199,6 +199,9 @@ it("keeps the original lifecycle declaration while allowing software rendering w
 
 it("tracks the active official flagships and binds legacy Linux seals to reviewed plans only for the exact digest and policy", () => {
   expect(Object.keys(flagshipDigests).sort()).toEqual([...WEB_FLAGSHIP_TEMPLATES].sort());
+  const cove = { ...input, artifactDigest: flagshipDigests["basalt-cove"], policyVersion: "v1" };
+  expect(probePlan({ ...cove, deviceProfile: "desktop_pointer" }).strokes[0]?.keys).toEqual(["KeyW"]);
+  expect(probePlan({ ...cove, deviceProfile: "touch_portrait" }).strokes[0]?.primary?.control).toBe("drive");
   const plan = (artifactDigest: string, policyVersion = "v1") => probePlan({ ...input, artifactDigest, policyVersion });
   for (const [id, legacy] of [
     ["breakwater-ops", "667c9031b9e09facdeaf1719e07c8b8f09f5d3fb4395819c9d2c3d50abbf6ee2"],
