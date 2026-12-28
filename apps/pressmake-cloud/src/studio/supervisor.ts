@@ -163,6 +163,22 @@ const cas = (ctx: StudioContext, hash: string) => {
   return tenant(ctx) + "/cas/" + hash;
 };
 
+function decodeUpload(encoded: string): Uint8Array {
+  try {
+    if ("fromBase64" in Uint8Array && typeof Uint8Array.fromBase64 === "function") {
+      return Uint8Array.fromBase64(encoded);
+    }
+    // TypedArray.from on a string materializes an iterator entry per byte.
+    // Keep a single packed destination even on runtimes without fromBase64.
+    const binary = atob(encoded);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return bytes;
+  } catch {
+    throw new StudioError("INVALID_SOURCE", 400);
+  }
+}
+
 // A successful private author candidate hands the same writer to the build
 // stage. Only the explicit owner keep command may change best.
 async function promoteDraft(ctx: StudioContext, lease: StudioLease, j: StudioJob, manifest: SourceManifest, cp: Body, phase: Body) {
@@ -492,8 +508,9 @@ async function dispatch(req: FeatureRequest, env: CloudWorkerEnv, action: string
       requireStudio(
         typeof body.bytes === "string" && body.bytes.length <= (CLOUD_LIMITS.maxSingleFileBytes * 4) / 3 + 4,
       );
-      const bytes = Uint8Array.from(atob(body.bytes), (ch) => ch.charCodeAt(0));
-      requireStudio((await sha256Hex(bytes)) === hash);
+      const bytes = decodeUpload(body.bytes);
+      delete body.bytes;
+      requireStudio(bytes.byteLength <= CLOUD_LIMITS.maxSingleFileBytes && (await sha256Hex(bytes)) === hash);
       await store(ctx, cas(ctx, hash), bytes, hash);
       return hash;
     }
