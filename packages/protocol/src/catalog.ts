@@ -1072,6 +1072,8 @@ export function meetsGodotMinimumVersion(version: string | undefined, minimum: s
   return Number(installed[1]) > major || (Number(installed[1]) === major && Number(installed[2]) >= minor);
 }
 
+const threeTemplates = STUDIO_TEMPLATE_CATALOG.filter((t) => t.engineId === "three-3d");
+
 export const STUDIO_ENGINE_CATALOG: readonly StudioEngineCatalogItem[] = [
   {
     engineId: "phaser-2d",
@@ -1088,14 +1090,14 @@ export const STUDIO_ENGINE_CATALOG: readonly StudioEngineCatalogItem[] = [
   {
     engineId: "three-3d",
     displayName: "Three.js 3D",
-    tagline: "内置 9 款 3D 可玩模板（断潮行动 / 开放世界赛车 / 圣符峡谷 / 铜风浮港 / 星晷工坊 / 苇灯邮航 / 午夜赛线 / 极雪御行 / 橘风冲线），支持 @pressmake/three-runtime 底座与实时调参",
+    tagline: `内置 ${threeTemplates.length} 款 3D 模板，包括《玄武岩海湾》和《橘风冲线》，可边玩边调`,
     defaultSkeletonId: "reedlight-post",
     defaultProjectName: "Reedlight Post",
     blankSkeletonId: "blank",
     blankProjectName: "My 3D Game",
     blankTagline: "纯净 3D 立体场景，开箱即用，适合赛车、探索与动作游戏",
     requiresLocalRuntime: false,
-    templates: STUDIO_TEMPLATE_CATALOG.filter((t) => t.engineId === "three-3d"),
+    templates: threeTemplates,
   },
   {
     engineId: "godot-4",
