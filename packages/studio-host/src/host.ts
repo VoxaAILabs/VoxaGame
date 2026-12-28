@@ -79,6 +79,7 @@ import {
 } from "@pressmake/playtest/kernel";
 import { InMemorySecretStore, type SecretStore } from "./credentials.js";
 import { DraftPreviewManager, type BuildDraftPreviewResult } from "./dev-preview.js";
+import { currentRuleTrial } from "./host/rule-trial.js";
 import { prepareOriginalIdea } from "./host/original-idea.js";
 import {
   createCreatorChatSession,
@@ -2772,6 +2773,24 @@ export class StudioHost {
         sync.workerEpoch === candidate.workerEpoch;
     };
     if (req.deferActivation && !req.candidateId) throw new Error("Deferred activation requires a candidate ID");
+    // A sealed edit awaiting consent outlives the in-turn build. Rebuild only
+    // its own bytes, with neither live audio nor editor overrides applied.
+    if (req.candidateId && !requestedCandidate && req.deferActivation && !hasDraftOverrides &&
+        req.expectedBaseRevision === revision && req.expectedBaseCasVersion === casVersion) {
+      const base = { revision, sourceRev, casVersion };
+      const trial = currentRuleTrial(ctx, req.candidateId, base);
+      if (trial) {
+        const gen = ++this.previewGeneration;
+        return this.draftPreviewManager.buildAndStartDraftPreview({
+          projectId: ctx.project.projectId, projectSessionId: ctx.projectSessionId,
+          baseRevision: revision, baseSourceRev: sourceRev, ruleTrial: trial,
+          store: ctx.store, engine: ctx.engine, profile, compilationCache: this.compilationCache,
+          frameAncestorsOrigin: req.frameAncestorsOrigin, deferActivation: true,
+          canPublish: () => gen === this.previewGeneration && this.activeProject === ctx &&
+            !this.closingProjects.has(ctx) && currentRuleTrial(ctx, trial.attemptId, base)?.sourceRev === trial.sourceRev,
+        });
+      }
+    }
     if (req.candidateId && (!requestedCandidate || !canPublishCandidate(requestedCandidate) || hasDraftOverrides)) {
       throw new Error("这个试玩候选已不可用。");
     }

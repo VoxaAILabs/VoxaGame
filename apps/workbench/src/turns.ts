@@ -1,5 +1,6 @@
 import { createPointPaintPicker, pointPaintLabel, pointPaintValue } from "./studio-ux/point-paint.js";
 import { createRecentPlay } from "./recent-play.js";
+import { createRuleTrial } from "./rule-trial.js";
 import { buildLocalRetest, gameplayCandidate, supportsLocalRetest } from "./live-growth/gameplay-feedback.js";
 import {
   LiveStageProgressSnapshotSchema,
@@ -45,6 +46,7 @@ import {
   formatSpecValue,
   isBlankUninitializedProject,
   makeTurnToken,
+  type StreamNote,
   type TurnTimelineStep,
 } from "./state.js";
 import {
@@ -2727,6 +2729,8 @@ export function createTurnController(context: TurnControllerContext) {
       });
       if (!isCurrent()) return;
       if (!res.ok) throw new Error(tr("宿主未能开启新对话", "Host failed to start a new chat"));
+      pendingRuleTrial?.expire();
+      pendingRuleTrial = undefined;
       context.stream.clearHistory();
       context.stream.clearNotes();
       context.stream.collapseSavedTimelines();
@@ -2776,12 +2780,12 @@ export function createTurnController(context: TurnControllerContext) {
     }
   }
 
-  function captureTimelineSnapshot(status: "done" | "error" | "cancelled" | "limit_reached"): {
+  function captureTimelineSnapshot(status: NonNullable<StreamNote["timelineStatus"]>): {
     timeline?: TurnTimelineStep[];
     timelineDurationSec?: number;
     timelineTokens?: number;
     timelineStepCount?: number;
-    timelineStatus?: "done" | "error" | "cancelled" | "limit_reached";
+    timelineStatus?: NonNullable<StreamNote["timelineStatus"]>;
   } {
     if (turnState.liveTimeline.length === 0) return {};
     finalizeRunningTimelineSteps(status === "error" ? "error" : "done");
@@ -3229,6 +3233,7 @@ export function createTurnController(context: TurnControllerContext) {
     }
   }
 
+  let pendingRuleTrial: ReturnType<typeof createRuleTrial> | undefined;
   async function runAiAgentTurn(
     prompt: string,
     opts?: {
@@ -3253,6 +3258,7 @@ export function createTurnController(context: TurnControllerContext) {
         screenshotDataUrls?: string[];
       };
       authorizedRuleChangeIds?: string[];
+      ruleTrial?: ReturnType<typeof createRuleTrial>;
       approvedPlanId?: string;
       onStarted?: () => void;
       onAttemptStarted?: (attemptId: string) => void;
@@ -3495,8 +3501,8 @@ export function createTurnController(context: TurnControllerContext) {
         ...(opts?.approvedPlanId ? { approvedPlanId: opts.approvedPlanId } : {}),
         effortMode: effectiveEffortMode,
         ...(effectiveDepthMode ? { depthMode: effectiveDepthMode } : {}),
-        verificationTrack: candidate ? "full_gate" : "auto",
-        maxAiRepairRounds: 2,
+        verificationTrack: candidate || approvingLockedRules ? "full_gate" : "auto",
+        maxAiRepairRounds: approvingLockedRules ? 0 : 2,
         turnToken,
       };
       const outbound = localRepair && selection ? buildLocalRetest(workingSnap, selection.progress, turnToken) : submitReq;
@@ -3505,6 +3511,11 @@ export function createTurnController(context: TurnControllerContext) {
 
       if (projectState.snapshot?.projectSessionId !== origSessionId) {
         return;
+      }
+      if (res.attemptId && !res.workspaceConflict && pendingRuleTrial) {
+        if (opts?.ruleTrial === pendingRuleTrial && res.committed) pendingRuleTrial.confirm();
+        else pendingRuleTrial.expire();
+        pendingRuleTrial = undefined;
       }
       if (localRepair && !res.committed) {
         cannotRetest();
@@ -3516,6 +3527,11 @@ export function createTurnController(context: TurnControllerContext) {
         return;
       }
       if (res.errorCode === "STALE_FAILURE_CANDIDATE") {
+        if (opts?.ruleTrial) {
+          opts.ruleTrial.expire();
+          await context.projects.refreshSnapshot(origSessionId);
+          return;
+        }
         await showStaleFailureCandidate(origSessionId, opts?.resumeCandidateBaseline);
         return;
       }
@@ -3625,10 +3641,13 @@ export function createTurnController(context: TurnControllerContext) {
           legacyRun || (localRepair && playing) ? tr(`v${revision} 已可试玩，当前这局正在继续。`, `v${revision} is ready. Your current game continues.`) : "",
           ...draftNotices,
         ].filter(Boolean).join(" ");
+        const verifiedChange = approvingLockedRules
+          ? tr(`试改已通过验收，已保存为 v${revision}。`, `Checks passed. Saved the changes as v${revision}.`)
+          : undefined;
         context.stream.addNote(
           "agent",
           localRepair ? tr(`重测通过，已保存为 v${revision}。`, `Retest passed. Saved v${revision}.`) :
-            `${res.assistantMessage || res.revision.summary}${repairNote}`,
+            verifiedChange ?? `${res.assistantMessage || res.revision.summary}${repairNote}`,
           {
             ...settledTimeline,
             aiRevision: revision,
@@ -3642,7 +3661,7 @@ export function createTurnController(context: TurnControllerContext) {
         updateContextPressure(res.usage?.contextInputTokens);
         void desktop.notifyTurnFinished?.({
           title: tr(`${latest.project.name} · v${revision} 已可试玩`, `${latest.project.name} · v${revision} Ready to Play`),
-          body: (res.assistantMessage || res.revision.summary).replace(/\s+/g, " ").slice(0, 140),
+          body: (verifiedChange || res.assistantMessage || res.revision.summary).replace(/\s+/g, " ").slice(0, 140),
           ok: true,
         }).catch(() => {});
         if (!playing) {
@@ -3661,7 +3680,7 @@ export function createTurnController(context: TurnControllerContext) {
       } else if (res.errorCode === "LOCKED_RULE_VIOLATION" && res.violatedRuleIds?.length && res.lockedRuleCandidate) {
         const { candidateSourceRev, ...baseline } = res.lockedRuleCandidate;
         const ruleIds = res.violatedRuleIds;
-        const settledTimeline = captureTimelineSnapshot("error");
+        const settledTimeline = captureTimelineSnapshot("choice");
         const ruleNames = ruleIds
           .map((id) => projectState.snapshot?.constraints?.lockedRules.find((r) => r.id === id)?.statement ?? id)
           .join("；");
@@ -3669,28 +3688,20 @@ export function createTurnController(context: TurnControllerContext) {
         const message = change
           ? tr(`玩法从「${change.from}」改为「${change.to}」`, `Change the rule from “${change.from}” to “${change.to}”`)
           : tr(`候选版本请求变更这些创作护栏：${ruleNames}`, `This draft changes the following constraints: ${ruleNames}`);
+        // Never replay the composer transaction (attachments, moment, plan,
+        // submit hooks or retry). Approval is a new local verification only.
+        const request = submitReq.originalPrompt ?? submitReq.prompt;
+        const authorizedRuleChangeIds = [...new Set([...(opts?.authorizedRuleChangeIds ?? []), ...ruleIds])];
+        const trial = createRuleTrial(context, origSessionId, baseline, beforeSubmit =>
+          runAiAgentTurn(request, {
+            authorizedRuleChangeIds,
+            resumeFromCandidateSourceRev: candidateSourceRev, resumeCandidateBaseline: baseline,
+            initialPhaseLabel: tr("重新验收试改", "Verifying the draft"),
+            beforeSubmit, disableAutoRetry: true, ruleTrial: trial,
+          }));
+        pendingRuleTrial = trial;
         context.stream.addNote("agent", message, {
-          ...settledTimeline,
-          subtext: change
-            ? tr("确认后会重新试玩这份候选版本。通过后才会更新当前版本。",
-                "Confirm to replay this draft. It replaces the current version only if it passes.")
-            : tr("确认后会继续验收已完成的候选版本，保留本轮进度。", "Confirm to resume verification of the saved draft."),
-          actionLabel: tr("确认变更并继续", "Confirm and continue"),
-          onAction: () => {
-            const current = projectState.snapshot;
-            if (current?.projectSessionId !== origSessionId) return;
-            if ((current.pointers.previewRev ?? 0) !== baseline.baseRevision ||
-                current.pointers.casVersion !== baseline.baseCasVersion) {
-              void showStaleFailureCandidate(origSessionId, baseline);
-              return;
-            }
-            void runAiAgentTurn(prompt, {
-              ...opts,
-              authorizedRuleChangeIds: [...new Set([...(opts?.authorizedRuleChangeIds ?? []), ...ruleIds])],
-              resumeFromCandidateSourceRev: candidateSourceRev,
-              resumeCandidateBaseline: baseline,
-            });
-          },
+          ...settledTimeline, timelineStatus: "choice", ruleTrial: trial.view,
         });
       } else {
         const termination = classifyTurnTermination(res, turnState.activeTurnCancelledLocally);
@@ -3849,6 +3860,11 @@ export function createTurnController(context: TurnControllerContext) {
         return;
       }
       const msg = err instanceof Error ? err.message : String(err);
+      if (opts?.ruleTrial && msg.includes("STALE_FAILURE_CANDIDATE")) {
+        opts.ruleTrial.expire();
+        await context.projects.refreshSnapshot(origSessionId);
+        return;
+      }
       if (msg.includes("PLAN_STALE")) {
         await showStalePlan(prompt, origSessionId, opts);
       } else if (msg.includes("STALE_FAILURE_CANDIDATE")) {
@@ -5826,6 +5842,10 @@ export function createTurnController(context: TurnControllerContext) {
   }
 
   function clearPromptQueueAndRetry(reason = "workspace_reset"): void {
+    if (reason === "account_change" || reason === "workspace_reset") {
+      pendingRuleTrial?.expire();
+      pendingRuleTrial = undefined;
+    }
     dispatchingQueuedPrompt = null;
     queueBusyRecovery = null;
     offeredReviewSessionId = null;

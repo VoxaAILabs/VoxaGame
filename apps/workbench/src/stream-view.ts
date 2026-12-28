@@ -65,11 +65,12 @@ import type { RevisionEvidenceResponse, StudioProjectSnapshot } from "./types.js
 import { mountedSavedRevision } from "./version-history/turn-changes.js";
 
 export function formatRunTraceHeadline(
-  status: "done" | "error" | "cancelled" | "limit_reached",
+  status: NonNullable<StreamNote["timelineStatus"]>,
   _stepCount: number,
   _lastStepLabel?: string,
 ): string {
   if (status === "error") return tr("未能完成", "Couldn’t finish");
+  if (status === "choice") return tr("待选择", "Your choice");
   if (status === "limit_reached") {
     return tt("stream.trace.limitReached");
   }
@@ -388,6 +389,7 @@ export function createStreamView(context: StreamViewContext) {
         | "timelineTokens"
         | "timelineStepCount"
         | "timelineStatus"
+        | "ruleTrial"
         | "preserveOwnTurnMetrics"
         | "actionLabel"
         | "onAction"
@@ -452,6 +454,7 @@ export function createStreamView(context: StreamViewContext) {
       ...(opts?.timelineStepCount ? { timelineStepCount: opts.timelineStepCount } : {}),
       ...(opts?.timelineTokens ? { timelineTokens: opts.timelineTokens } : {}),
       ...(opts?.timelineStatus ? { timelineStatus: opts.timelineStatus } : {}),
+      ...(opts?.ruleTrial ? { ruleTrial: opts.ruleTrial } : {}),
       ...(opts?.preserveOwnTurnMetrics ? { preserveOwnTurnMetrics: true } : {}),
       ...(opts?.actionLabel && opts?.onAction
         ? { actionLabel: opts.actionLabel, onAction: opts.onAction }
@@ -942,22 +945,23 @@ export function createStreamView(context: StreamViewContext) {
     return card;
   }
 
-  function appendReply(wrap: HTMLElement, note: StreamEntry): void {
+  function appendReply(wrap: HTMLElement, note: StreamEntry, trialHeadline?: string): void {
     const { prose, trace } = splitStreamText(note.text);
     const sub = splitStreamText(note.subtext ?? "");
     const details = [trace, sub.trace, note.traceText].filter(Boolean).join("\n");
     const count = note.timelineStepCount ?? toolStepCount(note.timeline ?? []);
     const metrics = traceMetrics(note.timelineDurationSec ?? 0, false, note.resumed ? 0 : count, note.timelineTokens);
-    if (metrics || details || note.resumed || note.timeline?.length) {
+    if (trialHeadline || metrics || details || note.resumed || note.timeline?.length) {
       const status = note.resumed ? "done" : note.timelineStatus ?? "done";
       const expanded = localState.expandedTimelineNoteIds.has(note.id);
       const headline = note.resumed ? tr("已继续", "Resumed")
+        : trialHeadline ? trialHeadline
         : metrics ? formatRunTraceHeadline(status, count)
         : tr("技术详情", "Technical details");
       const timeline = createTimelineCardElement({
         steps: note.timeline ?? [],
         trace: note.resumed ? [note.text, note.subtext, note.traceText].filter(Boolean).join("\n") : details,
-        expanded, headline, metrics, overallStatus: status,
+        expanded, headline, metrics, overallStatus: status === "choice" ? "done" : status,
         noteId: note.id,
       });
       if (note.resumed) timeline.classList.add("is-resumed");
@@ -2739,7 +2743,9 @@ export function createStreamView(context: StreamViewContext) {
     }
 
     let resumedGroup: StreamEntry[] = [];
-    for (const [index, note] of localState.streamNotes.entries()) {
+    for (const [index, entry] of localState.streamNotes.entries()) {
+      const trial = entry.ruleTrial?.();
+      const note = trial ? { ...entry, ...trial } : entry;
       if (note.resumed) {
         resumedGroup.push(note);
         if (localState.streamNotes[index + 1]?.resumed) continue;
@@ -2805,7 +2811,7 @@ export function createStreamView(context: StreamViewContext) {
         }
         const revision = note.aiRevision !== undefined && completions.get(note.aiRevision) === note.id
           ? snap.revisions.find(record => record.revision === note.aiRevision) : undefined;
-        appendReply(wrap, revision ? revisionReply(revision, note) : note);
+        appendReply(wrap, revision ? revisionReply(revision, note) : note, trial?.headline);
         if (revision) appendResult(wrap, snap, revision, note.onAction);
         if (note.aiErrorDiagnosis) {
           wrap.appendChild(
