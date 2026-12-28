@@ -801,6 +801,14 @@ export class LiveGrowthWatcher {
     };
   }
 
+  noteTestedBuild(digest: string): void {
+    // An explicit author check can overtake the pending background probe.
+    // Keep observing asset bubbles and new edits without replaying this build.
+    if (!this.checkFirstControls || !this.isStillActiveContext()) return;
+    this.firstEntryPreviewSucceeded = true;
+    this.lastGoodDigestRef.value = digest;
+  }
+
   recordPlaytestScreenshots(input: PlaytestScreenshotBubbleInput): void {
     if (!this.isStillActiveContext()) return;
     if (!input.screenshotDataUrls.length) return;
@@ -1246,6 +1254,7 @@ export class LiveGrowthWatcher {
       const candidateId = retainCandidate({
         artifact,
         tmpDir: tmpBase,
+        ...(checkControls ? { desktopControlsChecked: true } : {}),
         ...(seed !== undefined ? { seed } : {}),
         ...(sceneId ? { sceneId } : {}),
       });

@@ -1448,6 +1448,10 @@ describe("LiveGrowthWatcher & StudioHost integration", () => {
     );
     expect(firstUpdated.changedFiles).toContain("src/main.ts");
     expect(firstUpdated.stageKind).toBe("gameplay");
+    expect(events.filter(e => e.event.type === "candidate_preview_ready").map(e => e.event)).toEqual([{
+      type: "candidate_preview_ready", candidateId: firstUpdated.candidateId,
+      artifactDigestHex: firstUpdated.artifactDigestHex, verified: false,
+    }]);
     expect(replay).toHaveBeenCalledTimes(1);
     const [input] = replay.mock.calls[0]!;
     expect(input.profile.viewports.map(view => view.id)).toEqual(["desktop"]);
@@ -1574,6 +1578,7 @@ describe("LiveGrowthWatcher & StudioHost integration", () => {
     // Only 2 total compiles (1 first-entry + 1 coalesced burst), NEVER 5!
     expect(afterBurst.totalCompilesStarted).toBe(2);
     expect(replay).toHaveBeenCalledTimes(1);
+    expect(events.filter(e => e.event.type === "candidate_preview_ready")).toHaveLength(1);
 
     // Write valid experienceProbe from Lane E schema examples before turn settles
     const constraintsPath = path.join(sessionWorkspaceDir, "design-constraints.json");

@@ -971,6 +971,7 @@ describe("LiveGrowthController stage HUD, bubbles, audio audition & milestone ti
     expect(h.button().hidden).toBe(true);
     await h.finish(0);
     expect(h.button().textContent).toBe("试操作");
+    expect(timelineEl.textContent).toContain("桌面操作已测试 · 尚未保存");
     expect(h.frame.focus).not.toHaveBeenCalled();
     expect(h.metric).not.toHaveBeenCalledWith("first-playable", expect.anything());
     h.ctrl.noteDraftPlaying!({ ...h.mounted()!, turnToken: "other" });
@@ -985,6 +986,28 @@ describe("LiveGrowthController stage HUD, bubbles, audio audition & milestone ti
     expect(h.ctrl.isPlayingDraft!()).toBe(true);
     h.ctrl.resetForProjectSwitch("other");
     expect(h.ctrl.isPlayingDraft!()).toBe(false);
+    h.ctrl.dispose();
+  });
+
+  it("keeps the desktop trial ahead of newer compile-only builds while the stage is hidden", async () => {
+    const h = stageHarness();
+    h.guards.visible = false;
+    h.ready(CAND_UUID_1);
+    const timestamp = new Date().toISOString();
+    h.ctrl.handleStudioEvent({
+      seq: 2, projectId: "proj-1", projectSessionId: "sess-1", turnToken: "turn", timestamp,
+      event: {
+        type: "live_preview_updated", candidateId: CAND_UUID_2, artifactDigestHex: "b".repeat(64),
+        milestoneIndex: 2, stageKind: "gameplay", badgeLabel: "New script", milestoneLabel: "Update",
+        changedFiles: ["src/main.ts"], buildDurationMs: 90, muteByDefault: true, timestamp,
+      },
+    });
+    expect(h.requests).toHaveLength(0);
+    h.guards.visible = true;
+    h.ctrl.refreshStageAvailability!();
+    expect(h.requests[0]?.id).toBe(CAND_UUID_1);
+    await h.finish(0);
+    expect(h.button().textContent).toBe("试操作");
     h.ctrl.dispose();
   });
 
@@ -1068,7 +1091,8 @@ describe("LiveGrowthController stage HUD, bubbles, audio audition & milestone ti
     Object.assign(document, { activeElement: new SafeElement("textarea") });
     await h.finish(2);
     expect(h.frame.focus).not.toHaveBeenCalled();
-    expect(timelineEl.textContent).toContain("画面预览 · 玩法待验证");
+    expect(timelineEl.textContent).toContain("桌面操作已测试 · 尚未保存");
+    expect(timelineEl.textContent).not.toContain("草稿可玩");
     h.ready(CAND_UUID_1, true);
     expect(h.requests).toHaveLength(3);
     expect(h.metric.mock.calls.map(call => call[0])).toEqual(["first-build", "first-confirmed-frame", "first-playable"]);

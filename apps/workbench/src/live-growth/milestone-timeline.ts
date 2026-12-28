@@ -4,7 +4,7 @@ import type { LiveMountFailure, LiveStageGuard } from "./types.js";
 
 export interface LiveStagePresentation {
   mounted: boolean;
-  firstOriginal?: boolean;
+  controlTrial?: boolean;
   switching: boolean;
   opening: boolean;
   engaged: boolean;
@@ -204,6 +204,7 @@ export class MilestoneTimelineView {
       if (active) {
         status = playable && active === checkpoint ? tr("可玩草稿已锁定 · 尚未保存", "Playable draft locked · Unsaved")
           : playable ? tr("草稿可玩 · 尚未保存", "Playable draft · Unsaved")
+          : stage?.controlTrial ? tr("桌面操作已测试 · 尚未保存", "Desktop controls tested · Unsaved")
           : progress?.previewActivity?.testing ? tr("画面预览 · 正在自动试玩", "Visual preview · Running playtest")
           : tr("画面预览 · 玩法待验证", "Visual preview · Gameplay unverified");
         if (checkpoint && checkpoint !== active && store.isVerified(checkpoint)) {
@@ -212,7 +213,7 @@ export class MilestoneTimelineView {
           target = checkpoint;
           action = "return-to-checkpoint";
           label = tr("试锁定稿", "Try locked draft");
-        } else if ((playable || stage?.firstOriginal) && !stage?.engaged) {
+        } else if ((playable || stage?.controlTrial) && !stage?.engaged) {
           target = active;
           action = "play-draft";
           label = playable ? tr("试玩", "Play") : tr("试操作", "Try controls");

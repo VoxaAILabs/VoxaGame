@@ -1114,16 +1114,18 @@ export async function playtestCandidateWorkspaceOp(
       : briefFidelityChecklist;
 
     params.signal?.throwIfAborted();
+    const verified = promotable && coveredAllBaseViewports && runner.suiteVersion === policy.expectedSuiteVersion;
     if (params.retainBootedCandidate && evidence.hookDetected &&
         !consoleErrors.length && !pageErrors.length &&
-        (!params.checkFirstControls || promotable ||
-          hasDesktopControlEvidence(evidence, profile, built.artifactDigestHex, policy.expectedSuiteVersion, usedSeed, usedSceneId)) &&
+        (!params.checkFirstControls || verified || (runner.suiteVersion === policy.expectedSuiteVersion &&
+          hasDesktopControlEvidence(evidence, profile, built.artifactDigestHex, policy.expectedSuiteVersion, usedSeed, usedSceneId))) &&
         profile.viewports.every(viewport => evidence.assertions.some(
           item => item.id === "boot_no_errors" && item.viewportId === viewport.id && item.passed,
         ))) {
       retained = params.retainBootedCandidate({
         artifact: built, tmpDir: tmpBase, seed: usedSeed, sceneId: usedSceneId,
-        verified: promotable && coveredAllBaseViewports && runner.suiteVersion === policy.expectedSuiteVersion,
+        verified,
+        ...(params.checkFirstControls && !verified ? { desktopControlsChecked: true } : {}),
       });
     }
 

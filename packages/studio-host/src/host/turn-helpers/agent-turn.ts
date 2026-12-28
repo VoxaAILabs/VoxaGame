@@ -822,10 +822,14 @@ export async function submitAgentTurnOp(
         return undefined;
       }
       const order = ++interactiveOrder;
-      return (candidate: BuiltInteractiveCandidate) => watcher === activeWatcher && host.offerInteractiveCandidate(ctx, {
-        ...(sourceRevocationSignal ? { sourceRevocationSignal } : {}),
-        ...candidate, order, turnToken, casVersion: currentBase.casVersion, workerEpoch: sync.workerEpoch,
-      });
+      return (candidate: BuiltInteractiveCandidate) => {
+        const retained = watcher === activeWatcher && host.offerInteractiveCandidate(ctx, {
+          ...(sourceRevocationSignal ? { sourceRevocationSignal } : {}),
+          ...candidate, order, turnToken, casVersion: currentBase.casVersion, workerEpoch: sync.workerEpoch,
+        });
+        if (retained && checkFirstControls) watcher.noteTestedBuild(candidate.artifact.artifactDigestHex);
+        return retained;
+      };
     };
     const milestoneCounter = { value: 0 };
     const lastGoodDigestRef = { value: null as string | null };
@@ -1212,7 +1216,7 @@ export async function submitAgentTurnOp(
                           turnToken: liveCandidateKey,
                           casVersion: currentBase.casVersion,
                           workerEpoch: sync.workerEpoch,
-                          emitPreviewReady: false,
+                          emitPreviewReady: candidate.desktopControlsChecked === true,
                         });
                       },
                     }
