@@ -2440,7 +2440,12 @@ export function createStreamView(context: StreamViewContext) {
           wrap.dataset.streamKey = item.id;
           const toolSummary = item.toolSummary?.replace(/^执行了 (\d+) 次工具调用(?:（(.+)）)?$/, (raw, count, tools) =>
             tr(raw, `${count} tool calls${tools ? " (" + tools.replaceAll("、", ", ") + ")" : ""}`));
-          const note: StreamEntry = { id: item.id, role: "agent", text: item.text,
+          // Older approval receipts can share the original version's author leaf.
+          // Localize only the host's own receipt, without pairing ambiguous revisions.
+          const approval = !result && item.text === "Approved changes to locked rules"
+            ? snap.revisions.find(r => r.commandId?.startsWith("studio-approve-") && r.summary === item.text)
+            : undefined;
+          const note: StreamEntry = { id: item.id, role: "agent", text: approval ? revisionTitle(approval) : item.text,
             ...(toolSummary ? { traceText: toolSummary } : {}) };
           appendReply(wrap, result ? revisionReply(result, note) : note);
           if (result) appendResult(wrap, snap, result);

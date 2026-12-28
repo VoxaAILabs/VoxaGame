@@ -79,7 +79,7 @@ export function createRuleTrial(context: TrialContext, sessionId: string, baseli
     if (settled === "confirmed") return { headline: tr("已确认变更", "Change confirmed") };
     if (!matchesBase()) return { headline: tr("试改已过期", "Draft expired") };
     if (busy) return { headline: busy === "trial" ? tr("正在准备试改", "Preparing draft")
-      : busy === "original" ? tr("正在返回原版", "Returning to original") : tr("正在验收试改", "Checking draft") };
+      : busy === "original" ? tr("正在返回原版", "Returning to original") : tr("正在检查改动", "Checking changes") };
     const active = showingTrial();
     const actions: Action[] = [];
     if (baseRevision > 0) {
@@ -88,17 +88,16 @@ export function createRuleTrial(context: TrialContext, sessionId: string, baseli
     }
     if (hasPreview && !active) actions.push(action("trial", unavailable ? tr("重试预览", "Retry preview")
       : tr("试玩改动", "Try changes"), "primary"));
-    actions.push(action("confirm", tr("保留并验收", "Keep & verify"), hasPreview && !active ? "quiet" : "primary"));
+    actions.push(action("confirm", tr("保留改动", "Keep changes"), hasPreview && !active ? "quiet" : "primary"));
     return {
       headline: active ? tr("试改中 · 待选择", "Trying changes · Your choice") : tr("待选择", "Your choice"),
       subtext: active
-        ? tr("正在试玩改动。保留后会重新验收，通过才会更新原版。",
-          "Playing the draft. Keep it to run checks. Only a passing draft replaces the original.")
-        : unavailable ? tr("试改未启动，原版未变。也可直接验收这份改动。",
-          "Preview didn’t start. The original is unchanged. You can still verify the draft.")
-        : hasPreview ? tr("可以先试试改动。保留并通过验收后才会更新原版。",
-          "Try the draft or keep playing the original. Changes only apply if you keep them and checks pass.")
-        : tr("保留后会重新验收这份改动，通过才会保存。", "Keep this draft to run checks. It will be saved only if they pass."),
+        ? tr("保留后会检查并保存为新版本。回到原版会重新开始这一局。",
+          "Keep changes to check and save a new version. Returning to the original restarts the game.")
+        : unavailable ? tr("暂时无法试玩，原版还在。可以重试，也可以直接保留改动。", "Preview unavailable. Retry or keep the changes. The original is unchanged.")
+        : hasPreview ? tr("先玩一局再决定。保留后，检查通过才会保存为新版本。",
+          "Try it first. If you keep the changes, a new version is saved once checks pass.")
+        : tr("保留后，检查通过才会保存为新版本。", "Keep the changes to check and save a new version."),
       extraActions: actions,
     };
   }
