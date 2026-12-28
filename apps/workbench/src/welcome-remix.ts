@@ -242,6 +242,9 @@ function buildCoverFallback(card: WelcomeRemixCardSpec, locale: WorkbenchLocale 
   return fallback;
 }
 
+// Use play captures on Home. The shared catalog cover remains the fallback and the project artwork.
+const HOME_GAMEPLAY_CAPTURES = new Set(["pixel-dash", "unbound-nightline", "reedlight-post"]);
+
 export function renderWelcomeRemixGallery(
   container: HTMLElement | null | undefined,
   cards: readonly WelcomeRemixCardSpec[],
@@ -265,11 +268,18 @@ export function renderWelcomeRemixGallery(
     if (card.coverImage) {
       const img = document.createElement("img");
       img.className = "welcome-remix-thumb pm-arcade-cover-img";
+      if (HOME_GAMEPLAY_CAPTURES.has(card.skeletonId)) {
+        img.srcset = `./home-art/${card.skeletonId}.webp 1x`;
+      }
       img.src = card.coverImage;
-      img.alt = isEn ? `${card.name} live artwork` : `${card.nameZh}实机画面`;
+      img.alt = isEn ? `${card.name} template` : `${card.nameZh}模板封面`;
       img.loading = "lazy";
       img.decoding = "async";
       img.addEventListener("error", () => {
+        if (img.srcset) {
+          img.removeAttribute("srcset");
+          return;
+        }
         img.remove();
         if (!media.querySelector(".welcome-remix-fallback-cover")) {
           media.prepend(buildCoverFallback(card, locale));

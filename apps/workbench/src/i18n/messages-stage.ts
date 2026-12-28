@@ -65,7 +65,7 @@ export const STAGE_ZH_CN = {
   // Blank Stage Banner
   "stage.blankTitle": "从零开始创作你的游戏",
   "stage.blankBadge": "空白",
-  "stage.blankDesc": "在左侧直接描述你的游戏想法，或点选下方灵感快速填入。",
+  "stage.blankDesc": "在对话中描述你的游戏想法，或点选下方灵感快速填入。",
   "stage.blankIdeaFill": "填入想法 →",
   "stage.blankIdea1Title": "太空街机 · 躲陨石接水晶",
   "stage.blankIdea1Prompt": "帮我做一个躲避陨石、收集能量水晶的太空街机小游戏，支持键盘和触屏，有连击得分和清脆音效",
@@ -227,7 +227,7 @@ export const STAGE_EN_US: Readonly<Record<keyof typeof STAGE_ZH_CN, string>> = {
 
   "stage.blankTitle": "Start creating your game",
   "stage.blankBadge": "Blank",
-  "stage.blankDesc": "Describe your game idea on the left, or pick a starting prompt below.",
+  "stage.blankDesc": "Describe your game idea in chat, or pick a starting prompt below.",
   "stage.blankIdeaFill": "Use idea →",
   "stage.blankIdea1Title": "Space Arcade · Dodge & Collect",
   "stage.blankIdea1Prompt": "Make a space arcade game where you dodge asteroids and collect energy crystals, with keyboard and touch controls, combo scoring, and crisp sound effects",

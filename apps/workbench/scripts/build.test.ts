@@ -20,7 +20,10 @@ it("builds production Workbench without sourcemaps, removes prior dev maps, and 
   await writeFile(path.join(outDir, "vfx-webgl.js.map"), "stale vfx dev map");
   await exec(process.execPath, [script, "--outdir", outDir]);
 
-  expect((await readdir(outDir)).sort()).toEqual(["app.js", "cloud-community", "cloud-publish", "creator-craft", "glb-webgl.js", "index.html", "live-growth", "media", "model-switcher", "rail-templates-craft", "session", "slot-adoption", "studio-ux", "styles", "styles.css", "version-history", "vfx-webgl.js", "workshop"]);
+  expect((await readdir(outDir)).sort()).toEqual(["app.js", "cloud-community", "cloud-publish", "creator-craft", "glb-webgl.js", "home-art", "index.html", "live-growth", "media", "model-switcher", "rail-templates-craft", "session", "slot-adoption", "studio-ux", "styles", "styles.css", "version-history", "vfx-webgl.js", "workshop"]);
+  expect((await readdir(path.join(outDir, "home-art"))).sort()).toEqual([
+    "kart.webp", "pixel-dash.webp", "reedlight-post.webp", "unbound-nightline.webp", "voxa3d-logo.svg", "wind.svg",
+  ]);
   const mediaFiles = (await readdir(path.join(outDir, "media"))).sort();
   expect(mediaFiles).toContain("home-hero-cove.jpg");
   for (const cover of [
@@ -82,7 +85,7 @@ it("builds production Workbench without sourcemaps, removes prior dev maps, and 
   expect(builtIndexHtml).toContain("./styles/home-lobby.css");
   expect(builtIndexHtml).toContain('data-surface="home"');
   const stylesheetLinks = [...builtIndexHtml.matchAll(/<link\s+rel="stylesheet"\s+href="([^"]+)"\s*\/>/g)].map((m) => m[1]);
-  expect(stylesheetLinks.at(-1)).toBe("./styles/home-lobby.css");
+  expect(stylesheetLinks.slice(-2)).toEqual(["./styles/home-lobby.css", "./styles/creator-layout.css"]);
   const appBundle = await readFile(path.join(outDir, "app.js"), "utf8");
   const webglBundle = await readFile(path.join(outDir, "glb-webgl.js"), "utf8");
   const vfxWebglBundle = await readFile(path.join(outDir, "vfx-webgl.js"), "utf8");

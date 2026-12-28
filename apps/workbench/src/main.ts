@@ -777,7 +777,8 @@ function startWorkbench(): void {
           scheduleCommunityIdlePrefetch();
         }
         if (opts?.focus) {
-          dom.inpWelcomeHeroIdea.focus();
+          if (dom.inpWelcomeHeroIdea.offsetHeight) dom.inpWelcomeHeroIdea.focus();
+          else dom.welcomeRecentsList.querySelector("button")?.focus({ preventScroll: true });
         }
       } else {
         cancelScheduledCommunityPrefetch();
@@ -1599,6 +1600,7 @@ function startWorkbench(): void {
       homeSharedTools.mountForSurface("home");
       turns.setAttachmentOwner("home");
       await settings.applySavedLocale();
+      projects.refreshWelcomeOriginalRecovery();
       studioUx.refreshLocale();
       uiMode.refreshLabels();
       if (uiMode.isCreatorMode()) {

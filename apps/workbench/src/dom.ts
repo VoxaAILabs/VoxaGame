@@ -230,6 +230,8 @@ export function bindWorkbenchDom() {
     welcomeHeroForm: el<HTMLFormElement>("welcome-hero-form"),
     homeAttachmentsSlot: el<HTMLDivElement>("home-attachments-slot"),
     homeComposerToolsSlot: el<HTMLDivElement>("home-composer-tools-slot"),
+    btnHomeTemplates: el<HTMLButtonElement>("btn-home-templates"),
+    btnHomeNewGame: el<HTMLButtonElement>("btn-home-new-game"),
     homeInspoRow: el<HTMLDivElement>("home-inspo-row"),
     inpWelcomeHeroIdea: el<HTMLTextAreaElement>("inp-welcome-hero-idea"),
     btnWelcomeHeroCreate: el<HTMLButtonElement>("btn-welcome-hero-create"),

@@ -3155,18 +3155,18 @@ describe("Lane R6-A: Shared Offline Playable Pilots & Harbor Post Welcome Channe
     expect(remix.createdRequests[0]!.skeletonId).toBe("reedlight-post");
   });
 
-  it("displays bilingual Harbor example placeholder ONLY when welcome input is empty and no R5-A recovery draft exists", () => {
-    // 1. Clean ZH Welcome -> Harbor ZH example placeholder
+  it("displays bilingual kart example placeholder ONLY when welcome input is empty and no R5-A recovery draft exists", () => {
+    // 1. Clean ZH Welcome -> kart ZH example placeholder
     const hZh = makeR5AHarness({ aiReady: false, locale: "zh-CN" });
-    expect(hZh.dom.inpWelcomeHeroIdea.placeholder).toContain("做一个 3D 港湾送信小游戏，开小艇过浮标，把信送到码头");
+    expect(hZh.dom.inpWelcomeHeroIdea.placeholder).toContain("做个 3D 卡丁车游戏");
     hZh.setLocale("en-US");
-    expect(hZh.dom.inpWelcomeHeroIdea.placeholder).toContain("Make a 3D harbor mail delivery game");
+    expect(hZh.dom.inpWelcomeHeroIdea.placeholder).toContain("Make a 3D kart racer");
     hZh.dom.inpWelcomeHeroIdea.value = "用户已经写好的创意";
     hZh.setLocale("zh-CN");
     expect(hZh.dom.inpWelcomeHeroIdea.value).toBe("用户已经写好的创意");
     hZh.dom.inpWelcomeHeroIdea.value = "";
     hZh.dom.inpWelcomeHeroIdea.dispatchEvent({ type: "input" });
-    expect(hZh.dom.inpWelcomeHeroIdea.placeholder).toContain("港湾送信小游戏");
+    expect(hZh.dom.inpWelcomeHeroIdea.placeholder).toContain("戴护目镜的小浣熊");
 
     // 2. When R5-A recovery draft exists on boot -> NEVER overwrite placeholder (draft takes precedence!)
     const storageWithDraft = createMemoryStorage();
@@ -3193,9 +3193,9 @@ describe("Lane R6-A: Shared Offline Playable Pilots & Harbor Post Welcome Channe
     writeWelcomeOriginalDraft(recoveredDraft, hZh.storage);
     hZh.workspace.refreshWelcomeOriginalRecovery();
     expect(hZh.dom.inpWelcomeHeroIdea.placeholder).toBe("");
-    // Dismissing the draft restores the Harbor example placeholder
+    // Dismissing the draft restores the kart example placeholder
     hDraft.clickRecoveryAction("dismiss");
-    expect(hDraft.dom.inpWelcomeHeroIdea.placeholder).toContain("做一个 3D 港湾送信小游戏，开小艇过浮标，把信送到码头");
+    expect(hDraft.dom.inpWelcomeHeroIdea.placeholder).toContain("做个 3D 卡丁车游戏");
   });
 
   it("distinguishes Harbor unsealed v1 retry from post-seal digest mismatch mount retry without creating a second project", async () => {

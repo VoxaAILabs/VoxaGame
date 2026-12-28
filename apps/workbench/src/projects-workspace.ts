@@ -27,6 +27,7 @@ import {
   bindHomeFooterExternalLink,
   bindHomeInspirationChips,
   createHomeRecentsController,
+  getHomeInspirationPrompt,
 } from "./home-lobby.js";
 import {
   engineDisplayName,
@@ -1006,11 +1007,9 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
       input.placeholder = defaultWelcomeHeroPlaceholder;
       return;
     }
-    const harborPilot = LOCAL_PLAYABLE_PILOTS[LOCAL_HARBOR_POST_SKELETON_ID];
-    const locale = context.settings?.getLocale?.() ?? "zh-CN";
-    input.placeholder = /^en/i.test(locale)
-      ? `Try: "${harborPilot.welcomeExampleEn}"`
-      : `例如「${harborPilot.welcomeExampleZh}」`;
+    const locale = currentLocale();
+    const example = getHomeInspirationPrompt("kart", locale);
+    input.placeholder = locale === "en-US" ? `Example: ${example}` : `例如，${example}`;
   }
 
   function handleInstantRecoveryAction(
@@ -2615,14 +2614,14 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
         dom.blankStageDesc.textContent = !aiReady
           ? tr("连接 AI 后发送创意，或回首页直接试玩模板。", "Connect AI to send your idea, or play a template from Home.")
           : snap.interruptedBeforeV1
-          ? tr("首版尚未完成。请在左侧对话中继续创作，验证通过后即可试玩。",
+          ? tr("首版尚未完成。请在对话中继续创作，验证通过后即可试玩。",
             "The first version is unfinished. Continue in chat to build and verify it before playing.")
           : snap.constraints?.creatorRequest || dom.composerInput?.value.trim()
-          ? tr("在左侧确认你的想法，发送后开始创作。", "Review your idea in chat, then send it to start creating.")
+          ? tr("在对话中确认你的想法，发送后开始创作。", "Review your idea in chat, then send it to start creating.")
           : context.settings.t?.("stage.blankDesc") ??
           tr(
-            "在左侧直接描述你的游戏想法，或点选下方灵感快速填入。",
-            "Describe your game idea on the left, or pick a starting prompt below.",
+            "在对话中描述你的游戏想法，或点选下方灵感快速填入。",
+            "Describe your game idea in chat, or pick a starting prompt below.",
           );
       }
 
@@ -4242,11 +4241,21 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
   function bindEvents(): void {
     dom.btnWelcomeStart.addEventListener("click", () => void openNewProjectModal(undefined, "template"));
     dom.btnWelcomeSeeAll.addEventListener("click", () => openProjectsHub());
+    dom.btnHomeTemplates?.addEventListener("click", () => void openNewProjectModal(undefined, "template"));
+    dom.btnHomeNewGame?.addEventListener("click", () => {
+      dom.welcomeOverlay.dataset.writing = "true";
+      dom.welcomeOverlay.scrollTop = 0;
+      dom.inpWelcomeHeroIdea.focus();
+    });
     bindHomeInspirationChips({
       container: dom.homeInspoRow,
       inputEl: dom.inpWelcomeHeroIdea,
       getLocale: currentLocale,
       onBeforeFill: () => cancelWelcomePreparation("input"),
+      onDraftPresent: () => shell.showToast(tr(
+        "已保留你的创意。清空输入框后可以填入示例。",
+        "Your idea is safe. Clear the input to try an example.",
+      ), 2600),
     });
     bindHomeFooterExternalLink({
       linkEl:
@@ -5315,7 +5324,10 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
   }
 
   function enterHomeSurface(): void {
-    if (dom.welcomeOverlay) dom.welcomeOverlay.scrollTop = 0;
+    if (dom.welcomeOverlay) {
+      dom.welcomeOverlay.scrollTop = 0;
+      if (dom.welcomeOverlay.dataset) delete dom.welcomeOverlay.dataset.writing;
+    }
     const activeSnap = projectState.snapshot;
     if (activeSnap) {
       invalidateHomeCover(activeSnap.workspaceDir, activeSnap.project.projectId);
