@@ -4774,6 +4774,7 @@ describe("Wave B Frontend Experience (Cut 1 / Cut 3 / Cut 4 / Cut 5)", () => {
 
   it.each([
     ["resume", "tracks agent_wait_state without mutating lastActivityAtMs and offers resume for cancelled drafts"],
+    ["rule-trial", "offers the saved rule edit without replaying the prompting transaction"],
     ["interrupted-template", "allows explicit recovery when the host suspended template bootstrap before v1"],
     ["refine", "offers v2 after background settlement and keeps the current game until the creator switches"],
     ["edit", "keeps a follow-up edit separate from an untagged background review heartbeat"],
@@ -4917,6 +4918,55 @@ describe("Wave B Frontend Experience (Cut 1 / Cut 3 / Cut 4 / Cut 5)", () => {
         tuning: { renderTuningPanel: vi.fn(), syncDraftFromSnapshot: vi.fn(() => ({})), getDirtyPatch: () => ({}) } as never,
       });
       turns.bindEvents();
+
+      if (scenario === "rule-trial") {
+        const onStarted = vi.fn();
+        const beforeSubmit = vi.fn(() => true);
+        const prompt = "按住方向键才加速";
+        const first = turns.runAiAgentTurn("Decorated prompt", { originalIntent: prompt, onStarted, beforeSubmit });
+        const initialToken = state.turn.activeTurnToken!;
+        const baseline = { attemptId: "rule", baseSourceRev: baseRev, baseCasVersion: 2, baseRevision: 1 };
+        const rule = "gameplay:" + candidateRev;
+        for (const cb of studioListeners) cb({
+          projectId: "proj-wait-resume", projectSessionId: sessionId, turnToken: initialToken,
+          event: { type: "turn_started", attemptId: "rule" },
+        });
+        resolveTurn({ committed: false, attemptId: "rule", errorCode: "LOCKED_RULE_VIOLATION",
+          violatedRuleIds: [rule], gameplayRuleChange: { from: "自动加速", to: prompt },
+          lockedRuleCandidate: { ...baseline, candidateSourceRev: candidateRev } });
+        await first;
+        expect(addNote.mock.lastCall![1]).toContain("自动加速");
+        expect(addNote.mock.lastCall![1]).toContain(prompt);
+        const note = addNote.mock.lastCall![2];
+        expect(note.timelineStatus).toBe("choice");
+        expect(note.ruleTrial().headline).toBe("待选择");
+        const keep = note.ruleTrial().extraActions.at(-1).onClick;
+        const original = state.project.snapshot!;
+        state.project.snapshot = { ...original, projectSessionId: "different" };
+        keep();
+        state.project.snapshot = { ...original, pointers: { ...original.pointers, casVersion: 3 } };
+        expect(note.ruleTrial().extraActions).toBeUndefined();
+        keep();
+        expect(submitAgentTurn).toHaveBeenCalledTimes(1);
+        state.project.snapshot = original;
+        dom.composerInput.value = "我的下一条草稿";
+        keep();
+        keep();
+        expect(submitAgentTurn).toHaveBeenCalledTimes(2);
+        expect(submitAgentTurn).toHaveBeenLastCalledWith(expect.objectContaining({
+          prompt, expectedRevision: 1, expectedCasVersion: 2, verificationTrack: "full_gate",
+          resumeCandidateBaseline: baseline, resumeFromCandidateSourceRev: candidateRev,
+          authorizedRuleChangeIds: [rule], maxAiRepairRounds: 0, turnToken: expect.not.stringMatching(initialToken),
+        }));
+        resolveTurn({ committed: false, attemptId: "rule", errorCode: "STALE_FAILURE_CANDIDATE" });
+        await vi.waitFor(() => expect(state.turn.isMutatingTurn).toBe(false));
+        expect(note.ruleTrial().extraActions).toBeUndefined();
+        expect(onStarted).toHaveBeenCalledTimes(1);
+        expect(beforeSubmit).toHaveBeenCalledTimes(1);
+        expect(dom.composerInput.value).toBe("我的下一条草稿");
+        expect(mountPreviewRevision).not.toHaveBeenCalled();
+        return;
+      }
 
       if (scenario === "interrupted-template") {
         const current = state.project.snapshot!;

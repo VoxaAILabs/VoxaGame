@@ -21,6 +21,7 @@ import { DraftJournalConflict } from "./draft-journal-storage.js";
 import { archiveCreatorDraftJournal, snapToGrid, type CapturedCreatorDraftState, type CreatorSession } from "./creator-session.js";
 
 export interface PlanPostCommitDraftHandoffInput {
+  readonly approvedRuleChange?: boolean;
   readonly pendingDraft: CapturedCreatorDraftState;
   readonly newBaseRev: string;
   readonly newBaseConfig: GameConfig;
@@ -37,6 +38,7 @@ export interface PostCommitDraftHandoffPlan {
 }
 
 export interface RunPostCommitDraftHandoffInput {
+  readonly approvedRuleChange?: boolean;
   readonly workspaceDir: string;
   readonly projectId: string;
   readonly projectSessionId: string;
@@ -184,9 +186,17 @@ export function planPostCommitDraftHandoff(input: PlanPostCommitDraftHandoffInpu
     const oldBindings = getParamBindings(baseDocument, key);
     const newBindings = getParamBindings(newBaseDocument, key);
     const draftBindings = getParamBindings(documentView, key);
+    // Returning to the original can register runtime-only slider hints. A
+    // hint that owns neither a property nor a value is not an entity edit.
+    const hintsOnly = input.approvedRuleChange && !oldBindings.length && !newBindings.length &&
+      draftBindings.every(({ entityId, prop, hasValue, asset }) =>
+        !prop && !hasValue && !baseDocument.entities.some(e => e.entityId === entityId) &&
+        !newBaseDocument.entities.some(e => e.entityId === entityId) &&
+        (!asset || (canonicalJson(oldSlots.get(asset.slotId) ?? null) === canonicalJson(asset) &&
+          canonicalJson(newBaseDocument.assetSlots.find(s => s.slotId === asset.slotId) ?? null) === canonicalJson(asset))));
     const withoutValues = (bindings: typeof oldBindings) => bindings.map(({ value: _value, hasValue: _hasValue, ...binding }) => binding);
     if (entityEditedKeys.has(key) || canonicalJson(oldBindings) !== canonicalJson(newBindings) ||
-        canonicalJson(withoutValues(oldBindings)) !== canonicalJson(withoutValues(draftBindings))) {
+        (!hintsOnly && canonicalJson(withoutValues(oldBindings)) !== canonicalJson(withoutValues(draftBindings)))) {
       addConflict("entity_or_asset_draft", "This parameter shares a property or binding with a changed entity or asset");
       continue;
     }
@@ -428,6 +438,7 @@ export async function runPostCommitDraftHandoff(
         newBaseDocument: nextSession.getBaseDocument(),
         nextEpoch,
         commandKind: input.commandKind,
+        ...(input.approvedRuleChange ? { approvedRuleChange: true } : {}),
       });
     }
     if (!plan?.hadPendingDraft) {

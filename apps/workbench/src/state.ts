@@ -62,7 +62,8 @@ export interface StreamNote {
   timelineDurationSec?: number;
   timelineTokens?: number;
   timelineStepCount?: number;
-  timelineStatus?: "done" | "error" | "cancelled" | "limit_reached";
+  timelineStatus?: "done" | "error" | "cancelled" | "limit_reached" | "choice";
+  ruleTrial?: () => import("./rule-trial.js").RuleTrialView;
   preserveOwnTurnMetrics?: boolean;
   actionLabel?: string;
   onAction?: () => void;
