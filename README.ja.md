@@ -11,7 +11,7 @@ AI と一緒に 2D・3D ゲームを作れるオープンソースのスタジ�
 
 <p>
   <a href="https://play.bigsmart.cc/create?play=pixel-dash&amp;lang=en-US"><strong>デモを遊ぶ（英語）↗</strong></a> &nbsp;·&nbsp;
-  <a href="https://github.com/VoxaAILabs/VoxaGame/releases/download/v0.3.9/VoxaGame-0.3.9-mac-arm64.dmg">Mac 版をダウンロード（Apple シリコン）· DMG v0.3.9</a>
+  <a href="https://github.com/VoxaAILabs/VoxaGame/releases/download/v0.3.10/VoxaGame-0.3.10-mac-arm64.dmg">Mac 版をダウンロード（Apple シリコン）· DMG v0.3.10</a>
 </p>
 
 <p align="center">
@@ -58,18 +58,35 @@ AI と一緒に 2D・3D ゲームを作れるオープンソースのスタジ�
 ## ライブワークベンチ
 
 <p align="center">
-  <img src="./docs/assets/readme/workbench-en.jpg" alt="Creator Chat と手触りスライダーを備え、3D レーシング「UNBOUND // NIGHTLINE」をライブ実行中の VoxaGame ワークベンチ" width="100%" />
+  <img src="./docs/assets/readme/workbench-en.jpg" alt="VoxaGame のワークベンチで Basalt Cove の四輪駆動車を運転中" width="100%" />
 </p>
 
-<p align="center"><em>左でチャット制作、右で 60 fps ライブステージ — 一時停止して画面を直接クリック編集、スライダーで手触りを微調整し、デスクトップ＆モバイル検証まで自動化。</em></p>
+<p align="center"><em>最初のゲートを抜けたら、ハンドルの反応を調整して同じカーブをもう一度走ってみましょう。</em></p>
 
 ---
 
 ## フラッグシップテンプレート
 
-起動してすぐ遊べる・調整できる・リミックスできる 6 つの公式スターターワールドを収録（オプションの Godot 4 テンプレートや空のスターターも用意）。
+デスクトップ版には Three.js のゲーム 10 本と Phaser のゲーム 2 本を収録。遊びながらアレンジできます。空のプロジェクトや Godot 4 のテンプレートからも始められます。
 
 <table>
+  <tr>
+    <td align="center" width="33.3%">
+      <img src="./apps/workbench/src/rail-templates-craft/covers/tpl-basalt-cove.webp" alt="Basalt Cove" width="100%" /><br />
+      <strong>Basalt Cove</strong><br />
+      <sub><code>Three.js 3D · 海岸オフロード</code></sub>
+    </td>
+    <td align="center" width="33.3%">
+      <img src="./apps/workbench/src/rail-templates-craft/covers/tpl-citrus-circuit.webp" alt="Citrus Circuit" width="100%" /><br />
+      <strong>Citrus Circuit</strong><br />
+      <sub><code>Three.js 3D · カートレース</code></sub>
+    </td>
+    <td align="center" width="33.3%">
+      <img src="./apps/workbench/src/rail-templates-craft/covers/tpl-brasswind-skyport.webp" alt="Brasswind Skyport" width="100%" /><br />
+      <strong>Brasswind Skyport</strong><br />
+      <sub><code>Three.js 3D · 空中都市の探索</code></sub>
+    </td>
+  </tr>
   <tr>
     <td align="center" width="33.3%">
       <img src="./docs/assets/readme/templates/reedlight-post.webp" alt="Reedlight Post" width="100%" /><br />
@@ -104,6 +121,23 @@ AI と一緒に 2D・3D ゲームを作れるオープンソースのスタジ�
       <sub><code>Phaser 2D · 縦画面 9:16 軍団バトル</code></sub>
     </td>
   </tr>
+  <tr>
+    <td align="center" width="33.3%">
+      <img src="./apps/workbench/src/rail-templates-craft/covers/tpl-atelier-chronometer.webp" alt="Atelier Chronometer" width="100%" /><br />
+      <strong>Atelier Chronometer</strong><br />
+      <sub><code>Three.js 3D · からくり彫刻</code></sub>
+    </td>
+    <td align="center" width="33.3%">
+      <img src="./apps/workbench/src/rail-templates-craft/covers/tpl-runespire-vale.webp" alt="Aegis of Glory" width="100%" /><br />
+      <strong>Aegis of Glory</strong><br />
+      <sub><code>Three.js 3D · 5対5のアリーナ</code></sub>
+    </td>
+    <td align="center" width="33.3%">
+      <img src="./apps/workbench/src/rail-templates-craft/covers/tpl-open-world-racing.webp" alt="Open-World Racing" width="100%" /><br />
+      <strong>Open-World Racing</strong><br />
+      <sub><code>Three.js 3D · 自由走行</code></sub>
+    </td>
+  </tr>
 </table>
 
 ---
@@ -113,9 +147,9 @@ AI と一緒に 2D・3D ゲームを作れるオープンソースのスタジ�
 <table>
   <tr>
     <td width="50%" valign="top">
-      <img src="./docs/assets/readme/feature-home-en.jpg" alt="ひと言生成とライブ・プログレッシブプレビュー" width="100%" /><br />
-      <strong>ひと言から生成＆ライブ・プログレッシブプレビュー</strong><br />
-      <sub>作りたいゲームをひと言で伝えるだけ。暗転待ちなしに、遊べる形へリアルタイムに組み上がります。</sub>
+      <img src="./docs/assets/readme/feature-home-en.jpg" alt="ゲームやひと言からスタート" width="100%" /><br />
+      <strong>ゲームやひと言からスタート</strong><br />
+      <sub>ホームのゲームを選んでアレンジ。作りたいゲームを言葉で伝えて、参考画像を添えることもできます。</sub>
     </td>
     <td width="50%" valign="top">
       <img src="./docs/assets/readme/feature-3d-en.jpg" alt="内蔵 3D パイプラインと Voxa3D 自動リギング" width="100%" /><br />

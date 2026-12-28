@@ -11,7 +11,7 @@
 
 <p>
   <a href="https://play.bigsmart.cc/create?play=pixel-dash&amp;lang=zh-CN"><strong>在线试玩 ↗</strong></a> &nbsp;·&nbsp;
-  <a href="https://github.com/VoxaAILabs/VoxaGame/releases/download/v0.3.9/VoxaGame-0.3.9-mac-arm64.dmg">下载 Mac 版（Apple 芯片）· DMG v0.3.9</a>
+  <a href="https://github.com/VoxaAILabs/VoxaGame/releases/download/v0.3.10/VoxaGame-0.3.10-mac-arm64.dmg">下载 Mac 版（Apple 芯片）· DMG v0.3.10</a>
 </p>
 
 <p align="center">
@@ -58,18 +58,35 @@
 ## 实时创作工作台
 
 <p align="center">
-  <img src="./docs/assets/readme/workbench-zh.jpg" alt="VoxaGame 中文创作工作台实机运行 UNBOUND // NIGHTLINE 3D 赛车与实时手感调节" width="100%" />
+  <img src="./docs/assets/readme/workbench-zh.jpg" alt="在 VoxaGame 工作台实机驾驶《玄武岩海湾》的越野车" width="100%" />
 </p>
 
-<p align="center"><em>左侧对话创作，右侧 60 fps 实机试玩——支持暂停指哪改哪、实时手感滑条与桌面 + 手机双视口自动验收。</em></p>
+<p align="center"><em>开过第一道旗门，调一下转向响应，再跑一次同样的弯道。</em></p>
 
 ---
 
 ## 旗舰模板画廊
 
-内置 **6 款官方旗舰模板**（4 款 Three.js 3D + 2 款 Phaser 2D），开箱即可试玩、调手感与一句话改编（另含可选 Godot 4 模板与空白起步模板）。
+桌面版内置 10 款 Three.js 游戏和 2 款 Phaser 游戏，可直接试玩和改编。也可以从空白项目或 Godot 4 模板开始。
 
 <table>
+  <tr>
+    <td align="center" width="33.3%">
+      <img src="./apps/workbench/src/rail-templates-craft/covers/tpl-basalt-cove.webp" alt="玄武岩海湾 · Basalt Cove" width="100%" /><br />
+      <strong>玄武岩海湾 · Basalt Cove</strong><br />
+      <sub><code>Three.js 3D · 海岸越野</code></sub>
+    </td>
+    <td align="center" width="33.3%">
+      <img src="./apps/workbench/src/rail-templates-craft/covers/tpl-citrus-circuit.webp" alt="橘风冲线 · Citrus Circuit" width="100%" /><br />
+      <strong>橘风冲线 · Citrus Circuit</strong><br />
+      <sub><code>Three.js 3D · 卡丁车竞速</code></sub>
+    </td>
+    <td align="center" width="33.3%">
+      <img src="./apps/workbench/src/rail-templates-craft/covers/tpl-brasswind-skyport.webp" alt="铜风浮港 · Brasswind Skyport" width="100%" /><br />
+      <strong>铜风浮港 · Brasswind Skyport</strong><br />
+      <sub><code>Three.js 3D · 浮空港探索</code></sub>
+    </td>
+  </tr>
   <tr>
     <td align="center" width="33.3%">
       <img src="./docs/assets/readme/templates/reedlight-post.webp" alt="苇灯邮航 · Reedlight Post" width="100%" /><br />
@@ -104,6 +121,23 @@
       <sub><code>Phaser 2D · 9:16 战团战役</code></sub>
     </td>
   </tr>
+  <tr>
+    <td align="center" width="33.3%">
+      <img src="./apps/workbench/src/rail-templates-craft/covers/tpl-atelier-chronometer.webp" alt="星晷工坊 · Atelier Chronometer" width="100%" /><br />
+      <strong>星晷工坊 · Atelier Chronometer</strong><br />
+      <sub><code>Three.js 3D · 机械雕塑</code></sub>
+    </td>
+    <td align="center" width="33.3%">
+      <img src="./apps/workbench/src/rail-templates-craft/covers/tpl-runespire-vale.webp" alt="圣符峡谷 · Aegis of Glory" width="100%" /><br />
+      <strong>圣符峡谷 · Aegis of Glory</strong><br />
+      <sub><code>Three.js 3D · 5v5 峡谷竞技</code></sub>
+    </td>
+    <td align="center" width="33.3%">
+      <img src="./apps/workbench/src/rail-templates-craft/covers/tpl-open-world-racing.webp" alt="开放世界赛车 · Open-World Racing" width="100%" /><br />
+      <strong>开放世界赛车 · Open-World Racing</strong><br />
+      <sub><code>Three.js 3D · 自由驾驶</code></sub>
+    </td>
+  </tr>
 </table>
 
 ---
@@ -113,9 +147,9 @@
 <table>
   <tr>
     <td width="50%" valign="top">
-      <img src="./docs/assets/readme/feature-home-zh.jpg" alt="一句话秒建与实时渐进预览工作台" width="100%" /><br />
-      <strong>一句话秒建 + 实时渐进预览工作台</strong><br />
-      <sub>输入一句话想法，边聊边看可玩游戏实时成型，告别黑屏等待。</sub>
+      <img src="./docs/assets/readme/feature-home-zh.jpg" alt="从一款游戏或一句话开始" width="100%" /><br />
+      <strong>从一款游戏或一句话开始</strong><br />
+      <sub>从首页选一款游戏改编，或写下想法、附上参考图，创作自己的游戏。</sub>
     </td>
     <td width="50%" valign="top">
       <img src="./docs/assets/readme/feature-3d-zh.jpg" alt="内置 3D 资产管线 + Voxa3D 自动绑骨" width="100%" /><br />

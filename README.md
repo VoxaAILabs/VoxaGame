@@ -11,7 +11,7 @@ An open-source AI studio for creating 2D and 3D games.</p>
 
 <p>
   <a href="https://play.bigsmart.cc/create?play=pixel-dash&amp;lang=en-US"><strong>Play a demo ↗</strong></a> &nbsp;·&nbsp;
-  <a href="https://github.com/VoxaAILabs/VoxaGame/releases/download/v0.3.9/VoxaGame-0.3.9-mac-arm64.dmg">Download for Mac (Apple silicon) · DMG v0.3.9</a>
+  <a href="https://github.com/VoxaAILabs/VoxaGame/releases/download/v0.3.10/VoxaGame-0.3.10-mac-arm64.dmg">Download for Mac (Apple silicon) · DMG v0.3.10</a>
 </p>
 
 <p align="center">
@@ -58,18 +58,35 @@ An open-source AI studio for creating 2D and 3D games.</p>
 ## Live Studio Workbench
 
 <p align="center">
-  <img src="./docs/assets/readme/workbench-en.jpg" alt="VoxaGame Studio Workbench running UNBOUND // NIGHTLINE live in 3D with Creator Chat and Feel sliders" width="100%" />
+  <img src="./docs/assets/readme/workbench-en.jpg" alt="Driving the survey truck in Basalt Cove in the VoxaGame workbench" width="100%" />
 </p>
 
-<p align="center"><em>Chat on the left, live 60 fps stage on the right — pause to point-and-edit, drag feel sliders, and verify desktop + mobile builds automatically.</em></p>
+<p align="center"><em>Drive through the first gate, adjust the steering response, then take the same bend again.</em></p>
 
 ---
 
 ## Flagship Templates
 
-Six built-in starter worlds ready to play, tune, and remix out of the box (plus optional Godot 4 templates & blank starters).
+Play and remix 10 Three.js games and 2 Phaser games in the desktop app. You can also start from a blank project or open a Godot 4 template.
 
 <table>
+  <tr>
+    <td align="center" width="33.3%">
+      <img src="./apps/workbench/src/rail-templates-craft/covers/tpl-basalt-cove.webp" alt="Basalt Cove" width="100%" /><br />
+      <strong>Basalt Cove</strong><br />
+      <sub><code>Three.js 3D · Coastal off-roading</code></sub>
+    </td>
+    <td align="center" width="33.3%">
+      <img src="./apps/workbench/src/rail-templates-craft/covers/tpl-citrus-circuit.webp" alt="Citrus Circuit" width="100%" /><br />
+      <strong>Citrus Circuit</strong><br />
+      <sub><code>Three.js 3D · Kart racing</code></sub>
+    </td>
+    <td align="center" width="33.3%">
+      <img src="./apps/workbench/src/rail-templates-craft/covers/tpl-brasswind-skyport.webp" alt="Brasswind Skyport" width="100%" /><br />
+      <strong>Brasswind Skyport</strong><br />
+      <sub><code>Three.js 3D · Skyport exploration</code></sub>
+    </td>
+  </tr>
   <tr>
     <td align="center" width="33.3%">
       <img src="./docs/assets/readme/templates/reedlight-post.webp" alt="Reedlight Post" width="100%" /><br />
@@ -104,6 +121,23 @@ Six built-in starter worlds ready to play, tune, and remix out of the box (plus 
       <sub><code>Phaser 2D · 9:16 Legion Campaign</code></sub>
     </td>
   </tr>
+  <tr>
+    <td align="center" width="33.3%">
+      <img src="./apps/workbench/src/rail-templates-craft/covers/tpl-atelier-chronometer.webp" alt="Atelier Chronometer" width="100%" /><br />
+      <strong>Atelier Chronometer</strong><br />
+      <sub><code>Three.js 3D · Clockwork sculpture</code></sub>
+    </td>
+    <td align="center" width="33.3%">
+      <img src="./apps/workbench/src/rail-templates-craft/covers/tpl-runespire-vale.webp" alt="Aegis of Glory" width="100%" /><br />
+      <strong>Aegis of Glory</strong><br />
+      <sub><code>Three.js 3D · 5v5 arena</code></sub>
+    </td>
+    <td align="center" width="33.3%">
+      <img src="./apps/workbench/src/rail-templates-craft/covers/tpl-open-world-racing.webp" alt="Open-World Racing" width="100%" /><br />
+      <strong>Open-World Racing</strong><br />
+      <sub><code>Three.js 3D · Free roam</code></sub>
+    </td>
+  </tr>
 </table>
 
 ---
@@ -113,9 +147,9 @@ Six built-in starter worlds ready to play, tune, and remix out of the box (plus 
 <table>
   <tr>
     <td width="50%" valign="top">
-      <img src="./docs/assets/readme/feature-home-en.jpg" alt="One-Sentence Creation & Progressive Preview" width="100%" /><br />
-      <strong>One-Sentence Creation &amp; Live Progressive Preview</strong><br />
-      <sub>Describe a game in one sentence and watch it take shape live — no black-screen waits.</sub>
+      <img src="./docs/assets/readme/feature-home-en.jpg" alt="Start with a game or an idea" width="100%" /><br />
+      <strong>Start with a game or an idea</strong><br />
+      <sub>Pick a game on Home and make it your own, or describe an original game and add a reference image.</sub>
     </td>
     <td width="50%" valign="top">
       <img src="./docs/assets/readme/feature-3d-en.jpg" alt="Built-in 3D Pipeline & Voxa3D Auto-Rigging" width="100%" /><br />
