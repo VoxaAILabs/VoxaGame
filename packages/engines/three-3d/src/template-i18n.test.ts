@@ -38,6 +38,10 @@ import {
   getCircuitCopy,
   normalizeLocale as normalizeCircuitLocale,
 } from "../templates/citrus-circuit/src/locale.js";
+import {
+  getCoveCopy,
+  normalizeLocale as normalizeCoveLocale,
+} from "../templates/basalt-cove/src/locale.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const templatesRoot = path.resolve(__dirname, "../templates");
@@ -66,6 +70,7 @@ describe("3D built-in templates — unified bilingual runtime locale contract", 
       normalizeBreakwaterLocale,
       normalizeOpenWorldRacingLocale,
       normalizeCircuitLocale,
+      normalizeCoveLocale,
     ];
     for (const normalize of normalizers) {
       expect(normalize("zh")).toBe("zh-CN");
@@ -98,6 +103,7 @@ describe("3D built-in templates — unified bilingual runtime locale contract", 
       { id: "breakwater-ops", copy: getBreakwaterCopy("en"), expectedTitle: "Operation Breakwater" },
       { id: "open-world-racing", copy: getOpenWorldRacingCopy("en"), expectedTitle: "Open-World Racing" },
       { id: "citrus-circuit", copy: getCircuitCopy("en"), expectedTitle: "Citrus Circuit" },
+      { id: "basalt-cove", copy: getCoveCopy("en"), expectedTitle: "Basalt Cove" },
     ];
     for (const { id, copy, expectedTitle } of enCopies) {
       expect(copy.docTitle, id).toBe(expectedTitle);
@@ -121,6 +127,8 @@ describe("3D built-in templates — unified bilingual runtime locale contract", 
     expect(getOpenWorldRacingCopy("zh-CN").startEngine).toBe("启动引擎");
 
     expect(getCircuitCopy("zh-CN").docTitle).toBe("橘风冲线");
+    expect(getCoveCopy("zh-CN").docTitle).toBe("玄武岩海湾");
+    expect(getCoveCopy("zh-CN").drive).toBe("油门");
     expect(getCircuitCopy("en").lap(2)).toBe("Lap 2/2");
 
     const rsEn = getRunespireCopy("en");
@@ -233,6 +241,7 @@ describe("3D built-in templates — unified bilingual runtime locale contract", 
       "breakwater-ops/src/locale.ts",
       "open-world-racing/src/locale.ts",
       "citrus-circuit/src/locale.ts",
+      "basalt-cove/src/locale.ts",
     ];
     for (const rel of files) {
       const content = await readFile(path.join(templatesRoot, rel), "utf8");

@@ -240,6 +240,19 @@ section {
   }
 }
 @media (max-width: 800px), (pointer: coarse) {
+  #badge {
+    min-height: 44px;
+    top: 0;
+    font-size: 11px;
+  }
+  section.drive:not(.open) #badge {
+    display: none;
+  }
+  section.drive:not(.open) #run {
+    top: 14px;
+    max-width: calc(100% - 148px);
+    white-space: pre-wrap;
+  }
   #run {
     top: 42px;
     left: 10px;
