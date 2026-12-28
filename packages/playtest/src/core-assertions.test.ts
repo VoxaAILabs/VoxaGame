@@ -142,6 +142,27 @@ it("binds reset to the first rollback after trusted input, independently of late
   expect(() => run(IN_PAGE_TAKE_RESTART_FN)).toThrow("Invalid restart sample");
 });
 
+it("does not reject idle paints or credit a gesture for the same small projection change", () => {
+  // Two real mobile projections at the same simulation tick, painted on different display frames.
+  const sample = (tick: number, shifted: boolean, steering = false, kind = "vehicle") => ({
+    ...makeSnapshot({ steering }, tick),
+    objects: [{ objectId: "subject", sceneId: "arena", kind, label: "Subject",
+      screenBounds: { x: shifted ? .2449 : .2505, y: .43, w: shifted ? .4782 : .4696, h: .19 } }],
+  });
+  const check = (before: GameSnapshot, after: GameSnapshot) => {
+    const kind = before.objects[0]!.kind;
+    return evaluateSameTickDifferential(
+      parseDrainedTrajectory([sample(6, false, false, kind), sample(7, false, false, kind)], [], "generic-interactive"),
+      parseDrainedTrajectory([before, after], [], "generic-interactive"),
+      sample(1, false), sample(1, false), { tick: 6, recentEvents: [] }, "generic-interactive",
+    );
+  };
+  expect(check(sample(6, true), sample(7, true, true)).ok).toBe(true);
+  expect(check(sample(6, false), sample(7, true)).ok).toBe(false);
+  expect(check(sample(6, true, true), sample(7, true, true)).ok).toBe(false);
+  expect(check(sample(6, true, false, "camera"), sample(7, true, true, "camera")).ok).toBe(false);
+});
+
 it("isolates restart projection jitter from logic, camera, collision and identity regressions", () => {
   const snapshot = (y: number, h: number, metrics = { cameraYaw: 1, collision: false }, id = "subject") => ({
     ...makeSnapshot(metrics), objects: [{ objectId: id, sceneId: "arena", kind: "actor", label: "Subject",
