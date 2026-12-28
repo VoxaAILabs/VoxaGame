@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "presetId": "stylized-cel",
+  "iblPreset": "golden-coast",
+  "worldTheme": "coastal",
+  "lighting": "daylight",
+  "setting": "land",
+  "postProcess": {
+    "bloom": true,
+    "grade": "warm-anime"
+  },
+  "outlines": "hero-and-landmarks",
+  "wetReflections": "ibl-only",
+  "directorBrief": "Route B (Stylized Cel — Coastal): Pair createCinemaPostPipeline('stylized-cel') + createStudioIblEnvironment + createStylizedCelMaterial (3-step ramp + luminous colored shadows) + attachSmoothOutline on hero & landmarks + createMergedCelSmoke + coastal_kit."
+}

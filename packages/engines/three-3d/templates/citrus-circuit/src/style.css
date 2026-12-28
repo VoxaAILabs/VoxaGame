@@ -1,0 +1,161 @@
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+.game-shell,
+.three-root {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  max-width: 100vw;
+  max-height: 100dvh;
+  overflow: hidden;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.three-root canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+}
+body{background:#52cefa;font-family:"PingFang SC","Microsoft YaHei",sans-serif;--ink:#182952;--orange:#ff7900;-webkit-tap-highlight-color:transparent}
+[hidden]{display:none!important}
+button{cursor:pointer;color:white;font:inherit;touch-action:none;border:0}
+#ui{position:absolute;inset:0;z-index:8;pointer-events:none;color:white;user-select:none;font-weight:900}
+#ui button{pointer-events:auto}
+#ui button:active,#ui button.on{transform:translateY(4px) scale(.96);filter:brightness(1.14)}
+#ui canvas{position:absolute}
+#emblem{left:25%;top:38%;width:min(42vw,74vh);transform:translate(-50%,-50%);filter:drop-shadow(0 7px 0 #42274b38)}
+#guide,#touchGuide{position:absolute;left:25%;transform:translateX(-50%);top:85.5%;color:white;text-shadow:0 2px 0 #14234f;white-space:nowrap;font-size:clamp(14px,1.32vw,24px);background:#15254ccd;border:2px solid #ffffff85;padding:.73em 1.15em;border-radius:99px}
+#guide b{background:#fffbeb;border-radius:6px;padding:.06em .34em .18em;color:var(--ink);text-shadow:none;display:inline-block;margin-right:.18em;box-shadow:0 2px #c6bfc9}
+#touchGuide,#steer,#drift{display:none}
+.startbox{position:fixed!important;inset:0!important;display:block!important;transform:none!important;background:none!important;box-shadow:none!important;backdrop-filter:none!important;pointer-events:none!important;border:0!important;width:100%!important;height:100%!important;padding:0!important}
+.startbox>*:not(#btn-start){display:none!important}
+#btn-start,#again{display:flex!important;justify-content:center!important;align-items:center!important;gap:.42em!important;color:white!important;letter-spacing:.06em!important;pointer-events:auto!important;padding:0!important;font:1000 clamp(23px,min(2.55vw,4.5vh),52px)/1 "PingFang SC",sans-serif!important;text-shadow:0 .08em .025em #b04114!important;background:linear-gradient(#ffcf26,#ff8e03 56%,#ff7204 57%,#ff6000)!important;box-shadow:0 .18em 0 #cc410f,0 .21em 0 .13em var(--ink),0 .35em .4em #69261466,inset 0 .1em 0 #ffea77!important;border:.128em solid #fffded!important;border-radius:10em!important;width:9.22em!important;height:2.41em!important;min-height:48px!important;transition:filter .1s}
+#btn-start{position:fixed!important;top:73%!important;left:25%!important;transform:translate(-50%,-50%)!important}
+#btn-start:hover,#again:hover{filter:brightness(1.1)}
+#btn-start:active{transform:translate(-50%,-45%) scale(.97)!important}
+#btn-start svg,#again svg{width:1em;height:1em;filter:drop-shadow(0 3px 0 #c44913)}
+#btn-hud-restart,#btn-mute{background:#172b55db!important;backdrop-filter:none!important;box-shadow:0 3px #152146ab!important;color:white!important;border-radius:50%!important;border:2px solid white!important;width:46px!important;min-width:46px!important;height:46px!important;padding:0!important}
+#score,#speed,#meter,#map,#call{position:absolute;font-family:"Arial Black","PingFang SC",sans-serif;font-weight:1000;filter:drop-shadow(0 3px 0 #13214f61)}
+#score{left:max(3vw,env(safe-area-inset-left));top:max(2.7vh,env(safe-area-inset-top));font-size:clamp(17px,1.69vw,30px);transform:skew(-8deg);display:grid;grid-template-columns:auto auto;gap:.3em}
+#rank,#lap,#meter{display:flex;background:#172649eb;align-items:center;border-radius:1em;border:solid 2px white;padding:0 .65em;line-height:1.1;gap:.34em}
+#rank strong{font-size:2.54em;color:#ffce29;letter-spacing:-.05em;-webkit-text-stroke:1px #ffec72}
+#lap i{display:inline-block;width:1.18em;height:.92em;background:repeating-conic-gradient(#fff 0% 25%,transparent 25% 50%) 0% 0%/.52em .52em}
+#clock{grid-column:1/3;padding-left:.5em;text-shadow:1px 2px 1px var(--ink),-1px -1px 1px var(--ink);font-variant-numeric:tabular-nums}
+#map{width:clamp(104px,15vw,218px);right:max(2vw,env(safe-area-inset-right));top:calc(74px + env(safe-area-inset-top))}
+#speed{left:4vw;bottom:5vh;font-size:clamp(17px,1.6vw,28px);transform:skew(-11deg);text-shadow:2px 3px 0 var(--ink),-1px -2px 0 var(--ink);border-bottom:5px solid #ffbf00}
+#speed strong{font-size:2.6em;line-height:1}
+#call{left:50%;top:34%;transform:translate(-50%,-50%) skew(-10deg);font-size:clamp(35px,5vw,74px);color:#ffec59;-webkit-text-stroke:.06em var(--ink);paint-order:stroke fill;text-shadow:0 4px 0 var(--ink);white-space:nowrap}
+#meter{right:4%;bottom:5%;transform:skew(-7deg);white-space:nowrap;padding:.48em .9em;gap:.74em;font-size:clamp(14px,1.27vw,21px)}
+#track{width:min(12vw,180px);height:.84em;border-radius:1em;background:#060d2e;overflow:hidden;border:1px solid #6b88af}
+#track div{width:100%;height:100%;transform-origin:left;background:linear-gradient(90deg,#ff4d0c,#ffef39)}
+.lit #meter{border-color:#ffdd23;color:#ffdf3c}
+#result{position:absolute;left:25%;top:50%;transform:translate(-50%,-50%) skew(-2deg);width:min(35vw,61vh)}
+#panel{background:linear-gradient(#23417efa,#15224ffa);border-radius:2em;box-shadow:0 8px 0 #14224b;padding:1.4em;border:4px solid white;text-align:center;font-size:min(1.68vw,2.84vh)}
+#panel h1{font-size:2.7em;color:#ffcf27;text-shadow:0 4px var(--ink)}
+#rows{margin:1em 0}
+#rows div{display:flex;align-items:center;padding:.41em .66em;margin:.24em 0;background:#112146;border-radius:1em;gap:.55em}
+#rows em{width:.91em;height:.91em;border-radius:100%;border:2px solid #fff}
+#rows .you{background:#ffa107;color:#112146}
+#rows small{margin-left:auto}
+#again{margin:.55em auto!important;font-size:1.26em!important}
+@media(pointer:coarse),(max-aspect-ratio:1){
+ #guide{display:none}
+ #touchGuide{display:block}
+ #steer{display:flex;gap:8px;position:absolute;left:max(4%,env(safe-area-inset-left));bottom:max(calc(11% - 34px),env(safe-area-inset-bottom))}
+ #steer button,#drift{width:68px;height:68px;background:#182952c9;border:3px solid white;box-shadow:0 4px #192646a3;border-radius:50%}
+ #steer svg{width:32px;height:32px}
+ #right svg{transform:rotate(180deg)}
+ #drift{display:flex;position:absolute;flex-direction:column;justify-content:center;align-items:center;font-size:17px;gap:1px;right:max(calc(16% - 42px),env(safe-area-inset-right));bottom:max(calc(11% - 42px),env(safe-area-inset-bottom));width:84px;height:84px;background:linear-gradient(#ffbf25,#ff6600);box-shadow:0 5px #b3420b,0 7px 0 2px var(--ink);text-shadow:1px 2px #be3a06}
+ #drift svg{width:32px;height:32px}
+ #speed{bottom:calc(11% + 53px);font-size:14px}
+ #meter{font-size:13px}
+}
+@media(max-aspect-ratio:1){
+ #emblem{top:19%;left:50%;width:min(77vw,42vh)}
+ #btn-start{top:81%!important;left:50%!important;font-size:clamp(21px,3.64vh,30px)!important}
+ #touchGuide{left:50%;top:90.5%}
+ #result{left:50%;width:min(91vw,45vh)}
+ #panel{font-size:min(4.5vw,2.32vh)}
+ #meter{bottom:calc(11% + 54px);left:auto;right:4%;transform:skew(-7deg)}
+ #track{width:21vw}
+ #map{width:106px}
+ #score{font-size:15px}
+}
+@media(max-height:520px) and (min-aspect-ratio:1){
+ #emblem{width:67vh;top:36%}
+ #guide,#touchGuide{top:86%;font-size:12px;padding:.43em .8em}
+ #btn-start{font-size:21px!important;top:73%!important}
+ #map{width:111px}
+ #meter{font-size:12px;bottom:109px;right:3%;display:grid;text-align:center;padding:.48em .64em;gap:.24em}
+ #track{width:113px}
+ #map{top:66px;width:95px}
+ #call{top:22%;font-size:29px}
+ #score{font-size:14px}
+ #drift,#steer{bottom:14px}
+ #speed{bottom:92px}
+ #again{min-height:44px!important}
+}
+.pm-orig-outcome{display:none!important}
+
+/* Turn and release guidance sits above the road, sharing the lap counter's trim. */
+#cue{
+  --signal:#ffdf36;
+  position:absolute;top:max(3.1vh,env(safe-area-inset-top));left:50%;
+  display:flex;align-items:center;gap:.48em;overflow:hidden;
+  transform:translateX(-50%) skew(-7deg);white-space:nowrap;
+  padding:.31em .87em .44em .51em;border-radius:1em;
+  border:2px solid white;color:white;background:#172649f5;
+  box-shadow:0 4px #13214f77,inset 0 2px #ffffff36;
+  font-size:clamp(16px,min(1.55vw,3vh),26px);line-height:1.1;
+}
+#cue i{display:grid;place-items:center;color:var(--signal);transform:skew(7deg)}
+#cue i svg{width:1.56em;height:1.56em}
+#cue.left i svg{transform:scaleX(-1)}
+#cue b{color:var(--signal);font-size:1.12em}
+#cue span{border-left:2px solid #ffffff54;padding-left:.61em}
+#cue div{position:absolute;left:0;bottom:0;width:100%;height:.2em;background:var(--signal);transform-origin:left}
+#cue.warning{--signal:#ffbe67;border-color:#ffbe67}
+#cue.release{
+  --signal:#a72c0a;
+  color:var(--ink);background:linear-gradient(#ffef7d,#ffb408);
+  box-shadow:0 0 0 3px var(--ink),0 6px #13214f77;
+}
+#cue.release span{border-color:#a72c0a73;font-size:1.15em}
+#cue.release div{transform-origin:right}
+#cue:not(.release) svg+svg,#cue.release svg:first-child{display:none}
+#steer .hint{border-color:#ffdf36;color:#ffdf36;background:#182952ee;box-shadow:0 4px #192646a3,0 0 0 3px var(--ink)}
+#steer .on{background:#2076ca}
+.ready #drift{color:var(--ink);background:linear-gradient(#fff79d,#ffb908);text-shadow:none}
+@media(pointer:coarse),(max-aspect-ratio:1){
+  #drift,#steer button{touch-action:none;-webkit-touch-callout:none}
+  #meter{bottom:max(calc(11% + 55px),calc(env(safe-area-inset-bottom) + 99px))}
+  #steer,#drift{bottom:max(calc(11% - 39px),env(safe-area-inset-bottom),14px)}
+  #speed{bottom:max(calc(11% + 53px),calc(env(safe-area-inset-bottom) + 94px))}
+}
+@media(max-aspect-ratio:1){
+  #cue{font-size:clamp(13px,3.9vw,18px);left:max(4%,env(safe-area-inset-left));top:calc(max(2.7vh,env(safe-area-inset-top)) + 80px);transform:skew(-7deg)}
+  #touchGuide{font-size:clamp(12px,3.55vw,17px)}
+}
+@media(max-height:520px) and (min-aspect-ratio:1){
+  #cue{font-size:15px}
+  #drift,#steer{bottom:max(14px,env(safe-area-inset-bottom))}
+  #meter{bottom:max(109px,calc(env(safe-area-inset-bottom) + 95px))}
+  #speed{bottom:max(94px,calc(env(safe-area-inset-bottom) + 80px))}
+}
