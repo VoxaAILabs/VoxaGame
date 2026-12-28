@@ -15,9 +15,11 @@ import { FILE_GRAPH, intact } from "./catalog.js";
 
 const MINUTE = 60_000;
 const BATCH = 8;
-const PUBLIC = `
-  FROM play_profile_checks d
-  JOIN play_public_builds v USING(release_id,artifact_digest)
+// Drive claims from the scheduled range before expanding the public build
+// view. The scheduler and fenced reads have different candidate sets.
+const publicProfiles = (scheduled: boolean) => `
+  FROM play_profile_checks d ${scheduled ? "INDEXED BY play_scheduled_renewal" : ""}
+  ${scheduled ? "CROSS JOIN" : "JOIN"} play_public_builds v USING(release_id,artifact_digest)
   JOIN releases r USING(release_id)
   JOIN play_profiles f ON f.release_id=d.release_id
   JOIN studio_builds b ON b.build_id=v.build_id
@@ -28,6 +30,8 @@ const PUBLIC = `
       AND (c.checked_at IS NULL OR julianday(bad.checked_at)>=julianday(c.checked_at)))
     AND d.eligibility IN ('pending','eligible','featured') AND r.cover_bytes>0
     AND v.checker_id=?1 AND v.policy_version=?2`;
+const PUBLIC = publicProfiles(false);
+const SCHEDULED = `${publicProfiles(true)} AND d.lease_owner IS NULL AND d.next_attempt_at<=?3`;
 
 interface Due {
   release_id: string;
@@ -104,8 +108,7 @@ const NO_PROJECT_WRITER = `NOT EXISTS (SELECT 1 FROM studio_jobs j
 // Avoid polling R2 for the curated list on every idle writer claim.
 export async function renewalDue(req: FeatureServices, env: CheckerTrust) {
   if (env.PLAY_LEGACY_RENEWAL_ENABLED === "0" || !configured(env)) return false;
-  return !!await req.repository.prepare(`SELECT 1 ${PUBLIC}
-    AND d.lease_owner IS NULL AND d.next_attempt_at<=?3 AND ${NO_PROJECT_WRITER} LIMIT 1`)
+  return !!await req.repository.prepare(`SELECT 1 ${SCHEDULED} AND ${NO_PROJECT_WRITER} LIMIT 1`)
     .bind(env.STUDIO_CHECKER_ID, env.STUDIO_POLICY_VERSION, req.now().toISOString()).first();
 }
 
@@ -185,7 +188,7 @@ export async function claimRenewal(req: FeatureServices, env: CloudWorkerEnv) {
     lease_owner=?5,lease_until=?6,claimed_at=?3,generation=generation+1,next_attempt_at=NULL,updated_at=?3,
     eligibility=CASE WHEN EXISTS (SELECT 1 FROM studio_checks c WHERE c.check_id=play_profile_checks.check_id
       AND julianday(c.expires_at)<=julianday(?3)) THEN 'pending' ELSE eligibility END
-    WHERE rowid=(SELECT d.rowid ${PUBLIC} AND d.lease_owner IS NULL AND d.next_attempt_at<=?3
+    WHERE rowid=(SELECT d.rowid ${SCHEDULED}
       AND ${NO_PROJECT_WRITER}
       ORDER BY (b.project_id IN (SELECT value FROM json_each(?4))) DESC,
         d.next_attempt_at,d.release_id,d.device_profile LIMIT 1)

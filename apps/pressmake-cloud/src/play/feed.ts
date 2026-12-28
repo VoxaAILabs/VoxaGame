@@ -113,7 +113,10 @@ export async function feed(ctx: PlayRequest, shell = false): Promise<FeedResult 
     let pos = passStartPos;
     const end = Math.min(ids.length, pos + MAX_SCANNED);
     while (pos < end && cards.length < capacity) {
-      const chunk = ids.slice(pos, Math.min(end, pos + CHUNK_SIZE));
+      // A small first page only needs a few live file graphs. If candidates
+      // are filtered out, keep the original bounded batches for the rest.
+      const size = pos === passStartPos ? Math.min(capacity, CHUNK_SIZE) : CHUNK_SIZE;
+      const chunk = ids.slice(pos, Math.min(end, pos + size));
       const candidates = await eligible(ctx, deviceProfile, chunk, seenSession, useIncludeSeen);
       // Parallelize at most four metadata listings and never start one for
       // an item beyond the current page's remaining capacity.

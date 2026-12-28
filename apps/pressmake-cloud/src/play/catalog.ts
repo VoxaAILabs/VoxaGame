@@ -29,10 +29,12 @@ export async function revision({ repository }: FeatureServices) {
 
 // A slate fixes order only. Neither a sealed release nor its position in a
 // snapshot grants permission to display a card, mount a game or post a play.
+// SQLite keeps the left side of CROSS JOIN first. Narrow by device or
+// release ID before expanding the public build view for each profile.
 const FROM_ELIGIBLE = `
   FROM play_profile_checks d
   JOIN play_profiles f USING(release_id,artifact_digest)
-  JOIN play_public_builds v USING(release_id,artifact_digest)
+  CROSS JOIN play_public_builds v USING(release_id,artifact_digest)
   JOIN releases r ON r.release_id=f.release_id
   LEFT JOIN projects p ON p.author_id=r.author_id AND p.project_key=r.project_key
   JOIN studio_builds b ON b.build_id=v.build_id

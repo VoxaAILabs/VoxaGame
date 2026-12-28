@@ -73,25 +73,31 @@ function object(value: unknown): Body {
   return value as Body;
 }
 
+// Match the partial expression index in 0013. The probe skips the joins and
+// priority sort when idle. A hit still goes through all eligibility and lease checks.
+const DUE_JOB = `j.cancelled_at IS NULL AND j.status IN ('queued','running')
+  AND (CASE j.status WHEN 'queued' THEN j.claimable_at ELSE j.lease_expires_at END)<=?`;
+
 async function pull(req: FeatureRequest, env: CloudWorkerEnv, capable: boolean, moments: boolean) {
   const at = req.now().toISOString();
+  if (!await req.repository.prepare(`SELECT 1 FROM studio_jobs j INDEXED BY studio_job_due
+    WHERE ${DUE_JOB} LIMIT 1`).bind(at).first()) return null;
   const signedOnly = req.config.ugcStaticEnabled && !capable;
   const row = await req.repository
     .prepare(
-      `SELECT j.user_id,j.job_id,j.project_id,j.kind,j.stage FROM studio_jobs j
+      `SELECT j.user_id,j.job_id,j.project_id,j.kind,j.stage FROM studio_jobs j INDEXED BY studio_job_due
     JOIN users u ON u.id=j.user_id AND u.suspended_at IS NULL
     JOIN studio_projects p ON p.writer_job_id=j.job_id AND p.project_id=j.project_id
-    WHERE p.archived_at IS NULL AND j.cancelled_at IS NULL
+    WHERE p.archived_at IS NULL AND ${DUE_JOB}
     ${moments ? "" : `AND NOT EXISTS (SELECT 1 FROM studio_messages m
       WHERE m.project_id=j.project_id AND m.job_id=j.job_id AND m.kind='user'
       AND json_type(m.meta_json,'$.observation') IS NOT NULL)`}
     ${signedOnly ? `AND (j.kind IN ('check','publish') OR j.stage='review'
       OR j.project_id IN (SELECT value FROM json_each(?))
       OR EXISTS (SELECT 1 FROM releases r WHERE r.author_id=j.user_id AND r.project_key=j.project_id AND r.channel<>'static'))` : ""}
-    AND ((j.status='queued' AND j.claimable_at<=?) OR
-    (j.status='running' AND j.lease_expires_at<=?)) ORDER BY j.claimable_at,j.job_id LIMIT 1`,
+    ORDER BY j.claimable_at,j.job_id LIMIT 1`,
     )
-    .bind(...(signedOnly ? [JSON.stringify((env.UGC_SIGNED_PROJECT_IDS ?? "").split(",").map(s => s.trim()))] : []), at, at)
+    .bind(at, ...(signedOnly ? [JSON.stringify((env.UGC_SIGNED_PROJECT_IDS ?? "").split(",").map(s => s.trim()))] : []))
     .first<{ user_id: string; job_id: string; project_id: string; kind: string; stage: string }>();
   if (!row) return null;
   const ctx: StudioContext = { ...req, ownerId: row.user_id };
@@ -428,7 +434,8 @@ async function dispatch(req: FeatureRequest, env: CloudWorkerEnv, action: string
   }
   if (action === "claim") {
     // Reserve one in four contested pulls for due renewals, even with continuous authoring.
-    if (body.includeRenewal === true && req.config.playFeedEnabled && await renewalDue(req, env)) {
+    const due = body.includeRenewal === true && req.config.playFeedEnabled && await renewalDue(req, env);
+    if (due) {
       const turn = await req.repository.prepare(`INSERT INTO quota_counters(scope_key,metric,window_key,value,updated_at)
         VALUES ('play','renewal_turn','global',0,?) ON CONFLICT(scope_key,metric,window_key)
         DO UPDATE SET value=(value+1)%4,updated_at=excluded.updated_at RETURNING value`)
@@ -436,8 +443,7 @@ async function dispatch(req: FeatureRequest, env: CloudWorkerEnv, action: string
       if (turn === 0) return {renewalDue: true};
     }
     const work = await pull(req, env, body.staticCapable === true, body.moments === true);
-    if (!work && body.includeRenewal === true && req.config.playFeedEnabled && await renewalDue(req, env))
-      return {renewalDue: true};
+    if (!work && due) return {renewalDue: true};
     return work;
   }
   if (action === "reconcile") return reconcileProvider(req, body);

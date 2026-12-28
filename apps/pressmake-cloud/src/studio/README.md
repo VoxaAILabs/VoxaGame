@@ -27,6 +27,14 @@ Use `POST /publish` with a project ID, revision, build ID, title and stable comm
 
 ## Worker integration
 
+Apply migrations through 0013 before deploying this Worker. The job and renewal
+probes name their indexes explicitly. Keep the indexes if rolling back the Worker.
+Use the [read-only release guard](../../ops/release-guard.sql) for deployment and
+rollback checks on schema 0012 or later. It keeps the full reconciliation in one
+snapshot and uses the non-correction index even before 0013. Check all eleven
+counts and investigate nonzero values before proceeding. Run it at release gates
+only. Repeating a full audit as a liveness probe consumes the shared D1 budget.
+
 Apply migration 0012 before deploying the authoring Worker. A text submission binds one usage statement
 and one validated reply to the same operation. Their digests can differ, but the charged amount must agree.
 The first receipt stays visible to old readers. An in-flight 0011 text operation can acquire its binding at first settlement if the original
