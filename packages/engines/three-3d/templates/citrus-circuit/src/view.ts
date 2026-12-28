@@ -13,12 +13,13 @@ function createKartMaterial(side: T.Side, isFurPart: boolean): T.MeshPhysicalMat
     roughness: 1.0,
     metalness: 1.0,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.11,
-    envMapIntensity: isFurPart ? 0.45 : 0.76,
+    clearcoatRoughness: 0.09,
+    envMapIntensity: isFurPart ? 0.22 : 0.56,
     side,
   })
-  // Drive per-vertex roughness, metalness & clearcoat from `aMatParams` plus rich lacquer chroma under ACES.
-  mat.customProgramCacheKey = () => `citrus-kart-pbr-v2-${side}-${isFurPart ? 1 : 0}`
+  // Drive per-vertex roughness, metalness & clearcoat from `aMatParams` while preserving juicy candy-lacquer
+  // citrus orange, bright yellow hood, and warm chestnut fur under Khronos Neutral tone mapping!
+  mat.customProgramCacheKey = () => `citrus-kart-pbr-v3-${side}-${isFurPart ? 1 : 0}`
   mat.onBeforeCompile = (shader) => {
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -41,9 +42,11 @@ function createKartMaterial(side: T.Side, isFurPart: boolean): T.MeshPhysicalMat
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
-        // Preserve rich saturated lacquer chroma under ACES Filmic without darkening matte fur or whites.
-        float coatRich = smoothstep(0.45, 0.9, vMatParams.z) * (1.0 - smoothstep(0.75, 0.96, min(diffuseColor.r, min(diffuseColor.g, diffuseColor.b))));
-        diffuseColor.rgb = mix(diffuseColor.rgb, pow(max(diffuseColor.rgb, vec3(0.001)), vec3(1.18)) * 1.06, coatRich);`,
+        // Subtle chroma lift on saturated bodywork paint & warm fur so karts pop vividly in 11AM sunlight!
+        float lumaC = dot(diffuseColor.rgb, vec3(0.2126, 0.7152, 0.0722));
+        float isNeutral = smoothstep(0.68, 0.94, min(diffuseColor.r, min(diffuseColor.g, diffuseColor.b)));
+        float satBoost = (1.0 - isNeutral) * mix(0.10, 0.18, smoothstep(0.4, 0.85, vMatParams.z));
+        diffuseColor.rgb = max(vec3(0.0), mix(vec3(lumaC), diffuseColor.rgb, 1.0 + satBoost));`,
       )
       .replace(
         '#include <roughnessmap_fragment>',
@@ -62,8 +65,8 @@ function createKartMaterial(side: T.Side, isFurPart: boolean): T.MeshPhysicalMat
       )
       .replace(
         '#include <opaque_fragment>',
-        `float edge = pow(1.0 - clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0), ${isFurPart ? '2.8' : '3.8'});
-        outgoingLight += edge * mix(vec3(0.03, 0.04, 0.07), vec3(0.24, 0.19, 0.12), max(0.0, normal.y)) * ${isFurPart ? '0.62' : '0.38'};
+        `float edge = pow(1.0 - clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0), ${isFurPart ? '3.0' : '4.2'});
+        outgoingLight += edge * mix(vec3(0.04, 0.08, 0.14), vec3(0.28, 0.22, 0.12), max(0.0, normal.y)) * ${isFurPart ? '0.45' : '0.32'};
         #include <opaque_fragment>`,
       )
   }
@@ -356,7 +359,7 @@ export function stage(ctx: any, r: Race, banner: string) {
 
     const focus = hero.root.position
     camera.near = 0.14
-    camera.far = 1150
+    camera.far = 2600
     if (front) {
       const size = 4.71 + 4.16 * portrait
       camera.fov = (2 * Math.atan(size / 13) * 180) / PI
@@ -458,11 +461,11 @@ function createSparks(exhaust: T.Group) {
       const glowStar = j % 8 < 2 && r.full
       pose.position.set(
         s * ((r.boost ? 0.58 : 1.01) + f * (0.35 + 0.93 * abs(sin(j)))),
-        (r.boost ? 0.47 : 0.1) + sin(f * PI) * (0.098 + 0.68 * abs(sin(j * 1.7))),
+        (r.boost ? 0.48 : 0.16) + sin(f * PI) * (0.11 + 0.66 * abs(sin(j * 1.7))),
         0.98 + f * (r.boost ? 3.36 : 2.31),
       )
       const w = (1 - f) * mag * (reduced ? 0.53 : 1)
-      pose.scale.set(0.068 * w, 0.069 * w, (glowStar ? 0.48 : 0.32) * w)
+      pose.scale.set(0.058 * w, 0.062 * w, (glowStar ? 0.52 : 0.36) * w)
       pose.rotation.set(0.59 * cos(f * PI), s * 0.46, 0)
       pose.updateMatrix()
       const color = glow[r.charge < 0.35 && !power && !r.hit ? 3 : j % 3]

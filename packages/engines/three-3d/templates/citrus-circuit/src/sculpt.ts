@@ -27,14 +27,15 @@ export type Part = {
   strips: PaintStrip[]
 }
 
-const MAT_LACQUER: MatProfile = [0.22, 0.14, 0.94]
-const MAT_TRIM: MatProfile = [0.36, 0.10, 0.45]
-const MAT_RUBBER: MatProfile = [0.88, 0.02, 0.0]
-const MAT_METAL: MatProfile = [0.24, 0.86, 0.25]
-const MAT_GLASS: MatProfile = [0.07, 0.08, 1.0]
-const MAT_FUR: MatProfile = [0.88, 0.0, 0.0]
-const MAT_LEATHER: MatProfile = [0.58, 0.04, 0.14]
-const MAT_CLOTH: MatProfile = [0.82, 0.0, 0.0]
+// Low metalness (0.06) + crisp clearcoat (0.85) preserves juicy saturated paint chroma with sharp specular streaks!
+const MAT_LACQUER: MatProfile = [0.20, 0.06, 0.85]
+const MAT_TRIM: MatProfile = [0.38, 0.06, 0.35]
+const MAT_RUBBER: MatProfile = [0.86, 0.02, 0.0]
+const MAT_METAL: MatProfile = [0.22, 0.86, 0.25]
+const MAT_GLASS: MatProfile = [0.06, 0.06, 1.0]
+const MAT_FUR: MatProfile = [0.92, 0.0, 0.0]
+const MAT_LEATHER: MatProfile = [0.56, 0.03, 0.12]
+const MAT_CLOTH: MatProfile = [0.84, 0.0, 0.0]
 
 export function sculpt(id = 0) {
   const hero = id === 0
@@ -169,13 +170,14 @@ export function sculpt(id = 0) {
   const light = [0xffbd12, 0x46edff, 0xff91b5, 0xd0ef21][id]
   const dark = 0x26243a
   const coal = 0x19192c
-  const metal = 0x9aa8c4
-  const gold = 0xf5b126
-  const white = 0xf6eedc
-  const red = 0xe8282c
-  const fur = [0x9e7162, 0xf2e4cf, 0xf08232, 0xeba942][id]
-  const mask = 0x412c37
-  const cream = 0xf5dcb0
+  const metal = 0xa4b2cc
+  const gold = 0xffb81c
+  const white = 0xfffaf0
+  const red = 0xf2282c
+  // Rich warm sunlit fur tones (warm chestnut brown for hero raccoon — eliminates washed-out taupe!)
+  const fur = [0x8c563c, 0xfbf4e8, 0xf67a24, 0xefa234][id]
+  const mask = 0x3b242c
+  const cream = 0xffe4b2
 
   node('chassis', 0, 0, 0)
   curMat = MAT_TRIM
@@ -249,10 +251,17 @@ export function sculpt(id = 0) {
       )
     } else if (id === 1) {
       line(0, 0, 0.151, 0.56)
+    } else if (id === 2) {
+      for (const h of [-1, 0, 1]) line(0, h * 0.46, 0.38, 0.13)
+      line(0.27, 0.24, 0.12, 0.23)
+      line(-0.27, -0.23, 0.12, 0.23)
     } else {
-      for (const h of [-1, 0, 1]) line(0, h * 0.46, 0.401, 0.135)
-      line(0.29, 0.249, 0.125, 0.24)
-      line(id === 2 ? -0.29 : 0.29, -0.22, 0.125, 0.24)
+      // Crisp unmistakably right-opening-left '3' (shortened inner middle bar eliminates 'E'/'Ɛ' ambiguity!)
+      line(-0.02, 0.46, 0.35, 0.125)
+      line(0.09, 0.0, 0.24, 0.115)
+      line(-0.02, -0.46, 0.35, 0.125)
+      line(0.28, 0.23, 0.125, 0.24)
+      line(0.28, -0.23, 0.125, 0.24)
     }
   }
 
