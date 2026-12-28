@@ -484,7 +484,7 @@ async function dispatch(req: FeatureRequest, env: CloudWorkerEnv, action: string
         requireStudio(file, "PROJECT_FORBIDDEN", 404);
         const data = await readVerified(ctx, buildFileKey(ownerId, target.targetBuildId, file.path), hash, file.bytes);
         await leasedJob(ctx, lease);
-        return new Response(new Uint8Array(data), {
+        return new Response(data, {
           headers: {"cache-control": "no-store", "content-type": "application/octet-stream"},
         });
       }
@@ -499,7 +499,7 @@ async function dispatch(req: FeatureRequest, env: CloudWorkerEnv, action: string
       const current = await leasedJob(ctx, lease);
       requireStudio(current.checkpointDigest === j.checkpointDigest && current.baseRevision === j.baseRevision,
         "STALE_LEASE", 409);
-      return new Response(new Uint8Array(data), {
+      return new Response(data, {
         headers: { "cache-control": "no-store", "content-type": "application/octet-stream" },
       });
     }
@@ -666,7 +666,7 @@ async function dispatch(req: FeatureRequest, env: CloudWorkerEnv, action: string
           requireStudio(part, "PROJECT_FORBIDDEN", 404);
           const data = await readVerified(ctx, cas(ctx, hash), hash, part.bytes);
           await leasedJob(ctx, lease);
-          return new Response(new Uint8Array(data), {headers: {"cache-control": "no-store"}});
+          return new Response(data, {headers: {"cache-control": "no-store"}});
         }
         if (!body.state) return {state, etag: saved?.etag ?? null};
         const next = parse(MediaJobCheckpointSchema, body.state);
