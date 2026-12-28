@@ -2010,7 +2010,11 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
     expect(await verBtn.getAttribute("aria-expanded")).toBe("false");
     expect(await verBtn.isVisible()).toBe(false);
 
-    // On Home, open shared model switcher popover, then switch to Community via keyboard ArrowRight (no pointerdown!)
+    // Returning Home offers the last project first. New game exposes the shared composer.
+    await resumeRecent.waitFor({ state: "visible" });
+    await p.locator("#btn-home-new-game").click();
+    expect(await p.locator("#inp-welcome-hero-idea").evaluate(el => el === document.activeElement)).toBe(true);
+    // Switch to Community via keyboard ArrowRight while the model popover is open (no pointerdown).
     await modelPill.click();
     await modelPopover.waitFor({ state: "visible" });
     expect(await modelPill.getAttribute("aria-expanded")).toBe("true");
@@ -2093,7 +2097,7 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
       ],
     });
 
-    // 1. Rail-free Home: up to 4 borderless 16:9 recent cards; real cover loads asynchronously, coverless uses calm procedural art (no monogram/SVG clutter)
+    // 1. The latest project leads the returning Home, above the playable templates.
     expect(await p.locator(".rail").count()).toBe(0);
     const recentCards = p.locator("#welcome-recents-list .pm-recent-card");
     await expect.poll(() => recentCards.count()).toBe(4);
@@ -2101,15 +2105,20 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
     const blankCard = recentCards.nth(1);
     await expect.poll(() => coveredCard.locator("img.pm-recent-cover-img").count()).toBe(1);
     expect(await coveredCard.locator("img.pm-recent-cover-img").getAttribute("src")).toBe(realCoverDataUrl);
+    const resumeBox = await coveredCard.boundingBox();
+    const templatesBox = await p.locator("#home-templates-section").boundingBox();
+    expect(resumeBox && templatesBox).toBeTruthy();
+    expect(resumeBox!.y + resumeBox!.height).toBeLessThanOrEqual(templatesBox!.y);
+
+    // New game expands the original composer and restores the recent gallery.
+    await p.locator("#btn-home-new-game").click();
+    await p.locator("#inp-welcome-hero-idea").waitFor({ state: "visible" });
+    expect(await p.locator("#welcome-recents-list .pm-recent-card:visible").count()).toBe(4);
     expect(await blankCard.locator("img.pm-recent-cover-img").count()).toBe(0);
     expect(await blankCard.locator(".pm-recent-procedural").count()).toBe(1);
     expect(await blankCard.locator(".rail-proj-initial").count()).toBe(0);
     expect(await blankCard.locator("svg").count()).toBe(0);
     expect(await blankCard.locator(".welcome-recent-name").textContent()).toBe("\u6df1\u591c\u4fee\u8868\u94fa");
-
-    expect(await p.locator("#welcome-recents").evaluate(node =>
-      Boolean(node.compareDocumentPosition(document.getElementById("home-templates-section")!) & Node.DOCUMENT_POSITION_FOLLOWING),
-    )).toBe(true);
 
     // 2. Home shows the featured 2D and 3D templates. Check each built cover, including its binding to the card.
     const welcomeInputInsetLeft = await p.locator("#inp-welcome-hero-idea").evaluate((el) => {
@@ -2126,10 +2135,14 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
         const img = node as HTMLImageElement;
         img.loading = "eager";
         await img.decode();
-        return [img.closest("article")?.dataset.quickSkeleton, new URL(img.src).pathname];
+        return [img.closest("article")?.dataset.quickSkeleton, new URL(img.currentSrc).pathname, new URL(img.src).pathname];
       })));
     expect(homeCovers).toEqual(["pixel-dash", "unbound-nightline", "reedlight-post", "breakwater-ops"]
-      .map((templateId) => [templateId, "/media/" + templateCoverFile(templateId)]));
+      .map((templateId) => {
+        const cover = "/media/" + templateCoverFile(templateId);
+        const displayed = templateId === "breakwater-ops" ? cover : `/home-art/${templateId}.webp`;
+        return [templateId, displayed, cover];
+      }));
 
     const noHorizontalOverflow = (node: Element) => node.scrollWidth <= node.clientWidth + 1;
     for (const width of [960, 560]) {

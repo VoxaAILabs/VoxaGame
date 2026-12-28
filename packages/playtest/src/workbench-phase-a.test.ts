@@ -671,10 +671,12 @@ it("keeps the Plan A Home lobby top visible at 960×620 and centered with 4 colu
     const lobby = overlay.querySelector(".pm-lobby")!.getBoundingClientRect();
     const hero = overlay.querySelector(".pm-hero")!.getBoundingClientRect();
     const grid = overlay.querySelector("#welcome-quick-templates")!;
+    const firstCard = grid.querySelector(".welcome-quick-card")!.getBoundingClientRect();
     const cols = getComputedStyle(grid).gridTemplateColumns.trim().split(/\s+/).length;
     return {
       surface: document.getElementById("appWindow")?.getAttribute("data-surface"),
       heroTopGap: hero.top - port.top,
+      templatesInView: firstCard.height > 0 && firstCard.top >= hero.bottom && firstCard.top < port.bottom,
       lobbyLeftGap: lobby.left - port.left,
       lobbyRightGap: port.right - lobby.right,
       lobbyWidth: lobby.width,
@@ -687,12 +689,15 @@ it("keeps the Plan A Home lobby top visible at 960×620 and centered with 4 colu
   expect(short.surface).toBe("home");
   expect(short.scrollTop).toBe(0);
   expect(short.heroTopGap).toBeGreaterThanOrEqual(0);
+  expect(short.templatesInView).toBe(true);
   expect(short.overflowX).toBeLessThanOrEqual(1);
   expect(short.cols).toBe(2);
   await page.setViewportSize({ width: 1440, height: 1100 });
   const tall = await measure();
   expect(tall.cols).toBe(4);
-  expect(tall.lobbyWidth).toBeLessThanOrEqual(1060);
+  expect(tall.templatesInView).toBe(true);
+  expect(tall.lobbyWidth).toBeGreaterThan(short.lobbyWidth);
+  expect(Math.min(tall.lobbyLeftGap, tall.lobbyRightGap)).toBeGreaterThan(0);
   expect(Math.abs(tall.lobbyLeftGap - tall.lobbyRightGap)).toBeLessThanOrEqual(2);
   expect(tall.overflowX).toBeLessThanOrEqual(1);
 });
