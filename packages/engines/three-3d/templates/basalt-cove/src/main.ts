@@ -16,12 +16,29 @@ import { createVoxaPlayRuntime, type PlayDeclarations } from "@pressmake/game-sd
 import declarations from "./voxa-play.json";
 import { createStageDirectEditBridge, type StageTuningParamSpec } from "@pressmake/game-sdk";
 import config from "./config.json";
+import { getCoveCopy, resolveInitialLocale, subscribeLocaleChange, type Locale } from "./locale";
 export const initialConfig = config;
 const root = document.querySelector("#three-root") as HTMLElement;
 const params = new URLSearchParams(location.search);
 const V = T.Vector3;
 async function boot() {
-  root.innerHTML = '<div class="splash">BASALT COVE &nbsp; / &nbsp; Loading coast</div>';
+  const events = new AbortController();
+  let locale = resolveInitialLocale();
+  let copy = getCoveCopy(locale);
+  const splash = document.createElement("div");
+  splash.className = "splash";
+  root.replaceChildren(splash);
+  const localize = (next: Locale) => {
+    locale = next;
+    copy = getCoveCopy(locale);
+    document.title = copy.docTitle;
+    document.documentElement.lang = locale;
+    root.setAttribute("aria-label", copy.docTitle);
+    if (splash.isConnected) splash.textContent = copy.docTitle.toUpperCase() + "  /  " + copy.loading;
+    else updateControls();
+  };
+  localize(locale);
+  subscribeLocaleChange(localize, events.signal);
   let ready = false;
   const tuning = { ...config.values };
   const bridge = createStageDirectEditBridge({
@@ -96,25 +113,57 @@ async function boot() {
   root.dataset.backend = gpu ? "webgpu" : "webgl2";
   const hud = document.createElement("section");
   root.append(hud);
-  hud.innerHTML =
-    '<button id="badge" aria-label="Basalt Cove credits">BASALT COVE <span>COASTAL TRAIL</span> ⓘ</button><div id="dial"></div><div id="actions"><button id="go" data-voxa-start data-pressmake-start>Start</button><button id="demo">Demo</button><button id="stone">Drop Boulder</button><button id="view">Camera</button><button id="restart">Reset</button><button id="sound">Sound off</button></div><div id="hint">WASD　Drive　 Space　Handbrake　 L　Range　 Q　Winch　 T　Trail / Free　 G　Rock　 C　View　 P　Demo　 M　Audio　 F　Right　 H　Hide　 R　Reset</div><div id="mobile"><button data-key="KeyA">◀</button><button data-key="KeyD">▶</button><i></i><button data-key="KeyS">Rev</button><button data-key="Space">Stop</button><button data-pm-action="drive" data-pm-control="drive" data-voxa-action="drive" data-key="KeyW">Go</button></div>';
+  hud.innerHTML = [
+    '<button id="badge"><strong id="title"></strong> <span id="trail-name"></span> ⓘ</button>',
+    '<div id="dial"></div>',
+    '<div id="actions">',
+    '<button id="go" data-voxa-start data-pressmake-start></button>',
+    '<button id="demo"></button><button id="stone"></button><button id="view"></button>',
+    '<button id="restart"></button><button id="sound"></button><button id="range"></button>',
+    '<button id="winch" data-key="KeyQ"></button><button id="trial"></button>',
+    '</div><div id="hint"></div>',
+    '<div id="mobile">',
+    '<button id="left" data-key="KeyA">◀</button><button id="right" data-key="KeyD">▶</button><i></i>',
+    '<button id="reverse" data-key="KeyS"></button><button id="brake" data-key="Space"></button>',
+    '<button id="drive" data-pm-action="drive" data-pm-control="drive" data-voxa-action="drive" data-key="KeyW"></button>',
+    '</div>',
+  ].join("");
   hud.insertAdjacentHTML(
     "beforeend",
     `<div id="run"></div><svg id="map" viewBox="-95 -95 190 190"><polyline fill="none" stroke="#f5f3dc" stroke-width="3.6" stroke-linejoin="round" points="${route.map((p) => p.join(",")).join(" ")}"/><circle id="gate" r="10" fill="#ff8335"/><path id="dot" fill="#fff" stroke="#142120" stroke-width="2" d="M0 -17L10 10L0 6L-10 10Z"/></svg>`,
   );
   const id = (s: string) => document.getElementById(s)!;
   const credits = document.createElement("dialog");
-  credits.innerHTML = '<h2>Basalt Cove</h2><p></p><form method="dialog"><button>Close</button></form>';
+  credits.innerHTML = '<h2 id="credits-title"></h2><p></p><form method="dialog"><button id="close-credits"></button></form>';
   const dem = sources.Westfjords;
   credits.querySelector("p")!.textContent = [
     "Poly Haven · CC0 1.0 · " + sources.terms, dem.notice, dem.disclaimer, dem.redistribution, dem.terms,
   ].filter(Boolean).join("\n\n");
   root.append(credits);
-  id("badge").onclick = () => credits.showModal();
-  id("actions").insertAdjacentHTML(
-    "beforeend",
-    '<button id="range">4L</button><button data-key="KeyQ">Winch</button><button id="trial">Free roam</button>',
-  );
+  id("badge").onclick = () => {
+    keys.clear();
+    credits.showModal();
+  };
+  function updateControls() {
+    setLabel("title", copy.docTitle.toUpperCase());
+    setLabel("trail-name", copy.trail);
+    setLabel("go", copy.start);
+    setLabel("stone", copy.drop);
+    setLabel("view", copy.camera);
+    setLabel("restart", copy.reset);
+    setLabel("sound", muted ? copy.soundOff : copy.soundOn);
+    setLabel("winch", copy.winch);
+    setLabel("hint", copy.hint);
+    setLabel("reverse", copy.reverse);
+    setLabel("brake", copy.stop);
+    setLabel("drive", copy.drive);
+    setLabel("more", hud.classList.contains("open") ? copy.close : copy.controls);
+    setLabel("credits-title", copy.docTitle + " · " + copy.credits);
+    setLabel("close-credits", copy.close);
+    id("badge").setAttribute("aria-label", copy.credits);
+    id("left").setAttribute("aria-label", copy.left);
+    id("right").setAttribute("aria-label", copy.right);
+  }
   function setLabel(name: string, value: string) {
     const el = id(name);
     if (el.textContent !== value) el.textContent = value;
@@ -178,7 +227,6 @@ async function boot() {
     ocean.resize(w * density, h * density);
   }
   resize();
-  const events = new AbortController();
   const on = (target: EventTarget, type: string, fn: (e: any) => void) =>
     target.addEventListener(type, fn, { signal: events.signal });
   on(window, "resize", resize);
@@ -275,20 +323,19 @@ async function boot() {
   function mute(m: boolean) {
     muted = m;
     audio.mute(m);
-    id("sound").textContent = m ? "Sound off" : "Sound on";
+    id("sound").textContent = m ? copy.soundOff : copy.soundOn;
   }
   const menu = document.createElement("button");
   menu.id = "more";
-  menu.textContent = "Controls";
   hud.append(menu);
   menu.onclick = () => {
     hud.classList.toggle("open");
-    menu.textContent = hud.classList.contains("open") ? "Close" : "Controls";
+    menu.textContent = hud.classList.contains("open") ? copy.close : copy.controls;
   };
   for (const b of document.querySelectorAll("#actions button"))
     on(b, "click", () => {
       hud.classList.remove("open");
-      menu.textContent = "Controls";
+      menu.textContent = copy.controls;
     });
   function takeOver() {
     if (demo) {
@@ -311,7 +358,7 @@ async function boot() {
   id("stone").onclick = drop;
   id("view").onclick = toggle;
   id("restart").onclick = () => reset();
-  id("sound").textContent = muted ? "Sound off" : "Sound on";
+  updateControls();
   id("sound").onclick = () => mute(!muted);
   on(window, "keydown", (e) => {
     if (credits.open) return;
@@ -620,13 +667,13 @@ async function boot() {
           .padStart(2, "0") +
         " km/h    " +
         Math.round(d.depth * 100) +
-        " cm\nP " +
+        " cm\n" + copy.pitch + " " +
         Math.round(d.pitch * 57.296) +
-        "°    R " +
+        "°    " + copy.roll + " " +
         Math.round(d.roll * 57.296) +
         "°",
     );
-    setLabel("run", race.label(view));
+    setLabel("run", race.label(view, copy));
     id("gate").setAttribute("cx", String(race.next[0]));
     id("gate").setAttribute("cy", String(race.next[1]));
     const f = new V(0, 0, -1).applyQuaternion(car.q);
@@ -635,9 +682,9 @@ async function boot() {
       `translate(${pos.x} ${pos.z}) rotate(${Math.atan2(f.x, -f.z) * 57.296})`,
     );
     id("map").style.display = race.active && !demo ? "" : "none";
-    setLabel("trial", race.finish ? "Retry" : race.active ? "Free roam" : "Trail run");
+    setLabel("trial", race.finish ? copy.retry : race.active ? copy.free : copy.trial);
     setLabel("range", d.low ? "4H" : "4L");
-    setLabel("demo", demo ? "Stop demo" : "Demo");
+    setLabel("demo", demo ? copy.stopDemo : copy.demo);
   }
   const captureSnapshot = () => ({
     schemaVersion: 1,
@@ -842,7 +889,7 @@ async function boot() {
   play?.notifyInputReady();
   function loop(now: number) {
     if (disposed) return;
-    if (!paused && !manual) frame(clamp((now - last) / 1000, 0, 0.1));
+    if (!paused && !manual && !credits.open) frame(clamp((now - last) / 1000, 0, 0.1));
     last = now;
     requestAnimationFrame(loop);
   }
