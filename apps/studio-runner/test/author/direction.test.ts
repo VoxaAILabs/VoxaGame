@@ -123,6 +123,25 @@ it("reproduces the pre-patch policy and exact system bytes only for matching sea
   }
 });
 
+it("keeps the muted action example through automatic VFX summarization and preserves earlier leases", () => {
+  const input = { brief: "Race a 3D kart with articulated wheels on a moonlit circuit.", engine: "three-3d" as const,
+    edit: null, hasDesignFile: true, locks: [], capabilities: ["deepseek" as const], mediaPolicy: {} };
+  const current = defaultComposeContext({ ...input, phase: "create" });
+  expect(current.skillIds).toContain("visual-juice-vfx");
+  expect(current.system).not.toContain("landingContact");
+  expect(current.system).toContain("clear on mute (e.g. sharp turn → cargo tips, splashes, drifts until retrieved)");
+
+  const pinned = "494c377aa7a3c463e192a08ecee6e623b178503d6ac64b399368574b76b57473";
+  for (const phase of ["create", "repair"] as const) {
+    const previous = defaultComposeContext({ ...input, phase }, pinned);
+    expect(previous.policyDigest).toBe(pinned);
+    expect(createHash("sha256").update(previous.system).digest("hex")).toBe(phase === "create"
+      ? "72a7bb5166cf0c6968721a37377c8066a11579d4d5207f387cc93226a166ddf6"
+      : "c059064a316cf39ff3aa02cf556baaf775735f0f4cf395848442755c354d6395");
+    if (phase === "create") expect(Buffer.byteLength(current.system)).toBeLessThanOrEqual(Buffer.byteLength(previous.system));
+  }
+});
+
 it("recovers both phases of a compact lease issued before the simulation guidance", () => {
   const pinned = "8de7651a386ff662150e7442e1d04ba0dc308b8b9ff87fb4c81c5e1cb3da4031";
   for (const phase of ["create", "repair"] as const) {

@@ -21,6 +21,7 @@ import { getCoveCopy, resolveInitialLocale, subscribeLocaleChange, type Locale }
 export const initialConfig = config;
 const root = document.querySelector("#three-root") as HTMLElement;
 const params = new URLSearchParams(location.search);
+const embedded = location.hash.startsWith("#voxaPlay=");
 const V = T.Vector3;
 async function boot() {
   const events = new AbortController();
@@ -81,7 +82,13 @@ async function boot() {
   renderer.toneMappingExposure = 1.06;
   const sources = await fetch("./assets/PROVENANCE.json").then(r => r.json());
   const assets = new Set<string>(sources.files.map((file: { path: string }) => file.path));
-  const compact = !gpu && assets.has("assets/drive-delta.u8z") && softwareRasterizer(renderer);
+  // Desktop previews also use frames, but serve the game over loopback.
+  const remote = /^https?:$/.test(location.protocol) &&
+    !/^(?:localhost|127\.\d+\.\d+\.\d+|\[::1\])$/.test(location.hostname);
+  const software = !gpu && softwareRasterizer(renderer);
+  const override = params.get("compact");
+  const compact = assets.has("assets/drive-delta.u8z") &&
+    (software || override === "1" || (override !== "0" && (remote || embedded)));
   renderer.shadowMap.enabled = !compact;
   const detail = compact ? undefined : await lab(renderer, gpu, assets);
   const { world, maps, terrainY, hull, profile, pose, key, anchors, waymarks } = detail ?? await compactCoast();
@@ -187,7 +194,7 @@ async function boot() {
     paused = false,
     disposed = false,
     manual = false,
-    muted = location.hash.startsWith("#voxaPlay=");
+    muted = embedded;
   let pan = new V(),
     accum = 0,
     last = performance.now(),
@@ -220,7 +227,7 @@ async function boot() {
   }
   let play: ReturnType<typeof createVoxaPlayRuntime> | undefined;
   const gyro = new Stabilizer();
-  let density = compact ? 0.5 : params.get("dpr") === "2" ? 2 : 1;
+  let density = compact && software ? 0.5 : params.get("dpr") === "2" ? 2 : 1;
   function resize() {
     const w = root.clientWidth,
       h = root.clientHeight;
@@ -771,7 +778,7 @@ async function boot() {
       else dispose();
     }
   });
-  if (location.hash.startsWith("#voxaPlay="))
+  if (embedded)
     play = createVoxaPlayRuntime({
       declarations: declarations as PlayDeclarations,
       canvas: () => canvas,
