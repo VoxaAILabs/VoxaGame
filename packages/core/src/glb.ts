@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { checkLocal3dPrimitive } from "./local-3d-mesh.js";
+import { isIndexAccessor, referencedVertexMask, reportBounds } from "./glb-indexed-bounds.js";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -481,7 +482,7 @@ export interface GlbInspectionReport {
   externalUris: string[];
   extensionsUsed?: string[];
   extensionsRequired?: string[];
-  /** False when geometry relies on compressed extensions (e.g. Draco/Meshopt) whose raw vertices were not decoded here. */
+  /** False when compressed geometry or indexed draw data could not be decoded. */
   geometryVerified?: boolean;
   /** Diagnostic warning embedded by process_actor_glb.py when auto-rigging encounters a fused long weapon/protrusion. */
   autoRigWarning?: string;
@@ -797,7 +798,7 @@ function parseGlbJsonChunk(
   let triangleCount = 0;
   let checkedVertices = 0;
   let checkedElements = 0;
-  let referencedDracoVertices = 0;
+  let incompleteBounds = false;
   let hasSkinningAttributes = false;
   let hasMorphTargets = false;
   let minX = Infinity;
@@ -808,8 +809,9 @@ function parseGlbJsonChunk(
   let maxZ = -Infinity;
 
   const readAccessor = createAccessorReader(accessors, views, buffers, binary);
-  function extendBounds(x: number, y: number, z: number): void {
+  function extendBounds(x: number, y: number, z: number, included = true): void {
     if (![x,y,z].every(Number.isFinite)) throw new Error("Non-finite glTF world position");
+    if (!included) return;
     minX = Math.min(minX, x); maxX = Math.max(maxX, x);
     minY = Math.min(minY, y); maxY = Math.max(maxY, y);
     minZ = Math.min(minZ, z); maxZ = Math.max(maxZ, z);
@@ -850,10 +852,7 @@ function parseGlbJsonChunk(
 
       const hasDraco = asRecord(prim.extensions)?.[DRACO_EXTENSION] !== undefined;
       const dracoDecoded = dracoPrimitives.get(prim);
-      if (dracoDecoded && !strictGeometry) {
-        referencedDracoVertices += posCount;
-        if (referencedDracoVertices > MAX_DRACO_VERTICES) throw new Error("Draco scene exceeds its vertex budget");
-      }
+      const indexed = hasDraco || prim.indices !== undefined;
       const mode = typeof prim.mode === "number" ? prim.mode : 4; // 4 = TRIANGLES
       const idxAccIdx = typeof prim.indices === "number" ? prim.indices : -1;
       const idxAcc = idxAccIdx >= 0 ? accessors[idxAccIdx] : undefined;
@@ -869,13 +868,24 @@ function parseGlbJsonChunk(
         triangleCount += Math.max(0, elemCount - 2);
       }
 
-      if (strictGeometry) {
-        if (triangleCount > strictGeometry.maxTriangles) throw new Error("glTF geometry exceeds its triangle budget");
+      if (strictGeometry && triangleCount > strictGeometry.maxTriangles) throw new Error("glTF geometry exceeds its triangle budget");
+      if (strictGeometry || indexed) {
         checkedElements += elemCount;
-        if (checkedElements > strictGeometry.maxVertices || checkedVertices + posCount > strictGeometry.maxVertices) {
+        checkedVertices += posCount;
+        if (checkedElements > (strictGeometry?.maxVertices ?? MAX_DRACO_TRIANGLES * 3) ||
+            checkedVertices > (strictGeometry?.maxVertices ?? MAX_DRACO_VERTICES)) {
           throw new Error("glTF geometry exceeds its vertex budget");
         }
       }
+      const indices = dracoDecoded?.indices ?? (!hasDraco && idxAcc && isIndexAccessor(idxAcc)
+        ? readAccessor(idxAccIdx, "SCALAR") : undefined);
+      if (indexed && (!indices || (mode === 4 && indices.count % 3 !== 0))) {
+        if (strictGeometry) throw new Error("Invalid or oversized glTF mesh indices");
+        // An unreadable draw invalidates the whole scene's bounds, even if other
+        // primitives are complete. Accessor min/max cannot describe the subset.
+        incompleteBounds = true;
+      }
+      const mask = referencedVertexMask(posCount, indices, signal);
       const dracoPos = dracoDecoded?.attributes.get("POSITION");
       const targets = asArray(prim.targets);
       const weights = asArray(node.weights ?? mesh?.weights);
@@ -884,42 +894,33 @@ function parseGlbJsonChunk(
         const positionIndex = asRecord(target)?.POSITION;
         if (typeof weight !== "number" || !Number.isFinite(weight) || weight === 0 || positionIndex === undefined) return [];
         const accessor = readAccessor(positionIndex, "VEC3");
+        if (accessor?.count !== posCount) incompleteBounds = true;
         return accessor?.count === posCount ? [{ accessor, weight }] : [];
       });
-      const positions = dracoPos
-        ? dracoPos
-        : (hasDraco && !dracoDecoded) || (!strictGeometry && node.skin === undefined && !activeMorphs.length)
-          ? undefined
-          : readAccessor(posIdx, "VEC3");
+      const needsPositions = indexed || strictGeometry || node.skin !== undefined || activeMorphs.length > 0;
+      const positions = dracoPos ?? (needsPositions && (!hasDraco || dracoDecoded) ? readAccessor(posIdx, "VEC3") : undefined);
+      if (indexed && (!positions || positions.count !== posAcc?.count)) incompleteBounds = true;
       const restPosition = (v: number, axis: number) => {
         let value = positions!.read(v, axis);
         for (const { accessor, weight } of activeMorphs) value += accessor.read(v, axis) * weight;
         return value;
       };
-      const extendRestBounds = (v: number) => {
-        const x = restPosition(v, 0), y = restPosition(v, 1), z = restPosition(v, 2);
-        extendBounds(transform(matrix, x, y, z, 0), transform(matrix, x, y, z, 1), transform(matrix, x, y, z, 2));
-      };
       if (strictGeometry) {
         if (
-          !positions ||
+          !positions || positions.count !== posAcc?.count ||
           (!dracoPos && !posAcc?.sparse && posAcc?.bufferView === undefined) ||
           ![0, 1, 2, 3, 4, 5, 6].includes(mode)
         ) {
           throw new Error("Invalid or missing glTF mesh positions");
         }
-        const validatePositions = (accessor: NonNullable<typeof positions>, visit?: typeof extendBounds) => {
-          checkedVertices += accessor.count;
-          if (checkedVertices > strictGeometry.maxVertices) throw new Error("glTF geometry exceeds its vertex budget");
+        const validatePositions = (accessor: NonNullable<typeof positions>) => {
           for (let v = 0; v < accessor.count; v++) {
             if (v % 4096 === 0) signal?.throwIfAborted();
             const x = accessor.read(v, 0), y = accessor.read(v, 1), z = accessor.read(v, 2);
             if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) throw new Error("Non-finite glTF vertex position");
-            visit?.(transform(matrix, x, y, z, 0), transform(matrix, x, y, z, 1), transform(matrix, x, y, z, 2));
           }
         };
-        validatePositions(positions, node.skin === undefined && !activeMorphs.length ? extendBounds : undefined);
-        if (node.skin === undefined && activeMorphs.length) for (let v = 0; v < positions.count; v++) extendRestBounds(v);
+        validatePositions(positions);
         for (const target of targets) {
           const positionIndex = asRecord(target)?.POSITION;
           if (positionIndex === undefined) continue;
@@ -928,28 +929,14 @@ function parseGlbJsonChunk(
           }
           const morph = readAccessor(positionIndex, "VEC3");
           if (morph?.count !== positions.count) throw new Error("Invalid glTF morph positions");
+          checkedVertices += morph.count;
           validatePositions(morph);
-        }
-        if (prim.indices !== undefined || dracoDecoded?.indices) {
-          const indices = dracoDecoded?.indices ?? readAccessor(idxAccIdx, "SCALAR");
-          if (
-            !indices ||
-            (!dracoDecoded?.indices && (!idxAcc || ![5121, 5123, 5125].includes(Number(idxAcc.componentType)) || idxAcc.normalized ||
-              (!idxAcc.sparse && idxAcc.bufferView === undefined))) ||
-            indices.count > strictGeometry.maxVertices
-          ) {
-            throw new Error("Invalid or oversized glTF mesh indices");
-          }
-          for (let i = 0; i < indices.count; i++) {
-            if (i % 4096 === 0) signal?.throwIfAborted();
-            if (indices.read(i, 0) >= positions.count) throw new Error("glTF mesh index references a missing vertex");
-          }
         }
         if (strictGeometry.meshChecks) {
           checkLocal3dPrimitive(strictGeometry.meshChecks, positions.count, v => {
             const x = restPosition(v, 0), y = restPosition(v, 1), z = restPosition(v, 2);
             return [transform(matrix,x,y,z,0), transform(matrix,x,y,z,1), transform(matrix,x,y,z,2)];
-          }, dracoDecoded?.indices ?? readAccessor(idxAccIdx, "SCALAR"),
+          }, indices,
           dracoDecoded?.attributes.get("NORMAL") ?? readAccessor(attrs?.NORMAL, "VEC3"), matrix, mode, signal);
         }
       }
@@ -1002,7 +989,7 @@ function parseGlbJsonChunk(
               ty += w * transform(m,x,y,z,1);
               tz += w * transform(m,x,y,z,2);
             }
-            if (Math.abs(total - 1) <= 1e-3 && usable) extendBounds(tx/total, ty/total, tz/total);
+            if (Math.abs(total - 1) <= 1e-3 && usable) extendBounds(tx/total, ty/total, tz/total, !mask || !!mask[v]);
             else usable = false;
           }
           if (usable) {
@@ -1010,15 +997,15 @@ function parseGlbJsonChunk(
             for (const j of joints) jointIndices.add(j as number);
           } else invalidSkin = true;
         }
-      } else if (!strictGeometry) {
-        if (positions) {
-          for (let v = 0; v < positions.count; v++) {
-            if (v % 4096 === 0) signal?.throwIfAborted();
-            extendRestBounds(v);
-          }
-        } else {
-          visitGltfPositionBounds(posAcc, matrix, () => hasDraco && !dracoDecoded ? undefined : readAccessor(posIdx, "VEC3"), extendBounds);
+      } else if (positions) {
+        for (let v = 0; v < positions.count; v++) {
+          if (v % 4096 === 0) signal?.throwIfAborted();
+          const x = restPosition(v, 0), y = restPosition(v, 1), z = restPosition(v, 2);
+          extendBounds(transform(matrix, x, y, z, 0), transform(matrix, x, y, z, 1),
+            transform(matrix, x, y, z, 2), !mask || !!mask[v]);
         }
+      } else if (!indexed) {
+        visitGltfPositionBounds(posAcc, matrix, () => readAccessor(posIdx, "VEC3"), extendBounds);
       }
     }
   }
@@ -1083,19 +1070,12 @@ function parseGlbJsonChunk(
   }).length;
 
   const bounds: GlbBounds | null =
-    Number.isFinite(minX) && Number.isFinite(maxX)
-      ? {
-          min: [Number(minX.toFixed(4)), Number(minY.toFixed(4)), Number(minZ.toFixed(4))],
-          max: [Number(maxX.toFixed(4)), Number(maxY.toFixed(4)), Number(maxZ.toFixed(4))],
-          size: [
-            Number((maxX - minX).toFixed(4)),
-            Number((maxY - minY).toFixed(4)),
-            Number((maxZ - minZ).toFixed(4)),
-          ],
-        }
+    !incompleteBounds && !invalidSkin && Number.isFinite(minX) && Number.isFinite(maxX)
+      ? reportBounds([minX, minY, minZ], [maxX, maxY, maxZ])
       : null;
 
   const warnings: string[] = [];
+  if (incompleteBounds) warnings.push("Cannot verify glTF draw data for exact scene bounds.");
   if (externalUris.length > 0) {
     warnings.push(`GLB references ${externalUris.length} external URI(s); re-export self-contained GLB for offline games.`);
   }
@@ -1199,7 +1179,7 @@ function parseGlbJsonChunk(
     externalUris,
     ...(extensionsUsed.length ? { extensionsUsed } : {}),
     ...(extensionsRequired.length ? { extensionsRequired } : {}),
-    geometryVerified: compressedExtensionsFound.size === 0,
+    geometryVerified: !incompleteBounds && compressedExtensionsFound.size === 0,
     ...(autoRigWarning ? { autoRigWarning } : {}),
     bounds,
     warnings,
@@ -1408,7 +1388,7 @@ export function inspectGlbTextureSlots(bytes: Buffer): readonly GlbTextureSlotRe
   return inspectGlbTextures(bytes).slots;
 }
 
-/** Geometry-only inspections need only the chunk headers and bounded JSON metadata. */
+/** Read vertex data for draws whose bounds cannot be established from JSON alone. */
 export async function inspectGlbFile(filePath: string, opts?: GlbReadOptions): Promise<GlbInspectionReport> {
   const signal = opts?.signal;
   signal?.throwIfAborted();
@@ -1439,7 +1419,11 @@ export async function inspectGlbFile(filePath: string, opts?: GlbReadOptions): P
       asArray(doc.meshes).some((m) =>
         asArray(asRecord(m)?.primitives).some((p) => asRecord(asRecord(p)?.extensions)?.[DRACO_EXTENSION] !== undefined),
       );
-    const needsVertexData = Boolean(opts?.strictGeometry) || hasDracoExt || asArray(doc.skins).length > 0 || asArray(doc.nodes).some(item => {
+    const needsDrawData = asArray(doc.meshes).some(mesh => asArray(asRecord(mesh)?.primitives).some(item => {
+      const prim = asRecord(item);
+      return prim?.indices !== undefined || asArray(prim?.targets).length > 0;
+    }));
+    const needsVertexData = Boolean(opts?.strictGeometry) || needsDrawData || hasDracoExt || asArray(doc.skins).length > 0 || asArray(doc.nodes).some(item => {
       const node = asRecord(item);
       return node?.rotation !== undefined || node?.matrix !== undefined;
     });

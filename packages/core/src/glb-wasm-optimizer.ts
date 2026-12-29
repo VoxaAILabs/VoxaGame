@@ -42,8 +42,9 @@ import { decodeDracoPrimitive, DRACO_EXTENSION, getDracoDecoderModule, getDracoE
   inspectGlbTextures, multiplyGltfMatrices, readGlbDocument, transformGltfCoordinate,
   type GlbInspectionReport } from "./glb.js";
 import { MESHOPT_EXTENSIONS } from "./gltf-accessors.js";
+import { isIndexAccessor, normalizationBounds, referencedVertexMask } from "./glb-indexed-bounds.js";
 import { MAX_IMAGE_PIXELS, probeImageBytes } from "./image-probe.js";
-import { validatePrimitiveSkinning, verifyRiggedGlbEquivalence, type RiggedGlbEquivalenceResult } from "./glb-deformation-equivalence.js";
+import { validatePrimitiveSkinning, verifyAnimatedGlbReadback, type RiggedGlbEquivalenceResult } from "./glb-deformation-equivalence.js";
 
 export { verifyRiggedGlbEquivalence, type RiggedGlbEquivalenceOptions, type RiggedGlbEquivalenceResult } from "./glb-deformation-equivalence.js";
 
@@ -597,6 +598,20 @@ function checkOptimizationLayout(json: GLTF.IGLTF, binBytes: number): void {
       }
     }
   }
+  // The reader can otherwise turn a missing index reference into a non-indexed
+  // draw, or synthesize a zero-filled accessor when there is no storage.
+  for (const mesh of json.meshes ?? []) {
+    for (const prim of mesh.primitives) {
+      const compressed = prim.extensions?.[DRACO_EXTENSION] !== undefined;
+      if (compressed && !json.extensionsUsed?.includes(DRACO_EXTENSION)) throw new Error("Undeclared Draco primitive");
+      if (prim.indices === undefined) continue;
+      const acc = json.accessors?.[prim.indices];
+      if (!Number.isSafeInteger(prim.indices) || !acc || !isIndexAccessor(acc) ||
+          (acc.bufferView === undefined && !acc.sparse && !compressed)) {
+        throw new Error("Invalid GLB indices");
+      }
+    }
+  }
   const nodes = json.nodes ?? [];
   const parents = new Map<number, number>();
   for (const [i, node] of nodes.entries()) {
@@ -697,7 +712,7 @@ export function countDocumentTriangles(doc: Document): number {
   return total;
 }
 
-function computeSceneWorldBounds(scene: Scene): {
+function computeSceneWorldBounds(scene: Scene, signal?: AbortSignal): {
   min: [number, number, number];
   max: [number, number, number];
 } | null {
@@ -708,6 +723,7 @@ function computeSceneWorldBounds(scene: Scene): {
   let maxY = -Infinity;
   let maxZ = -Infinity;
   let checkedPositions = 0;
+  const masks = new Map<Primitive, Uint8Array>();
   const sceneNodes = new Set<GltfNode>();
   scene.traverse((node) => sceneNodes.add(node));
 
@@ -737,6 +753,13 @@ function computeSceneWorldBounds(scene: Scene): {
         const count = pos.getCount();
         checkedPositions += count;
         if (checkedPositions > MAX_DRACO_VERTICES) throw new Error("GLB scene exceeds its position budget");
+        // Instances share the draw, but two primitives can index the same POSITION differently.
+        const indices = prim.getIndices();
+        let mask = masks.get(prim);
+        if (indices && !mask) {
+          mask = referencedVertexMask(count, { count: indices.getCount(), read: i => indices.getScalar(i) }, signal);
+          if (mask) masks.set(prim, mask);
+        }
         const elem: [number, number, number] = [0, 0, 0];
         const delta: [number, number, number] = [0, 0, 0];
         const influences = skinTransforms ? prim.listSemantics().filter((name) => name.startsWith("JOINTS_")).map((name) => ({
@@ -745,6 +768,7 @@ function computeSceneWorldBounds(scene: Scene): {
         const joints = [0, 0, 0, 0];
         const weights4 = [0, 0, 0, 0];
         for (let i = 0; i < count; i++) {
+          if (i % 4096 === 0) signal?.throwIfAborted();
           pos.getElement(i, elem);
           for (const { accessor, weight } of morphs) {
             accessor.getElement(i, delta);
@@ -782,6 +806,7 @@ function computeSceneWorldBounds(scene: Scene): {
           if (!Number.isFinite(wx) || !Number.isFinite(wy) || !Number.isFinite(wz)) {
             throw new Error("GLB has non-finite world positions");
           }
+          if (mask && !mask[i]) continue;
           if (wx < minX) minX = wx;
           if (wy < minY) minY = wy;
           if (wz < minZ) minZ = wz;
@@ -815,12 +840,13 @@ interface NormalizationTransformApplied {
 function computeSceneNormalization(
   doc: Document,
   opts: { targetHeightMeters?: number; groundAndCenter: boolean },
+  signal?: AbortSignal,
 ): NormalizationTransformApplied | null {
   const root = doc.getRoot();
   const scene = root.getDefaultScene() ?? root.listScenes()[0];
   if (!scene) throw new Error("GLB normalization requires a scene with geometry");
 
-  const bounds = computeSceneWorldBounds(scene);
+  const bounds = computeSceneWorldBounds(scene, signal);
   if (!bounds) throw new Error("GLB normalization requires finite world bounds");
   const curHeight = bounds.max[1] - bounds.min[1];
   if (opts.targetHeightMeters !== undefined && (!Number.isFinite(curHeight) || curHeight <= 0)) {
@@ -1062,10 +1088,17 @@ export function normalizeDracoGlbViaJsonRootTrs(
   if (inspection.skinCount > 0 || inspection.hasSkinningAttributes || inspection.hasMorphTargets || inspection.animationCount > 0) {
     return { applied: false, bytes: buf, reason: "has-deformation-or-animation" };
   }
-  if (!inspection.bounds) {
+  const bounds = inspection.bounds && normalizationBounds(inspection.bounds);
+  // A serialized inspection carries only rounded coordinates. Reinspect it
+  // before computing a transform rather than magnifying display rounding.
+  if (!bounds && opts.inspection?.bounds) {
+    const { inspection: _rounded, ...settings } = opts;
+    return normalizeDracoGlbViaJsonRootTrs(buf, settings);
+  }
+  if (!bounds) {
     return { applied: false, bytes: buf, reason: "missing-bounds" };
   }
-  const { min, max } = inspection.bounds;
+  const { min, max } = bounds;
   const curHeight = max[1] - min[1];
   if (!Number.isFinite(curHeight) || curHeight <= 1e-6) {
     return { applied: false, bytes: buf, reason: "degenerate-height" };
@@ -1286,6 +1319,7 @@ export async function optimizeGlbZeroBlender(
     : null;
 
   let simplified = false;
+  let simplifiedRigidDoc: Document | undefined;
   const needsSimplify =
     !options.skipSimplify && originalTriangles > 0 &&
     (options.forceSimplify === true || originalTriangles > Math.ceil(targetPolycount * 1.02));
@@ -1298,6 +1332,9 @@ export async function optimizeGlbZeroBlender(
       await ensureMeshoptReady();
       options.signal?.throwIfAborted();
       await doc.transform(weld());
+      // Welding alone can renumber vertices without changing the triangle count.
+      // Draco runs on a clone, so this document remains the pre-encode baseline.
+      simplifiedRigidDoc = doc;
       const afterWeldTris = countDocumentTriangles(doc);
       if (afterWeldTris > 0) {
         const initialRatio = Math.min(1, Math.max(0.001, targetPolycount / afterWeldTris));
@@ -1345,7 +1382,7 @@ export async function optimizeGlbZeroBlender(
         ? { targetHeightMeters: options.targetHeightMeters }
         : {}),
       groundAndCenter: options.groundAndCenter ?? options.targetHeightMeters !== undefined,
-    });
+    }, options.signal);
     if (normalization) {
       applySceneNormalization(doc, normalization);
       if (sourceDocForEquivalence) applySceneNormalization(sourceDocForEquivalence, normalization);
@@ -1490,9 +1527,8 @@ export async function optimizeGlbZeroBlender(
           if (sourceDocForEquivalence) {
             const decodedCandidate = await readOptimizationDocument(io, candidate);
             validateOptimizationGeometry(decodedCandidate);
-            const eq = verifyRiggedGlbEquivalence(sourceDocForEquivalence, decodedCandidate, {
-              dracoCompressed: true,
-            });
+            const eq = verifyAnimatedGlbReadback(sourceDocForEquivalence, decodedCandidate,
+              { dracoCompressed: true }, simplifiedRigidDoc);
             if (eq.equivalent) {
               outBytes = candidate;
               rigEquivalence = eq;
@@ -1536,9 +1572,8 @@ export async function optimizeGlbZeroBlender(
     if (sourceDocForEquivalence) {
       const decodedUncompressed = await readOptimizationDocument(io, outBytes);
       validateOptimizationGeometry(decodedUncompressed);
-      const eq = verifyRiggedGlbEquivalence(sourceDocForEquivalence, decodedUncompressed, {
-        dracoCompressed: false,
-      });
+      const eq = verifyAnimatedGlbReadback(sourceDocForEquivalence, decodedUncompressed,
+        { dracoCompressed: false }, simplifiedRigidDoc);
       if (!eq.equivalent) {
         throw new Error(`Rigged/animated GLB failed semantic equivalence gate: ${eq.reasons.join("; ")}`);
       }

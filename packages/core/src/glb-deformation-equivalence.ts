@@ -1,4 +1,5 @@
 import type { Accessor, Document, Node, Primitive } from "@gltf-transform/core";
+import { referencedVertexMask } from "./glb-indexed-bounds.js";
 
 export interface RiggedGlbEquivalenceOptions {
   readonly matrixTolerance?: number;
@@ -125,7 +126,7 @@ function jointPalettes(nodes: readonly Node[]) {
 function triangleKey(a: number, b: number, c: number): string {
   // Permit cyclic rotation of a face while retaining winding and multiplicity.
   if (b < a && b <= c) return `${b},${c},${a}`;
-  if (c < a && c <= b) return `${c},${a},${b}`;
+  if (c <= a && c < b) return `${c},${a},${b}`;
   return `${a},${b},${c}`;
 }
 
@@ -149,8 +150,15 @@ function matchingTopology(
     const mapped = bi?.getScalar(i) ?? i;
     return remap ? (remap[mapped] ?? -1) : mapped;
   };
-  if (!remap && !sourceToDerived || source.getMode() !== 4) {
+  if (source.getMode() !== 4) {
     for (let i = 0; i < length; i++) if (a(i) !== b(i)) return false;
+    return true;
+  }
+  if (length % 3 !== 0) return false;
+  if (!remap && !sourceToDerived) {
+    for (let i = 0; i < length; i += 3) {
+      if (triangleKey(a(i), a(i + 1), a(i + 2)) !== triangleKey(b(i), b(i + 1), b(i + 2))) return false;
+    }
     return true;
   }
   const faces = new Map<string, number>();
@@ -168,6 +176,23 @@ function matchingTopology(
   return faces.size === 0;
 }
 
+// Draco's weld drops unused vertices. Their coordinates must not inflate the
+// quantization tolerance for the vertices that actually reach the encoder.
+function dracoPositionTolerance(position: Accessor, mask: Uint8Array | undefined): number {
+  const min = [Infinity, Infinity, Infinity];
+  const max = [-Infinity, -Infinity, -Infinity];
+  const v = [0, 0, 0];
+  for (let i = 0; i < position.getCount(); i++) {
+    if (mask && !mask[i]) continue;
+    position.getElement(i, v);
+    for (let axis = 0; axis < 3; axis++) {
+      min[axis] = Math.min(min[axis]!, v[axis]!);
+      max[axis] = Math.max(max[axis]!, v[axis]!);
+    }
+  }
+  return Math.max(1e-6, Math.hypot(...max.map((value, i) => value - min[i]!)) * 2e-4);
+}
+
 function comparePrimitive(source: Primitive, derived: Primitive, draco: boolean, tolerance: number): {
   reason?: string;
   positionError: number;
@@ -181,15 +206,23 @@ function comparePrimitive(source: Primitive, derived: Primitive, draco: boolean,
   if (source.getMode() !== derived.getMode()) return fail("primitive mode changed");
   if (aTargets.length !== bTargets.length) return fail("morph target count changed");
   if (aTargets.some((target, i) => target.getName() !== bTargets[i]!.getName())) return fail("morph target names changed");
-  const allowDracoDedup = draco && aTargets.length === 0 && source.getMode() === 4 &&
-    !!aPos && !!bPos && compatibleAccessorFormat(aPos, bPos) && bPos.getCount() > 0 && bPos.getCount() < aPos.getCount();
-  if (!aPos || !bPos || (!allowDracoDedup && !compatibleAccessors(aPos, bPos))) return fail("POSITION layout changed");
+  if (!aPos || !bPos || !compatibleAccessorFormat(aPos, bPos)) return fail("POSITION layout changed");
   const aCount = aPos.getCount();
   const bCount = bPos.getCount();
-  const min = draco ? aPos.getMin([0, 0, 0]) : [];
-  const positionTolerance = draco
-    ? Math.max(1e-6, Math.hypot(...aPos.getMax([0, 0, 0]).map((value, i) => value - min[i]!)) * 2e-4)
-    : tolerance;
+  const indices = source.getIndices();
+  let mask: Uint8Array | undefined;
+  if (draco && indices) {
+    try {
+      mask = referencedVertexMask(aCount, { count: indices.getCount(), read: i => indices.getScalar(i) });
+    } catch {
+      return fail("invalid source indices");
+    }
+  }
+  const allowDracoDedup = draco && source.getMode() === 4 && bCount > 0 && bCount < aCount &&
+    // Morph deltas still require a one-to-one match for every drawn vertex.
+    (!aTargets.length || (mask && mask.reduce((sum, used) => sum + used, 0) === bCount));
+  if (aCount !== bCount && !allowDracoDedup) return fail("POSITION layout changed");
+  const positionTolerance = draco ? dracoPositionTolerance(aPos, mask) : tolerance;
 
   const attrs: { a: Accessor; b: Accessor; epsilon: number; av: number[]; bv: number[] }[] = [];
   const inputAttributes = [source, ...aTargets];
@@ -202,15 +235,14 @@ function comparePrimitive(source: Primitive, derived: Primitive, draco: boolean,
       if (i === 0 && semantic === "POSITION") continue;
       const a = input.getAttribute(semantic)!;
       const b = output.getAttribute(semantic);
-      const okLayout = allowDracoDedup
-        ? (!!b && compatibleAccessorFormat(a, b) && a.getCount() === aCount && b.getCount() === bCount)
-        : (!!b && compatibleAccessors(a, b));
-      if (!okLayout) return fail(`${semantic} attribute layout changed`);
+      if (!b || !compatibleAccessorFormat(a, b) || a.getCount() !== aCount || b.getCount() !== bCount) {
+        return fail(`${semantic} attribute layout changed`);
+      }
       let epsilon = tolerance;
       if (semantic.startsWith("JOINTS_")) epsilon = 0;
       else if (i > 0) epsilon = Math.min(tolerance, 1e-4);
       else if (draco) epsilon = semantic === "NORMAL" ? 0.008 : Math.min(tolerance, 0.002);
-      attrs.push({ a, b: b!, epsilon, av: [], bv: [] });
+      attrs.push({ a, b, epsilon, av: [], bv: [] });
     }
   }
 
@@ -227,9 +259,7 @@ function comparePrimitive(source: Primitive, derived: Primitive, draco: boolean,
   const bv = [0, 0, 0];
 
   if (allowDracoDedup) {
-    // Draco merged bit/quantization-identical vertices (no morph targets).
-    // Prove every source vertex maps to a matching derived vertex (exact JOINTS_0, within tolerance on all attrs)
-    // and that every directed/cyclic triangle matches 1-to-1 in topology & winding!
+    // Check every drawn source vertex, every decoded vertex and every directed triangle.
     const derivedBuckets = new Map<string, number[]>();
     for (let i = 0; i < bCount; i++) {
       bPos.getElement(i, bv);
@@ -241,6 +271,7 @@ function comparePrimitive(source: Primitive, derived: Primitive, draco: boolean,
     const sourceToDerived = new Int32Array(aCount);
     const derivedUsed = new Uint8Array(bCount);
     for (let j = 0; j < aCount; j++) {
+      if (mask && !mask[j]) continue;
       aPos.getElement(j, av);
       const [x, y, z] = av.map((value) => Math.floor(value / positionTolerance)) as [number, number, number];
       let best = -1;
@@ -326,6 +357,7 @@ function comparePrimitive(source: Primitive, derived: Primitive, draco: boolean,
     } else {
       distance = errorBetween(aPos.getElement(i, av), bv);
       if (distance > positionTolerance || !Number.isFinite(attrsMatchScore(i, i))) {
+        positionError = Math.max(positionError, distance);
         return fail(`vertex ${i} position, skin or morph attributes changed`);
       }
     }
@@ -340,6 +372,17 @@ export function verifyRiggedGlbEquivalence(
   derivedDoc: Document,
   options: RiggedGlbEquivalenceOptions = {},
 ): RiggedGlbEquivalenceResult {
+  return verifyAnimatedGlbReadback(sourceDoc, derivedDoc, options);
+}
+
+/** Only the optimizer can supply a separately welded/simplified rigid geometry
+ * baseline. Scene bindings and animation always come from the original. */
+export function verifyAnimatedGlbReadback(
+  sourceDoc: Document,
+  derivedDoc: Document,
+  options: RiggedGlbEquivalenceOptions,
+  simplifiedRigidDoc?: Document,
+): RiggedGlbEquivalenceResult {
   const matrixTolerance = options.matrixTolerance ?? 1e-4;
   const draco = options.dracoCompressed === true;
   const attrTolerance = options.attributeTolerance ?? (draco ? 0.002 : 1e-4);
@@ -352,6 +395,7 @@ export function verifyRiggedGlbEquivalence(
   const bi = indexProperties(bNodes);
   const aMeshes = source.listMeshes();
   const bMeshes = derived.listMeshes();
+  const simplifiedMeshes = simplifiedRigidDoc?.getRoot().listMeshes();
   const aMeshIds = indexProperties(aMeshes);
   const bMeshIds = indexProperties(bMeshes);
   const aMaterials = indexProperties(source.listMaterials());
@@ -420,6 +464,7 @@ export function verifyRiggedGlbEquivalence(
     if (!b) continue;
     const aPrims = a.listPrimitives();
     const bPrims = b.listPrimitives();
+    const simplifiedPrims = simplifiedMeshes?.[mi]?.listPrimitives();
     if (aPrims.length !== bPrims.length) addReason(`Mesh[${mi}] primitive count changed`);
     if (errorBetween(a.getWeights(), b.getWeights()) > matrixTolerance) {
       addReason(`Mesh[${mi}] default morph weights changed`);
@@ -430,6 +475,7 @@ export function verifyRiggedGlbEquivalence(
       const label = `Mesh[${mi}].primitive[${pi}]`;
       const xTargets = x.listTargets().length;
       summary.morphTargetCount += xTargets;
+      if (aMaterials.get(x.getMaterial()!) !== bMaterials.get(y.getMaterial()!)) addReason(`${label} material binding changed`);
       try {
         summary.maxWeightSumError = Math.max(summary.maxWeightSumError,
           validatePrimitiveSkinning(x, aPalettes.get(a) ?? 0, x.getAttribute("POSITION")?.getCount() ?? 0),
@@ -438,9 +484,22 @@ export function verifyRiggedGlbEquivalence(
         addReason(`${label}: ${(error as Error).message}`);
         continue;
       }
-      if (!aPalettes.has(a) && !bPalettes.has(b) && !xTargets && !y.listTargets().length) continue;
-      if (aMaterials.get(x.getMaterial()!) !== bMaterials.get(y.getMaterial()!)) addReason(`${label} material binding changed`);
-      const result = comparePrimitive(x, y, draco, attrTolerance);
+      let geometry = x;
+      if (simplifiedMeshes && !aPalettes.has(a) && !bPalettes.has(b) && !xTargets && !y.listTargets().length) {
+        const simplified = simplifiedPrims?.[pi];
+        if (!simplified) {
+          addReason(`${label} missing simplified primitive`);
+          continue;
+        }
+        if (x.getMode() !== y.getMode()) addReason(`${label} primitive mode changed`);
+        const semantics = x.listSemantics();
+        if (semantics.length !== y.listSemantics().length || semantics.some(name => {
+          const attr = y.getAttribute(name);
+          return !attr || !compatibleAccessorFormat(x.getAttribute(name)!, attr);
+        })) addReason(`${label} attribute set or format changed`);
+        geometry = simplified;
+      }
+      const result = comparePrimitive(geometry, y, draco, attrTolerance);
       if (result.reason) addReason(`${label}: ${result.reason}`);
       summary.maxVertexPositionError = Math.max(summary.maxVertexPositionError, result.positionError);
     }
