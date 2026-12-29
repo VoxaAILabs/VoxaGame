@@ -98,13 +98,97 @@ export interface SseFrame {
   readonly data: string;
 }
 
+// One child signal per cloud read. Only time spent waiting for headers or
+// the next bytes counts, never time the consumer spends processing an event.
+class ProgressRequest {
+  private readonly controller = new AbortController();
+  readonly signal: AbortSignal;
+
+  constructor(parent: AbortSignal) {
+    this.signal = AbortSignal.any([parent, this.controller.signal]);
+  }
+
+  private async read<T>(start: () => Promise<T>): Promise<T> {
+    const { signal } = this;
+    signal.throwIfAborted();
+    const timer = setTimeout(() => {
+      this.controller.abort(new StudioTransportError("No progress received for 15 seconds", {
+        code: "PROGRESS_INACTIVE", status: 408, retryable: true,
+      }));
+    }, 15_000);
+    // Some fetch adapters do not reject on abort. Release the caller even then.
+    let onAbort!: () => void;
+    const aborted = new Promise<never>((_, reject) => {
+      onAbort = () => reject(signal.reason);
+      signal.addEventListener("abort", onAbort, { once: true });
+    });
+    try {
+      return await Promise.race([aborted, start()]);
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", onAbort);
+    }
+  }
+
+  headers(send: () => Promise<Response>) {
+    return this.read(async () => {
+      const response = await send();
+      if (this.signal.aborted) void response.body?.cancel().catch(() => {});
+      return response;
+    });
+  }
+
+  chunk(reader: ReadableStreamDefaultReader<Uint8Array>) {
+    return this.read(async () => {
+      let chunk = await reader.read();
+      while (!chunk.done && !chunk.value.byteLength) chunk = await reader.read();
+      return chunk;
+    });
+  }
+
+  async text(response: Response): Promise<string> {
+    if (!response.body) return "";
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let result = "";
+    try {
+      for (;;) {
+        const { done, value } = await this.chunk(reader);
+        if (done) return result + decoder.decode();
+        result += decoder.decode(value, { stream: true });
+      }
+    } catch (error) {
+      // A missing error body cannot turn a known access failure into a retry.
+      if ([401, 403, 404].includes(response.status)) throw buildErrorFromResponse(response.status, null);
+      throw error;
+    } finally {
+      releaseReader(reader);
+    }
+  }
+}
+
+function releaseReader(reader: ReadableStreamDefaultReader<Uint8Array>) {
+  // A broken underlying source can also leave its cancellation promise pending.
+  void reader.cancel().catch(() => {});
+  reader.releaseLock();
+}
+
 /**
  * Streaming Server-Sent Events parser supporting arbitrary chunk boundaries and multi-line `data:` blocks.
  */
-export async function* parseSseStream(
+export function parseSseStream(
   body: ReadableStream<Uint8Array>,
   signal: AbortSignal,
   onRetry?: (ms: number) => void,
+): AsyncIterable<SseFrame> {
+  return parseProgressStream(body, signal, onRetry);
+}
+
+async function* parseProgressStream(
+  body: ReadableStream<Uint8Array>,
+  signal: AbortSignal,
+  onRetry?: (ms: number) => void,
+  request?: ProgressRequest,
 ): AsyncIterable<SseFrame> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
@@ -132,7 +216,7 @@ export async function* parseSseStream(
 
   try {
     while (!signal.aborted) {
-      const { value, done } = await reader.read();
+      const { value, done } = request ? await request.chunk(reader) : await reader.read();
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
 
@@ -170,16 +254,13 @@ export async function* parseSseStream(
     const trailing = flush();
     if (trailing && !signal.aborted) yield trailing;
   } finally {
-    try {
-      await reader.cancel();
-    } catch {
-      // ignore reader cancellation errors
-    }
+    releaseReader(reader);
   }
 }
 
 export interface CloudStudioTransport extends StudioTransport {
   readonly mode: "cloud";
+  readonly ownerSignal?: AbortSignal;
   bindOwner?(id: string): void;
   findCommand?(commandId: string, signal: AbortSignal): Promise<Pick<StudioJob, "commandId" | "userId" | "projectId" | "jobId"> | null>;
   fetchMe(signal: AbortSignal, returnTo?: string): Promise<Me>;
@@ -259,6 +340,7 @@ export function createCloudStudioTransport(options: CloudStudioTransportOptions 
   const baseOrigin = options.baseOrigin ? options.baseOrigin.replace(/\/+$/, "") : "";
   const fetchFn = options.fetchImpl ?? globalThis.fetch;
   let owner: string | undefined;
+  let ownerEpoch = new AbortController();
 
   const urlFor = (path: string): string => `${baseOrigin}${path}`;
 
@@ -268,22 +350,24 @@ export function createCloudStudioTransport(options: CloudStudioTransportOptions 
     ...(extra ?? {}),
   });
 
-  async function requestJson(path: string, init: RequestInit & { signal?: AbortSignal }): Promise<unknown> {
+  async function requestJson(path: string, init: RequestInit, progress?: ProgressRequest): Promise<unknown> {
     if (typeof fetchFn !== "function") {
       throw new StudioTransportError("Fetch API is unavailable in this environment", {
         code: "STUDIO_DISABLED",
         status: 503,
       });
     }
-    const response = await fetchFn(urlFor(path), {
+    const send = () => fetchFn(urlFor(path), {
       credentials: "same-origin",
       ...init,
+      ...(progress ? { signal: progress.signal } : {}),
       headers: jsonHeaders({
         ...(init.headers as Record<string, string> | undefined),
         ...(owner && !path.startsWith(apiPrefix + "/me?") ? { "x-studio-owner": owner } : {}),
       }),
     });
-    const text = await response.text();
+    const response = progress ? await progress.headers(send) : await send();
+    const text = progress ? await progress.text(response) : await response.text();
     let parsed: unknown = null;
     if (text) {
       try {
@@ -303,8 +387,7 @@ export function createCloudStudioTransport(options: CloudStudioTransportOptions 
   const fetchProgressSnapshot = async (jobId: string, signal: AbortSignal): Promise<StudioProgress> => {
     const raw = await requestJson(`${apiPrefix}/jobs/${encodeURIComponent(jobId)}/snapshot`, {
       method: "GET",
-      signal,
-    });
+    }, new ProgressRequest(signal));
     const parsed = StudioProgressSchema.safeParse(raw);
     if (parsed.success) return parsed.data;
     return StudioProgressSchema.parse({ type: "snapshot", data: raw });
@@ -326,7 +409,14 @@ export function createCloudStudioTransport(options: CloudStudioTransportOptions 
   };
   return {
     mode: "cloud",
+    get ownerSignal() {
+      return ownerEpoch.signal;
+    },
     bindOwner(id) {
+      if (owner !== undefined && owner !== id) {
+        ownerEpoch.abort();
+        ownerEpoch = new AbortController();
+      }
       owner = id;
     },
     async findCommand(commandId, signal) {
@@ -351,8 +441,8 @@ export function createCloudStudioTransport(options: CloudStudioTransportOptions 
     async loadWorkspace(id, signal, cursors = {}) {
       const query = new URLSearchParams({ ...cursors }).toString();
       return WorkspaceSchema.parse(await requestJson(apiPrefix + projectPath(id) + (query ? "?" + query : ""), {
-        signal, method: "GET", cache: "no-store", headers: { accept: STUDIO_V2_ACCEPT, "x-studio-rule-checks": "1", "x-studio-moments": "1" },
-      }));
+        method: "GET", cache: "no-store", headers: { accept: STUDIO_V2_ACCEPT, "x-studio-rule-checks": "1", "x-studio-moments": "1" },
+      }, new ProgressRequest(signal)));
     },
     async renameProject(id, title, ifMetadataVersion, signal) {
       return SummarySchema.parse(
@@ -493,25 +583,28 @@ export function createCloudStudioTransport(options: CloudStudioTransportOptions 
         });
       }
       const query = afterSeq > 0 ? `?afterSeq=${encodeURIComponent(String(afterSeq))}` : "";
-      const response = await fetchFn(urlFor(`${apiPrefix}/jobs/${encodeURIComponent(jobId)}/events${query}`), {
+      const request = new ProgressRequest(signal);
+      const url = urlFor(`${apiPrefix}/jobs/${encodeURIComponent(jobId)}/events${query}`);
+      const response = await request.headers(() => fetchFn(url, {
         method: "GET",
         credentials: "same-origin",
-        signal,
+        signal: request.signal,
         headers: {
           accept: "text/event-stream, application/json",
           ...(owner ? { "x-studio-owner": owner } : {}),
           ...(afterSeq > 0 ? { "last-event-id": String(afterSeq) } : {}),
           ...(options.headers ? options.headers() : {}),
         },
-      });
+      }));
 
       if (response.status === 410) {
+        void response.body?.cancel().catch(() => {});
         // Pruned SSE cursor: fall back to authoritative HTTP snapshot.
         yield await fetchProgressSnapshot(jobId, signal);
         return;
       }
       if (!response.ok) {
-        const text = await response.text().catch(() => "");
+        const text = await request.text(response);
         let parsed: unknown = null;
         try {
           parsed = text ? JSON.parse(text) : null;
@@ -523,7 +616,7 @@ export function createCloudStudioTransport(options: CloudStudioTransportOptions 
 
       const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
       if (contentType.includes("application/json")) {
-        const payload = unwrap(await response.json());
+        const payload = unwrap(JSON.parse(await request.text(response)));
         const direct = StudioProgressSchema.safeParse(payload);
         yield direct.success ? direct.data : StudioProgressSchema.parse({ type: "snapshot", data: payload });
         return;
@@ -534,7 +627,7 @@ export function createCloudStudioTransport(options: CloudStudioTransportOptions 
         return;
       }
 
-      for await (const frame of parseSseStream(response.body, signal, onRetry)) {
+      for await (const frame of parseProgressStream(response.body, request.signal, onRetry, request)) {
         if (signal.aborted) return;
         let payload: unknown;
         try {
