@@ -1,5 +1,6 @@
 import { sanitizeVfxRecipe, VFX_RECIPE_PRESET_IDS, type VfxPresetId } from "@pressmake/protocol";
 import { describe, expect, it } from "vitest";
+import { decodeStandardPngRgba } from "./png.js";
 import { measureVfxForTest, renderVfxRecipePreview } from "./vfx-preview.js";
 
 const directFractions = [0.08, 0.16, 0.22, 0.32, 0.44, 0.5, 0.64, 0.78, 0.9];
@@ -86,10 +87,20 @@ describe("Built-in VFX preset health", () => {
       expect(result.nonBgPixels, label).toBeGreaterThanOrEqual(peak * 0.9);
       expect(effective.reduce((sum, frame) => sum + frame.nonBgPixels, 0), label).toBeGreaterThanOrEqual(total * 0.9);
 
-      // Neutral strokes on the cool stone and slate backdrops should never lean warm.
-      if (["manga-impact", "ink-slash", "speed-rush"].includes(id)) {
-        expect(frames.every((f) => f.warm === 0 && f.chromatic === 0), label).toBe(true);
-        if (direct) expect(worst!.clippedWhiteRatio, label).toBeGreaterThan(0.02);
+      const ink = ["ink-slash", "menace-aura", "fury-mark"].includes(id);
+      if (ink || id === "manga-impact" || id === "speed-rush") {
+        expect(frames.every((f) => f.warm === 0), label).toBe(true);
+        if (ink && mode === "daylight") {
+          // Indigo shadow layers should stay matte, including the small flecks.
+          expect(effective.some((f) => f.chromatic > 0), label).toBe(true);
+          const limit = id === "menace-aura" ? 0.007 : 0.001;
+          for (const frame of frames) {
+            expect(frame.clippedWhitePixels, label).toBeLessThanOrEqual(frame.nonBgPixels * limit);
+          }
+        } else {
+          expect(frames.every((f) => f.chromatic === 0), label).toBe(true);
+          if (direct) expect(worst!.clippedWhiteRatio, label).toBeGreaterThan(0.02);
+        }
       }
       // A flat grey cap also passes the upper limit. Require a real white
       // highlight beside a strongly chromatic body in the same frame.
@@ -105,6 +116,26 @@ describe("Built-in VFX preset health", () => {
     intensity: 4, additive: 1, dur: 1, size: [1.5, 1, 1.5],
   };
   const control = (layers: unknown[]) => ({ schemaVersion: 1, id: "control", name: "Control", layers });
+
+  it("renders a flat, bright ink droplet without a specular dot or radial shading", async () => {
+    const preview = await renderVfxRecipePreview(control([{
+      type: "particles", sprite: "disc", daylightRole: "ink", emit: "burst", count: 1,
+      pos: [0, 1.15, 0], speed: [0, 0], life: [1, 1], size: [1.5, 1.5], sizeCurve: "flat",
+      grad: ["#ffffff", "#ffffff"], intensity: 2, additive: 1, soft: 0.005, rotRand: 0,
+    }]), { surfaceMode: "dark", sampleFractions: [0.5], frameSize: 320, headless: true });
+    expect(preview.ok).toBe(true);
+    expect(preview.perFrameMetrics[0]!.clippedWhitePixels).toBe(0);
+    const { width, height, channels, pixels } = decodeStandardPngRgba(preview.pngBuffer);
+    // The centered patch lies inside the droplet and spans the old offset glint.
+    const tones = new Set<number>();
+    for (let y = height / 2 - 28; y < height / 2 + 28; y++) {
+      for (let x = width / 2 - 28; x < width / 2 + 28; x++) {
+        tones.add(pixels[(y * width + x) * channels]!);
+      }
+    }
+    expect(Math.min(...tones)).toBeGreaterThan(220);
+    expect(Math.max(...tones) - Math.min(...tones)).toBeLessThanOrEqual(1);
+  }, 45_000);
 
   it("detects uncompressed white, invisible geometry and an isolated flash hidden by the mean", async () => {
     const white = recipe(control([disc]), "dark");

@@ -97,10 +97,9 @@ vec3 vfxDaylightGrade(vec3 c, float coreMask, float role) {
   float cMin = min(c.r, min(c.g, c.b));
   float sat = (cMax - cMin) / max(cMax, 1e-4);
 
-  // Keep monochrome marks neutral on sunlit backgrounds.
+  // White ink becomes matte indigo on sunlit backgrounds before compression.
   if (role > 1.5 && role < 2.5 && sat < 0.14 && lum > 0.55) {
-    if (uToneCompress > 0.001 && uAdditive > 0.0) return vec3(lum);
-    vec3 ink = vec3(mix(0.045, 0.14, coreMask));
+    vec3 ink = mix(vec3(0.05, 0.045, 0.09), vec3(0.16, 0.17, 0.25), coreMask);
     return mix(c, ink, uDaylight);
   }
 
@@ -127,7 +126,7 @@ vec3 vfxDaylightGrade(vec3 c, float coreMask, float role) {
 }
 vec3 vfxDaylightRimColor(vec3 c, float role) {
   // Comic-outline role anchors to crisp obsidian manga ink.
-  if (role > 1.5 && role < 3.5) {
+  if (role > 2.5 && role < 3.5) {
     return vec3(0.035);
   }
   float cMax = max(c.r, max(c.g, c.b));
@@ -155,19 +154,20 @@ float vfxDualBlendAdditive(float baseAdd, float coreMask, float rimBand, float r
   dayAdd *= (1.0 - rimBand * 0.96);
   return mix(baseAdd, clamp(dayAdd, 0.0, 0.76), uDaylight);
 }
-vec4 vfxComposite(vec3 rgb, float a, float add, float ridge) {
+vec4 vfxComposite(vec3 rgb, float a, float add, float ridge, float inkMask) {
   if (uToneCompress > 0.001 && uAdditive > 0.0) {
     float white = min(rgb.r, min(rgb.g, rgb.b));
     float peak = max(rgb.r, max(rgb.g, rgb.b));
-    if (uDaylightRole > 1.5 && uDaylightRole < 3.5 && peak - white < 0.14) {
-      // Graphic strokes cover previous marks. Leave a white keyline in
-      // black daylight ink, with a broader light body on dark backdrops.
-      float ink = uDaylightRole < 2.5 ? uDaylight : 0.0;
-      float line = smoothstep(0.69 + 0.07 * ink, 0.86, ridge);
-      float body = smoothstep(0.12, 0.62, ridge);
-      float edge = mix(0.24, 0.035, uDaylight);
-      float shade = mix(edge, mix(0.71, 0.11, ink), body);
-      rgb = vec3(white * mix(shade, 1.0, line));
+    bool graphic = uDaylightRole > 1.5 && uDaylightRole < 3.5 && peak - white < 0.14;
+    // Preserve both color and blending on matte ink and neutral shadow layers.
+    if ((graphic || peak - white < 0.0001) && white <= 0.80) {
+      return vec4(rgb * a, a * (1.0 - add));
+    }
+    if (graphic) {
+      // Separate bright marks into flat ink, paper and accent tones.
+      float fill = mix(0.93, 1.0, step(0.79, inkMask));
+      float ink = mix(0.22, 0.035, uDaylight);
+      rgb = vec3(white * mix(ink, fill, step(0.30, inkMask)));
       add = 0.0;
     } else if (white > 0.18) {
       // Recover the layer's mid-stop hue where core whitening erased it.
@@ -285,7 +285,7 @@ float pattern(vec2 q) {
   if (uNoiseType == 9) return hexGrid(q, uPer);
   return 1.0;
 }
-vec4 stylize(vec2 uv, float mask, float dissolve, float lifeCoord, float ridge) {
+vec4 stylize(vec2 uv, float mask, float dissolve, float lifeCoord, float ridge, float inkCut) {
   uv.x += uv.y * uSkew;
   vec2 q = uv * uTile - uTime * uScroll;
   if (uDistort > 0.0) {
@@ -335,7 +335,8 @@ vec4 stylize(vec2 uv, float mask, float dissolve, float lifeCoord, float ridge) 
   float effAdditive = vfxDualBlendAdditive(uAdditive, core, rimBand, uDaylightRole);
   float dayAlpha = clamp(a * mix(1.0, 1.0 + 0.26 * uAdditive + 0.24 * rimAmt, uDaylight), 0.0, 1.0);
   if (uDaylightRole > 3.5) dayAlpha = clamp(a * mix(1.0, 0.82, uDaylight), 0.0, 1.0);
-  return vfxComposite(outCol, dayAlpha, effAdditive, ridge * mix(0.77, 1.0, vr));
+  float relief = mix(0.77, 1.0, vr);
+  return vfxComposite(outCol, dayAlpha, effAdditive, ridge * relief, min(ridge, inkCut) * relief);
 }
 `;
 
@@ -562,7 +563,13 @@ void main() {
   if (uShape == 1) ridge = 1.0 - smoothstep(0.0, 0.73, length(p - vec2(-0.22, 0.22)));
   if (uShape == 4) ridge = 1.0 - smoothstep(0.0, 0.16, abs(p.y));
   if (uShape == 15) ridge = smoothstep(0.0, 0.14, -d);
-  gl_FragColor = vfxComposite(outCol, dayAlpha, effAdditive, ridge);
+
+  // Trace the signed silhouette for ink. Only the tips of vein marks
+  // receive a white accent, so a round droplet has a single flat fill.
+  float outline = uShape == 1 ? 0.12 : 0.024;
+  float accent = uShape == 15 ? step(0.70, abs(p.x)) : 0.0;
+  float inkMask = step(outline, -d) * mix(0.5, 1.0, accent);
+  gl_FragColor = vfxComposite(outCol, dayAlpha, effAdditive, ridge, inkMask);
 }
 `;
 
@@ -671,7 +678,7 @@ void main() {
     float bristle = vnP(vec2(vUv.x * 2.0, y * 22.0), 4.0);
     ridge = clamp(0.78 * ridge + 0.56 * bristle - 0.13, 0.0, 1.0);
   }
-  gl_FragColor = stylize(uv, across * endMask * vSpan, dissolve, vUv.x, ridge);
+  gl_FragColor = stylize(uv, across * endMask * vSpan, dissolve, vUv.x, ridge, 1.0);
 }
 `;
 
@@ -727,6 +734,7 @@ void main() {
   // Use radial UVs on rings, triangle-local width on spikes and the
   // view-facing part of curved Fresnel surfaces on domes and orbs.
   float ridge = 1.0 - abs(vUv.y * 2.0 - 1.0);
+  float inkCut = 1.0;
   if (uFadeV0 > 0.0) m *= smoothstep(0.0, uFadeV0, vUv.y);
   if (uFadeV1 > 0.0) m *= smoothstep(0.0, uFadeV1, 1.0 - vUv.y);
   if (uPlaneMask > 0.5) {
@@ -742,6 +750,8 @@ void main() {
     float edgeDist = clamp(1.0 - abs(su - 0.5) / halfW, 0.0, 1.0);
     m *= smoothstep(0.0, 0.32, edgeDist);
     ridge = edgeDist;
+    // A diagonal cut across each ink spike leaves a sharp white tip.
+    inkCut = 0.48 + 0.68 * vUv.y + 0.4 * (su - 0.5);
     if (uFadeV1 <= 0.0) m *= smoothstep(0.0, 0.08, 1.0 - vUv.y);
   }
   if (uFresnel != 0.0) {
@@ -753,6 +763,6 @@ void main() {
     m *= uFresnel > 0.0 ? mix(1.0, f, uFresnel) : mix(1.0, 1.0 - f, -uFresnel);
   }
   float dissolve = 1.0 - texture2D(uRamp, vec2(clamp(uT, 0.01, 0.99), 0.75)).g;
-  gl_FragColor = stylize(vUv, m, dissolve, uT, ridge);
+  gl_FragColor = stylize(vUv, m, dissolve, uT, ridge, inkCut);
 }
 `;
