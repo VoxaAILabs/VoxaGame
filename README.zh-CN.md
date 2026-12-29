@@ -208,8 +208,8 @@
 | 模块 | 核心能力 |
 | :--- | :--- |
 | **创意与引擎路由** | 自然语言自动匹配 **Three.js 3D**、**Phaser 2D** 与可选 **Godot 4** 插件，实时渐进呈现可玩版本。 |
-| **3D 资产与绑骨管线** | 内置 5 万/10 万面 GLB 自动优化、2K 贴图、Draco 压缩、**[Voxa3D](https://voxa3d.ai/?utm_source=voxagame&utm_medium=readme)** 自动绑骨动作与 CC0 **ambientCG** PBR/HDRI。 |
-| **音频、VFX 与精绘 UI** | **ElevenLabs** 音效/配乐、**Gemini TTS** 配音、离线波形合成、VFX 实时预览与双轨叙事 **9-Slice** 游戏 UI。 |
+| **3D 资产与绑骨** | 内置 5 万/10 万面 GLB 自动优化、2K 贴图、Draco 压缩、**[Voxa3D](https://voxa3d.ai/?utm_source=voxagame&utm_medium=readme)** 自动绑骨动作与 CC0 **ambientCG** PBR/HDRI。 |
+| **音频特效与 UI** | **ElevenLabs** 音效/配乐、**Gemini TTS** 配音、离线波形合成、VFX 实时预览与双轨叙事 **9-Slice** 游戏 UI。 |
 | **防崩坏自动验收** | 每次 AI 改动均在独立副本构建并通过桌面与模拟手机触控试玩后才升级版本，支持随时对比与一键回滚。 |
 | **本机优先 + 自带 AI** | 项目全留本机，支持 Codex CLI、Claude Code、Antigravity（ACP）、自有密钥、Ollama/LM Studio 与 16 项本地 MCP 工具。 |
 | **多端分享与导出** | 同 Wi-Fi 手机扫码试玩、在线网页发布（Cloudflare / GitHub Pages / S3）、离线单文件 HTML、itch.io ZIP 与小游戏/试玩广告导出。 |
