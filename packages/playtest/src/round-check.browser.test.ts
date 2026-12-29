@@ -204,7 +204,12 @@ function sourceFor(viewport: ViewportPreset, html: string, visits: string[]): Re
       return {
         consoleErrors, pageErrors, waivedConsoleErrors: [],
         navigate: async url => { await page.goto(url); },
-        waitForBootReady: async timeout => { await page.waitForFunction("!!window.__PRESSMAKE__", null, { timeout }); },
+        waitForBootReady: async timeout => {
+          await page.waitForFunction("!!window.__PRESSMAKE__", null, { timeout });
+          // The hook can be ready while Chromium is still presenting the
+          // initial document surface. Wait for layout and paint before Start.
+          await page.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
+        },
         triggerRealStart: async () => { if (viewport.hasTouch) await page.tap("#start"); else await page.click("#start"); },
         evaluate: <T>(expr: string) => page.evaluate<T>(expr),
         readSnapshot: () => page.evaluate<GameSnapshot>("window.__PRESSMAKE__.getSnapshot()"),
