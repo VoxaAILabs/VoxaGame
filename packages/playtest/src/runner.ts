@@ -18,7 +18,7 @@ export type { FirstControlPlan } from "./first-control-metering.js";
 import { replaySequence, resolveExperienceProbeSequence, summarizeBehavior, assessExperienceResult, findDeclaredMobileGesture, replayControlDuration, replayExperience, runMobileGestureProbe } from "./experience-replay.js";
 import {
   applyRepresentativeAudioFallback,
-  collectViewportQuality,
+  collectViewportQuality, createCardCapture,
   captureActionCanvas,
   evaluateWheelRotationSamples,
   IN_PAGE_SAMPLE_WHEEL_RIG_FN,
@@ -1642,6 +1642,8 @@ export class PlaywrightPlaytestRunner {
     // + Phase C: Real Restart Cleanliness & Post-Restart Determinism Verification
     // =========================================================================
     let quality: ViewportQuality | undefined;
+    const cardCapture = params.profile.uiCraftProfile === "fighting-ui-v1" ? undefined :
+      createCardCapture(vp.id, params.seed, params.artifact?.artifactDigestHex, params.signal);
     let baseControl: DrainedTrajectory = ctrlDrained;
     let experienceAssertionIndex = -1;
     let missingOutcomeTick: number | undefined;
@@ -2074,6 +2076,11 @@ export class PlaywrightPlaytestRunner {
               preResetEnd,
             });
           }
+          await cardCapture?.sample({
+            includeControls: params.profile.uiCraftProfile === "advisory",
+            evaluate: script => page.evaluate(script),
+            capture: () => page.screenshot(screenshotOpts),
+          });
           const preRestartTick = snapBeforeRestart?.tick ?? 26;
           await page.evaluate(IN_PAGE_ARM_RESTART_FN);
           await triggerRealRestart(inputContext, page, vp.hasTouch, trace, preRestartTick);
@@ -2214,6 +2221,7 @@ export class PlaywrightPlaytestRunner {
       });
 
       quality = await collectViewportQuality({
+        ...(cardCapture ? { cardCapture } : {}),
         viewport: vp.id, hasTouch: vp.hasTouch, profile: params.profile, seed: params.seed,
         ...(params.artifact?.artifactDigestHex ? { artifactDigestHex: params.artifact.artifactDigestHex } : {}),
         ...(vp.hasTouch && inputCheck.ok && inputDelivery?.nativeTouch ? { gameplayTouchProbe: inputDelivery.nativeTouch } : {}),
@@ -2569,7 +2577,17 @@ export class PlaywrightPlaytestRunner {
         parentConsoleErrors: consoleErrors,
         parentWaivedConsoleErrors: waivedConsoleErrors,
         parentPageErrors: pageErrors,
-        hosts: { openIsolatedSession: target => openSession(target) },
+        hosts: {
+          openIsolatedSession: target => openSession(target),
+          observeOutcome: async (session, outcome) => {
+            if (!quality || !cardCapture) return;
+            const input = await cardCapture.sample({
+              evaluate: script => session.evaluate(script),
+              capture: () => session.capturePngBytes("outcome"),
+            }, outcome);
+            if (input) quality.uiCraftViewports = [...(quality.uiCraftViewports ?? []), input];
+          },
+        },
         ...(params.signal ? { signal: params.signal } : {}),
       });
       if (terminalRes.assertion) {

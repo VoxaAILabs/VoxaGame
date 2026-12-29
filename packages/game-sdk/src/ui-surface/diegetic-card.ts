@@ -82,7 +82,30 @@ export function mountDiegeticCardSurface(
     usesNineSliceArt = frameHandle.mode === "nine-slice";
   }
 
-  if (!usesNineSliceArt) {
+  const initialPosition = host.style.position;
+  let ornament: HTMLElement | undefined;
+  let frameImage: HTMLImageElement | undefined;
+  const mountFallback = () => {
+    if (ornament) return;
+    const doc = host.ownerDocument;
+    if ((doc.defaultView?.getComputedStyle(host).position || host.style.position || "static") === "static") {
+      host.style.position = "relative";
+    }
+    ornament = doc.createElement("span");
+    ornament.setAttribute("aria-hidden", "true");
+    ornament.setAttribute("data-pm-decorative", "true");
+    const round = direction.shapeMotif === "rounded-craft" || direction.shapeMotif === "ink-seal";
+    const corners = ["left top", "right top", "right bottom", "left bottom"].flatMap((anchor, i) => {
+      const ink = i % 2 ? direction.accent : direction.secondaryAccent;
+      const stroke = `linear-gradient(${ink}, ${ink}) ${anchor}`;
+      return [`${stroke}/18px 3px no-repeat`, `${stroke}/3px 18px no-repeat`];
+    });
+    Object.assign(ornament.style, {
+      position: "absolute", inset: "4px", pointerEvents: "none", boxSizing: "border-box",
+      borderRadius: radiusCss, border: `${round ? "3px double" : "1px solid"} ${direction.surfaceBorder}`,
+      background: corners.join(", "), clipPath: clipCss,
+    });
+    host.insertBefore(ornament, host.firstChild);
     const tex = createProceduralSurfaceTexture({
       style: direction.materialWash === "none" ? "brushed-metal" : direction.materialWash,
       seed: options.textureSeed ?? 17,
@@ -93,6 +116,23 @@ export function mountDiegeticCardSurface(
     if (tex.dataUrl) {
       host.style.backgroundImage = `url("${tex.dataUrl}")`;
     }
+  };
+  if (!usesNineSliceArt) mountFallback();
+  else if (options.frameSkin) {
+    // A validated descriptor can still point to a missing local file.
+    frameImage = host.ownerDocument.createElement("img");
+    const fallback = () => {
+      if (!frameHandle || frameHandle.mode !== "nine-slice") return;
+      usesNineSliceArt = false;
+      frameHandle.layer.hidden = true;
+      frameHandle.layer.style.display = "none";
+      mountFallback();
+    };
+    frameImage.onerror = fallback;
+    frameImage.onload = () => {
+      if (frameImage && (frameImage.naturalWidth <= 1 || frameImage.naturalHeight <= 1)) fallback();
+    };
+    frameImage.src = options.frameAssetUrl ?? options.frameSkin.path;
   }
 
   let badgeImage: HTMLImageElement | undefined;
@@ -121,8 +161,13 @@ export function mountDiegeticCardSurface(
     direction,
     ...(frameHandle ? { frameHandle } : {}),
     ...(badgeImage ? { badgeImage } : {}),
-    usesNineSliceArt,
+    get usesNineSliceArt() { return usesNineSliceArt; },
     dispose() {
+      if (frameImage) frameImage.onerror = frameImage.onload = null;
+      if (ornament) {
+        ornament.remove();
+        host.style.position = initialPosition;
+      }
       frameHandle?.dispose();
       badgeImage?.parentNode?.removeChild(badgeImage);
       host.removeAttribute("data-pm-card");

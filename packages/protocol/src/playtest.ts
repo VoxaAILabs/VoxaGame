@@ -42,7 +42,7 @@ declare module "./engine.js" {
     requiresFourWheelRotation?: boolean;
     /** Optional explicit viewport to verify during fast_tweak smoke runs (defaults to mobile for 9:16 templates, else viewports[0]). */
     smokeViewportId?: ViewportId;
-    /** Optional host-trusted UI craft redline profile (`"fighting-ui-v1"` enforces strict redlines; `"advisory"` reports without blocking). */
+    /** Optional host-trusted UI craft redline profile (`"fighting-ui-v1"` enforces combat redlines). Verified card defects affect v2 visual delivery independently. */
     uiCraftProfile?: UiCraftProfile;
     /** Host-selected fighters and damage metric for the real combat replay. */
     fighterUiEvidence?: {
@@ -214,7 +214,7 @@ export const UiCraftFindingSchema = z.object({
 export type UiCraftFinding = z.infer<typeof UiCraftFindingSchema>;
 
 export const UiCraftFrameSchema = z.object({
-  role: z.enum(["title", "title-world", "before-hit", "before-hit-no-timer", "before-hit-no-hint", "hold", "settled"]),
+  role: z.enum(["title", "title-world", "before-hit", "before-hit-no-timer", "before-hit-no-hint", "hold", "settled", "card"]),
   path: z.string().min(1).max(200),
   sha256Hex: z.string().refine(isValidSha256Hex),
   tick: SafeNonNegativeIntSchema,
@@ -1178,18 +1178,44 @@ export function resolvePlayabilityStatus(
   return "verified";
 }
 
+/** A card observation cannot veto delivery without the matching host-captured frame. */
+function hasBlockingCardEvidence(evidence: Pick<PlaytestEvidence, "uiCraft" | "visualAssessment"> & {
+  artifactDigestHex?: string | undefined;
+  seed?: number | undefined;
+}): boolean {
+  const digest = evidence.artifactDigestHex;
+  if (!digest || !isValidSha256Hex(digest)) return false;
+  const canonical = resolveCanonicalUiCraftReport(evidence, { requireExplicitDigest: true });
+  // Conflicting copies cannot erase a verified defect. Check each in its own digest context.
+  const reports = canonical === null
+    ? [evidence.uiCraft, evidence.visualAssessment?.artifactDigestHex === digest ? evidence.visualAssessment.uiCraft : undefined]
+        .map(report => UiCraftReportSchema.safeParse(report).data)
+    : [canonical];
+  return reports.some(report => {
+    if (report?.artifactDigestHex !== digest || report.policyVersion !== UI_CRAFT_REPORT_VERSION) return false;
+    return collectUiCraftFindings(report).some(finding =>
+      finding.code === "IN_GAME_SAAS_CARD_SLOP" && finding.severity === "blocking" &&
+      finding.confidence === "confirmed" && report.viewports.some(view =>
+        view.status === "measured" && view.viewportId === finding.viewportId && view.phase === finding.phase &&
+        view.frames?.some(frame => frame.role === "card" && (evidence.seed === undefined || frame.seed === evidence.seed) &&
+          frame.path === finding.screenshotRef &&
+          frame.sha256Hex === finding.screenshotSha256Hex && frame.tick === finding.tick)));
+  });
+}
+
 /**
  * Resolves the canonical visual delivery review status for a playtest evidence record.
  */
 export function resolveVisualDeliveryStatus(
   evidence: Pick<
     PlaytestEvidence,
-    "visualGateMode" | "visualDeliveryStatus" | "visualReviewEvidence" | "visualAssessment" | "visualCriticVerdict"
-  > & { artifactDigestHex?: string | undefined },
+    "visualGateMode" | "visualDeliveryStatus" | "visualReviewEvidence" | "visualAssessment" | "visualCriticVerdict" | "uiCraft"
+  > & { artifactDigestHex?: string | undefined; seed?: number | undefined },
   profile?: Pick<PlaytestProfile, "visualGateMode">,
 ): VisualReviewStatus {
   const explicit = evidence.visualDeliveryStatus ?? evidence.visualAssessment?.visualDeliveryStatus;
   const mode = resolveVisualGateMode(evidence, profile);
+  if (mode === "visual-review-v2" && hasBlockingCardEvidence(evidence)) return "visual_needs_refinement";
   if (mode === "visual-review-v2" && evidence.visualCriticVerdict) {
     const verdict = evidence.visualCriticVerdict;
     const digestMatches =
@@ -1243,7 +1269,8 @@ export function isVisuallyDeliverable(
     | "visualReviewEvidence"
     | "visualAssessment"
     | "visualCriticVerdict"
-  >,
+    | "uiCraft"
+  > & { seed?: number | undefined },
   profile?: Pick<PlaytestProfile, "visualGateMode" | "lookPreset">,
 ): boolean {
   if (resolvePlayabilityStatus(evidence) !== "verified") return false;
