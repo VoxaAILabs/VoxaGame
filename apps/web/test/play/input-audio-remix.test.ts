@@ -20,6 +20,54 @@ import {
 } from "./fake-play-harness.js";
 
 describe("Browse-vs-Play ownership, audio unlock, 1-tap Remix, and content-process recovery", () => {
+  it("waits for the clipboard, clears prior success on cancellation and drops stale responses", async () => {
+    const clock = new FakePlayClock();
+    const client = new FakePlayFeedClient({
+      pages: [{ batchId: "share", catalogRevision: 1, nextCursor: null, cards: [makeFixtureCard(0), makeFixtureCard(1)] }],
+    });
+    let cancel = false;
+    let finishCopy!: () => void;
+    let writes = 0;
+    const controller = new PlayFeedController({
+      client, clock, mountFactory: new FakePlayMountFactory(clock),
+      onShare: async () => { throw new DOMException("Share", cancel ? "AbortError" : "NotAllowedError"); },
+      onCopyLink: () => new Promise<void>(resolve => { writes++; finishCopy = resolve; }),
+    });
+    await controller.start();
+    const pending = controller.shareCurrent();
+    await flushMicrotasks();
+    expect(controller.getState().shareFeedback).toBeNull();
+    finishCopy();
+    expect(await pending).toContain("/g/");
+    expect(controller.getState().shareFeedback).toBe("Link copied");
+    cancel = true;
+    expect(await controller.shareCurrent()).toBeNull();
+    expect(controller.getState().shareFeedback).toBeNull();
+    expect(writes).toBe(1);
+    cancel = false;
+    const previous = controller.shareCurrent();
+    await flushMicrotasks();
+    await controller.swipeNext("external_rail");
+    finishCopy();
+    await previous;
+    expect(controller.getState().shareFeedback).toBeNull();
+    controller.destroy();
+  });
+
+  it("reports missing share handlers and expires the notice", async () => {
+    const clock = new FakePlayClock();
+    const client = new FakePlayFeedClient({
+      pages: [{ batchId: "no_share", catalogRevision: 1, nextCursor: null, cards: [makeFixtureCard(0)] }],
+    });
+    const controller = new PlayFeedController({ client, clock, mountFactory: new FakePlayMountFactory(clock) });
+    await controller.start();
+    expect(await controller.shareCurrent()).toBeNull();
+    expect(controller.getState().shareFeedback).toBe("Unable to share");
+    clock.advance(2200);
+    expect(controller.getState().shareFeedback).toBeNull();
+    controller.destroy();
+  });
+
   it("locks feed scroll during Play mode while keeping external rail Next Game and Exit reachable", async () => {
     const clock = new FakePlayClock();
     const cards = [makeFixtureCard(0), makeFixtureCard(1), makeFixtureCard(2)];

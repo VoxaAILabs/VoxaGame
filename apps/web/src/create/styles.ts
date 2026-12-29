@@ -8,8 +8,8 @@ export const CREATE_STUDIO_CSS = `
   --vs-fill:#fff;--vs-ink:#0d0e11;--vs-danger:#ff817b;
   --vs-font:-apple-system,BlinkMacSystemFont,"SF Pro Display","SF Pro Text","PingFang SC",sans-serif;
 }
-@media(prefers-color-scheme:light){
-  :root{color-scheme:light;--vs-glass:#fffffff0;--vs-bubble:#e8e9ee;--vs-highlight:#1818201c;--vs-hover:#1a1a200c;--vs-fill:#141519;--vs-ink:white;--vs-danger:#aa2626}
+:root[data-theme="light"]{
+  color-scheme:light;--vs-glass:#fffffff0;--vs-bubble:#e8e9ee;--vs-highlight:#1818201c;--vs-hover:#1a1a200c;--vs-fill:#141519;--vs-ink:white;--vs-danger:#aa2626
 }
 body{margin:0;background:var(--vs-bg);color:var(--vs-text);font:14px var(--vs-font)}
 .vs-shell,.vs-shell *,.vs-left *,.vs-actions *{box-sizing:border-box;font-variant-numeric:tabular-nums}
@@ -75,12 +75,10 @@ body{margin:0;background:var(--vs-bg);color:var(--vs-text);font:14px var(--vs-fo
 .vs-engines{display:flex;background:var(--vs-hover);padding:3px;border-radius:10px}
 .vs-engines .vs-btn{width:44px;padding:6px;border-radius:7px;color:var(--vs-muted)}
 .vs-engines .vs-btn[aria-pressed=true],.vs-tabs [aria-pressed=true],.vs-model-efforts [aria-pressed=true]{background:var(--vs-highlight);color:var(--vs-text)}
-@media(prefers-color-scheme:light){
-  .vs-workspace[data-home=true] .vs-composer{background:#fff;box-shadow:0 3px 8px #151c2d08,0 12px 36px #151c2d0d}
-  .vs-workspace[data-home=true] .vs-composer:focus-within{box-shadow:0 0 0 1px #151c2d24,0 12px 36px #151c2d14}
-  .vs-engines{background:#eff0f3}
-  .vs-engines .vs-btn[aria-pressed=true]{background:#fff;box-shadow:0 1px 3px #151c2d1a,0 2px 6px #151c2d0a}
-}
+:root[data-theme="light"] .vs-workspace[data-home=true] .vs-composer{background:#fff;box-shadow:0 3px 8px #151c2d08,0 12px 36px #151c2d0d}
+:root[data-theme="light"] .vs-workspace[data-home=true] .vs-composer:focus-within{box-shadow:0 0 0 1px #151c2d24,0 12px 36px #151c2d14}
+:root[data-theme="light"] .vs-engines{background:#eff0f3}
+:root[data-theme="light"] .vs-engines .vs-btn[aria-pressed=true]{background:#fff;box-shadow:0 1px 3px #151c2d1a,0 2px 6px #151c2d0a}
 .vs-gallery{margin-top:clamp(50px,8vh,84px)}
 .vs-gallery h2{font-size:17px;font-weight:550;color:var(--vs-muted);margin-bottom:16px}
 .vs-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:32px 24px}

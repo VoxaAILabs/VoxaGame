@@ -14,9 +14,9 @@
   --voxa-danger: #ff5c6c;
   --voxa-radius-lg: 20px;
   --voxa-radius-pill: 999px;
-  --voxa-rail-mobile-height: 56px;
+  --voxa-rail-mobile-height: 58px;
   --voxa-rail-desktop-width: 84px;
-  --voxa-font: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter",
+  --voxa-font: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "PingFang SC", "Inter",
     "Segoe UI", Roboto, sans-serif;
 }
 
@@ -58,6 +58,7 @@
   background: radial-gradient(circle at 50% 0%, #151822 0%, var(--voxa-bg) 68%);
   color: var(--voxa-text);
   font-family: var(--voxa-font);
+  font-variant-numeric: tabular-nums;
   user-select: none;
   -webkit-user-select: none;
   overscroll-behavior: none;
@@ -249,7 +250,7 @@
   z-index: 4;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
+  justify-content: flex-end;
   padding: calc(16px + env(safe-area-inset-top)) 20px calc(24px + env(safe-area-inset-bottom));
   background: linear-gradient(
     to bottom,
@@ -266,37 +267,31 @@
   display: none;
 }
 
-.voxa-play-top-bar {
+.voxa-poster-byline {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
+  align-items: baseline;
+  min-width: 0;
+  gap: 8px;
+  font-size: 14px;
+  line-height: 1.4;
+  color: #e1e2e7;
+  text-shadow: 0 1px 6px #0009;
 }
 
-.voxa-play-brand {
-  font-size: 13px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: rgba(255, 255, 255, 0.86);
-  padding: 6px 12px;
-  border-radius: var(--voxa-radius-pill);
-  background: rgba(12, 14, 19, 0.56);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  border: 1px solid var(--voxa-border);
+.voxa-poster-author {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
-.voxa-play-status-pill:empty { display:none; }
+.voxa-play-status {
+  flex: none;
+  color: #c6c7cf;
+}
 
-.voxa-play-status-pill {
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--voxa-text-muted);
-  padding: 5px 10px;
-  border-radius: var(--voxa-radius-pill);
-  background: rgba(12, 14, 19, 0.56);
-  border: 1px solid var(--voxa-border);
+.voxa-poster-author:not([hidden]) + .voxa-play-status::before {
+  content: "·";
+  margin-right: 8px;
 }
 
 .voxa-play-meta-footer {
@@ -308,6 +303,11 @@
 
 .voxa-play-title {
   margin: 0;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
   font-size: 24px;
   font-weight: 650;
   letter-spacing: -0.02em;
@@ -473,8 +473,8 @@
   align-items: center;
   justify-content: space-evenly;
   gap: 6px;
-  padding: 4px 8px calc(4px + env(safe-area-inset-bottom));
-  min-height: var(--voxa-rail-mobile-height);
+  padding: 4px max(8px, env(safe-area-inset-right)) calc(4px + env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
+  min-height: calc(var(--voxa-rail-mobile-height) + env(safe-area-inset-bottom));
   background: transparent;
 }
 
@@ -484,7 +484,7 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 3px;
+  gap: 2px;
   min-width: 48px;
   min-height: 44px;
   padding: 6px 10px;
@@ -494,8 +494,10 @@
   color: var(--voxa-text);
   font-family: var(--voxa-font);
   font-size: 11px;
+  line-height: 16px;
   font-weight: 550;
   cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
   transition: background 140ms ease, color 140ms ease, transform 100ms ease;
 }
 
@@ -539,23 +541,19 @@
 }
 
 .voxa-share-toast {
-  position: absolute;
-  bottom: calc(var(--voxa-rail-mobile-height) + env(safe-area-inset-bottom) + 14px);
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 8;
-  padding: 8px 14px;
-  border-radius: var(--voxa-radius-pill);
-  background: var(--voxa-surface-strong);
-  border: 1px solid var(--voxa-border);
-  font-size: 13px;
+  /* Reserve the message width so the buttons stay under the user's fingers. */
+  flex: 0 1 108px;
+  min-width: 0;
+  padding-inline: 4px;
+  margin-inline: auto;
+  font-size: 12px;
+  line-height: 16px;
+  text-align: center;
+  text-wrap: balance;
   color: var(--voxa-text);
 }
 
-.voxa-share-toast[hidden] {
-  display: none;
-}
-
+.voxa-poster-byline:has(.voxa-play-status:empty),
 .voxa-sr-only {
   position: absolute;
   width: 1px;
@@ -610,7 +608,10 @@
   .voxa-rail-btn-next { margin-left: 0; }
 
   .voxa-share-toast {
-    bottom: 24px;
+    order: -1;
+    flex: none;
+    font-size: 14px;
+    line-height: 20px;
   }
 
   .voxa-play-browse-overlay { padding: 32px; }
@@ -618,37 +619,68 @@
   .voxa-play-poster-layer::before { content: none; }
 }
 
+@media(max-width:899px){
+  .voxa-rail-btn{min-width:44px;max-width:64px;flex:1;padding-inline:4px}
+}
+
 @media(max-width:440px){
   .voxa-play-rail{gap:0;padding-inline:4px}
-  .voxa-rail-btn{min-width:0;max-width:calc(100% / 7);flex:1;padding-inline:4px}
 }
 
 /* Reserve the rail when measuring the viewport before the first game loads. */
 .voxa-play-rail[hidden] { visibility: hidden }
 
 /* Experimental cards have no live controls or runtime surface. */
-.voxa-play-shell[data-experimental=true] .voxa-play-mount-slot,
-.voxa-poster-author[hidden] { display: none }
-.voxa-poster-author { font-size: 15px; color: #e1e2e7; overflow-wrap:anywhere }
-.voxa-play-shell[data-experimental=true] .voxa-play-meta-footer { gap: 9px; padding-right: 0; max-width: 100% }
-.voxa-play-shell[data-experimental=true] .voxa-play-title { font-size: clamp(26px, 3vw, 36px); overflow-wrap:anywhere }
-.voxa-play-shell[data-experimental=true] .voxa-play-status-pill { color:#fff; padding:6px 12px; backdrop-filter:blur(14px) }
+.voxa-play-shell[data-experimental=true] :is(.voxa-play-mount-slot, .voxa-share-toast) { display: none }
+.voxa-play-shell[data-experimental=true] .voxa-play-meta-footer { gap: 8px; max-width: 100% }
+.voxa-play-shell[data-experimental=true] .voxa-play-title { font-size: clamp(26px, 3vw, 36px) }
+.voxa-play-shell[data-experimental=true] .voxa-play-rail {
+  flex: none;
+  flex-direction: row;
+  width: 100%;
+  min-height: calc(var(--voxa-rail-mobile-height) + env(safe-area-inset-bottom));
+  justify-content: center;
+  padding: 4px max(16px, env(safe-area-inset-right)) calc(4px + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+}
+.voxa-play-shell[data-experimental=true] .voxa-rail-btn-next {
+  flex: 0 1 344px;
+  flex-direction: row-reverse;
+  gap: 8px;
+  margin: 0;
+  max-width: 100%;
+  min-height: 44px;
+  border-radius: 12px;
+  font-size: 15px;
+  background: #ffffff0e;
+  backdrop-filter: none;
+}
+.voxa-play-shell[data-experimental=true] .voxa-rail-btn-next:hover { background: #ffffff18 }
 .voxa-play-shell[data-experimental=true] .voxa-btn-primary {
   min-width:144px; min-height:48px; margin-top:12px; font-size:16px; box-shadow:0 3px 14px #0002;
 }
 .voxa-play-shell[data-experimental=true] .voxa-btn-primary::before {
   content:""; display:inline-block; border:6px solid transparent; border-left:10px solid currentColor;
 }
-@media(min-width:900px) {
-  .voxa-play-shell[data-experimental=true] .voxa-play-main {
-    max-width:calc((100dvh - var(--vg-nav-height, 52px) - 32px) * 16 / 9 + 32px);
-    padding:16px; align-items:center;
-  }
-  .voxa-play-shell[data-experimental=true] .voxa-play-viewport { height:auto; aspect-ratio:16 / 9 }
+@media(min-width:900px), (orientation:landscape) {
   .voxa-play-shell[data-experimental=true] .voxa-play-meta-footer {
-    display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center;
+    display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; column-gap:24px;
   }
   .voxa-play-shell[data-experimental=true] .voxa-play-cta-row { grid-area:1 / 2 / 3 / 3 }
+  .voxa-play-shell[data-experimental=true] .voxa-btn-primary { margin-top:0 }
+}
+@media(min-width:900px) {
+  .voxa-play-shell[data-experimental=true] .voxa-play-main {
+    max-width:calc((100dvh - var(--vg-nav-height, 52px) - 32px - var(--voxa-rail-mobile-height) - env(safe-area-inset-bottom)) * 16 / 9 + 32px);
+    flex-direction:column; justify-content:center; align-items:center; padding:16px; gap:0;
+  }
+  .voxa-play-shell[data-experimental=true] .voxa-play-viewport { flex:none; aspect-ratio:16 / 9 }
+}
+@media(orientation:landscape) and (max-height:520px) {
+  .voxa-play-shell[data-experimental=true] .voxa-play-browse-overlay {
+    padding:16px max(24px, env(safe-area-inset-right)) 16px max(24px, env(safe-area-inset-left));
+    background:linear-gradient(transparent 50%,#090a10bf 85%,#090a10f5);
+  }
+  .voxa-play-shell[data-experimental=true] .voxa-play-title { -webkit-line-clamp:1; font-size:22px }
 }
 @media(max-width:899px) and (orientation:portrait) {
   .voxa-play-shell[data-experimental=true] .voxa-play-poster-img {

@@ -171,16 +171,13 @@ export async function openPlay(root: HTMLElement, url: URL, options: OpenPlayOpt
       ((intent) => {
         win.location.assign(intent.targetUrl);
       }),
-    onShare: async ({ title, url: shareUrl }) => {
-      const nav = win.navigator as Navigator & {
-        share?: (data: { title?: string; url?: string }) => Promise<void>;
-        clipboard?: { writeText?: (text: string) => Promise<void> };
-      };
-      if (typeof nav.share === "function") {
-        await nav.share({ title, url: shareUrl });
-      } else if (nav.clipboard && typeof nav.clipboard.writeText === "function") {
-        await nav.clipboard.writeText(shareUrl);
-      }
+    ...(typeof win.navigator.share === "function" && {
+      onShare: ({ title, url }) => win.navigator.share({ title, url }),
+    }),
+    onCopyLink: async (url) => {
+      const clipboard = win.navigator.clipboard;
+      if (typeof clipboard?.writeText !== "function") throw new Error("Clipboard unavailable");
+      await clipboard.writeText(url);
     },
   });
 

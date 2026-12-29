@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { PlayFeedPageSchema } from "@pressmake/cloud-contract";
 import { createMemoryStorageAdapter, PlayFeedController } from "../../src/play/index.js";
 import { FakePlayClock, FakePlayFeedClient, FakePlayMountFactory, flushMicrotasks, makeFixtureCard } from "./fake-play-harness.js";
@@ -14,7 +14,9 @@ it("never mounts, observes or prewarms a poster on swipe, replay or recovery", a
   expect(PlayFeedPageSchema.safeParse({...page,cards:[{...poster,entry}]}).success).toBe(false);
   const client = new FakePlayFeedClient({pages:[PlayFeedPageSchema.parse(page)]});
   const mountFactory = new FakePlayMountFactory(clock,{autoHandshake:true,autoReveal:true});
-  const controller = new PlayFeedController({clock,client,mountFactory,storage:createMemoryStorageAdapter()});
+  const share = vi.fn(async () => {});
+  const controller = new PlayFeedController({clock,client,mountFactory,storage:createMemoryStorageAdapter(),
+    onShare: share, onCopyLink: share});
   expect(await controller.start()).toBe(true);
   await flushMicrotasks();
   expect(client.fetchedManifests).toEqual([]);
@@ -26,6 +28,11 @@ it("never mounts, observes or prewarms a poster on swipe, replay or recovery", a
   await clock.advanceAndFlush(5000);
   await controller.flushTelemetry();
   expect(controller.getState().activeCard?.kind).toBe("ugc_poster_click");
+  expect(await controller.shareCurrent()).toBeNull();
+  expect(share).not.toHaveBeenCalled();
+  expect(controller.getState().shareFeedback).toBeNull();
+  expect(controller.getState().showRemixControl).toBe(false);
+  expect(await controller.triggerRemix()).toBeNull();
   expect(mountFactory.createdMounts).toHaveLength(1);
   expect(mountFactory.liveMounts.size).toBe(0);
   expect(client.fetchedManifests).toEqual([]);
