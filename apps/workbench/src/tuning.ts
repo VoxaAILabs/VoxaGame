@@ -3,7 +3,7 @@ import type { WorkbenchAppContext } from "./app-context.js";
 import { rebaseTuningDraft } from "./creator-flow.js";
 import { namedControl, choiceButtons, syncChoiceButtons, type NamedControl } from "./studio-ux/tuning-choices.js";
 import type { I18nKey, I18nParams, WorkbenchLocale } from "./i18n.js";
-import { tr } from "./i18n/runtime-locale.js";
+import { tr, tt } from "./i18n/runtime-locale.js";
 import { formatRollbackTiming, measureFirstInteractiveMs } from "./rollback-feedback.js";
 import { mountedSavedRevision, sameRevision, sameWorkspace, type ReviewedInverse, type TurnRestore } from "./version-history/turn-changes.js";
 import { describeRestoreConflict } from "./version-history/turn-review.js";
@@ -223,7 +223,6 @@ export function createTuningPanel(context: TuningPanelContext) {
       "tuning.footHintLive": { zh: "改动会立即显示，满意后再保存", en: "Try changes live. Save when ready." },
       "tuning.footHintOffline": { zh: "当前版本暂不支持热调，修改后点保存生成新版本", en: "Live hot-tuning is unavailable on this build — save to build a new version" },
       "tuning.quickEmpty": { zh: "当前没有可调参数", en: "No tuning controls available yet." },
-      "tuning.panelEmptyProject": { zh: "当前没有可调参数。连接 AI 后，可在对话中要求添加速度或难度滑条。", en: "No tuning controls yet. With AI connected, ask for speed or difficulty sliders in chat." },
       "tuning.panelEmptyNoProject": { zh: "打开带有可调参数的项目后即可调整。", en: "Open a project with tuning controls to get started." },
       "tuning.guardrailsEmpty": { zh: "当前没有钉选护栏，AI 可自由改写玩法与画面。", en: "No pinned guardrails yet — AI can freely iterate on mechanics and visuals." },
       "tuning.guardrailUnpin": { zh: "解除", en: "Unpin" },
@@ -275,6 +274,10 @@ export function createTuningPanel(context: TuningPanelContext) {
     const snap = projectState.snapshot;
     const syncPending = shell.isSyncPendingSnapshot(snap);
     const bridgeMode = stage.getBridgeMode();
+    const empty = !snap?.config?.specs.length && tuningState.dirtyKeys.size === 0 &&
+      !syncPending && !inAb && !turnState.isBootstrapping && snap?.bootstrapState !== "bootstrapping_v1" &&
+      !stageState.aiPreviewPending && !stage.isCandidatePreview?.() && !preparingSave;
+    dom.tuningFootHint.parentElement?.classList.toggle("hidden", empty);
     const subEl = document.querySelector<HTMLElement>("#view-tuning .tuning-full-only-sub");
     if (stage.isCandidatePreview?.()) {
       const hint = tr("正在试玩草稿。这里的参数只用于已保存的版本。", "You’re trying a draft. These controls apply to saved versions.");
@@ -614,6 +617,9 @@ export function createTuningPanel(context: TuningPanelContext) {
         !shell.isSyncPendingSnapshot(snap),
     );
     const canMutate = canSaveInstructions && snap?.pointers.previewRev !== null;
+    document.getElementById("tuning-adv-details")?.classList.toggle("hidden",
+      !snap?.constraints && !snap?.config?.specs.length && !dom.inpProjectCustomInstructions.value.trim(),
+    );
     dom.btnAddGuardrail.disabled = !canMutate;
     dom.guardrailNewInput.disabled = !canMutate;
     dom.inpProjectCustomInstructions.disabled = !canSaveInstructions;
@@ -685,12 +691,22 @@ export function createTuningPanel(context: TuningPanelContext) {
     dom.fullTuneList.innerHTML = "";
     const specs = projectState.snapshot?.config?.specs ?? [];
     if (specs.length === 0) {
-      const p = document.createElement("p");
-      p.className = "agent-muted";
-      p.textContent = projectState.snapshot
-        ? t("tuning.panelEmptyProject")
-        : t("tuning.panelEmptyNoProject");
-      dom.fullTuneList.appendChild(p);
+      if (projectState.snapshot) {
+        const hint = document.createElement("button");
+        hint.type = "button";
+        hint.className = "tuning-empty-hint";
+        hint.textContent = tt("tuning.askForControl", undefined, locale);
+        hint.addEventListener("click", () => {
+          if (shellState.activeTab !== "game") shell.setActiveTab("game");
+          dom.composerInput.focus();
+        });
+        dom.fullTuneList.appendChild(hint);
+      } else {
+        const p = document.createElement("p");
+        p.className = "agent-muted";
+        p.textContent = t("tuning.panelEmptyNoProject");
+        dom.fullTuneList.appendChild(p);
+      }
       renderGuardrailsSection();
       return;
     }

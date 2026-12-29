@@ -6,6 +6,7 @@ import {
   MAX_REFERENCE_IMAGE_RAW_BYTES,
   MAX_VOXA_PROMPT_CHARS,
 } from "@pressmake/protocol";
+import { tt } from "../i18n/runtime-locale.js";
 import { createAssetsWorkshop } from "../assets-workshop.js";
 import {
   AI3D_PROMPT_PRESET_CHIPS,
@@ -914,19 +915,36 @@ describe("P0-3, P1-6 & P2-10: Workshop 3D Reference Image, Auto-Grow Textarea, P
     delete clickReq.idempotencyKey;
     expect(enterReq).toEqual(clickReq);
 
-    // Disconnected state: concise monochrome fault note + actionable settings link, zero upsell/Free Low-Poly copy
+    const draft = promptTextarea.value;
+    const toastCount = showToast.mock.calls.length;
+    // Losing capabilities after the last render must not repurpose Generate as a settings link.
+    model3dAvailable = false;
+    genBtn.click();
+    expect(openAiSettingsModal).not.toHaveBeenCalled();
+    expect(generateModel3dAsset).toHaveBeenCalledTimes(2);
+    expect(genBtn.textContent).toBe(tt("studio3d.setup"));
+    expect(dockNote.classList.contains("hidden")).toBe(false);
+    expect(dockNoteText.textContent).toBe(tt("studio3d.unavailable"));
+    expect(dockNoteAction.classList.contains("hidden")).toBe(true);
+    promptTextarea.dispatchEvent({ type: "keydown", key: "Enter", preventDefault: enterPrevent });
+    expect(openAiSettingsModal).not.toHaveBeenCalled();
+    expect(showToast).toHaveBeenCalledTimes(toastCount);
+    genBtn.click();
+    expect(openAiSettingsModal).toHaveBeenCalledTimes(1);
+    expect(openAiSettingsModal).toHaveBeenCalledWith("providers", undefined, { providerFilter: "model3d" });
+
+    model3dAvailable = true;
+    workshop.renderMediaCapabilitiesUi();
+    expect(genBtn.textContent).toBe(tt("studio3d.generateBtn"));
+    expect(promptTextarea.value).toBe(draft);
+    expect(generateModel3dAsset).toHaveBeenCalledTimes(2);
+
+    genBtn.dispatchEvent({ type: "pointerdown" });
     model3dAvailable = false;
     workshop.renderMediaCapabilitiesUi();
-    expect(dockNote.classList.contains("hidden")).toBe(false);
-    expect(dockNoteText.textContent).toContain("配置 3D 生成服务");
-    expect(dockNoteAction.textContent).toContain("设置");
-    genBtn.click();
-    await new Promise((r) => setTimeout(r, 0));
+    genBtn.dispatchEvent({ type: "click", detail: 1 });
+    expect(openAiSettingsModal).toHaveBeenCalledTimes(1);
     expect(generateModel3dAsset).toHaveBeenCalledTimes(2);
-    expect(openAiSettingsModal).toHaveBeenCalledWith("providers", undefined, { providerFilter: "model3d" });
-    const lastToast = String(showToast.mock.calls.at(-1)?.[0] ?? "");
-    expect(lastToast).not.toContain("免费低模");
-    expect(lastToast).not.toContain("Free Low-Poly");
   });
 
   it("Round 3 Lane C: workshop resumes by original kind/operationId without leaking current UI panel assetProfile, never triggers generate POSTs, and preserves original task metadata", async () => {

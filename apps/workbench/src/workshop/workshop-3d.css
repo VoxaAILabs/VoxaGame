@@ -381,7 +381,7 @@
   height: 44px;
   border-radius: 12px;
   background: var(--s3d-sec-bg);
-  border: 1px solid var(--s3d-hair);
+  border: 0;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -441,8 +441,8 @@
 .studio3d-shell .studio3d-omni-dock,
 [data-theme="light"] .studio3d-shell .studio3d-omni-dock {
   margin: 0;
-  padding: 10px 12px 9px;
-  border: 1px solid var(--s3d-hair-strong);
+  padding: 12px 16px;
+  border: 0;
   border-radius: 12px;
   background: var(--s3d-dock);
   box-shadow: none;
@@ -604,6 +604,28 @@
   width: min(388px, calc(100% - 28px));
 }
 
+.studio3d-popover .text-field::placeholder {
+  color: var(--s3d-sub);
+  opacity: 1;
+}
+
+.studio3d-popover-import :is(.text-field, .outline-btn) {
+  flex: none;
+  height: 32px;
+  border: 0;
+  background: var(--s3d-sec-bg);
+}
+
+.studio3d-popover-import :is(.text-field, button):focus-visible {
+  outline: 2px solid var(--s3d-focus);
+  outline-offset: 2px;
+}
+
+.studio3d-shell:has(.studio3d-popover-import.is-open) .studio3d-omni-dock .studio3d-gen-btn {
+  background: var(--s3d-sec-bg);
+  color: var(--s3d-fg);
+}
+
 .studio3d-popover-head {
   display: flex;
   align-items: center;
@@ -683,7 +705,7 @@
   gap: 6px;
   height: 28px;
   padding: 0 9px;
-  border: 1px solid var(--s3d-hair);
+  border: 0;
   border-radius: 7px;
   background: transparent;
   color: var(--s3d-fg);
@@ -1069,7 +1091,7 @@
   gap: 5px;
   height: 28px;
   padding: 0 9px;
-  border: 1px solid var(--s3d-hair);
+  border: 0;
   border-radius: 7px;
   background: transparent;
   color: var(--s3d-fg);
@@ -1146,4 +1168,50 @@
   .studio3d-dock-right {
     margin-left: auto;
   }
+}
+
+.studio3d-omni-dock:has(.studio3d-prompt-textarea:focus-visible) {
+  outline: 2px solid var(--s3d-focus);
+  outline-offset: 2px;
+}
+
+.studio3d-shell .studio3d-local3d-dock-note-text {
+  white-space: normal;
+}
+
+.provider-3d-offline-note {
+  margin: 0;
+  padding: 4px 16px 12px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #a3a9b6;
+}
+
+[data-theme="light"] .provider-3d-offline-note {
+  color: #4f5563;
+}
+
+.settings-inline-select-wrap:has([data-default-capability="model3d"]:disabled)::after {
+  display: none;
+}
+
+.settings-inline-select-wrap [data-default-capability="model3d"]:disabled {
+  cursor: default;
+  padding-right: 0;
+  opacity: 1;
+  color: var(--pm-text);
+  background: transparent;
+}
+
+[data-theme="light"] #asset-lightbox-modal .lightbox-body:has(#lightbox-glb-wrap:not(.hidden)) {
+  background: #f7f7f8;
+}
+
+#lightbox-glb-stats {
+  color: #a3a9b6;
+  font-variant-numeric: tabular-nums;
+}
+
+[data-theme="light"] #lightbox-glb-stats {
+  color: #4f5563;
 }

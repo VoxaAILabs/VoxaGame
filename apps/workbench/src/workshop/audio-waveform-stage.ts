@@ -1,7 +1,8 @@
-import { AUDIO_ASSET_EXTENSIONS, type CapabilityModelOption } from "@pressmake/protocol";
+import { AUDIO_ASSET_EXTENSIONS, SpeechAdapterProtocolSchema, type CapabilityModelOption } from "@pressmake/protocol";
 import {
   CUSTOM_SPEECH_VOICE_SENTINEL,
   decodeMediaModelRef,
+  getCuratedSpeechVoicePresets,
   encodeMediaModelRef,
   resolveEffectiveSpeechModel,
   resolveSpeechVoiceOptions,
@@ -24,7 +25,7 @@ import {
   writeMediaTaskQueue,
   type PersistedMediaTask,
 } from "../workshop-helpers.js";
-import { tr } from "../i18n/runtime-locale.js";
+import { isEnLocale, tr, tt } from "../i18n/runtime-locale.js";
 import type { WorkbenchAppContext } from "../app-context.js";
 import {
   allocateFreshAudioOperationId,
@@ -270,7 +271,6 @@ export function createAudioWaveformStageController(
         : tr("将此音频带入对话并用到游戏里", "Send this audio to chat to use in game");
     }
     const hasStagePrimary = Boolean(item && snap);
-    dom.btnSfxAdopt?.classList.toggle("is-secondary-cta", hasStagePrimary);
     dom.btnAiAudioGenerate?.classList.toggle("is-secondary-cta", hasStagePrimary);
     dom.btnTtsAdopt?.classList.toggle("is-secondary-cta", hasStagePrimary);
   }
@@ -479,7 +479,7 @@ export function createAudioWaveformStageController(
     bar.classList.remove("hidden");
     if (titleEl) {
       titleEl.textContent = audioRegenAuditioningCandidate
-        ? tr(`正在试听新样品 · ${pendingRegenCandidate.item.title}`, `Auditioning new sample · ${pendingRegenCandidate.item.title}`)
+        ? tt("audio.previewingNew", { name: pendingRegenCandidate.item.title })
         : tr(`新样品已就绪 · ${pendingRegenCandidate.item.title}`, `New sample ready · ${pendingRegenCandidate.item.title}`);
     }
     if (metaEl) {
@@ -487,8 +487,8 @@ export function createAudioWaveformStageController(
     }
     if (auditionBtn) {
       auditionBtn.disabled = audioRegenBusy;
-      auditionBtn.textContent = audioRegenAuditioningCandidate ? tr("回到原音频", "Back to Original") : tr("试听新样品", "Audition New");
-      auditionBtn.setAttribute("aria-label", audioRegenAuditioningCandidate ? tr("切换回原音频试听", "Switch back to original audio") : tr("试听新生成的音频样品", "Audition newly generated audio sample"));
+      auditionBtn.textContent = audioRegenAuditioningCandidate ? tt("audio.backToOriginal") : tt("audio.regenAudition");
+      auditionBtn.setAttribute("aria-label", audioRegenAuditioningCandidate ? tt("audio.backToOriginalAria") : tt("audio.regenAudition"));
     }
     if (adoptBtn) {
       const candidate = pendingRegenCandidate;
@@ -604,7 +604,7 @@ export function createAudioWaveformStageController(
         audioRegenAuditioningCandidate = false;
         audioRegenOriginalItem = baseItem;
         renderRegenCandidateBar();
-        shell.showToast(tr("新音效已就绪，可先试听。", "New SFX sample ready to audition."), 3200);
+        shell.showToast(tt("audio.newSampleReady"), 3200);
         return { ok: true, operationId: freshOperationId };
       }
 
@@ -1102,6 +1102,7 @@ export function createAudioWaveformStageController(
     clearAudioRegenMeta(localState);
     stopAudioStagePlayback(true);
     localState.audioStageItem = null;
+    syncSfxActions();
     renderAudioStageProvenanceBadge(null);
     clearPlaybackFallbackWarning();
     audioWaveformBuffer = null;
@@ -1117,7 +1118,7 @@ export function createAudioWaveformStageController(
     if (titleEl) titleEl.textContent = tr("音频预览", "Audio Preview");
     if (metaEl) metaEl.textContent = tr("选择左侧音频或在下方合成、生成，点击波形任意位置跳转试听", "Select audio on the left or create below; click waveform to scrub");
     if (emptyTitleEl) emptyTitleEl.textContent = emptyTitle ?? tr("音频预览", "Audio Preview");
-    if (emptySubEl) emptySubEl.textContent = emptySub ?? tr("在下方一键合成内置音效，或生成 AI 音效、背景音乐与配音试听", "Synthesize built-in SFX or generate AI audio and voiceovers below");
+    if (emptySubEl) emptySubEl.textContent = emptySub ?? tt("audio.emptySub");
     emptyEl?.classList.remove("hidden");
     fallbackWrap?.classList.add("hidden");
     if (fallbackAudio) {
@@ -1145,6 +1146,7 @@ export function createAudioWaveformStageController(
       projectState.snapshot?.project.projectId === projectId;
     localState.audioStageSelectedKey = item.key;
     localState.audioStageItem = item;
+    syncSfxActions();
     audioWaveformBuffer = null;
     audioWaveformPeaks = [];
     audioWaveformDecodeFailed = false;
@@ -1585,10 +1587,13 @@ export function createAudioWaveformStageController(
     }
 
     dom.ttsVoiceSelect.classList.remove("hidden");
+    const protocol = SpeechAdapterProtocolSchema.safeParse(activeModel?.protocol);
+    const presets = protocol.success && isEnLocale() ? getCuratedSpeechVoicePresets(protocol.data) : [];
     for (const v of voiceSpec.voices) {
       const opt = document.createElement("option");
       opt.value = v.id;
-      opt.textContent = v.tone ? `${v.label} · ${v.tone}` : v.label;
+      const label = v.tone ? `${v.label} · ${v.tone}` : v.label;
+      opt.textContent = presets.find(preset => preset.id === v.id)?.label ?? label;
       dom.ttsVoiceSelect.appendChild(opt);
     }
     if (voiceSpec.supportsFreeform) {
@@ -1769,6 +1774,31 @@ export function createAudioWaveformStageController(
     }
   }
 
+  function readSfxControls() {
+    const durationSec = Math.max(0.05, Math.min(8, Number(dom.sfxDurationInput.value) || 0.22));
+    const frequencyHz = Math.max(60, Math.min(4000, Number(dom.sfxFreqInput.value) || 440));
+    const volume = Math.max(0.05, Math.min(1, Number(dom.sfxVolumeInput.value) || 0.65));
+    const seed = Math.max(0, Math.min(1_000_000, Math.round(Number(dom.sfxSeedInput.value) || 0)));
+    return { durationSec, frequencyHz, volume, seed };
+  }
+
+  function syncSfxActions(): void {
+    if (!dom.btnSfxPreview || !dom.btnSfxAdopt) return;
+    const meta = readAudioRegenMeta(localState, localState.sfxLastPreview?.key);
+    const current = readSfxControls();
+    const ready = localState.audioStageItem?.key === localState.sfxLastPreview?.key &&
+      meta?.sourceKind === "sfx" && meta.preset === localState.sfxPreset &&
+      meta.durationSec === current.durationSec && meta.frequencyHz === current.frequencyHz &&
+      meta.volume === current.volume && meta.seed === current.seed;
+    dom.btnSfxPreview.classList.toggle("primary-btn", !ready);
+    dom.btnSfxPreview.classList.toggle("outline-btn", ready);
+    dom.btnSfxAdopt.classList.toggle("primary-btn", ready);
+    dom.btnSfxAdopt.classList.toggle("outline-btn", !ready);
+    if (!localState.sfxRequest) {
+      dom.sfxStatusHint.textContent = tt(ready ? "audio.sfxReady" : "audio.sfxStatusDefault");
+    }
+  }
+
   function renderProceduralSfxStudio(): void {
     dom.sfxPresetChips.replaceChildren();
     for (const preset of SFX_STUDIO_PRESETS) {
@@ -1776,6 +1806,7 @@ export function createAudioWaveformStageController(
       chip.type = "button";
       chip.className = `sfx-preset-chip${localState.sfxPreset === preset.id ? " active" : ""}`;
       chip.dataset.sfxPreset = preset.id;
+      chip.setAttribute("aria-pressed", String(localState.sfxPreset === preset.id));
       chip.textContent = getSfxPresetLabel(preset);
       chip.addEventListener("click", () => {
         localState.sfxPreset = preset.id;
@@ -1784,7 +1815,9 @@ export function createAudioWaveformStageController(
         if (!localState.sfxPathManuallyEdited) {
           dom.sfxOutputPathInput.placeholder = tr(`自动生成 assets/audio/${preset.id}-<id>.wav`, `Auto: assets/audio/${preset.id}-<id>.wav`);
         }
+        const restoreFocus = document.activeElement === chip;
         renderProceduralSfxStudio();
+        if (restoreFocus) dom.sfxPresetChips.querySelector<HTMLButtonElement>('[aria-pressed="true"]')?.focus();
       });
       dom.sfxPresetChips.appendChild(chip);
     }
@@ -1808,9 +1841,9 @@ export function createAudioWaveformStageController(
     dom.btnSfxAdopt.disabled = !canAdopt;
     const activeDesc = SFX_STUDIO_PRESETS.find((p) => p.id === localState.sfxPreset);
     const activeLabel = activeDesc ? getSfxPresetLabel(activeDesc) : localState.sfxPreset;
-    dom.sfxStatusHint.textContent = busy
-      ? tr(`正在合成「${activeLabel}」…`, `Synthesizing "${activeLabel}"…`)
-      : tr("点击「即时试听」可先试听，满意后点击「保存并接入项目」", "Click Audition to preview, then Save to Project when ready.");
+    dom.sfxStatusHint.setAttribute("role", "status");
+    syncSfxActions();
+    if (busy) dom.sfxStatusHint.textContent = tt("audio.preparing", { name: activeLabel });
   }
 
   async function handleSynthesizeProceduralAudio(adoptIntoProject: boolean): Promise<void> {
@@ -1843,10 +1876,7 @@ export function createAudioWaveformStageController(
     const seq = ++localState.sfxRequestSeq;
     const isCurrent = () => !projectState.projectSwitching && projectState.snapshot?.projectSessionId === origSessionId &&
       localState.sfxRequest?.seq === seq;
-    const durationSec = Math.max(0.05, Math.min(8, Number(dom.sfxDurationInput.value) || 0.22));
-    const frequencyHz = Math.max(60, Math.min(4000, Number(dom.sfxFreqInput.value) || 440));
-    const volume = Math.max(0.05, Math.min(1, Number(dom.sfxVolumeInput.value) || 0.65));
-    const seed = Math.max(0, Math.min(1_000_000, Math.round(Number(dom.sfxSeedInput.value) || 0)));
+    const { durationSec, frequencyHz, volume, seed } = readSfxControls();
     const customOut = callbacks.isDeveloperMode() && localState.sfxPathManuallyEdited ? dom.sfxOutputPathInput.value.trim() : "";
     const autoOut = buildUniqueMediaAssetPath({
       dir: "assets/audio",
@@ -1952,8 +1982,6 @@ export function createAudioWaveformStageController(
         } else {
           shell.showToast(tr(`音效未通过版本校验：${res.errorMessage ?? "已保留旧版"}`, `SFX failed version check: ${res.errorMessage ?? "kept previous version"}`), 4200);
         }
-      } else {
-        shell.showToast(tr(`已生成试听音效（${formatAudioDuration(res.durationSec)}）`, `Synthesized preview SFX (${formatAudioDuration(res.durationSec)})`));
       }
     } catch (err) {
       if (isCurrent()) {
@@ -2004,6 +2032,7 @@ export function createAudioWaveformStageController(
     populateTtsModelAndVoiceSelects,
     renderAudioStudioShelf,
     renderProceduralSfxStudio,
+    syncSfxActions,
     selectWorkspaceAudioFile,
     showPlaybackFallbackWarning,
     stopAudioStagePlayback,

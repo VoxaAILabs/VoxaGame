@@ -26,7 +26,7 @@ import type {
   UndoLocal3dSlotReplaceResult,
 } from "@pressmake/protocol";
 import { decodeBase64ToBytes } from "../glb-viewer.js";
-import { getActiveWorkbenchLocale, tr } from "../i18n/runtime-locale.js";
+import { getActiveWorkbenchLocale, tr, tt } from "../i18n/runtime-locale.js";
 import { formatBytes } from "../state.js";
 import { formatStudio3dDisplayName } from "../workshop-helpers.js";
 import type { Ai3dCategoryPreset, Ai3dReferenceImageSelection } from "./media-tasks-and-ai-gen.js";
@@ -55,6 +55,7 @@ const ERROR_CODE_RE = /^[A-Z0-9_]{2,80}$/;
 const DIAGNOSTIC_ID_RE = /^l3d_[a-f0-9]{8}$/;
 
 export type Studio3dEngineId = "cloud" | "local";
+export type Studio3dDockAction = "generate" | "setup" | "choose" | "checking";
 
 export interface Studio3dEngineRouteInput {
   readonly manualPreference: Studio3dEngineId | null;
@@ -1495,6 +1496,10 @@ export function createLocal3dWorkshopController(
     typeof window !== "undefined" ? window.localStorage : null,
   );
 
+  // Never send an existing draft to a replacement engine without an explicit choice.
+  let presentedEngine: string | null = null;
+  let setupHintRequested = false;
+
   // Per-intent drafts & honest guardrails
   let createDraft = "";
   const refineDrafts = new Map<string, string>();
@@ -1618,6 +1623,26 @@ export function createLocal3dWorkshopController(
       };
     }
     return createRoute;
+  }
+
+  function engineKey(route: Studio3dEngineRouteResult): string {
+    if (route.activeEngine === "local") return "local";
+    const model = resolveDefaultTextured3dModel(hooks.getCloudCapabilities());
+    return JSON.stringify(["cloud", model?.providerId, model?.modelId]);
+  }
+
+  function dockAction(route = getRoute()): Studio3dDockAction {
+    if (intentState.mode === "refine" || pendingStart) return "generate";
+    if (route.bothUnavailable) return "setup";
+    if (route.activeEngine === "local" && route.isProbing) return "checking";
+    if (presentedEngine && presentedEngine !== engineKey(route)) return "choose";
+    return "generate";
+  }
+
+  function showBlockedSubmit(): void {
+    setupHintRequested = true;
+    render();
+    hooks.syncAi3dPromptLimit();
   }
 
   function getActiveEngine(): Studio3dEngineId {
@@ -2493,6 +2518,8 @@ export function createLocal3dWorkshopController(
   function handlePromptInputEdited(): void {
     if (intentState.mode === "create") {
       createDraft = dom.ai3dPromptInput.value;
+      const route = getRoute();
+      if (dockAction(route) === "generate") presentedEngine = engineKey(route);
       clearIntentDebounceTimer();
       const trimmed = createDraft.trim();
       if (!trimmed && getActiveIntentOverride() === "auto") {
@@ -3542,7 +3569,12 @@ export function createLocal3dWorkshopController(
     dom.ai3dCapBadge.tabIndex = 0;
     chevronEl?.classList.remove("hidden");
 
-    if (route.activeEngine === "local" && isSupported()) {
+    if (route.bothUnavailable || dockAction(route) === "choose") {
+      dom.ai3dCapBadge.dataset.engineState = "unconfigured";
+      renderEngineIcon("cube");
+      badgeTextEl.textContent = tt("studio3d.configService");
+      dom.ai3dCapBadge.title = tt("studio3d.configServiceTitle");
+    } else if (route.activeEngine === "local" && isSupported()) {
       if (route.localReady) {
         dom.ai3dCapBadge.dataset.engineState = "ready";
         renderEngineIcon("cube");
@@ -3561,16 +3593,11 @@ export function createLocal3dWorkshopController(
           ? formatLocal3dReasonCode(localCaps.reasonCode)
           : tr("本机建模暂不可用（点击查看选项）", "Local modeling unavailable (click for options)");
       }
-    } else if (cloudCaps.model3dAvailable) {
+    } else {
       dom.ai3dCapBadge.dataset.engineState = "ready";
       renderEngineIcon("cloud");
       badgeTextEl.textContent = cloudLabel;
       dom.ai3dCapBadge.title = tr(`当前引擎：${cloudLabel}（点击切换）`, `Active engine: ${cloudLabel} (click to switch)`);
-    } else {
-      dom.ai3dCapBadge.dataset.engineState = "unconfigured";
-      renderEngineIcon("alert");
-      badgeTextEl.textContent = tr("配置 3D", "Configure 3D");
-      dom.ai3dCapBadge.title = tr("选择本地建模或配置云端 3D 服务", "Choose local modeling or configure cloud 3D");
     }
   }
 
@@ -3620,6 +3647,7 @@ export function createLocal3dWorkshopController(
 
     const cloudCaps = hooks.getCloudCapabilities();
     const cloudConnected = Boolean(cloudCaps.model3dAvailable);
+    const choosing = dockAction(route) === "choose";
     const cloudLabel = resolveCloudProviderShortName(cloudCaps);
 
     // Row 1: Cloud 3D provider (shows real provider name; never pretends connected if unconfigured)
@@ -3630,17 +3658,11 @@ export function createLocal3dWorkshopController(
       createNativeMenuItem({
         role: "menuitemradio",
         engineOption: "cloud",
-        checked: route.activeEngine === "cloud" && cloudConnected,
+        disabled: !cloudConnected,
+        checked: !choosing && route.activeEngine === "cloud" && cloudConnected,
         label: cloudRowLabel,
         onClick: () => {
-          if (!cloudConnected) {
-            hooks.closeStudio3dPopovers("studio3d-engine-popover");
-            void context.settings.openAiSettingsModal("providers", undefined, {
-              providerFilter: "model3d",
-              ...(cloudLabel === "Voxa3D" ? { expandProviderId: "voxa3d" } : {}),
-            });
-            return;
-          }
+          presentedEngine = null;
           preferredCreateEngine = "cloud";
           explicitFaultNotice = null;
           getById("studio3d-local3d-error")?.classList.add("hidden");
@@ -3663,7 +3685,7 @@ export function createLocal3dWorkshopController(
         createNativeMenuItem({
           role: "menuitemradio",
           engineOption: "local",
-          checked: route.activeEngine === "local" && (route.localReady || route.isProbing),
+          checked: !choosing && route.activeEngine === "local" && (route.localReady || route.isProbing),
           label: localRowLabel,
           onClick: () => {
             if (!route.localReady && !route.isProbing) {
@@ -3672,6 +3694,7 @@ export function createLocal3dWorkshopController(
               render();
               return;
             }
+            presentedEngine = null;
             preferredCreateEngine = "local";
             explicitFaultNotice = null;
             writeStudio3dEnginePreference(typeof window !== "undefined" ? window.localStorage : null, "local");
@@ -4214,6 +4237,7 @@ export function createLocal3dWorkshopController(
     if (!noteBar || !noteText) return;
 
     if (!params.show || !params.text) {
+      noteText.textContent = "";
       noteBar.classList.add("hidden");
       noteBar.classList.remove("is-warn");
       noteIcon?.classList.add("hidden");
@@ -4271,7 +4295,7 @@ export function createLocal3dWorkshopController(
     const isLocal = route.activeEngine === "local" && isSupported();
     const copy = getLocal3dEngineCopy();
     const editTarget = getEditTarget();
-    const cloudCaps = hooks.getCloudCapabilities();
+    const action = dockAction(route);
     const activePrev = getPreviewState();
     const viewingActivePreview = Boolean(
       activePrev &&
@@ -4320,7 +4344,13 @@ export function createLocal3dWorkshopController(
           ? editTarget.category
           : (cachedCreateIntent?.mappedCategory ?? hooks.getSelectedCategory());
 
-    if (pendingReferentialGuard) {
+    if (action === "choose") {
+      configureDockNote({ show: true, text: tt("studio3d.engineChanged") });
+    } else if (action === "setup" && (setupHintRequested || presentedEngine)) {
+      configureDockNote({ show: true, text: tt("studio3d.unavailable") });
+    } else if (action === "checking" && setupHintRequested) {
+      configureDockNote({ show: true, text: tt("studio3d.localProbing") });
+    } else if (pendingReferentialGuard) {
       configureDockNote({ show: false });
     } else if (pendingSwitchOffer) {
       const offer = pendingSwitchOffer;
@@ -4385,28 +4415,8 @@ export function createLocal3dWorkshopController(
         actionLabel: act.label,
         onAction: act.run,
       });
-    } else if (!editTarget && route.bothUnavailable) {
-      configureDockNote({
-        show: true,
-        isAlert: true,
-        text: isSupported()
-          ? tr("未配置云端 3D 服务，且本机未检测到可用 Blender", "Cloud 3D is unconfigured and local Blender is unavailable")
-          : tr("请先配置 3D 生成服务", "Configure a 3D generation service first"),
-        actionLabel: tr("3D 服务设置…", "3D Service Settings…"),
-        onAction: () => {
-          void context.settings.openAiSettingsModal("providers", undefined, { providerFilter: "model3d" });
-        },
-      });
-    } else if (!editTarget && route.activeEngine === "cloud" && !cloudCaps.model3dAvailable) {
-      configureDockNote({
-        show: true,
-        isAlert: true,
-        text: tr("云端 3D 服务未配置", "Cloud 3D service is not configured"),
-        actionLabel: tr("3D 服务设置…", "3D Service Settings…"),
-        onAction: () => {
-          void context.settings.openAiSettingsModal("providers", undefined, { providerFilter: "model3d" });
-        },
-      });
+    } else if (action === "setup") {
+      configureDockNote({ show: true, text: tt("studio3d.importHint") });
     } else if (!editTarget && isLocal && !route.localReady && !route.isProbing) {
       const reasonCode = localCaps?.reasonCode ?? "no_blender";
       const act = resolveLocalFaultAction(reasonCode);
@@ -4530,7 +4540,12 @@ export function createLocal3dWorkshopController(
       }
     }
 
-    if (isLocal) {
+    dom.btnAi3dGenerate.dataset.action = action;
+    if (action !== "generate") {
+      dom.btnAi3dGenerate.textContent = tt(action === "setup" ? "studio3d.setup"
+        : action === "choose" ? "studio3d.chooseEngine" : "studio3d.localProbing");
+      dom.btnAi3dGenerate.disabled = action === "checking" || localState.ai3dBusy;
+    } else if (isLocal) {
       if (pendingStart) {
         dom.btnAi3dGenerate.textContent = tr("提交中…", "Submitting…");
       } else if (editTarget) {
@@ -4543,6 +4558,10 @@ export function createLocal3dWorkshopController(
       if (isParamsOnlyTarget) {
         dom.btnAi3dGenerate.disabled = true;
       }
+    } else {
+      const imageOnly = resolveDefaultTextured3dModel(hooks.getCloudCapabilities())?.protocol === "voxa-3d-mcp";
+      dom.btnAi3dGenerate.textContent = tt(!refImage ? "studio3d.generateBtn"
+        : imageOnly ? "studio3d.imageOnly" : "studio3d.generateFromRef");
     }
 
     // Single primary CTA per screen: ONLY soften dock CTA when preview strip's Save CTA is visible!
@@ -4551,6 +4570,12 @@ export function createLocal3dWorkshopController(
 
   function render(): void {
     const route = getRoute();
+    if (intentState.mode === "create" && dockAction(route) === "generate" && !pendingStart) {
+      setupHintRequested = false;
+      if (hasUnsentDraft() || (state.shell?.activeTab === "assets" && localState.assetsCategory === "model3d")) {
+        presentedEngine = engineKey(route);
+      }
+    }
     renderEngineHeaderAndGuide(route);
     renderEnginePopover(route);
     renderUndoBar();
@@ -4741,6 +4766,8 @@ export function createLocal3dWorkshopController(
 
   function resetForProjectSwitch(): void {
     sessionGeneration++;
+    presentedEngine = null;
+    setupHintRequested = false;
     modelSourceResolveSeq++;
     clearIntentDebounceTimer();
     pendingStart = null;
@@ -4800,6 +4827,8 @@ export function createLocal3dWorkshopController(
   return {
     isSupported,
     getActiveEngine,
+    dockAction,
+    showBlockedSubmit,
     getPreferredCreateEngine: () => preferredCreateEngine,
     getViewedAsset: () => viewedAsset,
     getIntentState: () => intentState,

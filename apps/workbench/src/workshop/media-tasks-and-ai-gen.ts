@@ -20,6 +20,7 @@ import {
   type Model3dIntentManualOverride,
   type Resolved3dAssetIntent,
 } from "@pressmake/protocol";
+import type { Studio3dDockAction } from "./local-3d.js";
 import { formatBytes, makeTurnToken } from "../state.js";
 import type {
   StudioProjectSnapshot,
@@ -58,7 +59,7 @@ import {
   type AudioStageProvenance,
   type Studio3dActiveModel,
 } from "./types.js";
-import { getActiveWorkbenchLocale, tr } from "../i18n/runtime-locale.js";
+import { getActiveWorkbenchLocale, tr, tt } from "../i18n/runtime-locale.js";
 
 export const OPEN_3D_AI_GENERATOR_EVENT = "pressmake:open-3d-ai-generator";
 export const MAX_AI3D_REFERENCE_IMAGE_BYTES = MAX_REFERENCE_IMAGE_RAW_BYTES;
@@ -886,6 +887,8 @@ export interface MediaTasksAndAiGenCallbacks {
   refreshWorkspaceMediaSection(): Promise<void>;
   closeStudio3dPopovers?(): void;
   isLocal3dEngineActive?(): boolean;
+  get3dDockAction?(): Studio3dDockAction;
+  on3dUnavailable?(): void;
   isLocal3dEditing?(): boolean;
   isLocal3dParamsOnly?(): boolean;
   isLocal3dBusy?(): boolean;
@@ -1117,7 +1120,7 @@ export function createMediaTasksAndAiGenController(
     if (clearBtn) clearBtn.disabled = localState.ai3dBusy;
 
     if (!emptyEl || !selectedEl) return;
-    const isLocalEngine = Boolean(callbacks.isLocal3dEngineActive?.());
+    const ownsLabel = !callbacks.get3dDockAction && !callbacks.isLocal3dEngineActive?.();
     const selected = selectedRefImage;
     renderReferencePreview(selected);
     if (!selected) {
@@ -1125,7 +1128,7 @@ export function createMediaTasksAndAiGenController(
       selectedEl.classList.add("hidden");
       if (thumbEl) thumbEl.removeAttribute("src");
       if (nameEl) nameEl.textContent = "";
-      if (!isLocalEngine) dom.btnAi3dGenerate.textContent = tr("生成 3D", "Generate 3D");
+      if (ownsLabel) dom.btnAi3dGenerate.textContent = tt("studio3d.generateBtn");
       return;
     }
     emptyEl.classList.add("hidden");
@@ -1165,10 +1168,8 @@ export function createMediaTasksAndAiGenController(
         }
       }
     }
-    if (!isLocalEngine) {
-      dom.btnAi3dGenerate.textContent = isVoxaSelected()
-        ? tr("仅按图片生成", "Generate from Image")
-        : tr("用参考图生成 3D", "Generate 3D from Image");
+    if (ownsLabel) {
+      dom.btnAi3dGenerate.textContent = tt(isVoxaSelected() ? "studio3d.imageOnly" : "studio3d.generateFromRef");
     }
   }
 
@@ -2425,14 +2426,15 @@ export function createMediaTasksAndAiGenController(
     renderCategorySegState();
     autoGrowAi3dTextarea(dom.ai3dPromptInput);
     const isLocal = Boolean(callbacks.isLocal3dEngineActive?.());
-    const isVoxa = !isLocal && isVoxaSelected();
+    const action = callbacks.get3dDockAction?.() ?? "generate";
+    const isVoxa = action === "generate" && !isLocal && isVoxaSelected();
     const imageOnly = isVoxa && Boolean(selectedRefImage);
     const limit = isLocal
       ? (callbacks.getLocal3dPromptMaxChars?.() ?? 8000)
       : currentModel3dPromptLimit();
     const rawPrompt = dom.ai3dPromptInput.value.trim();
-    const tooLong = !imageOnly && rawPrompt.length > limit;
-    const nearLimit = !imageOnly && rawPrompt.length >= Math.floor(limit * 0.85);
+    const tooLong = action === "generate" && !imageOnly && rawPrompt.length > limit;
+    const nearLimit = action === "generate" && !imageOnly && rawPrompt.length >= Math.floor(limit * 0.85);
     const busy = isLocal ? Boolean(callbacks.isLocal3dBusy?.()) : localState.ai3dBusy;
     const paramsOnly = isLocal && Boolean(callbacks.isLocal3dParamsOnly?.());
     dom.ai3dPromptInput.disabled = imageOnly || busy || paramsOnly;
@@ -2445,7 +2447,7 @@ export function createMediaTasksAndAiGenController(
         : `${rawPrompt.length}/${limit}`;
     if (tooLong) dom.ai3dPromptInput.setAttribute("aria-invalid", "true");
     else dom.ai3dPromptInput.removeAttribute("aria-invalid");
-    dom.btnAi3dGenerate.disabled = busy || tooLong || paramsOnly;
+    dom.btnAi3dGenerate.disabled = busy || tooLong || paramsOnly || action === "checking";
     return tooLong;
   }
 
@@ -2463,6 +2465,12 @@ export function createMediaTasksAndAiGenController(
     syncSessionScoped3dUi();
     const snap = projectState.snapshot;
     if (!snap || projectState.projectSwitching || localState.ai3dBusy) return;
+    if (!resume && (!context.settings.getEffectiveMediaCapabilities().model3dAvailable ||
+        (callbacks.get3dDockAction && callbacks.get3dDockAction() !== "generate"))) {
+      if (callbacks.on3dUnavailable) callbacks.on3dUnavailable();
+      else if (dom.ai3dStatusHint) dom.ai3dStatusHint.textContent = tt("studio3d.unavailable");
+      return;
+    }
     const generate = desktop.generateModel3dAsset;
     const recover = desktop.resumeMediaOperation;
     if ((resume && !recover) || (!resume && !generate)) {
@@ -2473,11 +2481,6 @@ export function createMediaTasksAndAiGenController(
     const hasRefImage = Boolean(reference);
     const imageOnly = hasRefImage && isVoxaSelected();
     const rawPrompt = imageOnly ? "" : dom.ai3dPromptInput.value.trim();
-    if (!resume && !context.settings.getEffectiveMediaCapabilities().model3dAvailable) {
-      shell.showToast(tr("请先连接 3D 服务商，再生成 3D 模型", "Connect a 3D provider first to generate 3D models"), 3400);
-      void context.settings.openAiSettingsModal("providers", undefined, { providerFilter: "model3d" });
-      return;
-    }
     if (!resume && !rawPrompt && !hasRefImage) {
       shell.showToast(tr("请先输入 3D 模型描述，或选择一张参考图", "Describe the 3D model or pick a reference image first"));
       dom.ai3dPromptInput.focus();

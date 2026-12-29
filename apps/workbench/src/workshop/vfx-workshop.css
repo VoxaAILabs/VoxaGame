@@ -188,7 +188,7 @@
 .vfx-shelf-item-meta {
   font-size: 11px;
   font-variant-numeric: tabular-nums;
-  color: rgba(255, 255, 255, 0.46);
+  color: #a3a9b6;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -202,7 +202,7 @@
   padding: 18px 10px;
   font-size: 12px;
   line-height: 1.55;
-  color: rgba(255, 255, 255, 0.44);
+  color: #a3a9b6;
 }
 
 /* Right Borderless Full-Bleed Preview Stage */
@@ -257,7 +257,7 @@
 .vfx-stage-meta {
   font-size: 11.5px;
   font-variant-numeric: tabular-nums;
-  color: rgba(255, 255, 255, 0.50);
+  color: #a3a9b6;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -394,7 +394,7 @@
   max-width: 360px;
   font-size: 12.5px;
   line-height: 1.55;
-  color: rgba(255, 255, 255, 0.46);
+  color: #a3a9b6;
 }
 
 .vfx-empty-cta {
@@ -631,7 +631,7 @@
 [data-theme="light"] .vfx-shelf-count,
 [data-theme="light"] .vfx-shelf-item-meta,
 [data-theme="light"] .vfx-shelf-empty {
-  color: rgba(15, 23, 42, 0.54);
+  color: #4f5563;
 }
 
 [data-theme="light"] .vfx-shelf-refresh {
@@ -668,7 +668,7 @@
 }
 
 [data-theme="light"] .vfx-stage-meta {
-  color: rgba(15, 23, 42, 0.56);
+  color: #4f5563;
 }
 
 [data-theme="light"] .vfx-quiet-btn,
@@ -704,7 +704,7 @@
 }
 
 [data-theme="light"] .vfx-viewport-empty span {
-  color: rgba(15, 23, 42, 0.56);
+  color: #4f5563;
 }
 
 [data-theme="light"] .audio-regen-candidate-bar {

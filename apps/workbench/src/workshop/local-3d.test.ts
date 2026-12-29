@@ -850,6 +850,52 @@ describe("Local Blender 3D Workshop (PR 2 Frontend)", () => {
     }
   });
 
+  it("keeps setup out of the probing state and exposes only one setup action after a failed probe", async () => {
+    setActiveWorkbenchLocale("en-US");
+    const h = createControllerHarness();
+    const ready = await h.getLocal3dCapabilities();
+    h.getLocal3dCapabilities.mockResolvedValueOnce({ ...ready, eligible: false, reasonCode: "no_blender" });
+    const check = h.controller.refreshCapabilities();
+    expect(h.controller.dockAction()).toBe("checking");
+    expect(h.genBtn.disabled).toBe(true);
+    await check;
+    expect(h.genBtn.textContent).toBe("Set up 3D…");
+    expect(h.genBtn.disabled).toBe(false);
+    expect(h.byId.get("ai-3d-cap-badge-text")!.textContent).toBe("3D engine");
+    expect(h.byId.get("studio3d-local3d-dock-note-text")!.textContent).toBe("You can also import an existing 3D model");
+    expect(h.byId.get("btn-local3d-dock-note-action")!.classList.contains("hidden")).toBe(true);
+    h.controller.showBlockedSubmit();
+    expect(h.byId.get("studio3d-local3d-dock-note-text")!.textContent).toContain("Set up 3D before generating");
+    await h.controller.refreshCapabilities();
+    expect(h.genBtn.textContent).toBe("Generate 3D");
+    expect(h.startLocal3d).not.toHaveBeenCalled();
+  });
+
+  it("requires an explicit choice before routing a cloud draft to a replacement provider or Blender", async () => {
+    const options = { cloudAvailable: true };
+    const h = createControllerHarness(options);
+    await h.controller.refreshCapabilities();
+    h.promptInput.value = "A paper plane";
+    h.controller.handlePromptInputEdited();
+    h.hooks.getCloudCapabilities = () => makeCloudCaps(true, {
+      providerId: "other", providerName: "Other", protocol: "custom-3d",
+    });
+    h.controller.render();
+    expect(h.controller.dockAction()).toBe("choose");
+    h.hooks.getCloudCapabilities = () => makeCloudCaps(false);
+    h.controller.render();
+    expect(h.controller.dockAction()).toBe("choose");
+    const menu = h.byId.get("studio3d-engine-options")!;
+    const local = menu.children.find(el => el.dataset.engineOption === "local")!;
+    expect(local.getAttribute("aria-checked")).toBe("false");
+    local.click();
+    expect(h.controller.dockAction()).toBe("generate");
+    expect(h.controller.getActiveEngine()).toBe("local");
+    expect(h.promptInput.value).toBe("A paper plane");
+    expect(h.startLocal3d).not.toHaveBeenCalled();
+    h.controller.dispose();
+  });
+
   it("routes default 3D engine intelligently and honors manual switch memory", () => {
     const readyLocal: Local3dCapabilities = {
       eligible: true,

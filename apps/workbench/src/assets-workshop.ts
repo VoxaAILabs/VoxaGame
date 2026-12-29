@@ -1,4 +1,4 @@
-import type { GeneratedTurnImage } from "@pressmake/protocol";
+import { MAX_MODEL3D_FILE_BYTES, type GeneratedTurnImage } from "@pressmake/protocol";
 import {
   CUSTOM_SPEECH_VOICE_SENTINEL,
   decodeMediaModelRef,
@@ -39,7 +39,7 @@ import {
   type AssetsWorkshopLocalState,
   type SlotImageDraft,
 } from "./workshop/types.js";
-import { tr } from "./i18n/runtime-locale.js";
+import { tr, tt } from "./i18n/runtime-locale.js";
 
 export function createAssetsWorkshop(context: AssetsWorkshopContext) {
   const { dom, desktop, stage, shell, state } = context;
@@ -188,7 +188,8 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     {
       popoverId: "studio3d-import-popover",
       triggerId: "btn-studio3d-import-local",
-      onOpen: () => dom.blenderInputPath.focus(),
+      anchorToTrigger: true,
+      onOpen: () => document.getElementById("btn-preview-local-glb")?.focus(),
     },
     {
       popoverId: "studio3d-more-popover",
@@ -245,6 +246,8 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     renderAssetsPanel,
     refreshWorkspaceMediaSection,
     closeStudio3dPopovers: () => studio3dPopovers.close(),
+    get3dDockAction: () => local3d?.dockAction() ?? "checking",
+    on3dUnavailable: () => local3d?.showBlockedSubmit(),
     isLocal3dEngineActive: () => local3d?.isLocalEngineActive() ?? false,
     isLocal3dEditing: () => local3d?.isEditing() ?? false,
     isLocal3dParamsOnly: () => local3d?.isParamsOnlyRefine() ?? false,
@@ -254,7 +257,18 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     onAi3dReferenceChanged: () => local3d?.render(),
   });
 
-  const submit3dGenerate = () => {
+  const submit3dGenerate = (explicitAction?: string) => {
+    const action = local3d?.dockAction();
+    if (action !== "generate" || (explicitAction && explicitAction !== action)) {
+      if (action === "setup" && explicitAction === "setup") {
+        void context.settings.openAiSettingsModal("providers", undefined, { providerFilter: "model3d" });
+      } else if (action === "choose" && explicitAction === "choose") {
+        studio3dPopovers.open("studio3d-engine-popover");
+      } else {
+        local3d?.showBlockedSubmit();
+      }
+      return;
+    }
     if (local3d?.checkReferentialGuardBeforeSubmit() === "blocked") {
       return;
     }
@@ -320,6 +334,16 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
   });
 
   function initializeViewers(): void {
+    // The default locale starts from static markup. Use the same dictionary as locale changes.
+    for (const key of [
+      "studio3d.importLocal", "audio.modeSfx", "audio.modeAiAudio", "audio.sfxPreviewBtn",
+      "audio.sfxAdoptBtn", "audio.aiKindSfx", "audio.aiKindMusic", "audio.emptySub",
+    ] as const) {
+      const element = document.querySelector<HTMLElement>(`#view-assets [data-i18n="${key}"]`);
+      if (element) element.textContent = context.settings.t(key);
+    }
+    dom.sfxPresetChips.setAttribute("aria-label", context.settings.t("audio.sfxPresetsAria"));
+    dom.aiAudioPromptInput.placeholder = context.settings.t("audio.aiPromptPh");
     lightboxAndArtBible.initLightboxViewers();
     audioStage.initWaveformObservers();
     audioStage.populateTtsModelAndVoiceSelects();
@@ -1162,6 +1186,41 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     document.getElementById("btn-studio3d-force-load-large")?.addEventListener("click", () => {
       void studio3dStage.forceLoadLargeGuardFile();
     });
+    const importPopover = document.getElementById("studio3d-import-popover");
+    if (importPopover) {
+      // Import into the existing local viewer only. Project replacement stays slot-specific.
+      const preview = document.createElement("button");
+      preview.id = "btn-preview-local-glb";
+      preview.type = "button";
+      preview.className = "outline-btn";
+      preview.dataset.i18n = "studio3d.previewGlb";
+      preview.textContent = tt("studio3d.previewGlb");
+      preview.addEventListener("click", () => {
+        const session = projectState.snapshot?.projectSessionId;
+        const current = () => !projectState.projectSwitching && projectState.snapshot?.projectSessionId === session;
+        const picker = document.createElement("input");
+        picker.type = "file";
+        picker.accept = ".glb";
+        picker.addEventListener("change", async () => {
+          const file = picker.files?.[0];
+          if (!file || !current()) return;
+          if (file.size > MAX_MODEL3D_FILE_BYTES) {
+            shell.showToast(tt("studio3d.sizeLimit", { size: formatBytes(MAX_MODEL3D_FILE_BYTES) }));
+            return;
+          }
+          try {
+            const bytes = new Uint8Array(await file.arrayBuffer());
+            if (!current() || !studio3dPopovers.isOpen("studio3d-import-popover")) return;
+            studio3dPopovers.close();
+            lightboxAndArtBible.openGlbLightbox(file.name, tt("studio3d.localPreviewOnly"), bytes);
+          } catch {
+            if (current()) shell.showToast(tt("studio3d.readFailed"));
+          }
+        }, { once: true });
+        picker.click();
+      });
+      importPopover.querySelector(".studio3d-popover-head")?.after(preview);
+    }
     studio3dPopovers.bind();
     document.getElementById("btn-studio3d-spin")?.addEventListener("click", () => {
       studio3dStage.toggleInlineAutoSpin();
@@ -1236,7 +1295,16 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     dom.aiAudioKindSelect.addEventListener("change", () => mediaTasks.syncAiAudioKind());
     dom.btnAiAudioGenerate.addEventListener("click", () => void mediaTasks.handleAiAudio(false));
     dom.btnAiAudioResume.addEventListener("click", () => void mediaTasks.handleAiAudio(true));
-    dom.btnAi3dGenerate.addEventListener("click", () => submit3dGenerate());
+    // A capability update between press and release must not change the requested action.
+    let pressedAction: string | undefined;
+    dom.btnAi3dGenerate.addEventListener("pointerdown", () => {
+      pressedAction = dom.btnAi3dGenerate.dataset.action;
+    });
+    dom.btnAi3dGenerate.addEventListener("click", (event) => {
+      const action = event.detail ? pressedAction : dom.btnAi3dGenerate.dataset.action;
+      pressedAction = undefined;
+      submit3dGenerate(action);
+    });
     dom.btnAi3dResume?.addEventListener("click", () => void mediaTasks.handleAi3d(true));
     dom.btnBlenderProbe.addEventListener("click", () => void mediaTasks.handleProbeBlender());
     dom.btnBlenderConvert.addEventListener("click", () => void mediaTasks.handleConvertBlend());
@@ -1263,8 +1331,12 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     });
     dom.btnTtsPreview.addEventListener("click", () => void audioStage.handleGenerateTts(false));
     dom.btnTtsAdopt.addEventListener("click", () => void audioStage.handleGenerateTts(true));
+    for (const field of [dom.sfxSeedInput, dom.sfxFreqInput, dom.sfxDurationInput, dom.sfxVolumeInput]) {
+      field.addEventListener("input", audioStage.syncSfxActions);
+    }
     dom.btnSfxRandomSeed.addEventListener("click", () => {
       dom.sfxSeedInput.value = String(Math.floor(Math.random() * 100_000));
+      audioStage.syncSfxActions();
     });
     dom.btnSfxPreview.addEventListener("click", () => void audioStage.handleSynthesizeProceduralAudio(false));
     dom.btnSfxAdopt.addEventListener("click", () => void audioStage.handleSynthesizeProceduralAudio(true));

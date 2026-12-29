@@ -5,6 +5,7 @@ import {
   classifyWorkshopAudioFailure,
   createMediaTasksAndAiGenController,
   formatWorkshopAudioNoticeCopy,
+  rememberAudioRegenMeta,
   resolveWorkshopAudioIntent,
   sanitizeWorkshopAudioText,
 } from "./media-tasks-and-ai-gen.js";
@@ -422,6 +423,48 @@ function makeWorkshopAudioHarness(opts?: {
 }
 
 describe("Item 68 · Workbench Audio Intent, Separate Preview & Turn Notice Redaction", () => {
+  it("promotes save only for the current preview and leaves direct save available", () => {
+    const h = makeWorkshopAudioHarness();
+    try {
+      const dom = {
+        sfxPresetChips: new FakeElement("div"), sfxStatusHint: new FakeElement("span"),
+        btnSfxPreview: new FakeElement("button"), btnSfxAdopt: new FakeElement("button"),
+        sfxFreqInput: new FakeElement("input"), sfxDurationInput: new FakeElement("input"),
+        sfxVolumeInput: new FakeElement("input"), sfxSeedInput: new FakeElement("input"),
+        sfxOutputPathInput: new FakeElement("input"),
+      };
+      h.localState.sfxPreset = "jump";
+      const audio = createAudioWaveformStageController({
+        dom,
+        state: { project: { snapshot: { projectSessionId: "sample", project: { skeletonId: "blank" }, pointers: { previewRev: null } } } },
+        shell: { isSyncPendingSnapshot: () => false, isAnyWriteRunning: () => false },
+        stage: { getAbState: () => null },
+      } as unknown as AssetsWorkshopContext, h.localState, {} as Parameters<typeof createAudioWaveformStageController>[2]);
+      audio.renderProceduralSfxStudio();
+      expect(dom.btnSfxPreview.classList.contains("primary-btn")).toBe(true);
+      expect(dom.btnSfxAdopt.disabled).toBe(false);
+      expect(dom.sfxPresetChips.children.filter(c => c.getAttribute("aria-pressed") === "true")).toHaveLength(1);
+      const item = { key: "mem:sfx", title: "Jump", dataUrl: "data:audio/wav;base64,AA==", sourceKind: "sfx" } as AudioStageItem;
+      h.localState.audioStageItem = h.localState.sfxLastPreview = item;
+      rememberAudioRegenMeta(h.localState, item.key, {
+        sourceKind: "sfx", preset: "jump", frequencyHz: 440, durationSec: 0.22, volume: 0.65, seed: 0,
+      });
+      audio.syncSfxActions();
+      expect(dom.btnSfxAdopt.classList.contains("primary-btn")).toBe(true);
+      expect(dom.btnSfxPreview.classList.contains("primary-btn")).toBe(false);
+      dom.sfxSeedInput.value = "13";
+      audio.syncSfxActions();
+      expect(dom.btnSfxPreview.classList.contains("primary-btn")).toBe(true);
+      dom.sfxSeedInput.value = "0";
+      dom.sfxPresetChips.children.find(chip => chip.dataset.sfxPreset === "coin")!.click();
+      expect(dom.btnSfxAdopt.classList.contains("primary-btn")).toBe(false);
+      expect(dom.btnSfxAdopt.disabled).toBe(false);
+      expect(dom.sfxPresetChips.children.find(c => c.getAttribute("aria-pressed") === "true")!.dataset.sfxPreset).toBe("coin");
+    } finally {
+      h.cleanup();
+    }
+  });
+
   it("sends explicit providerId and model on initial Workshop SFX and BGM generation (even when configured external is currently unavailable)", async () => {
     const generateSfx = vi.fn(async (_req: Record<string, unknown>) => ({
       outcome: "completed",

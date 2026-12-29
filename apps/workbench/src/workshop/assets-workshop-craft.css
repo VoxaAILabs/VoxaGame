@@ -140,7 +140,7 @@
   padding: 14px 6px;
   font-size: 12px;
   line-height: 1.5;
-  color: var(--pm-text-3, rgba(255, 255, 255, 0.42));
+  color: var(--workshop-helper);
 }
 
 .studio3d-shelf-foot,
@@ -313,6 +313,14 @@
   gap: 2px;
 }
 
+#audio-stage-provenance-badge {
+  align-self: flex-start;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: var(--workshop-helper);
+}
+
 #audio-stage-title {
   font-size: 14px;
   font-weight: 600;
@@ -361,7 +369,7 @@
 .audio-waveform-empty .agent-muted {
   font-size: 12.5px;
   line-height: 1.5;
-  color: rgba(255, 255, 255, 0.44);
+  color: var(--workshop-helper);
 }
 
 .audio-waveform-controls {
@@ -422,11 +430,11 @@
 /* Single-Surface Sleek Audio Dock */
 .audio-studio-dock {
   margin: 0 18px 14px;
-  padding: 10px 12px 11px;
+  padding: 12px 16px;
   border-radius: 14px;
   border: 0;
   background: rgba(24, 26, 32, 0.94);
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.11), 0 10px 28px rgba(0, 0, 0, 0.30);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.30);
   gap: 8px;
   max-height: min(50%, 340px);
   overflow-y: auto;
@@ -482,17 +490,17 @@
   background: rgba(255, 255, 255, 0.15);
   color: #ffffff;
   font-weight: 560;
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+  box-shadow: none;
 }
 
 /* Neutral tonal SFX preset chips */
 .audio-studio-dock .sfx-preset-chips {
-  gap: 5px;
+  gap: 4px;
 }
 
 .audio-studio-dock .sfx-preset-chip {
-  height: 26px;
-  padding: 0 10px;
+  height: 28px;
+  padding: 0 8px;
   border: 0;
   border-radius: 7px;
   background: rgba(255, 255, 255, 0.05);
@@ -507,10 +515,15 @@
 }
 
 .audio-studio-dock .sfx-preset-chip.active {
-  background: rgba(255, 255, 255, 0.16);
-  color: #ffffff;
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.20);
-  font-weight: 560;
+  background: #515661;
+  color: #fff;
+  box-shadow: none;
+  font-weight: 600;
+}
+
+.audio-studio-dock .sfx-preset-chip.active::before {
+  content: "✓" / "";
+  margin-inline-end: 4px;
 }
 
 .audio-studio-dock .tts-actions-row {
@@ -521,11 +534,12 @@
 
 .audio-studio-dock .tts-actions-row .agent-muted {
   font-size: 11.5px;
-  color: rgba(255, 255, 255, 0.48);
+  color: var(--workshop-helper);
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  line-height: 1.5;
   flex: 1 1 160px;
 }
 
@@ -592,7 +606,7 @@
 
 #assets-tts-section .tts-grid .field-label > span {
   font-size: 11px;
-  color: rgba(255, 255, 255, 0.54);
+  color: var(--workshop-helper);
 }
 
 #assets-tts-section .tts-grid .text-field {
@@ -618,9 +632,8 @@
 
 #assets-tts-section #tts-status-hint {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 /* AI SFX/BGM & Built-in SFX compact details inside dock */
@@ -717,7 +730,7 @@
 }
 
 [data-theme="light"] .audio-waveform-empty .agent-muted {
-  color: rgba(22, 22, 24, 0.56);
+  color: var(--workshop-helper);
 }
 
 [data-theme="light"] #btn-audio-wave-play,
@@ -753,7 +766,7 @@
 
 [data-theme="light"] .audio-studio-dock {
   background: rgba(255, 255, 255, 0.96);
-  box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.10), 0 8px 24px rgba(15, 23, 42, 0.07);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.07);
   color: #161618;
 }
 
@@ -772,7 +785,7 @@
 [data-theme="light"] .audio-studio-dock .audio-studio-subtabs .filter-pill.active {
   background: #ffffff;
   color: #161618;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.12), inset 0 0 0 1px rgba(15, 23, 42, 0.08);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12);
 }
 
 [data-theme="light"] .audio-studio-dock .sfx-preset-chip {
@@ -786,9 +799,8 @@
 }
 
 [data-theme="light"] .audio-studio-dock .sfx-preset-chip.active {
-  background: rgba(15, 23, 42, 0.12);
-  color: #161618;
-  box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.16);
+  background: #d0d5de;
+  color: #14161a;
 }
 
 [data-theme="light"] .audio-studio-dock .tts-actions-row {
@@ -797,7 +809,7 @@
 
 [data-theme="light"] .audio-studio-dock .tts-actions-row .agent-muted,
 [data-theme="light"] #assets-tts-section .tts-grid .field-label > span {
-  color: rgba(22, 22, 24, 0.58);
+  color: var(--workshop-helper);
 }
 
 [data-theme="light"] #assets-tts-section .tts-unconfigured-banner {
@@ -816,4 +828,97 @@
 [data-theme="light"] .audio-studio-dock .adv-details {
   background: rgba(15, 23, 42, 0.04);
   color: #334155;
+}
+
+#view-assets,
+#view-tuning {
+  --workshop-helper: #a3a9b6;
+  --workshop-field: rgba(255, 255, 255, 0.075);
+}
+
+[data-theme="light"] :is(#view-assets, #view-tuning) {
+  --workshop-helper: #4f5563;
+  --workshop-field: rgba(15, 23, 42, 0.06);
+}
+
+.audio-studio-dock :is(.text-field, .outline-btn) {
+  background: var(--workshop-field);
+  border: 0;
+  box-shadow: none;
+}
+
+.audio-studio-dock :is(summary, .field-label, .agent-muted),
+.audio-studio-dock ::placeholder {
+  color: var(--workshop-helper);
+  opacity: 1;
+}
+
+.audio-studio-shell:has(#assets-sfx-section:not(.hidden)) #btn-audio-stage-to-chat {
+  background: var(--workshop-field);
+  color: var(--pm-text);
+  border: 0;
+}
+
+.tuning-empty-hint {
+  display: block;
+  width: 100%;
+  padding: 8px 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--workshop-helper);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.6;
+  text-align: start;
+  cursor: pointer;
+}
+
+.tuning-empty-hint:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  color: var(--pm-text);
+}
+
+.tuning-empty-hint:focus-visible,
+.audio-studio-dock :is(button, select, input, textarea, summary):focus-visible {
+  outline: 2px solid var(--workshop-helper);
+  outline-offset: 2px;
+}
+
+#view-tuning .tuning-adv-details,
+#view-tuning .guardrail-item {
+  border: 0;
+  background: transparent;
+  padding-inline: 0;
+}
+
+#view-tuning .tuning-adv-details :is(.agent-muted, .guardrails-head span, #btn-jump-art-bible),
+#view-tuning .tuning-adv-details .text-field::placeholder {
+  color: var(--workshop-helper);
+  opacity: 1;
+}
+
+#view-tuning .tuning-adv-details .text-field {
+  border: 0;
+  background: var(--workshop-field);
+  font-family: inherit;
+}
+
+#view-tuning .tuning-adv-details .text-field:focus-visible {
+  outline: 2px solid var(--workshop-helper);
+  outline-offset: 2px;
+}
+
+.tuning-floating-drawer .guardrails-head {
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.tuning-floating-drawer .guardrails-add-row:has(input:disabled:placeholder-shown) {
+  display: none;
+}
+
+#project-instructions-count {
+  font-variant-numeric: tabular-nums;
 }
