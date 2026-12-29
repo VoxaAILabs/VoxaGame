@@ -160,10 +160,10 @@ export function createByokFormController(
       dom.byokModelsSource.textContent = tr("正在拉取模型…", "Fetching models…");
       dom.byokModelsSource.classList.remove("saved");
     } else if (catalog.source === "live") {
-      dom.byokModelsSource.textContent = tr(`在线同步 · ${catalog.models.length} 个模型`, `Live sync · ${catalog.models.length} models`);
+      dom.byokModelsSource.textContent = tt("settings.liveModels", { count: catalog.models.length });
       dom.byokModelsSource.classList.add("saved");
     } else if (catalog.source === "builtin") {
-      dom.byokModelsSource.textContent = tr(`内置目录 · ${catalog.models.length} 个模型`, `Built-in · ${catalog.models.length} models`);
+      dom.byokModelsSource.textContent = tt("settings.builtinModels", { count: catalog.models.length });
       dom.byokModelsSource.classList.remove("saved");
     } else {
       dom.byokModelsSource.textContent = tr(`预设推荐 · ${catalog.models.length} 个`, `Presets · ${catalog.models.length}`);
