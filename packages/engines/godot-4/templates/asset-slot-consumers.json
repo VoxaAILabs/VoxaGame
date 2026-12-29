@@ -4,6 +4,13 @@
     "slotId": "hero-lantern",
     "file": "scripts/main.gd",
     "previousHash": "8dfea730a8be32d403fefe7c58ead63d957007a705caa8da54f9f8eb56e75e69",
-    "currentHash": "fd192e3d16975751bce1667726d6643b31625f2f5646e7dfe5c737fbdf7939f4"
+    "currentHash": "800b8e6c815a67072c6d10f72a59566f37cbc1f77d8b991dd63ca2bd30db401b"
+  },
+  {
+    "template": "lantern-hopper",
+    "slotId": "hero-lantern",
+    "file": "scripts/main.gd",
+    "previousHash": "fd192e3d16975751bce1667726d6643b31625f2f5646e7dfe5c737fbdf7939f4",
+    "currentHash": "800b8e6c815a67072c6d10f72a59566f37cbc1f77d8b991dd63ca2bd30db401b"
   }
 ]

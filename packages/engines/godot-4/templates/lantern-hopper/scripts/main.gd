@@ -88,7 +88,9 @@ func _reset_run(next_seed: int, auto_play: bool) -> void:
 	player_pos = Vector2(240.0, 420.0)
 	player_vel = Vector2.ZERO
 	collected = [false, false, false, false]
-	recent_events = ["game_restart"] if auto_play else []
+	recent_events.clear()
+	if auto_play:
+		recent_events.append("game_restart")
 
 func _poll_web_bridge() -> bool:
 	if _web_bridge == null:

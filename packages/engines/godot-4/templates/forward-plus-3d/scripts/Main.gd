@@ -575,7 +575,9 @@ func _reset_run(next_seed: int, auto_play: bool) -> void:
 	is_nitro = false
 	nitro_triggered = false
 	active_cam_mode = 0
-	recent_events = ["game_restart"] if auto_play else []
+	recent_events.clear()
+	if auto_play:
+		recent_events.append("game_restart")
 	_sync_car_and_camera(0.016, true)
 
 func _sync_car_and_camera(delta: float, snap_cam: bool) -> void:
