@@ -56,6 +56,7 @@ export const CLOUD_REGISTERED_MIGRATIONS = [
   "0013_d1_read_indexes.sql",
   "0014_studio_message_milestone_index.sql",
   "0015_studio_user_turn.sql",
+  "0016_studio_active_reads.sql",
 ] as const;
 
 function toSqlValue(value: unknown): SQLInputValue {
