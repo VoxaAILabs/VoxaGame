@@ -4,6 +4,7 @@ import { copyFile, lstat, mkdir, open, readdir, realpath, rm } from "node:fs/pro
 import path from "node:path";
 import { readOwnedSlotFiles, slotFileIdentity, slotOwnershipFields } from "./node/slot-file-ownership.js";
 export * from "./node/slot-file-ownership.js";
+export * from "./node/play-manifest.js";
 import { retiredSlotVersionPaths } from "./node/asset-slot-capture.js";
 import {
   ArtifactManifestSchema,
