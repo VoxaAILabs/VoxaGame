@@ -188,13 +188,17 @@ it("adopts a guest idea immediately when the account has no draft", async () => 
 });
 
 it("keeps a pending receipt on its original idea, only looks it up and starts a chosen draft with a fresh ID", async () => {
-  const { account, signIn, open, find, send, transport } = loginFixture();
+  const { account, signIn, open, find, send, transport, env } = loginFixture();
   const commandId = "receipt-1234567890";
   const original: CreationDraft = {...saved, pending: {submitted: saved.generation,
     command: {kind:"lookup", commandId, remix:false}}};
   account().save(original);
   await signIn("Lunar B");
   const view = await open();
+  view.setLocale("en-US");
+  const banner = env.root.querySelector(".vs-draft")!;
+  expect(banner.textContent).toContain("Your saved account draft below is safe. Choose one before creating.");
+  expect(banner.textContent).toContain("Your last request may have gone through. Using this draft stops the check.");
   expect(transport.findCommand).toHaveBeenCalledWith(commandId, expect.any(AbortSignal));
   expect(account().draft).toEqual(original);
   expect(account().incoming).toMatchObject({text:"Lunar B", pending:null});
@@ -204,6 +208,7 @@ it("keeps a pending receipt on its original idea, only looks it up and starts a 
   expect(vi.mocked(transport.findCommand!).mock.calls.map(([id]) => id)).toEqual([commandId, commandId]);
   expect(account().draft).toEqual(original);
   find("use-incoming-draft").click();
+  expect(banner.textContent).not.toContain("Choose one before creating.");
   expect(account().draft).toMatchObject({text:"Lunar B", pending:null});
   expect(transport.start).not.toHaveBeenCalled();
   send();
