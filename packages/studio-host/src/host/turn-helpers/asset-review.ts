@@ -1,3 +1,4 @@
+import { bindingReviewLine, reviewBindingReplacement } from "../../asset-binding-review.js";
 import type { AuthorReference } from "@pressmake/core/authoring";
 import type { packetShots } from "./author-shots.js";
 import * as protocol from "@pressmake/protocol";
@@ -317,10 +318,15 @@ export async function buildAssetReview(input: AssetReviewInput) {
       uniqueCrops.add(region);
     }
   }
+  const bindingDiffs = current && input.evidenceDir
+    ? await reviewBindingReplacement(input.evidenceDir, sourceRev).catch(() => []) : [];
+  const findings = bindingDiffs.filter(diff => diff.status !== "ok").map(bindingReviewLine);
   return {
+    ...(bindingDiffs.length ? { bindingDiffs } : {}),
     priorityActionIds,
     handoff: {
       sourceRev, artifactDigestHex, artDirection: input.artDirection, visualDirection: input.visualDirection,
+      ...(findings.length ? { bindingFindings: findings } : {}),
       gameplay, references, focus, appendedImages: crops.map(c => c.name),
       review: "Exposure rows are estimates of rendered parts, including procedural geometry. Inspect peak and ordinary views, especially partial samples and custom shaders. Never treat keys as slots or estimates as quality. Detail images follow originals in order. Compare actual pixels and contact in motion, including an alternate angle. Projected area may include occlusion. Keep the source version for rollback. Follow newer creator intent when changing direction.",
     },

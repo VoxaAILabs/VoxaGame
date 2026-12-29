@@ -811,3 +811,53 @@ export function normalizeSpriteFrameRgba(
         : null,
   };
 }
+
+/** The unrotated frame layout emitted by the atlas packer, in pixel-edge coordinates. */
+export interface SpriteFrameLayout {
+  frame: { x: number; y: number; w: number; h: number };
+  spriteSourceSize: { x: number; y: number; w: number; h: number };
+  sourceSize: { w: number; h: number };
+  pivot: { x: number; y: number };
+  rotated?: boolean;
+}
+
+/**
+ * Measure the final pixels, after any resampling, rounding and clipping by
+ * normalizeSpriteFrameRgba. Atlas packing removes transparent margins, so undo
+ * that translation before applying the untrimmed pivot and gameplay scale.
+ * A point is explicitly authored relative to the visible cutout (0..1).
+ * Never infer a hand or weapon from the silhouette.
+ */
+export function projectSpriteFrameAnchor(
+  image: RgbaImage, layout: SpriteFrameLayout, gameplayScale: number,
+  anchor: "pivot" | "footline" | { x: number; y: number }, alphaThreshold = 16,
+) {
+  const { frame, spriteSourceSize: trim, sourceSize: size, pivot } = layout;
+  if (layout.rotated || ![frame.x, frame.y, frame.w, frame.h, trim.x, trim.y, size.w, size.h].every(Number.isSafeInteger) ||
+      frame.x < 0 || frame.y < 0 || frame.w < 1 || frame.h < 1 ||
+      frame.x + frame.w > image.width || frame.y + frame.h > image.height ||
+      trim.x < 0 || trim.y < 0 || trim.w !== frame.w || trim.h !== frame.h ||
+      trim.x + trim.w > size.w || trim.y + trim.h > size.h ||
+      ![pivot.x, pivot.y, gameplayScale].every(Number.isFinite) || gameplayScale <= 0) return null;
+
+  const px = pivot.x * size.w, py = pivot.y * size.h;
+  if (anchor === "pivot") return { source: [px, py], position: [px * gameplayScale, py * gameplayScale] };
+  let left = frame.w, top = frame.h, right = 0, bottom = 0;
+  for (let y = 0; y < frame.h; y++) {
+    for (let x = 0; x < frame.w; x++) {
+      if (image.rgba[((y + frame.y) * image.width + x + frame.x) * 4 + 3]! <= alphaThreshold) continue;
+      left = Math.min(left, x);
+      top = Math.min(top, y);
+      right = Math.max(right, x + 1);
+      bottom = Math.max(bottom, y + 1);
+    }
+  }
+  if (!bottom) return null;
+  if (anchor === "footline") {
+    const y = trim.y + bottom;
+    return { source: [y], position: [(y - py) * gameplayScale] };
+  }
+  const x = trim.x + left + anchor.x * (right - left);
+  const y = trim.y + top + anchor.y * (bottom - top);
+  return { source: [x, y], position: [(x - px) * gameplayScale, (y - py) * gameplayScale] };
+}

@@ -34,6 +34,8 @@ export interface ActorContractWithSocketMap extends Partial<ActorContract> {
 }
 
 export interface ResolveActorSocketsOptions {
+  /** Pre-inspected root-local bounds for a geometry-free rest hierarchy. */
+  readonly restBounds?: ResolvedSocketBounds;
   readonly contract?: ActorContractWithSocketMap | null;
   /** Explicit semantic socket -> scene node name overrides (takes priority over contract.socketMap). */
   readonly socketMap?: Readonly<Partial<Record<string, string>>>;
@@ -414,14 +416,7 @@ function computeRestLocalBounds(
   visit(root, new THREE.Matrix4());
 
   if (found && Number.isFinite(min.x) && Number.isFinite(max.x)) {
-    const sx = Math.max(0.15, max.x - min.x);
-    const sy = Math.max(0.2, max.y - min.y);
-    const sz = Math.max(0.15, max.z - min.z);
-    return {
-      min: [min.x, min.y, min.z],
-      max: [max.x, max.y, max.z],
-      size: [sx, sy, sz],
-    };
+    return fittedBounds(min.toArray(), max.toArray());
   }
 
   const h = typeof contract?.heightMeters === "number" && Number.isFinite(contract.heightMeters) && contract.heightMeters > 0
@@ -433,6 +428,13 @@ function computeRestLocalBounds(
     min: [-halfW, 0, -halfD],
     max: [halfW, h, halfD],
     size: [halfW * 2, h, halfD * 2],
+  };
+}
+
+function fittedBounds(min: ResolvedSocketBounds["min"], max: ResolvedSocketBounds["max"]): ResolvedSocketBounds {
+  return {
+    min, max,
+    size: [Math.max(0.15, max[0] - min[0]), Math.max(0.2, max[1] - min[1]), Math.max(0.15, max[2] - min[2])],
   };
 }
 
@@ -581,7 +583,9 @@ export function resolveActorSockets(
 ): ActorSocketResolver {
   const previous = actorResolvers.get(root);
   if (previous) return previous;
-  const restBounds = computeRestLocalBounds(root, options.contract);
+  const restBounds = options.restBounds
+    ? fittedBounds(options.restBounds.min, options.restBounds.max)
+    : computeRestLocalBounds(root, options.contract);
   const leftAxis = resolveLocalLeftAxis(options);
   const nodes = collectNodes(root);
   const voxa52 = resolveIndexedHumanoid52BonesInObject3D(root);

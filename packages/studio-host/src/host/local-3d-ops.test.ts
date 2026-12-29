@@ -2446,9 +2446,9 @@ it("PR4 security & M1 negative gates: rejects disk drift on replace_slot and und
     "build_car()",
   ].join("\n");
   const movingTruck = { middleAxle: true, clip: "suspension" };
-  const origGlb = buildTestVehicleGlb(1.0, [], true, movingTruck);
+  const origGlb = buildTestVehicleGlb(1.0, ["Socket_chest"], true, movingTruck);
   const staticGlbNoWheels = buildTestVehicleGlb(1.0, [], false);
-  const refinedGlb = buildTestVehicleGlb(1.05, [], true, movingTruck);
+  const refinedGlb = buildTestVehicleGlb(1.05, ["Socket_chest"], true, movingTruck);
 
   let outputGlb = origGlb;
   const runner: BlenderAssetExecutor = {
@@ -2549,6 +2549,12 @@ it("PR4 security & M1 negative gates: rejects disk drift on replace_slot and und
     slotGlbPath = job.entries[0]!.glbRelPath;
     stagedKey = job.jobKey;
     stagedTok = producer.staged.get("rally_car")!.token;
+    await writeFile(path.join(ws, "src/gameplay-bindings.json"), JSON.stringify({
+      schemaVersion: 1, bindings: [{
+        slot: "rally_car", kind: "socket", bindingName: "chest", actionOrPose: "tow",
+        consumer: "truck.attachCable", required: true, tolerance: { position: 0.02 },
+      }],
+    }));
     await writeFile(path.join(ws, "src/assets.manifest.json"), JSON.stringify({
       schemaVersion: 1,
       slots: [{
@@ -2613,6 +2619,20 @@ it("PR4 security & M1 negative gates: rejects disk drift on replace_slot and und
     expect(incompatible.issues).toContain(issue);
     expect(incompatible.previewToken).toBeUndefined();
   }
+
+  // Same fit, animation and six wheels as the accepted candidate, but the cable mount is missing.
+  outputGlb = buildTestVehicleGlb(1.05, [], true, movingTruck);
+  const missingMount = await wait(host.startLocal3d({
+    ...id, idempotencyKey: randomUUID(), category: "vehicle", prompt: "",
+    parentSourceRef: resolved.sourceRef!, editInstruction: "smooth the bodywork",
+  }).candidateId);
+  expect(missingMount.adoptable).toBe(true);
+  const mountPreview = await host.prepareLocal3dSlotPreview({
+    ...id, candidateId: missingMount.candidateId, slotId: "rally_car",
+    expectedRootGlbSha256: missingMount.rootTarget!.glbSha256,
+  });
+  expect(mountPreview.issues).toEqual(["intake_not_eligible"]);
+  expect(mountPreview.previewToken).toBeUndefined();
 
   // Explicit save_new static copy succeeds while original articulated slot stays intact!
   const savedStatic = await host.adoptLocal3d({
