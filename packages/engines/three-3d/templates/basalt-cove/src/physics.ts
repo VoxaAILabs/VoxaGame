@@ -30,7 +30,7 @@ export function swell(x: number, z: number, t: number) {
   return y;
 }
 let groundAtlas: Float32Array | undefined;
-export function bindFacies(atlas: Float32Array) {
+export function bindFacies(atlas?: Float32Array) {
   groundAtlas = atlas;
 }
 export function column(x: number, z: number) {

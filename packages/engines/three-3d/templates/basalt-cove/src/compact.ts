@@ -1,7 +1,8 @@
+import type { CoastResources } from "./resources";
 import * as T from "three/webgpu";
 import * as DSL from "three/tsl";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
-import { bindFacies, clamp, swell, type Drive, type Terrain } from "./physics";
+import { clamp, swell, type Drive, type Terrain } from "./physics";
 import { driver } from "./driver";
 import { clock, sun } from "./sea";
 import { daylight } from "./weather";
@@ -35,7 +36,6 @@ async function road() {
     facies[i * 4 + 1] = mask[i * 4 + 3] / 255;
     facies[i * 4 + 3] = mask[4 * height.length + i * 2 + 1] / 255;
   }
-  bindFacies(facies);
   const terrainY: Terrain = (x, z) => {
     const i = clamp((x + 70) * (1200 / 140), 0, n - 1.001);
     const j = clamp((z + 90) * (1200 / 180), 0, n - 1.001);
@@ -44,7 +44,7 @@ async function road() {
       ? height[k] * (1 - fx - fz) + height[k + 1] * fx + height[k + n] * fz
       : height[k + n + 1] * (fx + fz - 1) + height[k + n] * (1 - fx) + height[k + 1] * (1 - fz);
   };
-  return { terrainY, raw };
+  return { terrainY, raw, facies };
 }
 
 async function texture(file: string, scale: number, color = true) {
@@ -67,8 +67,8 @@ type Layout = {
   scans: [string, ...number[]][]; marks: number[];
 };
 
-export async function compactCoast() {
-  const { terrainY, raw } = await road();
+export async function compactCoast(resources: CoastResources) {
+  const { terrainY, raw, facies } = await road();
   const layout: Layout = JSON.parse(new TextDecoder().decode(await unpack("drive-geometry", true)));
   const vectors = (rows: number[][]) => rows.map(p => new V().fromArray(p));
   const anchors = vectors(layout.anchors);
@@ -90,7 +90,8 @@ export async function compactCoast() {
     sandP: await texture("sandP", 1, false),
     water: await texture("surf", 1, false),
   };
-  const world = new T.Scene();
+  Object.assign(resources.maps, maps);
+  const { world } = resources;
   world.backgroundNode = daylight(sky, N.positionWorldDirection, sun).mul(1.65);
   world.fog = new T.FogExp2(0x7a8f9e, 0.0036);
   const key = new T.DirectionalLight(0xffc284, 5.2);
@@ -249,5 +250,5 @@ export async function compactCoast() {
     }
     a.needsUpdate = true;
   }
-  return { world, maps, terrainY, hull, profile, pose, key, anchors, waymarks };
+  return { world, maps, terrainY, hull, profile, pose, key, anchors, waymarks, facies };
 }

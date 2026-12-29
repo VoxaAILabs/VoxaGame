@@ -83,7 +83,7 @@ export const OFFICIAL_WEB_TEMPLATES = Object.freeze([
   {
     templateId: "basalt-cove",
     featuredRank: 8,
-    templateVersion: "wave-c2-v2",
+    templateVersion: "wave-c2-v3",
     title: "Basalt Cove",
     engine: "three-3d",
     description: "Drive a survey truck over wet basalt and through the Atlantic surf.",

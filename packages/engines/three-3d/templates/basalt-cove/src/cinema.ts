@@ -507,11 +507,13 @@ export class Cinema {
     }
   }
   dispose() {
-    for (const a of this.levels) a.dispose();
-    this.rawDepth.dispose();
+    // Precompilation may sample a texture before its target has been bound.
+    // In that case Three has only registered a disposal hook on the texture.
+    for (const rt of [this.rawDepth, this.composite, ...this.levels, ...this.glare]) {
+      rt.dispose();
+      rt.texture.dispose();
+    }
     (this.copyDepth.material as T.Material).dispose();
-    this.composite.dispose();
-    for (const rt of this.glare) rt.dispose();
     for (const pass of this.lensPass) (pass.material as T.Material).dispose();
     this.ambient?.dispose();
     for (const a of [...this.reduce, this.resolve]) if (a) (a.material as T.Material).dispose();

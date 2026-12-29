@@ -1,3 +1,5 @@
+import { surveyGrid } from "./field";
+import type { CoastResources } from "./resources";
 import { cloudLight, daylight, seaAir } from "./weather";
 import * as T from "three/webgpu";
 import * as DSL from "three/tsl";
@@ -7,7 +9,8 @@ const { positionWorld: p, vec2, vec3, normalize, mix, smoothstep, texture } = N;
 
 // Cartesian survey of Ísafjarðardjúp. Distances and heights use the same
 // reduction. No mirrored, repeated or generated ridgelines. See PROVENANCE.json.
-export function seascape(world: T.Scene, maps: Record<string, T.Texture>, sky: T.Texture, dem: ArrayBuffer) {
+export async function seascape(resources: CoastResources, sky: T.Texture, dem: ArrayBuffer) {
+  const { world, maps } = resources;
   const n = 1121,
     h = new Int16Array(dem, 0, n * n);
   if (dem.byteLength !== 4 * n * n) throw Error("Incomplete Westfjords DEM");
@@ -98,18 +101,14 @@ export function seascape(world: T.Scene, maps: Record<string, T.Texture>, sky: T
   const mist = smoothstep(0, bank.mul(29).add(3), p.y).oneMinus();
   rock.colorNode = mix(mix(air, seaAir(ray, sun), mist), horizon, smoothstep(3710, 4940, d));
   rock.maskNode = p.y.greaterThan(clip);
-  const g = new T.PlaneGeometry(14280, 14280, n - 1, n - 1);
-  g.rotateX(-Math.PI / 2);
-  for (let i = 0; i < h.length; i++) g.attributes.position.setY(i, h[i] / 64);
-  g.computeVertexNormals();
-  const shelter = new T.BufferAttribute(
-    Uint16Array.from(new Uint8Array(dem, 2 * n * n), (v) => v * 257),
-    2,
-    true,
-  );
+  const g = await surveyGrid(resources, n, 14280, 14280, (i) => h[i] / 64);
+  const shelter = new T.BufferAttribute(new Uint16Array(2 * n * n), 2, true);
+  const channels = new Uint8Array(dem, 2 * n * n);
+  for (let i = 0; i < channels.length; i++) shelter.array[i] = channels[i] * 257;
   // Share normals across tile boundaries. Do not submit empty ocean cells.
   for (let y = 0; y < n - 1; y += 140)
     for (let x = 0; x < n - 1; x += 140) {
+      await resources.checkpoint();
       const index: number[] = [];
       for (let j = y; j < y + 140; j++)
         for (let i = x; i < x + 140; i++) {

@@ -1,8 +1,9 @@
+import type { CoastResources } from "./resources";
 import { Cinema } from "./cinema";
 import { seaAir, marineAir, updateDeck, skyRadiance, waterSky, cloudLight, blueNoise } from "./weather";
 import * as T from "three/webgpu";
 import * as DSL from "three/tsl";
-import { clamp, Drive, Terrain, waves } from "./physics";
+import { clamp, Drive, waves } from "./physics";
 const N = DSL as Record<string, any>;
 const {
   texture,
@@ -48,15 +49,14 @@ export class Pool {
   center = anchor;
   scroll = uniform(new T.Vector2());
   data = new Float32Array(S * S * 4);
-  force: T.DataTexture;
-  exposure: T.DataTexture;
-  foamTex: T.DataTexture;
-  skyProbe: T.Texture;
+  force!: T.DataTexture;
+  exposure!: T.DataTexture;
+  foamTex!: T.DataTexture;
   // Stream impulses independently of the world-space height atlas.
   kick = new Uint16Array(S * S * 2);
   input = new T.DataTexture(this.kick, S, S, T.RGFormat, T.HalfFloatType);
   dirty: number[] = [];
-  field: T.Texture;
+  field!: T.Texture;
   second?: T.Texture;
   compute: any[] = [];
   rt: T.RenderTarget[] = [];
@@ -68,27 +68,24 @@ export class Pool {
   impactTime = -10;
   constructor(
     public renderer: T.WebGPURenderer,
-    terrainY: Terrain,
     public gpu: boolean,
-    heights: Float32Array,
     public sky: T.Texture,
-    facies: Float32Array,
-    canopyHeights?: Float32Array,
-    skyProbe?: T.Texture,
-  ) {
-    this.skyProbe = skyProbe ?? sky;
+    public skyProbe: T.Texture,
+  ) {}
+  async prepare(resources: CoastResources, heights: Float32Array, facies: Float32Array, canopy: Float32Array) {
+    const { gpu } = this;
     // R = solver bed height (m), G = sea flood connectivity,
     // B = isotropic distance to dry rock (>0.16 m) in meters (0..12),
     // A = isotropic distance to steep coastal cliffs/arch piers (>0.38 m) in meters (0..12).
     const gridN = 1201;
-    const canopy = canopyHeights ?? heights;
     const cellX = 140 / 1200,
       cellZ = 180 / 1200,
       cellD = Math.hypot(cellX, cellZ);
-    const computeDistField = (thresh: number) => {
+    const computeDistField = async (thresh: number) => {
       const dist = new Float32Array(gridN * gridN);
       for (let i = 0; i < dist.length; i++) dist[i] = heights[i] > thresh ? 0 : 12.0;
       for (let j = 0; j < gridN; j++) {
+        if (j % 128 === 0) await resources.checkpoint();
         const row = j * gridN;
         for (let i = 0; i < gridN; i++) {
           const idx = row + i;
@@ -103,6 +100,7 @@ export class Pool {
         }
       }
       for (let j = gridN - 1; j >= 0; j--) {
+        if (j % 128 === 0) await resources.checkpoint();
         const row = j * gridN;
         for (let i = gridN - 1; i >= 0; i--) {
           const idx = row + i;
@@ -118,10 +116,11 @@ export class Pool {
       }
       return dist;
     };
-    const rockDist = computeDistField(0.16);
-    const cliffDist = computeDistField(0.38);
+    const rockDist = await computeDistField(0.16);
+    const cliffDist = await computeDistField(0.38);
     const half = new Uint16Array(heights.length * 4);
     for (let i = 0; i < heights.length; i++) {
+      if (i % 131072 === 0) await resources.checkpoint();
       half[4 * i] = T.DataUtils.toHalfFloat(heights[i]);
       half[4 * i + 1] = T.DataUtils.toHalfFloat(facies[4 * i + 2]);
       half[4 * i + 2] = T.DataUtils.toHalfFloat(rockDist[i]);
@@ -160,6 +159,7 @@ export class Pool {
     const fanW = fanDirs.reduce((acc, f) => acc + f[2], 0);
     const rawE = new Float32Array(expN * expN);
     for (let j = 0; j < expN; j++) {
+      if (j % 8 === 0) await resources.checkpoint();
       const wz = (j / (expN - 1)) * 180 - 90;
       for (let i = 0; i < expN; i++) {
         const wx = (i / (expN - 1)) * 140 - 70;
@@ -275,6 +275,7 @@ export class Pool {
       cRad[i] = 0.1 + 0.14 * rand();
     }
     for (let y = 0; y < fSide; y++) {
+      if (y % 64 === 0) await resources.checkpoint();
       const v0 = (y + 0.5) / fSide;
       const gy = v0 * cells,
         iy = Math.floor(gy);
@@ -524,13 +525,12 @@ export class Pool {
   }
   dispose() {
     if (this.gpu) {
-      this.field.dispose();
+      this.field?.dispose();
       this.second?.dispose();
     }
-    this.force.dispose();
-    this.exposure.dispose();
-    this.foamTex.dispose();
-    if (this.skyProbe !== this.sky) this.skyProbe.dispose();
+    this.force?.dispose();
+    this.exposure?.dispose();
+    this.foamTex?.dispose();
     this.input.dispose();
     for (const r of this.rt) r.dispose();
     for (const q of this.quad) (q.material as T.Material).dispose();
@@ -575,6 +575,12 @@ export function sunlight(pool: Pool, pos: any) {
   const underArch = pos.x.add(49).abs().lessThan(5).and(pos.z.add(1.8).abs().lessThan(2.8));
   return N.select(underArch, 0, smoothstep(-0.49, 0.22, horizon).oneMinus());
 }
+// Give shared subexpressions explicit TSL result types. Otherwise inferring
+// the final color walks the entire rock or wave graph again at every use.
+const typedVec2 = (node: any) => N.Fn(() => node, "vec2")();
+const typedVec3 = (node: any) => N.Fn(() => node, "vec3")();
+const typedFloat = (node: any) => N.Fn(() => node, "float")();
+
 export function geology(maps: Record<string, T.Texture>, pool: Pool, kind: "block" | "cliff" | "floor") {
   const mat = new T.MeshPhysicalNodeMaterial();
   const isFloor = kind === "floor",
@@ -882,6 +888,9 @@ export function geology(maps: Record<string, T.Texture>, pool: Pool, kind: "bloc
     arm = mix(arm, vec3(nn.b.mul(0.18).add(0.77), nn.b, grit.b.mul(0.43).add(0.32)), soil);
     mineral = mineral.mul(soil.oneMinus());
   }
+  arm = typedVec3(arm);
+  color = typedVec3(color);
+  norm = typedVec3(norm);
   // The faster front precedes the slower drainage film. A narrow tongue
   // rises by 14 cm, or ~1.5 m horizontally on the western gravel apron.
   const phase = clock.mul(1.11).sub(p.x.mul(0.19)).add(p.z.mul(0.131)).add(weather.mul(0.49));
@@ -909,7 +918,7 @@ export function geology(maps: Record<string, T.Texture>, pool: Pool, kind: "bloc
       .sub(erosion.sub(0.5).mul(0.32))
       .add(grit.b.sub(0.5).mul(0.13)),
   );
-  const dry = mix(smoothstep(-0.21, 0.325, p.y.sub(tide)), capillary, shoreShare);
+  const dry = typedFloat(mix(smoothstep(-0.21, 0.325, p.y.sub(tide)), capillary, shoreShare));
 
   const pore = smoothstep(0.025, 0.64, p.y.add(0.22)).mul(grit.b.sub(0.54));
   const micro = salt.mul(0.36).add(vec3(pore, 0.0, pore.mul(0.49)).mul(0.26));
@@ -945,7 +954,7 @@ export function geology(maps: Record<string, T.Texture>, pool: Pool, kind: "bloc
   const faceN = N.select(N.dot(rawNf, viewDir).lessThan(0), rawNf.negate(), rawNf);
   const nfSun = N.dot(faceN, sunVec);
   const sunFaceGate = isFloor ? float(1) : smoothstep(0.1, 0.28, nfSun);
-  const sunSafeGate = isFloor ? float(1) : sunFaceGate.mul(cliffCanopyShadow.oneMinus());
+  const sunSafeGate = isFloor ? float(1) : typedFloat(sunFaceGate.mul(cliffCanopyShadow.oneMinus()));
   const grazingMicroDamp = isFloor ? float(1) : smoothstep(0.08, 0.36, N.dot(faceN, viewDir).abs());
   const backlitSlopeDamp = isFloor
     ? float(1)
@@ -1012,7 +1021,7 @@ export function geology(maps: Record<string, T.Texture>, pool: Pool, kind: "bloc
   // Calibrate dry foreshore pebbles to authentic dark volcanic Icelandic shingle while keeping wet submerged pebbles crisp.
   const wet = color.mul(mix(vec3(0.376, 0.417, 0.448), vec3(0.31, 0.34, 0.37), shoreShare));
   const dryColor = isFloor ? color.mul(mix(vec3(1), vec3(0.36, 0.37, 0.4), shoreShare)) : color;
-  const albedo = mix(wet, dryColor, dry).mul(cavity.mul(0.52).add(0.53));
+  const albedo = typedVec3(mix(wet, dryColor, dry).mul(cavity.mul(0.52).add(0.53)));
   const shoreDistance = texture(pool.force, bedUV(p.xz)).g;
   const saltWater = smoothstep(0.14, 0.73, shoreDistance).mul(smoothstep(1.08, 1.594, p.y).oneMinus());
   const dryStone = pool.gpu
@@ -1447,7 +1456,7 @@ function atlantic(xz: any, dist: any, wind: any, openSea: any = float(1)) {
 // A fixed mesh carries the swell. Keep the playable basin on its original
 // lattice. Refine the exposed western shelf and stitch it to the coarser
 // columns using shared vertex indices, then grade gently to the horizon.
-function oceanGrid(gpu: boolean) {
+async function oceanGrid(gpu: boolean, resources: CoastResources) {
   const n = gpu ? 480 : 320,
     dx = 170 / n,
     dz = 200 / n,
@@ -1484,6 +1493,7 @@ function oceanGrid(gpu: boolean) {
   let left: number[] = [],
     sub = 1;
   for (const x of xs) {
+    await resources.checkpoint();
     const next = x < cut * dx - 0.01 && x > -118 ? refine : 1;
     const right: number[] = [];
     for (let j = 0; j < zs.length; j++) {
@@ -1522,7 +1532,7 @@ function oceanGrid(gpu: boolean) {
 // are horizontal derivatives of a common height function in phase and
 // in quadrature. For each wavelength we advect at group speed and rotate
 // the phase at the residual frequency. No frame-seeded random numbers.
-function windSpectrum() {
+async function windSpectrum(resources: CoastResources) {
   const n = 256,
     seed = new Float32Array(n * n * 4);
   let state = 974413;
@@ -1532,6 +1542,7 @@ function windSpectrum() {
   // Equal-area samples carry slope power proportional to 1/k.
   const components = 320;
   for (let i = 0; i < components; i++) {
+    if (i % 16 === 0) await resources.checkpoint();
     const band = Math.sqrt(4 + (780 * (i + rng())) / components),
       theta = (rng() + rng() - 1) * (1.13 + 0.024 * band) + 0.18 * (rng() - 0.5),
       phi = rng() * 2 * Math.PI;
@@ -1713,15 +1724,21 @@ export class Ocean {
   reflect = new T.PerspectiveCamera();
   scene = new T.Scene();
   plane: T.Mesh;
-  constructor(
+  static async create(pool: Pool, sky: T.Texture, resources: CoastResources) {
+    resources.maps.windSlope = await windSpectrum(resources);
+    const grid = resources.own(await oceanGrid(pool.gpu, resources));
+    await resources.checkpoint();
+    return new Ocean(pool, sky, resources.maps, grid);
+  }
+  private constructor(
     public pool: Pool,
     sky: T.Texture,
     maps: Record<string, T.Texture>,
+    g: T.BufferGeometry,
   ) {
     const m = new T.MeshBasicNodeMaterial();
     if (pool.gpu) this.cinema = new Cinema(this.bottom, sun);
     // World-locked ocean mesh coordinates: zero vertex snapping when driving past steep arch/cliff shorelines!
-    maps.windSlope = windSpectrum();
     const waterXZ = N.positionGeometry.xz;
     const farV = smoothstep(21, 49, N.distance(vec3(waterXZ.x, 0, waterXZ.y), N.cameraPosition));
     const inMapV = smoothstep(0.94, 1, N.max(waterXZ.x.abs().div(70), waterXZ.y.abs().div(90)));
@@ -1809,10 +1826,10 @@ export class Ocean {
     const waterVsun = mix(expTex.g, 1.0, inMapF);
     const waterVsky = mix(expTex.b, 1.0, inMapF);
     // Exact isotropic distance (in meters) to dry rock (>0.16 m) and steep coastal cliffs/arch (>0.38 m)!
-    const rockDist = mix(bedTex.b, 12.0, inMapF);
-    const cliffDist = mix(bedTex.a, 12.0, inMapF);
+    const rockDist = typedFloat(mix(bedTex.b, 12.0, inMapF));
+    const cliffDist = typedFloat(mix(bedTex.a, 12.0, inMapF));
     const shelfDepth = p.y.sub(bed).max(0);
-    const openSea = smoothstep(0.55, 1.85, shelfDepth).mul(smoothstep(0.25, 1.35, rockDist));
+    const openSea = typedFloat(smoothstep(0.55, 1.85, shelfDepth).mul(smoothstep(0.25, 1.35, rockDist)));
     // Smooth, 100% isotropic shoreline quiet envelope (zero square artifacts!):
     const wallNear = smoothstep(1.35, 0.08, cliffDist).max(smoothstep(0.95, 0.05, rockDist).mul(0.92));
     const shoreQuiet = smoothstep(0.12, 1.15, rockDist).mul(smoothstep(0.08, 0.56, shelfDepth));
@@ -1918,7 +1935,7 @@ export class Ocean {
         .add(clock.mul(vec2(-0.045, 0.017)))
         .add(chopC.mul(0.16)),
     ).rg.sub(0.5);
-    const slope = wave.slope
+    const slope = typedVec2(wave.slope
       .mul(shoreQuiet.mul(0.68).add(0.32))
       .mul(leeAtten)
       .add(weather)
@@ -1928,7 +1945,7 @@ export class Ocean {
       .add(chopC.mul(0.235).add(noise.mul(0.31)).mul(openSea).mul(waveExpose).mul(chopFineAA))
       .add(fineWind.mul(weatherEdge).mul(0.184).mul(chopFineAA))
       .add(noise.mul(1.64).add(wind.mul(0.89)).mul(turbulent))
-      .add(noise.mul(0.24).add(wind.mul(0.24)).mul(band).mul(leeAtten));
+      .add(noise.mul(0.24).add(wind.mul(0.24)).mul(band).mul(leeAtten)));
     // Toksvig / slope-variance roughness compensation: eliminates subpixel glitter snow & beaded dotted lines at grazing/distant angles.
     const slopeGradSq = slope.x.fwidth().pow(2).add(slope.y.fwidth().pow(2));
     const toksvig = slopeGradSq
@@ -1936,23 +1953,23 @@ export class Ocean {
       .add(grazing.mul(0.016))
       .add(smoothstep(18, 90, dist).mul(0.012))
       .clamp(0, 0.22);
-    const variance = subpixel
+    const variance = typedFloat(subpixel
       .mul(0.015)
       .add(toksvig)
       .add(smoothstep(0.024, 0.39, grad.length()).mul(0.008))
-      .add(0.0012);
-    const rough = variance.sqrt().add(openSea.mul(waveExpose).mul(0.017));
-    const specSlope = slope
+      .add(0.0012));
+    const rough = typedFloat(variance.sqrt().add(openSea.mul(waveExpose).mul(0.017)));
+    const specSlope = typedVec2(slope
       .mul(mix(0.76, 0.48, subpixel).add(band.mul(0.14)))
-      .div(slope.length().mul(1.85).add(1));
-    const n = normalize(vec3(specSlope.x.negate(), 1, specSlope.y.negate()));
+      .div(slope.length().mul(1.85).add(1)));
+    const n = typedVec3(normalize(vec3(specSlope.x.negate(), 1, specSlope.y.negate())));
     const facing = N.dot(n, v).max(0.025).min(1);
     const cos = facing.mul(facing).add(variance.mul(2.0)).sqrt().min(1);
     const fresnel = N.pow(cos.oneMinus().max(0), 5).mul(0.98).add(0.02);
 
-    const ray = N.reflect(v.negate(), n);
+    const ray = typedVec3(N.reflect(v.negate(), n));
     const bounce = ray.y.mul(ray.y).add(0.0004).sqrt().add(ray.y).mul(0.5);
-    const reflected = normalize(vec3(ray.x, bounce, ray.z));
+    const reflected = typedVec3(normalize(vec3(ray.x, bounce, ray.z)));
     const masking = smoothstep(0.04, 0.49, v.y).oneMinus();
     const zView = N.positionView.z.negate();
     const bottomZ = (at: any) =>
@@ -1968,7 +1985,7 @@ export class Ocean {
       .mul(smoothstep(25, 63, dist).oneMinus());
     const contact = smoothstep(0.018, 0.39, gap.mul(v.y.max(0.22))).oneMinus();
     const thickness = gap.mul(v.y.abs().max(0.17)).max(0);
-    const depth = thickness.min(p.y.sub(bed).max(0.44).add(0.32)).min(5);
+    const depth = typedFloat(thickness.min(p.y.sub(bed).max(0.44).add(0.32)).min(5));
     // Vertical optical path from the rasterised interface to the first opaque surface.
     const column = depth.min(shelfDepth.add(0.113));
     const depthQuiet = shoreQuiet.mul(smoothstep(0.1, 0.56, column)).mul(smoothstep(0.08, 0.46, thickness));
@@ -1984,10 +2001,10 @@ export class Ocean {
       .clamp(0.05, 2.3);
     const opticalDepth = mix(column, contour, shelfBand.mul(0.48)).add(shelfBand.mul(wind.r.mul(0.39)));
     const sheltered = smoothstep(0.76, 0.075, waveExpose);
-    const clear = smoothstep(0.26, 1.59, opticalDepth.min(shelfDepth.add(0.48)))
+    const clear = typedFloat(smoothstep(0.26, 1.59, opticalDepth.min(shelfDepth.add(0.48)))
       .oneMinus()
       .mul(smoothstep(0.043, 0.145, v.y))
-      .mul(sheltered);
+      .mul(sheltered));
     const nearClear = clear.mul(smoothstep(16, 38, dist).oneMinus().mul(0.55).add(0.45));
     const exposedDeep = openSea.mul(nearClear.oneMinus());
     const oceanSplit = pool.gpu
@@ -1999,7 +2016,7 @@ export class Ocean {
           exposedDeep,
         )
       : fresnel;
-    const split = mix(oceanSplit, fresnel.min(0.14).mul(0.65).max(0.024), nearClear);
+    const split = typedFloat(mix(oceanSplit, fresnel.min(0.14).mul(0.65).max(0.024), nearClear));
     const refractionWeight = split.oneMinus();
     const screenN = N.cameraViewMatrix.mul(
       vec4(vec3(slope.x.negate(), 0, slope.y.negate()).div(grad.length().mul(2.27).add(1)), 0),
@@ -2083,11 +2100,11 @@ export class Ocean {
       deepMix,
     ).mul(scatterLight);
     // Grazing paths traverse the shadowed depth. Preserve the Schlick split.
-    const transmit = seabed
+    const transmit = typedVec3(seabed
       .mul(pass)
       .mul(smoothstep(2.1, 4.6, depth).oneMinus())
       .mul(grazing.mul(0.38).oneMinus())
-      .add(scatter.mul(pass.oneMinus()).mul(grazing.mul(0.36).oneMinus()));
+      .add(scatter.mul(pass.oneMinus()).mul(grazing.mul(0.36).oneMinus())));
     // Project the perturbed reflected direction through the mirrored camera.
     const projected = N.cameraProjectionMatrix.mul(
       N.cameraViewMatrix.mul(vec4(reflected.mul(vec3(1, -1, 1)), 0)),
@@ -2282,7 +2299,7 @@ export class Ocean {
       smoothstep(0.4, 2.3, shelfDepth.max(depth)),
     );
     const baySky = mix(reflectedFlux, reflectedFlux.mul(bayTint).mul(flank), lee.mul(pool.gpu ? 0.36 : 0.9));
-    const localReturn = mix(baySky, fogLight, eclipse.max(underChassis.mul(0.93)).mul(pool.gpu ? 0.55 : 1));
+    const localReturn = typedVec3(mix(baySky, fogLight, eclipse.max(underChassis.mul(0.93)).mul(pool.gpu ? 0.55 : 1)));
     const mirrorMask = pool.gpu
       ? smoothstep(0.031, 0.186, mirrorColor.g)
           .oneMinus()
@@ -2442,13 +2459,13 @@ export class Ocean {
       .mul(shallowSuppress.mul(0.82).oneMinus())
       .add(cliffCollar.mul(shallowSuppress.mul(0.76).oneMinus()))
       .min(0.3);
-    const foam = shoreFoam
+    const foam = typedFloat(shoreFoam
       .max(churn.mul(0.67))
       .add(spray.mul(pool.gpu ? 0.65 : 0.75))
       .add(ring.mul(stoneWake.w).mul(0.3).mul(holes))
       .min(0.36)
       .mul(smoothstep(0.015, 0.14, gap))
-      .mul(smoothstep(0.018, 0.075, column));
+      .mul(smoothstep(0.018, 0.075, column)));
     // Physically shadow-modulated seafoam: uses full-canopy Vsun & Vsky, luminance capped <= 0.42!
     const visFoam = waterVsun.mul(sunlight(pool, p)).mul(underChassis.mul(0.92).oneMinus());
     const foamAmb = vec3(0.105, 0.143, 0.174).mul(waterVsky).mul(shoreOcclusion.mul(0.65).oneMinus());
@@ -2548,9 +2565,9 @@ export class Ocean {
           .mul(0.83),
       );
     const crossed = transverse.mul(distanceWind.mul(0.49));
-    const bandSlope = oceanShape.xy.mul(0.987).add(ripples.total.mul(chopWeight)).add(crossed);
-    const seaSlope = bandSlope.add(ripples.fine.mul(0.68));
-    const face = normalize(vec3(seaSlope.x.negate(), 1, seaSlope.y.negate()));
+    const bandSlope = typedVec2(oceanShape.xy.mul(0.987).add(ripples.total.mul(chopWeight)).add(crossed));
+    const seaSlope = typedVec2(bandSlope.add(ripples.fine.mul(0.68)));
+    const face = typedVec3(normalize(vec3(seaSlope.x.negate(), 1, seaSlope.y.negate())));
     const reflectedView = N.reflect(v.negate(), face);
     const cosEye = N.dot(v, face).max(0);
     const facingSky = smoothstep(-0.132, 0.264, reflectedView.y);
@@ -2575,7 +2592,7 @@ export class Ocean {
     const reflectedOcean = mix(bounceLight, reflectedCloud, facingSky).mul(
       smoothstep(-0.25, 0.097, reflectedView.y).mul(0.22).add(0.78),
     );
-    const seaBase = mix(deep, reflectedOcean, fr.mul(0.79).add(0.037));
+    const seaBase = typedVec3(mix(deep, reflectedOcean, fr.mul(0.79).add(0.037)));
     // Normalized solar lobe in slope space. Integrate unresolved
     // short waves into the footprint instead of clipping their peaks.
     const residual = bandSlope.add(ripples.fine.mul(0.331)).add(halfVec.xz.div(halfVec.y.max(0.12)));
@@ -2632,7 +2649,7 @@ export class Ocean {
       .add(vec3(0.43, 0.39, 0.325).mul(sunVisWater).mul(N.dot(face, solar).max(0)));
     const radiant = mix(seaBase.add(glitter), crestFoam, crestThreads);
     const coated = pool.gpu ? radiant : radiant.div(radiant.mul(0.72).add(0.89));
-    m.colorNode = mix(m.colorNode, coated, oceanMask);
+    m.colorNode = typedVec3(mix(m.colorNode, coated, oceanMask));
 
     // Horizontal optical depth through a maritime boundary layer. The same
     // horizon radiance as the dome supplies the asymptote in every direction.
@@ -2781,8 +2798,10 @@ export class Ocean {
       .and(v.y.greaterThan(0.00001))
       .and(bottomZ(screenUV).greaterThan(dist.mul(0.3)));
     m.fog = false;
-    const g = oceanGrid(pool.gpu);
-    g.addEventListener("dispose", () => this.history?.dispose());
+    g.addEventListener("dispose", () => {
+      this.history?.dispose();
+      this.history?.texture.dispose(); // Copy destination, never bound as a render target.
+    });
     this.plane = new T.Mesh(g, m);
     this.plane.frustumCulled = false;
     const vignette = screenUV.sub(0.5).length().pow(2).mul(0.277).oneMinus();
@@ -2825,7 +2844,7 @@ export class Ocean {
       this.lastTime = -1;
     } else this.mirror.setSize(Math.ceil(w / 2), Math.ceil(h / 2));
   }
-  draw(renderer: T.WebGPURenderer, world: T.Scene, camera: T.PerspectiveCamera) {
+  draw(renderer: T.WebGPURenderer, world: T.Scene, camera: T.PerspectiveCamera, present = true) {
     updateDeck(clock.value);
     const reflected = this.reflect;
     reflected.copy(camera);
@@ -2860,6 +2879,7 @@ export class Ocean {
     }
     this.panels?.();
     renderer.render(this.scene, camera);
+    if (!present) return;
     this.cinema?.finish(renderer, clock.value);
     if (this.cinema && this.history) {
       renderer.copyTextureToTexture(this.cinema.composite.texture, this.history.texture);
