@@ -2555,7 +2555,9 @@ export function registerDesktopIpc(params: {
     return params.worker.call(
       "exportGodotDesktop",
       { ...req, outPath: realPath, projectSessionId, executablePin },
-      300_000,
+      // Rely on Godot's stage watchdogs and worker exit rejection. An RPC timeout
+      // would report failure without stopping the worker from writing the ZIP.
+      0,
     );
   });
 

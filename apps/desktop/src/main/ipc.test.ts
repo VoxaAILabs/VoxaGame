@@ -1,24 +1,31 @@
 import { randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, truncate, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import type { MessagePort } from "node:worker_threads";
 import type { BrowserWindow } from "electron";
 import { CodexCodingSession, type CodexCodingSessionOptions, type MediaJobReadyNotice } from "@pressmake/agent";
 import { encodePngRgba, extractChatHistoryFromSnapshot, generateProceduralGlbBuffer, optimizeGlbZeroBlender } from "@pressmake/core";
 import { buildSkinnedHumanoidGlb } from "@pressmake/core/test-fixtures";
-import type { CodingRunRequest, RuntimeEvent } from "@pressmake/protocol";
+import * as godot from "@pressmake/engine-godot-4";
+import { PLAYTEST_SUITE_VERSION, type CodingRunRequest, type RuntimeEvent } from "@pressmake/protocol";
+import { computeTrackedSourceDigest, sha256Hex } from "@pressmake/protocol/node";
 import {
   CloudflarePagesDeployAdapter,
   DEFAULT_CLOUDFLARE_API_BASE,
   EncryptedFileSecretStore,
   InMemorySecretStore,
+  buildDeterministicZip,
   extractZipEntries,
   type SecretCipherBackend,
 } from "@pressmake/studio-host/main";
 import { StudioHost, renameInactiveProjectAtDirOp, type RenameInactiveProjectRequest } from "@pressmake/studio-host";
 import { expect, it, vi } from "vitest";
-import { CLOUD_IPC_CHANNELS, IPC_CHANNELS, WORKBENCH_ORIGIN } from "../shared/ipc-contract.js";
+import * as destination from "../../../../packages/studio-host/src/export-destination.js";
+import { exportGodotDesktopOp } from "../../../../packages/studio-host/src/host/godot-ops.js";
+import { CLOUD_IPC_CHANNELS, IPC_CHANNELS, WORKBENCH_ORIGIN, type MainToWorkerRpcRequest } from "../shared/ipc-contract.js";
 import { DesktopAiRuntime } from "./ai-runtime.js";
 import { CLOUD_SESSION_SECRET_KEY } from "./cloud-auth-manager.js";
 import { DesktopGodotService } from "./godot-service.js";
@@ -26,10 +33,11 @@ import { MAX_COVER_PNG_OUTPUT_BYTES, processProjectCoverPng } from "./diagnostic
 import { MAX_MODEL3D_REFERENCE_IMAGE_BYTES, model3dRequestSchema, registerDesktopIpc } from "./ipc.js";
 import { RecentProjectsStore, listAllProjects } from "./recent-projects.js";
 import type { FrameSubscriptionNativeImage } from "./stage-capture.js";
-import { ENSURE_V1_BOOTSTRAPPED_RPC_TIMEOUT_MS, type StudioWorkerBridge } from "./worker-bridge.js";
+import { ENSURE_V1_BOOTSTRAPPED_RPC_TIMEOUT_MS, StudioWorkerBridge } from "./worker-bridge.js";
 
 type Handler = (event: unknown, ...args: unknown[]) => Promise<unknown>;
 const handlers = vi.hoisted(() => new Map<string, Handler>());
+const forkWorker = vi.hoisted(() => vi.fn());
 const trashItemMock = vi.hoisted(() => vi.fn(async (_target: string) => {}));
 const showItemInFolderMock = vi.hoisted(() => vi.fn((_target: string) => {}));
 const launchGodotEditorMock = vi.hoisted(() => vi.fn());
@@ -54,7 +62,9 @@ vi.mock("@pressmake/engine-godot-4", async (importOriginal) => ({
   ...await importOriginal<typeof import("@pressmake/engine-godot-4")>(),
   launchGodotEditor: launchGodotEditorMock,
 }));
-vi.mock("electron", () => ({
+vi.mock("electron", async () => ({
+  MessageChannelMain: (await import("node:worker_threads")).MessageChannel,
+  utilityProcess: { fork: forkWorker },
   app: {
     getPath: (name: string) => getAppPathMock(name) ?? os.tmpdir(),
     getPreferredSystemLanguages: () => ["fr-FR", "zh-CN"],
@@ -1126,6 +1136,163 @@ it("passes only canonical clone and export paths and consumes export authorizati
     await rm(root, { recursive: true, force: true });
   }
 });
+
+// Use Node ports for the bridge, wrapping worker replies in Electron's MessageEvent shape.
+function mockExportWorker(dispatch: (request: MainToWorkerRpcRequest) => Promise<unknown>) {
+  class ExportWorker extends EventEmitter {
+    postMessage(_init: unknown, [port]: [MessagePort]) {
+      port.on("message", async (request: MainToWorkerRpcRequest) => {
+        const reply = { type: "rpc_response", id: request.id };
+        try {
+          const result = await dispatch(request);
+          port.postMessage({ data: { ...reply, ok: true, result } });
+        } catch (error) {
+          port.postMessage({ data: { ...reply, ok: false, error: { message: (error as Error).message } } });
+        }
+      });
+      port.postMessage({ data: { type: "worker_ready", pid: process.pid } });
+    }
+    kill() { this.emit("exit", 0); }
+  }
+  forkWorker.mockReturnValueOnce(new ExportWorker());
+}
+
+async function mockGodotProject(projectDir: string, ac: AbortController) {
+  const project = { projectId: "active", name: "Example", engineId: "godot-4", skeletonId: "lantern-hopper" };
+  const projectSessionId = "11111111-1111-4111-8111-111111111111";
+  const finished = gate();
+  const sourceRev = await computeTrackedSourceDigest(projectDir);
+  // Supply only the open revision and maintenance signal. The host stages and commits the ZIP.
+  const host = {
+    requireProject: () => ({
+      project,
+      ledger: { getRevision: () => ({ sourceRev }), acquireMaintenanceLease: () => ({ leaseId: "lease" }) },
+      store: {
+        verifySealedSource: async () => {},
+        createIsolatedStagingFromSourceRev: async () => ({ stagingWorkspace: projectDir, cleanup: async () => {} }),
+      },
+    }),
+    assertNotClosing() {}, assertMatchingProjectId() {}, safeReleaseMaintenanceLease() {},
+    trackMaintenanceOp: (_ctx: unknown, run: (controller: AbortController) => Promise<unknown>) => run(ac),
+  } as unknown as Parameters<typeof exportGodotDesktopOp>[0];
+  mockExportWorker(async ({ method, params }) => {
+    if (method === "openProject") return { project, projectSessionId, workspaceDir: projectDir };
+    if (method === "shutdownHost") return;
+    if (method !== "exportGodotDesktop") throw new Error("Unexpected RPC: " + method);
+    const { executablePin, ...req } = params as Parameters<typeof exportGodotDesktopOp>[1] & {
+      executablePin: godot.GodotExecutablePin | null;
+    };
+    return exportGodotDesktopOp(host, req, undefined, executablePin).finally(finished.release);
+  });
+  return { projectId: project.projectId, projectSessionId, finished: finished.promise };
+}
+
+it.each(["success", "engine failure", "abort"])(
+  "waits for Godot desktop export beyond 300s and consumes the save grant once (%s)",
+  async (scenario) => {
+    const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "pm-godot-export-")));
+    const projectDir = path.join(root, "project");
+    const templatesFolder = path.join(root, "templates");
+    const outPath = path.join(root, "game.zip");
+    const previous = buildDeterministicZip([{ path: "previous.txt", data: Buffer.from("old build") }]);
+    const ac = new AbortController();
+    const started = gate();
+    const runProcessImpl = vi.fn<godot.GodotRunProcessFn>(async (_bin, args) => {
+      const ok = { exitCode: 0, errors: [], durationMs: 0, output: "ok" };
+      if (args.includes("--version")) return { ...ok, output: "4.3.stable.official.77dcf97d8" };
+      if (args.includes("--import")) return ok;
+      if (!args.includes("--export-release")) throw new Error("Unexpected Godot command");
+      started.release();
+      await new Promise(resolve => setTimeout(resolve, 301_000));
+      await writeFile(args.at(-1)!, "fixture executable");
+      if (scenario === "engine failure") return { ...ok, exitCode: 1, output: "fixture export failed" };
+      if (scenario === "abort") ac.abort(new Error("project closed"));
+      return { ...ok, durationMs: 301_000 };
+    });
+    const nativeExport = godot.exportGodotDesktop;
+    const engine = vi.spyOn(godot, "exportGodotDesktop").mockImplementation(opts =>
+      nativeExport({ ...opts, executable: "fixture", templatesFolder, runProcessImpl }));
+    const discovery = vi.spyOn(godot, "findGodotExecutable").mockResolvedValue(undefined);
+    const writeZip = vi.spyOn(destination, "writeAtomicExportFile");
+    const bridge = new StudioWorkerBridge({
+      workerEntryPath: "fixture", engineOptions: {},
+      playtest: { suiteVersion: PLAYTEST_SUITE_VERSION, async run() { throw new Error("Unexpected playtest"); } },
+    });
+    const call = vi.spyOn(bridge, "call");
+    const frame = { url: WORKBENCH_ORIGIN + "/index.html" };
+    const sender = { mainFrame: frame };
+    const invoke = (channel: string, payload: unknown) => handlers.get(channel)!({ sender, senderFrame: frame }, payload);
+    getAppPathMock.mockReturnValue(root);
+    const controller = registerDesktopIpc({
+      mainWindow: { isDestroyed: () => false, webContents: sender } as unknown as BrowserWindow,
+      worker: bridge, godotService: new DesktopGodotService(path.join(root, "godot.json")),
+      secretStore: new InMemorySecretStore(), managedProjectsRoot: root, isPackaged: false,
+    });
+    try {
+      await mkdir(projectDir);
+      await mkdir(templatesFolder);
+      await writeFile(path.join(projectDir, "project.godot"), 'config_version=5\n[application]\nconfig/name="Example"\n');
+      await writeFile(path.join(templatesFolder, "linux_release.x86_64"), "template");
+      if (scenario !== "success") await writeFile(outPath, previous);
+      const { projectId, projectSessionId, finished } = await mockGodotProject(projectDir, ac);
+      await bridge.start();
+      await invoke(IPC_CHANNELS.openProject, { projectDir, autoBootstrapV1: false });
+      showSaveDialogMock.mockResolvedValueOnce({ canceled: false, filePath: outPath });
+      const picked = await invoke(IPC_CHANNELS.pickExportZipPath, "game.zip") as { path: string };
+      const request = { projectId, projectSessionId, revision: 1, platform: "Linux", outPath: picked.path };
+
+      vi.useFakeTimers({ now: 0, toFake: ["Date", "setTimeout", "clearTimeout"] });
+      const resolved = vi.fn();
+      const rejected = vi.fn();
+      const result = invoke(IPC_CHANNELS.exportGodotDesktop, request).then(resolved, rejected);
+      await Promise.race([started.promise, result]);
+      expect(rejected).not.toHaveBeenCalled();
+      expect(runProcessImpl.mock.calls.map(([, , opts]) => opts?.timeoutMs)).toEqual([15_000, 300_000, 480_000]);
+
+      for (const time of [299_999, 300_000, 300_999]) {
+        await vi.advanceTimersByTimeAsync(time - Date.now());
+        expect.soft(resolved, `${time} ms`).not.toHaveBeenCalled();
+        expect.soft(rejected, `${time} ms`).not.toHaveBeenCalled();
+        expect.soft(writeZip, `${time} ms`).not.toHaveBeenCalled();
+        expect.soft(existsSync(outPath)).toBe(scenario !== "success");
+      }
+      await vi.advanceTimersByTimeAsync(1);
+      // Drain the worker separately so a premature RPC rejection cannot hide a late ZIP write.
+      await Promise.all([finished, result]);
+      expect(Date.now()).toBe(301_000);
+      const zip = await readFile(outPath);
+      expect(call).toHaveBeenCalledWith("exportGodotDesktop", expect.objectContaining(request), 0);
+      if (scenario === "success") {
+        expect(rejected).not.toHaveBeenCalled();
+        expect(resolved).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          outPath, bytes: zip.length, sha256Hex: sha256Hex(zip), durationMs: 301_000,
+        }));
+        expect(writeZip).toHaveBeenCalledOnce();
+        expect(extractZipEntries(zip)).toEqual(new Map([["example.x86_64", Buffer.from("fixture executable")]]));
+      } else {
+        expect(resolved).not.toHaveBeenCalled();
+        expect(rejected).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          message: expect.stringContaining(scenario === "abort" ? "project closed" : "fixture export failed"),
+        }));
+        expect(writeZip).not.toHaveBeenCalled();
+        expect(zip).toEqual(previous);
+      }
+      await expect(invoke(IPC_CHANNELS.exportGodotDesktop, request)).rejects.toThrow(/not authorized via native save picker/);
+      expect(call.mock.calls.filter(([method]) => method === "exportGodotDesktop")).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+      controller.dispose();
+      await bridge.stop();
+      engine.mockRestore();
+      discovery.mockRestore();
+      writeZip.mockRestore();
+      getAppPathMock.mockReset();
+      showSaveDialogMock.mockReset();
+      forkWorker.mockReset();
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);
 
 it("M5: registers and validates all 8 new IPC channels and invalidates Codex project on chat session reset/compact", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "pressmake-ipc-m5-"));

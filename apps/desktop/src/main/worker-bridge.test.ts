@@ -1891,6 +1891,41 @@ it("keeps delayed local 3D start and adoption replies and the isolated model ali
   }
 });
 
+it("rejects a Godot desktop export without an RPC timer as soon as its worker exits", async () => {
+  fixture.root = await mkdtemp(path.join(os.tmpdir(), "pm-godot-worker-exit-"));
+  const received = vi.fn();
+  fixture.attach = port => {
+    port.on("message", ({ data }) => received(data));
+    port.start();
+    port.postMessage({ type: "worker_ready", pid: process.pid });
+  };
+  const bridge = new StudioWorkerBridge({
+    workerEntryPath: "fixture", engineOptions: {},
+    playtest: { suiteVersion: PLAYTEST_SUITE_VERSION, async run() { throw new Error("Unexpected playtest"); } },
+  });
+  try {
+    await bridge.start();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const rejected = vi.fn();
+    const pending = bridge.call("exportGodotDesktop", {}, 0).catch(rejected);
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect.soft(received).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ method: "exportGodotDesktop" }));
+    expect.soft(rejected).not.toHaveBeenCalled();
+    expect.soft(vi.getTimerCount()).toBe(0);
+    fixture.exit!();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(rejected).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ message: "Studio UtilityProcess exited unexpectedly (code=1)" }),
+    );
+    await pending;
+  } finally {
+    vi.useRealTimers();
+    fixture.attach = attachStudioHost;
+    await bridge.stop();
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
 it("defaults ensureV1Bootstrapped RPC timeout to 360_000ms while preserving 120_000ms for ordinary RPCs", async () => {
   fixture.root = await mkdtemp(path.join(os.tmpdir(), "pressmake-ensure-v1-bridge-timeout-"));
   fixture.attach = (port) => {
