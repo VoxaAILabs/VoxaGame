@@ -26,6 +26,7 @@ import type { AuthorLease, AuthorRuntime, Checkpoint, Commit, Fence, Phase, Resu
 
 const maxRepairCycles = 3;
 const maxRepairTurns = 9;
+const maxToolErrors = 3;
 const decisionSchema = z.object({ question: z.string().min(1).max(8000), answer: z.string().min(1).max(128_000) }).strict();
 function repairGuidance(kind: BuildDiagnosticsEnvelope["detail"]["kind"]) {
   const inspect = kind === "schema" ? schemaHint +
@@ -102,6 +103,7 @@ function verifyLease(lease: AuthorLease) {
   if (cp && cp.priorEditsDigest !== priorEditsDigest) throw new AuthorCheckpointConflict();
   if (priorEdits.some(edit => scanTextForSecrets(JSON.stringify(edit)).length)) throw Error("INVALID_SOURCE");
   if (cp && ((cp.projectionVersion !== undefined && cp.projectionVersion !== 1) ||
+      !z.number().int().min(0).max(maxToolErrors).optional().safeParse(cp.toolErrors).success ||
       !z.number().int().min(0).max(maxRepairCycles).safeParse(cp.repairCycles ?? 0).success ||
       !z.number().int().min(0).max(maxRepairTurns).safeParse(cp.repairTextTurns ?? 0).success ||
       (cp.repairCycles && (!PlayDigestSchema.safeParse(cp.failedManifest).success ||
@@ -115,13 +117,15 @@ function verifyLease(lease: AuthorLease) {
   return { fence, start, edit, priorEdits, job, project, checkpoint: structuredClone(lease.checkpoint ?? initial) };
 }
 
-function mediaInput(tool: MediaTool, vfs: AuthorVfs): MediaInput {
+function mediaInput(tool: MediaTool, vfs: AuthorVfs): MediaInput | { error: "REFERENCE_NOT_FOUND"; reference: string; hint: string } {
   const { media } = tool;
   vfs.mediaTarget(tool.path, tool.parentRevision, media);
   if (media.kind === "animation") animationPlan(media);
   const path = "reference" in media ? media.reference : "source" in media ? media.source : undefined;
   if (!path) return { tool };
   const file = vfs.manifest().files.find(f => f.path === path);
+  if (!file && "reference" in media) return { error: "REFERENCE_NOT_FOUND", reference: path,
+    hint: "Use list_dir to find an existing project image for the reference." };
   if (!file || file.usage !== ("source" in media ? "model" : "image")) throw Error("INVALID_SOURCE");
   return { tool, referenceDigest: file.digest };
 }
@@ -202,6 +206,9 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
   };
   const save = async (phase: Phase, extra: Omit<Commit, "checkpoint" | "checkpointDigest" | "status"> = {}) => {
     await guard();
+    // A CAS mutation (including an attached asset) advances the manifest.
+    // Reset in the same commit, even when a paid batch still has a suffix.
+    if (extra.change) delete checkpoint.toolErrors;
     checkpoint.phase = phase;
     checkpoint.step++;
     const checkpointDigest = digest(checkpoint);
@@ -457,7 +464,8 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
     switch (phase.stage) {
       case "editing": {
         if ((checkpoint.repairTextTurns ?? 0) >= maxRepairTurns) throw lastFailure(checkpoint);
-        if ((checkpoint.repeatedReads ?? 0) >= 3) throw Error("MODEL_NO_PROGRESS");
+        if ((checkpoint.repeatedReads ?? 0) >= 3 || (checkpoint.toolErrors ?? 0) >= maxToolErrors)
+          throw Error("MODEL_NO_PROGRESS");
         // Freeze the base index in the same checkpoint as the first request.
         // Never add or recompute observations during recovery of a paid turn.
         if (!lease.checkpoint && checkpoint.step === 0 && edit && composer === defaultComposeContext) {
@@ -524,6 +532,20 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
         const persist = (suffix: AuthorTool[], change?: Change) =>
           save(suffix.length ? { stage: "reply", turn, reply: { tools: suffix, usage: reply.usage } }
             : { stage: "editing" }, change ? { change } : {});
+        const stop = (result: unknown, index = 0) => {
+          const last = batch[index]!;
+          record(last.name, result, last);
+          for (const skipped of batch.slice(index + 1)) record(skipped.name, { skipped: true, after: last.name }, skipped);
+        };
+        const countToolError = () => {
+          checkpoint.toolErrors = (checkpoint.toolErrors ?? 0) + 1;
+          return checkpoint.toolErrors;
+        };
+        const rejectTarget = (result: { error: string; hint: string }) => {
+          countToolError();
+          stop(result);
+          return save({ stage: "editing" });
+        };
         if (isRead(tool.name)) {
           // Capture previous observations before a large new batch can
           // evict them. Repetitions within one turn do not count as a loop.
@@ -537,7 +559,12 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
             // The daemon renews during a slow individual RPC. Recheck the
             // fence between reads if this run spans half the observed lease.
             if (now().getTime() >= renewAt) await guard();
-            const { output, range } = await vfs.execute(call, lease.scene, signal, directionMode());
+            const { output, range, toolError } = await vfs.execute(call, lease.scene, signal, directionMode());
+            if (toolError && countToolError() >= maxToolErrors) {
+              stop(output, count);
+              count = batch.length;
+              break;
+            }
             record(call.name, output, call, range ? { range } : {});
             count++;
           }
@@ -551,10 +578,6 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
           break;
         }
         const remaining = batch.slice(1);
-        const stop = (result: unknown) => {
-          record(tool.name, result, tool);
-          for (const skipped of remaining) record(skipped.name, { skipped: true, after: tool.name }, skipped);
-        };
         if (tool.name === "request_decision") {
           stop({ waiting: true, question: tool.question });
           return save({ stage: "waiting_decision", question: tool.question });
@@ -579,6 +602,10 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
             break;
           }
           const input = mediaInput(tool, vfs);
+          if ("error" in input) {
+            await rejectTarget(input);
+            break;
+          }
           await stagePreview();
           if (runtime.stagePreview && !edit && job.baseRevision === 1 && !checkpoint.preview) {
             await deferMedia("The preview failed. Request a playtest for compiler diagnostics before spending on media.");
@@ -610,6 +637,10 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
           executed = await vfs.execute(tool, lease.scene, signal, directionMode());
         } catch (error) {
           if (!(error instanceof EditRejected)) throw error;
+          if (error.detail && "error" in error.detail) {
+            await rejectTarget(error.detail);
+            break;
+          }
           stop({ error: error.message, ...(error.detail ?? { hint: "Read the current source and revise the edit." }) });
           await save({ stage: "editing" });
           break;

@@ -52,6 +52,7 @@ export interface Change {
 }
 export interface ToolResult {
   output: unknown;
+  toolError?: true;
   change?: Change;
   range?: ReadRange;
   edit?: [number, number];
@@ -60,9 +61,15 @@ export interface ToolResult {
 // Only local, side-effect-free editing mistakes can be repaired by the model.
 // Storage, permission, integrity and budget failures must stop the turn.
 export class EditRejected extends Error {
-  constructor(code: string, readonly detail?: { path: string; issues: ProjectIssue[]; hint: string }) {
+  constructor(code: string, readonly detail?: { path: string; issues: ProjectIssue[]; hint: string } |
+    { path: string; error: "FILE_NOT_FOUND" | "INVALID_TUNING_TARGET"; hint: string }) {
     super(code);
   }
+}
+
+function missingTarget(path: string) {
+  return new EditRejected("INVALID_SOURCE", { path, error: "FILE_NOT_FOUND",
+    hint: "Check list_dir for the exact path. Only existing files can be edited or deleted." });
 }
 
 const tooling = /^(?:package\.json|(?:npm-shrinkwrap|package-lock|deno|jsr|tsconfig[^/]*|jsconfig)\.json|(?:bun|yarn|deno)\.lockb?|pnpm-(?:lock|workspace)\.yaml|(?:vite|webpack|esbuild|rollup|babel|postcss|tailwind|next)\.config\..+)$/i;
@@ -269,6 +276,10 @@ export class AuthorVfs {
           hint: "Only read code, configuration and data files. Leave protected files and binary assets unchanged." } };
         const value = await this.text(tool.path, signal);
         const offset = tool.offset ?? 0;
+        if (offset > value.length) return { toolError: true, output: {
+          error: "OFFSET_OUT_OF_RANGE", length: value.length, safeOffset: 0,
+          hint: "File length is " + value.length + " UTF-16 units. Read from offset 0 and follow next.",
+        } };
         let end = Math.min(offset + readLimit, value.length);
         if (/[\uD800-\uDBFF]/.test(value[end - 1] ?? "")) end--;
         if (offset > end || /[\uDC00-\uDFFF]/.test(value[offset] ?? "")) throw Error("INVALID_SOURCE");
@@ -294,7 +305,7 @@ export class AuthorVfs {
     this.writable(path, tool.parentRevision);
     const previous = this.entry(path);
     if (tool.name === "delete_file") {
-      if (!previous) throw Error("INVALID_SOURCE");
+      if (!previous) throw missingTarget(path);
       // A delete followed by a rejected rewrite would discard the last valid
       // copy. Both adapters require these files in their default layout.
       if ((!this.entry(BROWSER_PROJECT_PATH) &&
@@ -312,6 +323,7 @@ export class AuthorVfs {
     if (tool.name === "write_file") {
       content = tool.content;
     } else {
+      if (!previous && (tool.name === "edit_file" || tool.name === "patch_file")) throw missingTarget(path);
       original = await this.text(path, signal);
       if (tool.name === "edit_file" || tool.name === "patch_file") {
         const index = original.indexOf(tool.find);
@@ -319,7 +331,13 @@ export class AuthorVfs {
         content = original.replace(tool.find, () => tool.replace);
         replacement = [index, index + tool.replace.length];
       } else {
-        if (!this.#policy.tuningFiles.includes(path) || usage !== "config") throw Error("INVALID_SOURCE");
+        if (!this.#policy.tuningFiles.includes(path) || usage !== "config") {
+          if (usage !== "code" || previous?.usage !== "code") throw Error("INVALID_SOURCE");
+          const config = this.#policy.tuningFiles.find(p => !this.#pinned.has(p) && this.entry(p)?.usage === "config");
+          throw new EditRejected("INVALID_SOURCE", { path, error: "INVALID_TUNING_TARGET", hint: config
+            ? "Tune declared GameConfig values in " + config + ". Use edit_file for code."
+            : "Only declared GameConfig values in tuningFiles can be tuned. Use edit_file for code." });
+        }
         const config = validateTuning(original);
         if (!config.ok) throw new EditRejected("SCHEMA_INVALID", { path, issues: config.issues, hint: schemaHint });
         const tuning = config.value;

@@ -53,6 +53,7 @@ export interface Checkpoint {
   preview?: { revision: number; sourceManifestDigest: string };
   malformedTurns?: number;
   repeatedReads?: number;
+  toolErrors?: number;
   repairCycles?: number;
   repairTextTurns?: number;
   failedManifest?: string;
