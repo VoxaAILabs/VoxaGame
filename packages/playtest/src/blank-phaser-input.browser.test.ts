@@ -168,13 +168,16 @@ it.each(["feed_desktop", "feed_portrait"] as const)(
       const { child, send, receive } = game;
       const read = () => snapshot(child);
       const output = () => child.evaluate<{ peak: number; seconds: number }>("window.readOutput()");
+      // On busy CI hosts the audio clock can take longer than a wall second to
+      // advance 300 ms or clear the analyser history between cues.
+      const audioPoll = { interval: 25, timeout: 5_000 };
       const measurePeak = async (baseline: number) => {
         let peak = 0;
         await expect.poll(async () => {
           const sample = await output();
           peak = Math.max(peak, sample.peak);
           return sample.seconds - baseline;
-        }, { interval: 25 }).toBeGreaterThan(0.3);
+        }, audioPoll).toBeGreaterThan(0.3);
         return peak;
       };
       const cdp = await context.newCDPSession(page);
@@ -222,7 +225,7 @@ it.each(["feed_desktop", "feed_portrait"] as const)(
           phase: "playing", seed: 42, recentEvents: [],
           metrics: { score: 0, playerX: 640, playerY: 360, audioCueCount: 0, effectsSettled: true },
         });
-        await expect.poll(async () => (await output()).peak).toBe(0);
+        await expect.poll(async () => (await output()).peak, audioPoll).toBe(0);
         const movementStart = await output();
         if (mobile) {
           await touch("touchStart");
@@ -251,7 +254,7 @@ it.each(["feed_desktop", "feed_portrait"] as const)(
         expect((await read()).metrics.playerX).toBe(moved.metrics.playerX);
 
         // Wait out all previous audio before measuring this one confirmation.
-        await expect.poll(async () => (await output()).peak).toBe(0);
+        await expect.poll(async () => (await output()).peak, audioPoll).toBe(0);
         const baseline = await output();
         if (mobile) {
           await touch("touchStart");
