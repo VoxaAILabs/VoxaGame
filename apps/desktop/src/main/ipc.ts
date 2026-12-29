@@ -619,6 +619,7 @@ export function registerDesktopIpc(params: {
     params.recentProjectsFilePath ?? path.join(userDataDir, "recent-projects.json"),
   );
   const enginePluginsStatePath = path.join(userDataDir, "engine-plugins.json");
+  const workerIsRunning = () => params.worker.isRunning?.() ?? true;
   let disposed = false;
   let currentWorkerGeneration = 1;
   let hydratedWorkerGeneration: number | undefined;
@@ -679,6 +680,7 @@ export function registerDesktopIpc(params: {
     activeGameServicesGrant = null;
     broker.revokeProjectAccess(grant.projectSessionId);
     params.onGameServicesOriginChanged?.(null);
+    if (!workerIsRunning()) return;
     return params.worker.call("setPreviewGameServicesOrigin", {
       projectId: grant.projectId,
       projectSessionId: grant.projectSessionId,
@@ -856,16 +858,19 @@ export function registerDesktopIpc(params: {
     const prevWasDraft = activePreviewIsDraft;
     const previous = activeProject;
     setActiveProjectLifecycle(null);
+    const epoch = activeProjectEpoch;
     authorizedExportPaths.clear();
     clearPreview();
     try {
       if (previous && params.aiRuntime) {
         await params.aiRuntime.invalidateCodexProject(previous.project.projectId, previous.workspaceDir);
+        if (epoch !== activeProjectEpoch) throw new Error("Studio worker exited while switching projects");
       }
       const snap = await load();
       const canonicalWorkspace = await canonicalize(snap.workspaceDir).catch(() =>
         normalizePathKey(snap.workspaceDir),
       );
+      if (epoch !== activeProjectEpoch) throw new Error("Studio worker exited while switching projects");
       authorizedProjectDirs.add(canonicalWorkspace);
       setActiveProjectLifecycle(snap);
       params.aiRuntime?.bindCreatorMediaPolicy?.(snap.project.projectId,
@@ -887,6 +892,8 @@ export function registerDesktopIpc(params: {
         });
       return snap;
     } catch (err) {
+      // Reconcile only with the worker that handled the switch, never a fresh host.
+      if (epoch !== activeProjectEpoch || !workerIsRunning()) throw err;
       const stillOpen = await params.worker.call<StudioProjectSnapshot>("getProjectState").catch((stateErr: unknown) => {
         console.warn("[desktop-ipc] failed to recover project state after switchProject error", {
           error: stateErr instanceof Error ? stateErr.message : String(stateErr),
@@ -927,11 +934,9 @@ export function registerDesktopIpc(params: {
     run: () => Promise<T>,
   ): Promise<T> {
     currentSessionFor(req);
-    try {
-      return await run();
-    } finally {
-      currentSessionFor(req);
-    }
+    const result = await run();
+    currentSessionFor(req);
+    return result;
   }
 
   /**
@@ -1173,6 +1178,9 @@ export function registerDesktopIpc(params: {
             "当前活动项目状态不一致或需要修复，已暂停恢复。",
           );
         }
+        if (activeProject?.projectSessionId !== fresh.projectSessionId) {
+          throw new Error("Studio worker changed while reading the active project");
+        }
         activeProject = fresh;
         return fresh;
       }
@@ -1208,7 +1216,7 @@ export function registerDesktopIpc(params: {
           setActiveProjectLifecycle(null);
           clearPreview();
         }
-        if (!activeProject && previousActiveDir) {
+        if (!activeProject && previousActiveDir && workerIsRunning()) {
           await switchProject(() => params.worker.call<StudioProjectSnapshot>("openProject", {
             projectDir: previousActiveDir,
             autoBootstrapV1: false,
@@ -3374,9 +3382,11 @@ export function registerDesktopIpc(params: {
           setActiveProjectLifecycle(null);
           authorizedExportPaths.clear();
         } catch (err) {
+          if (!activeProject || !workerIsRunning()) throw err;
           const stillOpen = await params.worker
             .call<StudioProjectSnapshot>("getProjectState")
             .catch(() => null);
+          if (!activeProject) throw err;
           setActiveProjectLifecycle(stillOpen ?? prevActive);
           if (stillOpen?.preview?.origin) {
             setPreviewOrigin(stillOpen.preview.origin);
@@ -3484,6 +3494,7 @@ export function registerDesktopIpc(params: {
   };
 
   const getWorkerGeneration = (): number => {
+    if (!workerIsRunning()) return 0;
     const workerMeta = params.worker as StudioWorkerBridge & {
       generation?: number;
       getGeneration?: () => number;
@@ -3523,6 +3534,8 @@ export function registerDesktopIpc(params: {
   };
 
   const ensureEnginePluginsHydrated = async (): Promise<EnginePluginsResponse> => {
+    // A lazy restart must complete before we read or cache a generation.
+    if (!workerIsRunning()) await params.worker.start();
     const gen = getWorkerGeneration();
     if (hydratedWorkerGeneration === gen) {
       return callWorkerEnginePlugins<EnginePluginsResponse>("getEnginePlugins");
@@ -4260,6 +4273,16 @@ export function registerDesktopIpc(params: {
     return status.signedIn && status.user ? JSON.stringify([status.portalOrigin, status.user.id]) : null;
   });
 
+  const unsubscribeExit = params.worker.onUnexpectedExit?.(() => {
+    // Session IDs and loopback origins are valid only for their issuing worker.
+    const previous = activeProject;
+    setActiveProjectLifecycle(null);
+    authorizedExportPaths.clear();
+    clearPreview();
+    if (previous) {
+      void params.aiRuntime?.invalidateCodexProject(previous.project.projectId, previous.workspaceDir).catch(() => {});
+    }
+  });
   const unsubscribeLocal3d = params.worker.onLocal3dProgress?.(progress => {
     if (!disposed && !params.mainWindow.isDestroyed() && activeProject?.project.projectId === progress.projectId &&
         activeProject.projectSessionId === progress.sessionId && closingProjectSessionId !== progress.sessionId &&
@@ -4340,6 +4363,7 @@ export function registerDesktopIpc(params: {
       if (typeof (params.mainWindow as unknown as { removeListener?: unknown }).removeListener === "function") {
         params.mainWindow.removeListener("closed", onMainWindowClosed);
       }
+      unsubscribeExit?.();
       unsubscribeLocal3d?.();
       void params.worker.cancelLocal3dJobs?.();
       unsubscribeEvents();

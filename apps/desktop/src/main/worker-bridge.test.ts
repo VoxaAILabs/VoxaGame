@@ -20,7 +20,8 @@ import {
 } from "@pressmake/studio-host";
 import { LocalCasStore } from "@pressmake/core";
 import { sha256Hex } from "@pressmake/protocol/node";
-import { expect, it, vi } from "vitest";
+import { utilityProcess } from "electron";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { attachStudioHost } from "../worker/studio-worker.js";
 import type { MainToWorkerRpcRequest, VisualReviewRequest } from "../shared/ipc-contract.js";
 import { DesktopAiRuntime, type MainAgentTurnRequest } from "./ai-runtime.js";
@@ -1890,6 +1891,161 @@ it("keeps delayed local 3D start and adoption replies and the isolated model ali
     await rm(fixture.root, { recursive: true, force: true });
   }
 });
+
+async function recoveryBridge() {
+  fixture.root = await mkdtemp(path.join(os.tmpdir(), "pm-worker-recovery-"));
+  const bridge = new StudioWorkerBridge({
+    workerEntryPath: "fixture", engineOptions: {},
+    playtest: { suiteVersion: PLAYTEST_SUITE_VERSION, async run() { throw new Error("Unexpected playtest"); } },
+  });
+  const fork = vi.spyOn(utilityProcess, "fork");
+  const requests: MainToWorkerRpcRequest[] = [];
+  const attach: typeof attachStudioHost = port => {
+    port.on("message", ({ data }) => {
+      const req = data as MainToWorkerRpcRequest;
+      if (req.type !== "rpc_request") return;
+      requests.push(req);
+      if (req.method !== "submitAgentTurn" && req.method !== "exportGodotDesktop") {
+        port.postMessage({ type: "rpc_response", id: req.id, ok: true, result: req.method });
+      }
+    });
+    port.start();
+    port.postMessage({ type: "worker_ready", pid: process.pid });
+  };
+  fixture.attach = attach;
+  onTestFinished(async () => {
+    vi.useRealTimers();
+    fork.mockRestore();
+    fixture.attach = attachStudioHost;
+    await bridge.stop();
+    await rm(fixture.root, { recursive: true, force: true });
+  });
+  await bridge.start();
+  return { bridge, fork, requests, attach };
+}
+
+it("rejects interrupted writes once and coalesces five fresh RPCs behind one ready worker", async () => {
+  const { bridge, fork, requests, attach } = await recoveryBridge();
+  const rejected = vi.fn();
+  const writes = [
+    bridge.call("submitAgentTurn", { turnToken: "lost-turn" }, 0).catch(rejected),
+    bridge.call("exportGodotDesktop", {}, 0).catch(rejected),
+  ];
+  await Promise.resolve();
+  expect(requests.map(req => req.method)).toEqual(["submitAgentTurn", "exportGodotDesktop"]);
+  fixture.exit!();
+  await Promise.all(writes);
+  expect(rejected).toHaveBeenCalledTimes(2);
+  for (const [error] of rejected.mock.calls) {
+    expect(error.message).toBe("Studio UtilityProcess exited unexpectedly (code=1)");
+  }
+  expect(fork).toHaveBeenCalledOnce();
+
+  let ready!: () => void;
+  const booting = new Promise<void>(resolve => {
+    fixture.attach = port => {
+      ready = () => attach(port);
+      resolve();
+    };
+  });
+  const methods = ["getHostStatus", "getProjectState", "openProject", "createProject", "startPreview"] as const;
+  const recovered = Promise.all(methods.map(method => bridge.call(method, {})));
+  await booting;
+  const controller = new AbortController();
+  const cancelled = bridge.call("createProject", {}, 0, controller.signal);
+  controller.abort(new Error("cancelled during restart"));
+  const aborted = expect(cancelled).rejects.toThrow("cancelled during restart");
+  expect(bridge.isRunning()).toBe(false);
+  ready();
+  await aborted;
+  await expect(recovered).resolves.toEqual(methods);
+  expect(bridge.getGeneration()).toBe(2);
+  expect(fork).toHaveBeenCalledTimes(2);
+  expect(requests.map(req => req.method)).toEqual(["submitAgentTurn", "exportGodotDesktop", ...methods]);
+  expect(new Set(requests.map(req => req.id)).size).toBe(7);
+});
+
+it("discards an unready replacement without sending the waiting write to a later worker", async () => {
+  const { bridge, fork, requests, attach } = await recoveryBridge();
+  fixture.exit!();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  let lateReady!: () => void;
+  const booting = new Promise<void>(resolve => {
+    fixture.attach = port => {
+      lateReady = () => attach(port);
+      resolve();
+    };
+  });
+  const pending = expect(bridge.call("submitAgentTurn", {}, 0)).rejects.toThrow("failed to report ready within 15s");
+  await booting;
+  await vi.advanceTimersByTimeAsync(15_000);
+  await pending;
+  expect(bridge.isRunning()).toBe(false);
+  fixture.attach = attach;
+  await expect(bridge.call("getHostStatus")).resolves.toBe("getHostStatus");
+  lateReady();
+  await Promise.resolve();
+  expect(fork).toHaveBeenCalledTimes(3);
+  expect(requests.map(req => req.method)).toEqual(["getHostStatus"]);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("bounds repeated exits including failed boots and expires old failures after healthy uptime", async () => {
+  const { bridge, fork, attach } = await recoveryBridge();
+  vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+  fixture.exit!();
+  fixture.attach = () => fixture.exit!();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const results = await Promise.allSettled([bridge.call("getHostStatus"), bridge.call("openProject")]);
+    for (const result of results) {
+      expect(result).toMatchObject({ status: "rejected", reason: { message: "Studio UtilityProcess exited unexpectedly (code=1)" } });
+    }
+  }
+  await expect(bridge.call("getHostStatus")).rejects.toMatchObject({
+    code: "STUDIO_WORKER_RESTART_LIMIT", retryAfterMs: 30_000,
+  });
+  vi.advanceTimersByTime(29_999);
+  await expect(bridge.start()).rejects.toMatchObject({ code: "STUDIO_WORKER_RESTART_LIMIT", retryAfterMs: 1 });
+  vi.advanceTimersByTime(1);
+  expect(fork).toHaveBeenCalledTimes(3);
+  fixture.attach = attach;
+  await expect(bridge.call("getHostStatus")).resolves.toBe("getHostStatus");
+  for (const uptime of [0, 0, 30_000]) {
+    vi.advanceTimersByTime(uptime);
+    fixture.exit!();
+    await expect(bridge.call("getHostStatus")).resolves.toBe("getHostStatus");
+  }
+  expect(fork).toHaveBeenCalledTimes(7);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it.each(["running", "exited", "before fork", "before ready"])(
+  "never respawns for close or late calls when stop wins (%s)", async phase => {
+    const { bridge, fork, requests } = await recoveryBridge();
+    const lost = vi.fn();
+    bridge.onUnexpectedExit(lost);
+    if (phase !== "running") {
+      fixture.exit!();
+      await expect(bridge.call("closeProject")).rejects.toThrow("not running");
+      await expect(bridge.call("stopPreview")).rejects.toThrow("not running");
+    }
+    let pending: Promise<unknown> | undefined;
+    if (phase === "before fork" || phase === "before ready") {
+      const booting = new Promise<void>(resolve => { fixture.attach = () => resolve(); });
+      pending = expect(bridge.call("createProject")).rejects.toThrow(/stopp/);
+      if (phase === "before ready") await booting;
+    }
+    const stopped = bridge.stop();
+    expect(bridge.stop()).toBe(stopped);
+    await expect(bridge.call("getHostStatus")).rejects.toThrow(/stopping/);
+    await Promise.all([pending, stopped]);
+    await expect(bridge.start()).rejects.toThrow(/stopping/);
+    await expect(bridge.call("openProject")).rejects.toThrow(/stopping/);
+    expect(requests.map(req => req.method)).toEqual(phase === "running" ? ["shutdownHost"] : []);
+    expect(lost).toHaveBeenCalledTimes(phase === "running" ? 0 : 1);
+    expect(fork).toHaveBeenCalledTimes(phase === "before ready" ? 2 : 1);
+  },
+);
 
 it("rejects a Godot desktop export without an RPC timer as soon as its worker exits", async () => {
   fixture.root = await mkdtemp(path.join(os.tmpdir(), "pm-godot-worker-exit-"));

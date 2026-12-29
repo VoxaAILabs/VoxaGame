@@ -21,11 +21,12 @@ import {
   extractZipEntries,
   type SecretCipherBackend,
 } from "@pressmake/studio-host/main";
-import { StudioHost, renameInactiveProjectAtDirOp, type RenameInactiveProjectRequest } from "@pressmake/studio-host";
+import { StudioHost, renameInactiveProjectAtDirOp, type RenameInactiveProjectRequest, type StudioProjectSnapshot } from "@pressmake/studio-host";
 import { expect, it, vi } from "vitest";
 import * as destination from "../../../../packages/studio-host/src/export-destination.js";
 import { exportGodotDesktopOp } from "../../../../packages/studio-host/src/host/godot-ops.js";
 import { CLOUD_IPC_CHANNELS, IPC_CHANNELS, WORKBENCH_ORIGIN, type MainToWorkerRpcRequest } from "../shared/ipc-contract.js";
+import { attachStudioHost } from "../worker/studio-worker.js";
 import { DesktopAiRuntime } from "./ai-runtime.js";
 import { CLOUD_SESSION_SECRET_KEY } from "./cloud-auth-manager.js";
 import { DesktopGodotService } from "./godot-service.js";
@@ -1154,8 +1155,122 @@ function mockExportWorker(dispatch: (request: MainToWorkerRpcRequest) => Promise
     }
     kill() { this.emit("exit", 0); }
   }
-  forkWorker.mockReturnValueOnce(new ExportWorker());
+  const worker = new ExportWorker();
+  forkWorker.mockReturnValueOnce(worker);
+  return worker;
 }
+
+it("revokes a crashed export session and recovers IPC, preferences and a real project preview on one new host", async () => {
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "pm-ipc-recovery-")));
+  const projectDir = path.join(root, "original");
+  const outPath = path.join(root, "game.zip");
+  const previous = { projectId: "original", projectSessionId: crypto.randomUUID() };
+  const exporting = gate();
+  const finish = gate();
+  const requests: string[] = [];
+  const original = mockExportWorker(async ({ method }) => {
+    requests.push(method);
+    if (method === "getEnginePlugins") return { plugins: [], enabledPlugins: ["godot-4"] };
+    if (method === "openProject") return {
+      project: { projectId: previous.projectId, name: "Original", engineId: "godot-4", skeletonId: "lantern-hopper" },
+      projectSessionId: previous.projectSessionId, workspaceDir: projectDir,
+    };
+    if (method === "startPreview") return { ...previous, origin: "http://127.0.0.1:39871" };
+    if (method === "exportGodotDesktop") {
+      exporting.release();
+      return finish.promise;
+    }
+    if (method !== "shutdownHost") throw new Error("Unexpected RPC: " + method);
+  });
+  // The replacement runs production worker dispatch and StudioHost with an isolated project store.
+  class Replacement extends EventEmitter {
+    postMessage(init: { externalStagingBaseDir: string; mediaJobsDbPath: string }, [port]: [MessagePort]) {
+      attachStudioHost({
+        on: (_event, listener) => port.on("message", data => {
+          if (data.type === "rpc_request") requests.push(data.method);
+          listener({ data });
+        }),
+        postMessage: data => port.postMessage({ data }),
+        start: () => port.start(),
+      }, {}, undefined, undefined, init.externalStagingBaseDir, undefined, undefined, false, undefined, init.mediaJobsDbPath);
+    }
+    kill() { this.emit("exit", 0); }
+  }
+  forkWorker.mockReturnValueOnce(new Replacement());
+  getAppPathMock.mockReturnValue(root);
+  const discovery = vi.spyOn(godot, "findGodotExecutable").mockResolvedValue(undefined);
+  const bridge = new StudioWorkerBridge({
+    workerEntryPath: "fixture", engineOptions: {},
+    playtest: { suiteVersion: PLAYTEST_SUITE_VERSION, async run() { throw new Error("Unexpected playtest"); } },
+  });
+  const frame = { url: WORKBENCH_ORIGIN + "/index.html" };
+  const sender = { mainFrame: frame, send: vi.fn() };
+  const invoke = (channel: string, payload?: unknown) => handlers.get(channel)!({ sender, senderFrame: frame }, payload);
+  const controller = registerDesktopIpc({
+    mainWindow: { isDestroyed: () => false, webContents: sender } as unknown as BrowserWindow,
+    worker: bridge, godotService: new DesktopGodotService(path.join(root, "godot.json")),
+    secretStore: new InMemorySecretStore(), managedProjectsRoot: root, isPackaged: false,
+  });
+  try {
+    await mkdir(projectDir);
+    await writeFile(path.join(root, "engine-plugins.json"), JSON.stringify({ schemaVersion: 1, enabledPlugins: ["godot-4"] }));
+    await bridge.start();
+    await invoke(IPC_CHANNELS.getEnginePlugins);
+    await invoke(IPC_CHANNELS.openProject, { projectDir });
+    await invoke(IPC_CHANNELS.startPreview, previous);
+    expect(controller.getActivePreviewOrigin()).toBe("http://127.0.0.1:39871");
+    showSaveDialogMock.mockResolvedValueOnce({ canceled: false, filePath: outPath });
+    await invoke(IPC_CHANNELS.pickExportZipPath, "game.zip");
+    const request = { ...previous, revision: 1, platform: "Linux", outPath };
+    const pending = invoke(IPC_CHANNELS.exportGodotDesktop, request);
+    await Promise.race([exporting.promise, pending]);
+    original.emit("exit", 1);
+    await expect(pending).rejects.toThrow("Studio UtilityProcess exited unexpectedly (code=1)");
+    expect(controller.getActivePreviewOrigin()).toBeNull();
+    await expect(invoke(IPC_CHANNELS.startPreview, previous)).rejects.toThrow(/not the active project/);
+    expect(forkWorker).toHaveBeenCalledOnce();
+
+    const plugins = await Promise.all([invoke(IPC_CHANNELS.getEnginePlugins), invoke(IPC_CHANNELS.getEnginePlugins)]);
+    for (const result of plugins) expect(result).toMatchObject({ enabledPlugins: ["godot-4"] });
+    await expect(invoke(IPC_CHANNELS.getHostStatus)).resolves.toMatchObject({
+      hasActiveProject: false, enginePlugins: { enabledPlugins: ["godot-4"] },
+    });
+    const created = await invoke(IPC_CHANNELS.createManagedProject, {
+      name: "Recovered", engineId: "phaser-2d", skeletonId: "pixel-dash",
+      autoBootstrapV1: false, bootstrapMode: "template_fast",
+    }) as StudioProjectSnapshot;
+    const projectId = created.project.projectId;
+    expect(created.pointers.previewRev).toBe(1);
+    await expect(invoke(IPC_CHANNELS.listManagedProjects, { mode: "rail" }))
+      .resolves.toContainEqual(expect.objectContaining({ projectId }));
+    const opened = await invoke(IPC_CHANNELS.openProject, {
+      projectDir: created.workspaceDir, autoBootstrapV1: false,
+    }) as StudioProjectSnapshot;
+    const projectSessionId = opened.projectSessionId;
+    expect(projectSessionId).not.toBe(created.projectSessionId);
+    await expect(invoke(IPC_CHANNELS.getProjectState)).resolves.toMatchObject({ project: { projectId }, projectSessionId });
+    const preview = await invoke(IPC_CHANNELS.startPreview, { projectId, projectSessionId }) as { baseUrl: string };
+    expect(controller.getActivePreviewOrigin()).toBe(new URL(preview.baseUrl).origin);
+    const page = await fetch(preview.baseUrl);
+    expect(page.status).toBe(200);
+    expect(await page.text()).toContain("<html");
+    await expect(invoke(IPC_CHANNELS.exportGodotDesktop, { ...request, projectId, projectSessionId }))
+      .rejects.toThrow(/not authorized via native save picker/);
+    expect(requests.filter(method => method === "exportGodotDesktop")).toHaveLength(1);
+    expect(requests.filter(method => method === "setEnginePluginEnabled")).toHaveLength(1);
+    expect(forkWorker).toHaveBeenCalledTimes(2);
+    expect(bridge.getGeneration()).toBe(2);
+  } finally {
+    finish.release();
+    controller.dispose();
+    await bridge.stop();
+    discovery.mockRestore();
+    getAppPathMock.mockReset();
+    showSaveDialogMock.mockReset();
+    forkWorker.mockReset();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 30_000);
 
 async function mockGodotProject(projectDir: string, ac: AbortController) {
   const project = { projectId: "active", name: "Example", engineId: "godot-4", skeletonId: "lantern-hopper" };

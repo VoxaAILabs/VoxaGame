@@ -105,6 +105,8 @@ export async function resolveExternalStagingBaseDir(
 
 export const DEFAULT_WORKER_RPC_TIMEOUT_MS = 120_000;
 export const ENSURE_V1_BOOTSTRAPPED_RPC_TIMEOUT_MS = 360_000;
+const WORKER_FAILURE_WINDOW_MS = 30_000;
+const WORKER_FAILURE_LIMIT = 3;
 
 /**
  * Main-process supervisor for the trusted Press Make Studio UtilityProcess:
@@ -120,6 +122,8 @@ export class StudioWorkerBridge {
   private workerGeneration = 0;
   private startup: Promise<{ pid: number }> | undefined;
   private shutdown?: Promise<void>;
+  private failureTimes: number[] = [];
+  private readonly exitListeners = new Set<() => void>();
   private readonly activeReviews = new Map<string, AbortController>();
   private readonly activePlaySessionOperations = new Map<string, AbortController>();
   private playSessions?: PlaySessionBackend;
@@ -187,7 +191,7 @@ export class StudioWorkerBridge {
 
   private cancelLocal3d({ jobId, projectId, sessionId }: CancelLocal3dRequest) {
     for (const run of this.activeAgentRuns.values()) if (run.local3d && run.turnToken === jobId) run.ac.abort();
-    return this.call("cancelLocal3d", { jobId, projectId, sessionId }, 0);
+    return this.callRunning("cancelLocal3d", { jobId, projectId, sessionId }, 0);
   }
 
   async cancelLocal3dJobs() {
@@ -236,16 +240,38 @@ export class StudioWorkerBridge {
     return this.workerGeneration;
   }
 
+  isRunning(): boolean {
+    return !!this.child && !!this.port && !this.startup && !this.shutdown;
+  }
+
+  onUnexpectedExit(listener: () => void): () => void {
+    this.exitListeners.add(listener);
+    return () => this.exitListeners.delete(listener);
+  }
+
   start(): Promise<{ pid: number }> {
     if (this.shutdown) return Promise.reject(new Error("Studio UtilityProcess is stopping"));
-    return this.startup ??= this.startWorker().finally(() => { this.startup = undefined; });
+    if (this.startup) return this.startup;
+    if (this.child && this.port) return Promise.resolve({ pid: this.child.pid ?? 0 });
+
+    // Expire failures on demand. A healthy worker needs no reset timer or background retry.
+    const now = performance.now();
+    this.failureTimes = this.failureTimes.filter(time => now - time < WORKER_FAILURE_WINDOW_MS);
+    if (this.failureTimes.length >= WORKER_FAILURE_LIMIT) {
+      const retryAfterMs = Math.ceil(this.failureTimes[0]! + WORKER_FAILURE_WINDOW_MS - now);
+      return Promise.reject(Object.assign(
+        new Error(`Studio UtilityProcess repeatedly failed. Retry in ${Math.ceil(retryAfterMs / 1000)}s.`),
+        { code: "STUDIO_WORKER_RESTART_LIMIT", retryAfterMs },
+      ));
+    }
+    this.startup = this.startWorker().catch((error: unknown) => {
+      if (!this.shutdown) this.failureTimes.push(performance.now());
+      throw error;
+    }).finally(() => { this.startup = undefined; });
+    return this.startup;
   }
 
   private async startWorker(): Promise<{ pid: number }> {
-    if (this.child && this.port) {
-      return { pid: this.child.pid ?? 0 };
-    }
-
     const userDataDir = app.getPath("userData");
     const workerTempDir = path.join(userDataDir, "worker-tmp");
     const externalStagingBaseDir = await resolveExternalStagingBaseDir(userDataDir);
@@ -294,11 +320,8 @@ export class StudioWorkerBridge {
     this.child = child;
     this.port = mainPort;
     this.workerGeneration += 1;
-    const playSessions = this.opts.createPlaySessionManager?.((sessionId) => {
-      if (this.port === mainPort) this.safePost({ type: "play_session_closed", sessionId });
-    });
-    if (playSessions) this.playSessions = playSessions;
-
+    let ready = false;
+    let playSessions: PlaySessionBackend | undefined;
     const readyPromise = new Promise<{ pid: number }>((resolve, reject) => {
       const timeout = setTimeout(() => {
         reject(new Error("Studio UtilityProcess failed to report ready within 15s"));
@@ -306,12 +329,16 @@ export class StudioWorkerBridge {
 
       child.once("exit", (code) => {
         clearTimeout(timeout);
-        const exitErr = new Error(`Studio UtilityProcess exited unexpectedly (code=${code})`);
+        const exitErr = this.shutdown
+          ? new Error("Studio UtilityProcess stopped")
+          : new Error(`Studio UtilityProcess exited unexpectedly (code=${code})`);
+        reject(exitErr);
         mainPort.close();
-        if (this.port !== mainPort) {
-          reject(exitErr);
-          return;
-        }
+        if (this.port !== mainPort) return;
+        this.child = null;
+        this.port = null;
+        // Failed starts are counted by start() instead.
+        if (ready && !this.shutdown) this.failureTimes.push(performance.now());
         for (const [, p] of this.pendingRpc) p.reject(exitErr);
         this.pendingRpc.clear();
         for (const [, entry] of this.activePlaytests) entry.ac.abort();
@@ -323,6 +350,7 @@ export class StudioWorkerBridge {
         for (const ac of this.activePlaySessionOperations.values()) ac.abort();
         this.activePlaySessionOperations.clear();
         void playSessions?.closeAll().catch(() => {});
+        delete this.playSessions;
         for (const [, entry] of this.activeAgentRuns) entry.ac.abort();
         this.activeAgentRuns.clear();
         for (const [, entry] of this.activeImageRuns) entry.ac.abort();
@@ -348,14 +376,21 @@ export class StudioWorkerBridge {
           };
           this.persistLocal3dFailure(failedEvent, failureStage);
           for (const fn of this.local3dListeners) {
-            fn(failedEvent);
+            try { fn(failedEvent); } catch { /* Continue disconnecting the other jobs. */ }
           }
         }
         this.local3dJobs.clear();
-        this.child = null;
-        this.port = null;
-        reject(exitErr);
+        if (!this.shutdown) {
+          for (const listener of this.exitListeners) {
+            try { listener(); } catch { /* Isolate subscriber failures. */ }
+          }
+        }
       });
+
+      playSessions = this.opts.createPlaySessionManager?.((sessionId) => {
+        if (this.port === mainPort) this.safePost({ type: "play_session_closed", sessionId });
+      });
+      if (playSessions) this.playSessions = playSessions;
 
       // Replies belong to the port that issued the operation. A replacement
       // UtilityProcess must never receive the previous worker's output.
@@ -372,6 +407,7 @@ export class StudioWorkerBridge {
 
         if (msg.type === "worker_ready") {
           clearTimeout(timeout);
+          ready = true;
           resolve({ pid: msg.pid });
           return;
         }
@@ -874,7 +910,20 @@ export class StudioWorkerBridge {
       }, [workerPort]);
     });
 
-    return readyPromise;
+    try {
+      return await readyPromise;
+    } catch (error) {
+      // A failed init or ready timeout must not leave a usable-looking port behind.
+      if (this.child === child) {
+        this.child = null;
+        this.port = null;
+        mainPort.close();
+        void playSessions?.closeAll().catch(() => {});
+        delete this.playSessions;
+        child.kill();
+      }
+      throw error;
+    }
   }
 
   private safePost(msg: MainToWorkerMessage): void {
@@ -924,7 +973,28 @@ export class StudioWorkerBridge {
     signal?: AbortSignal,
   ): Promise<T> {
     signal?.throwIfAborted();
-    if (!this.port || !this.child) {
+    if (this.shutdown) throw new Error("Studio UtilityProcess is stopping");
+    if (!this.isRunning()) {
+      // Closing the window or draining a dead host must never launch a replacement.
+      if (method === "shutdownHost" || method === "closeProject" || method === "stopPreview" ||
+          (!this.startup && this.workerGeneration === 0)) {
+        throw new Error("Studio UtilityProcess is not running");
+      }
+      await this.start();
+      signal?.throwIfAborted();
+      if (this.shutdown) throw new Error("Studio UtilityProcess is stopping");
+    }
+    // Only wait for recovery before dispatch. Never retry an RPC after posting it.
+    return this.callRunning<T>(method, params, timeoutMs, signal);
+  }
+
+  private async callRunning<T>(
+    method: MainToWorkerRpcRequest["method"],
+    params: unknown,
+    timeoutMs: number,
+    signal?: AbortSignal,
+  ): Promise<T> {
+    if (this.startup || !this.port || !this.child) {
       throw new Error("Studio UtilityProcess is not running");
     }
     const TURN_METHODS = new Set<MainToWorkerRpcRequest["method"]>([
@@ -1074,10 +1144,16 @@ export class StudioWorkerBridge {
   }
 
   stop(): Promise<void> {
-    return this.shutdown ??= this.stopWorker();
+    // Latch shutdown before abort handlers or late callers can request a restart.
+    return this.shutdown ??= Promise.resolve().then(() => this.stopWorker());
   }
 
   private async stopWorker(): Promise<void> {
+    if (this.startup) {
+      // A booting worker cannot acknowledge shutdownHost yet.
+      this.child?.kill();
+      await this.startup.catch(() => {});
+    }
     for (const [, entry] of this.activePlaytests) entry.ac.abort();
     this.activePlaytests.clear();
     for (const [, entry] of this.activeSharedVerifications) entry.ac.abort();
@@ -1095,7 +1171,7 @@ export class StudioWorkerBridge {
     // Keep the port and executor alive until Host has drained its batches and
     // Main has returned all cancelled agent results to the worker.
     const previews = this.cancelLocal3dJobs();
-    const shutdown = this.port && this.child ? this.call("shutdownHost", undefined, 0) : undefined;
+    const shutdown = this.port && this.child ? this.callRunning("shutdownHost", undefined, 0) : undefined;
     const [ack] = await Promise.allSettled([shutdown, previews, ...this.agentSettlements]);
     await Promise.allSettled([
       this.opts.aiRuntime?.disposeAll(),
