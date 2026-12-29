@@ -6,15 +6,21 @@
 
 import * as THREE from "three";
 import { describe, expect, it, vi } from "vitest";
+import { VFX_PRESET_FACTS } from "../../../protocol/src/vfx-preset-facts.js";
 import { computeVisibleObjectBounds } from "../manifest-model-loader.js";
 import {
   M_FS,
   NOISE_TYPES,
   R_FS,
   R_VS,
+  VFX_CURVES,
   VFX_PALETTES,
   VFX_PALETTE_IDS,
   VFX_PRESET_IDS,
+  VFX_PRESET_REGISTRY,
+  VFX_RECIPE_CURVE_PRESETS,
+  VFX_RECIPE_LIMITS,
+  compileVfxRecipe,
   createVfxLabManager,
   evalCurve,
   evalGradient,
@@ -25,9 +31,132 @@ import {
   rng,
   sanitizeVfxRecipe,
   spikesGeo,
+  type VfxLayerSpec,
   type VfxPresetId,
   type VfxScreenCue,
 } from "./index.js";
+
+function countLayers(layers: readonly VfxLayerSpec[]) {
+  const counts = { particles: 0, ribbon: 0, mesh: 0, screen: 0, manga: 0 };
+  let totalParticles = 0;
+  let totalRibbonStrands = 0;
+  for (const layer of layers) {
+    counts[layer.type]++;
+    if (layer.type === "particles") totalParticles += layer.count;
+    if (layer.type === "ribbon") totalRibbonStrands += layer.strands;
+  }
+  return { layers: counts, totalParticles, totalRibbonStrands };
+}
+
+function checkDefinition(input: unknown) {
+  const result = sanitizeVfxRecipe(input);
+  if (!result.ok) throw new Error(result.errors.join("; "));
+  const { definition } = compileVfxRecipe(result.recipe);
+  const { layers, totalParticles, totalRibbonStrands } = countLayers(definition.layers);
+  const spatial = definition.layers.length - layers.screen - layers.manga;
+  expect(result.budget).toMatchObject({
+    pathCount: definition.paths.length,
+    totalPathPoints: definition.paths.reduce((sum, path) => sum + path.points.length, 0),
+    layerCount: definition.layers.length,
+    particleLayerCount: layers.particles,
+    ribbonLayerCount: layers.ribbon,
+    meshLayerCount: layers.mesh,
+    screenLayerCount: layers.screen,
+    mangaLayerCount: layers.manga,
+    spatialLayerCount: spatial,
+    estimatedDrawCalls: spatial,
+    totalParticles,
+    totalRibbonStrands,
+    durationSec: definition.duration,
+  });
+  return result;
+}
+
+describe("effective recipe budgets", () => {
+  it("keeps the lightweight facts in sync with the entire preset registry", () => {
+    const facts = Object.values(VFX_PRESET_REGISTRY).map(({ id, paths, layers, duration }) => {
+      const ends = layers.map((layer) => {
+        if (layer.type !== "particles") return layer.start + layer.dur;
+        const emission = layer.emit === "burst" ? layer.burstSpread : layer.dur;
+        return layer.start + emission + layer.life[1];
+      });
+      return [id, {
+        durationSec: Number(Math.max(duration, ...ends).toFixed(4)),
+        pathPoints: Object.fromEntries(paths.map((path) => [path.id, path.points.length])),
+        ...countLayers(layers),
+      }];
+    });
+    expect(Object.keys(VFX_PRESET_REGISTRY)).toEqual(VFX_PRESET_IDS);
+    expect(VFX_PRESET_FACTS).toEqual(Object.fromEntries(facts));
+    expect(VFX_RECIPE_CURVE_PRESETS).toEqual(VFX_CURVES);
+  });
+
+  describe.each(VFX_PRESET_IDS)("%s", (basePreset) => {
+    const base = getVfxPreset(basePreset);
+    const input = { schemaVersion: 1, id: "derived", name: "Derived", basePreset };
+    const path = { id: "extra_path", points: [[0, 0, 0], [1, 1, 1]] };
+    const layers = [
+      { type: "ribbon", pathId: path.id, strands: 5 },
+      { type: "particles", count: 47, start: 8, emit: "burst", burstSpread: 0.25, life: [1, 2] },
+      { type: "mesh", visible: false },
+      { type: "screen" },
+      { type: "manga" },
+    ];
+
+    it("includes inherited capacity without copying preset data into the document", () => {
+      const { recipe, budget } = checkDefinition(input);
+      expect(recipe.layers).toEqual([]);
+      expect(recipe.paths).toEqual([]);
+      expect(budget.layerCount).toBe(base.layers.length);
+      expect(budget.estimatedDrawCalls).toBeGreaterThan(0);
+    });
+
+    it("appends all layer types and includes late particle tails before duration scaling", () => {
+      const { budget } = checkDefinition({ ...input, layers, paths: [path], durationScale: 2 });
+      expect(budget.layerCount).toBe(base.layers.length + layers.length);
+      expect(budget.durationSec).toBe(10.25);
+    });
+
+    it("replaces layers while retaining preset paths", () => {
+      const { budget } = checkDefinition({ ...input, layers, paths: [path], replaceLayers: true });
+      expect(budget).toMatchObject({
+        layerCount: layers.length, pathCount: base.paths.length + 1, totalParticles: 47, totalRibbonStrands: 5,
+      });
+    });
+
+    it("overrides each inherited path by ID or adds the first path to a pathless preset", () => {
+      for (const original of base.paths.length ? base.paths : [path]) {
+        const points = Array.from({ length: original.points.length + 1 }, (_, i) => [i, 0, 0]);
+        const override = { id: original.id, points };
+        const { budget } = checkDefinition({
+          ...input, paths: [override], layers: [{ type: "ribbon", pathId: override.id }], durationSec: 0.45,
+        });
+        expect(budget.durationSec).toBe(0.45);
+        expect(budget.pathCount).toBe(base.paths.length || 1);
+        const retained = base.paths.filter((p) => p.id !== override.id);
+        expect(budget.totalPathPoints).toBe(retained.reduce((sum, p) => sum + p.points.length, points.length));
+        expect(sanitizeVfxRecipe({ ...input, paths: [override, override] })).toMatchObject({
+          ok: false, issues: [{ code: "DUPLICATE_PATH_ID" }],
+        });
+      }
+    });
+  });
+
+  it("applies the layer cap only to the document and requires spatial replacements", () => {
+    const input = { schemaVersion: 1, id: "beam", name: "Beam", basePreset: "nova-beam" };
+    const layers = Array.from({ length: VFX_RECIPE_LIMITS.maxLayers }, () => ({ type: "mesh" }));
+    expect(checkDefinition(input).budget).toMatchObject({
+      layerCount: 14, spatialLayerCount: 13, totalParticles: 780, estimatedDrawCalls: 13,
+    });
+    expect(checkDefinition({ ...input, layers }).budget.layerCount).toBe(14 + layers.length);
+    expect(sanitizeVfxRecipe({ ...input, layers: [...layers, { type: "mesh" }] })).toMatchObject({
+      ok: false, issues: [{ code: "TOO_MANY_LAYERS" }],
+    });
+    expect(sanitizeVfxRecipe({ ...input, replaceLayers: true, layers: [{ type: "manga" }] })).toMatchObject({
+      ok: false, issues: [{ code: "NO_SPATIAL_LAYERS" }],
+    });
+  });
+});
 
 describe("vfx-lab GPU 3D VFX core & 26 skill presets", () => {
   it("exposes all 26 presets and 10 palettes with valid metadata and spatial layers", () => {
@@ -422,7 +551,7 @@ describe("vfx-lab GPU 3D VFX core & 26 skill presets", () => {
             position: [idx * 2, 0, -idx],
             rotationY: idx * 0.4,
             scale: 1 + idx * 0.1,
-            palette: idx % 2 === 0 ? "ember" : undefined,
+            ...(idx % 2 === 0 ? { palette: "ember" as const } : {}),
             startTime: 0,
           }),
         );

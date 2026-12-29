@@ -5,38 +5,12 @@
  * `@pressmake/core`, and `@pressmake/playtest` share one canonical specification.
  */
 
+import { VFX_PRESET_FACTS, VFX_RECIPE_PRESET_IDS, type VfxPresetId } from "./vfx-preset-facts.js";
+
+export { VFX_RECIPE_PRESET_IDS, type VfxPresetId };
+
 export const VFX_RECIPE_SCHEMA_VERSION = 1 as const;
 
-export const VFX_RECIPE_PRESET_IDS = [
-  "arcane-comet",
-  "crescent-slash",
-  "flame-pillar",
-  "thunder-strike",
-  "mending-aura",
-  "toon-blast",
-  "rift-portal",
-  "spiral-ward",
-  "frost-nova",
-  "nova-beam",
-  "meteor-strike",
-  "petal-storm",
-  "holy-smite",
-  "hex-barrier",
-  "toxic-cloud",
-  "triple-slash",
-  "level-up",
-  "black-hole",
-  "dash-trail",
-  "tidal-geyser",
-  "manga-impact",
-  "speed-rush",
-  "menace-aura",
-  "ink-slash",
-  "fury-mark",
-  "heart-flutter",
-] as const;
-
-export type VfxPresetId = (typeof VFX_RECIPE_PRESET_IDS)[number];
 export type VfxRecipePresetId = VfxPresetId;
 
 export const VFX_RECIPE_PALETTE_IDS = [
@@ -366,6 +340,7 @@ export interface VfxRecipeDocument {
   readonly layers: readonly VfxLayerSpec[];
 }
 
+/** Capacity of the compiled definition, including inherited layers and paths. */
 export interface VfxRecipeBudgetSummary {
   readonly usesBasePreset: boolean;
   readonly basePresetId: VfxPresetId | null;
@@ -381,7 +356,9 @@ export interface VfxRecipeBudgetSummary {
   readonly mangaLayerCount: number;
   readonly totalParticles: number;
   readonly totalRibbonStrands: number;
+  /** Configuration estimate of one draw per spatial layer, independent of live GPU counters. */
   readonly estimatedDrawCalls: number;
+  /** Compiled duration before the spawn-time duration scale. */
   readonly durationSec: number;
   readonly effectiveSurfaceMode: VfxSurfaceMode;
 }
@@ -427,6 +404,7 @@ export const VFX_RECIPE_LIMITS = Object.freeze({
   maxPathPoints: 32,
   coordMin: -25,
   coordMax: 25,
+  // Limits the document's own layers. Preset layers do not consume this allowance.
   maxLayers: 12,
   minParticleCount: 1,
   maxParticleCount: 400,
@@ -549,53 +527,6 @@ function describeValue(value: unknown): string {
   return Array.isArray(value) ? "[array]" : "[object]";
 }
 const PRESET_ID_SET = new Set<string>(VFX_RECIPE_PRESET_IDS);
-// Kept in sync with the built-in runtime definitions by the Three.js conformance tests.
-const BASE_PRESET_PATH_IDS: Readonly<Partial<Record<VfxPresetId, readonly string[]>>> = {
-  "arcane-comet": ["arcane_comet_p0"],
-  "crescent-slash": ["crescent_slash_p0"],
-  "thunder-strike": ["thunder_strike_p0"],
-  "mending-aura": ["mending_aura_p0"],
-  "rift-portal": ["rift_portal_p0"],
-  "spiral-ward": ["spiral_ward_p0"],
-  "nova-beam": ["nova_beam_p0"],
-  "meteor-strike": ["meteor_strike_p0"],
-  "petal-storm": ["petal_storm_p0"],
-  "holy-smite": ["holy_smite_p0"],
-  "hex-barrier": ["hex_barrier_p0"],
-  "triple-slash": ["triple_slash_p0", "triple_slash_p1", "triple_slash_p2"],
-  "level-up": ["level_up_p0"],
-  "dash-trail": ["dash_trail_p0"],
-  "speed-rush": ["speed_rush_p0"],
-  "ink-slash": ["ink_slash_p0"],
-};
-const BASE_PRESET_DURATION_SEC: Readonly<Record<VfxPresetId, number>> = {
-  "arcane-comet": 2.4,
-  "crescent-slash": 1.5,
-  "flame-pillar": 4.8,
-  "thunder-strike": 1.9,
-  "mending-aura": 5.4,
-  "toon-blast": 2.3,
-  "rift-portal": 5.7,
-  "spiral-ward": 6.2,
-  "frost-nova": 2.7,
-  "nova-beam": 3.25,
-  "meteor-strike": 3.2,
-  "petal-storm": 7.4,
-  "holy-smite": 3.35,
-  "hex-barrier": 5,
-  "toxic-cloud": 6.2,
-  "triple-slash": 1.9,
-  "level-up": 2.83,
-  "black-hole": 5.6,
-  "dash-trail": 1.7,
-  "tidal-geyser": 4,
-  "manga-impact": 1.9,
-  "speed-rush": 2.11,
-  "menace-aura": 6.2,
-  "ink-slash": 1.7,
-  "fury-mark": 3.5,
-  "heart-flutter": 5.5,
-};
 const PALETTE_ID_SET = new Set<string>(VFX_RECIPE_PALETTE_IDS);
 const EASE_SET = new Set<string>(VFX_RECIPE_EASE_NAMES);
 const DAYLIGHT_ROLE_SET = new Set<string>(VFX_RECIPE_DAYLIGHT_ROLES);
@@ -630,6 +561,18 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 function roundNum(n: number): number {
   const r = Math.round(n * 10_000) / 10_000;
   return Object.is(r, -0) ? 0 : r;
+}
+
+/** Infer the definition's lifetime, including the last emitted particle's tail. */
+export function inferVfxRecipeDuration(layers: readonly VfxLayerSpec[], baseDuration = 0): number {
+  let end = baseDuration;
+  for (const layer of layers) {
+    const layerEnd = layer.type === "particles"
+      ? layer.start + (layer.emit === "burst" ? layer.burstSpread : layer.dur) + layer.life[1]
+      : layer.start + layer.dur;
+    end = Math.max(end, layerEnd);
+  }
+  return roundNum(Math.min(VFX_RECIPE_LIMITS.maxDurationSec, Math.max(VFX_RECIPE_LIMITS.minDurationSec, end || 1.6)));
 }
 
 function sanitizeNumber(
@@ -1252,8 +1195,7 @@ export function sanitizeVfxRecipe(
 
   // ── Paths ──
   const paths: VfxPathSpec[] = [];
-  const pathIds = new Set<string>();
-  let totalPathPoints = 0;
+  const pathPoints = new Map<string, number>();
 
   if (root.paths !== undefined) {
     if (!Array.isArray(root.paths)) {
@@ -1281,7 +1223,7 @@ export function sanitizeVfxRecipe(
           });
           continue;
         }
-        if (pathIds.has(pid)) {
+        if (pathPoints.has(pid)) {
           issues.push({
             path: `${pPath}.id`,
             code: "DUPLICATE_PATH_ID",
@@ -1326,25 +1268,27 @@ export function sanitizeVfxRecipe(
           );
         }
         const closed = pObj.closed !== undefined ? sanitizeBoolean(pObj.closed, false, `${pPath}.closed`, warnings) : false;
-        pathIds.add(pid);
-        totalPathPoints += pts.length;
+        pathPoints.set(pid, pts.length);
         paths.push({ id: pid, name: pname, points: pts, ...(closed ? { closed: true } : {}) });
       }
     }
   }
 
-  const inheritedPathIds = new Set(basePreset ? (BASE_PRESET_PATH_IDS[basePreset] ?? []) : []);
+  // Document paths override matching IDs. Even layer replacements can use preset paths.
+  const base = basePreset ? VFX_PRESET_FACTS[basePreset] : undefined;
+  for (const [pathId, points] of Object.entries(base?.pathPoints ?? {})) {
+    if (!pathPoints.has(pathId)) pathPoints.set(pathId, points);
+  }
 
-  // ── Layers ──
   const layers: VfxLayerSpec[] = [];
-  let particleLayerCount = 0;
-  let ribbonLayerCount = 0;
-  let meshLayerCount = 0;
-  let screenLayerCount = 0;
-  let mangaLayerCount = 0;
-  let totalParticles = 0;
-  let totalRibbonStrands = 0;
-  let maxLayerEnd = basePreset && !replaceLayers ? BASE_PRESET_DURATION_SEC[basePreset] : 0;
+  const inherited = replaceLayers ? undefined : base;
+  let particleLayerCount = inherited?.layers.particles ?? 0;
+  let ribbonLayerCount = inherited?.layers.ribbon ?? 0;
+  let meshLayerCount = inherited?.layers.mesh ?? 0;
+  let screenLayerCount = inherited?.layers.screen ?? 0;
+  let mangaLayerCount = inherited?.layers.manga ?? 0;
+  let totalParticles = inherited?.totalParticles ?? 0;
+  let totalRibbonStrands = inherited?.totalRibbonStrands ?? 0;
 
   if (root.layers !== undefined) {
     if (!Array.isArray(root.layers)) {
@@ -1424,7 +1368,6 @@ export function sanitizeVfxRecipe(
           );
           const visCurve = sanitizeCurve(lObj.visCurve, VFX_RECIPE_CURVE_PRESETS.down!, `${lPath}.visCurve`, warnings, 1);
           screenLayerCount += 1;
-          maxLayerEnd = Math.max(maxLayerEnd, start + dur);
           layers.push({
             type: "screen",
             id: layerId,
@@ -1450,7 +1393,6 @@ export function sanitizeVfxRecipe(
           const density = sanitizeNumber(lObj.density, 80, 4, 240, `${lPath}.density`, warnings);
           const visCurve = sanitizeCurve(lObj.visCurve, VFX_RECIPE_CURVE_PRESETS.fade!, `${lPath}.visCurve`, warnings, 1);
           mangaLayerCount += 1;
-          maxLayerEnd = Math.max(maxLayerEnd, start + dur);
           layers.push({
             type: "manga",
             id: layerId,
@@ -1484,7 +1426,7 @@ export function sanitizeVfxRecipe(
         if (rawPathId !== undefined && rawPathId !== null) {
           if (typeof rawPathId === "string" && rawPathId.trim().length > 0) {
             pathId = rawPathId.trim();
-            if (!pathIds.has(pathId) && !inheritedPathIds.has(pathId)) {
+            if (!pathPoints.has(pathId)) {
               issues.push({
                 path: `${lPath}.pathId`,
                 code: "UNKNOWN_PATH_ID",
@@ -1705,7 +1647,6 @@ export function sanitizeVfxRecipe(
 
           particleLayerCount += 1;
           totalParticles += count;
-          maxLayerEnd = Math.max(maxLayerEnd, start + (emit === "burst" ? burstSpread : dur) + life[1]);
           layers.push({
             ...baseSpec,
             type: "particles",
@@ -1802,7 +1743,6 @@ export function sanitizeVfxRecipe(
 
           ribbonLayerCount += 1;
           totalRibbonStrands += strands;
-          maxLayerEnd = Math.max(maxLayerEnd, start + dur);
           layers.push({
             ...baseSpec,
             ...surf,
@@ -1866,7 +1806,6 @@ export function sanitizeVfxRecipe(
         }
 
         meshLayerCount += 1;
-        maxLayerEnd = Math.max(maxLayerEnd, start + dur);
         layers.push({
           ...baseSpec,
           ...surf,
@@ -1931,14 +1870,7 @@ export function sanitizeVfxRecipe(
     };
   }
 
-  const inferredDurationSec =
-    explicitDurationSec ??
-    roundNum(
-      Math.min(
-        VFX_RECIPE_LIMITS.maxDurationSec,
-        Math.max(VFX_RECIPE_LIMITS.minDurationSec, maxLayerEnd > 0 ? maxLayerEnd : 1.6),
-      ),
-    );
+  const inferredDurationSec = explicitDurationSec ?? inferVfxRecipeDuration(layers, inherited?.durationSec);
 
   const swatch = deriveSwatch(root.swatch, palette, layers, warnings);
 
@@ -1967,9 +1899,9 @@ export function sanitizeVfxRecipe(
     usesBasePreset: Boolean(basePreset),
     basePresetId: basePreset ?? null,
     replaceLayers: Boolean(replaceLayers),
-    pathCount: paths.length,
-    totalPathPoints,
-    layerCount: layers.length,
+    pathCount: pathPoints.size,
+    totalPathPoints: [...pathPoints.values()].reduce((sum, points) => sum + points, 0),
+    layerCount: spatialLayerCount + screenLayerCount + mangaLayerCount,
     spatialLayerCount,
     particleLayerCount,
     ribbonLayerCount,

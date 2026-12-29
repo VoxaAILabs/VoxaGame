@@ -26,9 +26,11 @@ const ALLOWED_VFX_LAB_FILES = new Set([
   "math.js",
   "path-data.js",
   "presets.js",
+  "recipe-core.js",
   "recipe.js",
   "shaders.js",
   "types.js",
+  "vfx-preset-facts.js",
 ]);
 
 export interface RenderVfxRecipePreviewOptions {
