@@ -86,7 +86,7 @@ const UNSAFE_GDSCRIPT_PATTERNS: ReadonlyArray<{ pattern: RegExp; label: string }
  */
 export async function scanGodotScriptsForUnsafeApis(
   projectDir: string,
-  options?: { signal?: AbortSignal; strict?: boolean },
+  options?: { signal?: AbortSignal; strict?: boolean; strippedDesignConstraints?: boolean },
 ): Promise<Array<{ file: string; message: string }>> {
   const findings: Array<{ file: string; message: string }> = [];
   const ignored = new Set([".git", ".godot", ".pressmake", "node_modules", "build", "dist", "out"]);
@@ -121,6 +121,13 @@ export async function scanGodotScriptsForUnsafeApis(
           .split(/\r?\n/)
           .map((line) => line.replace(/#.*$/, ""))
           .join("\n");
+        if (options?.strippedDesignConstraints && /(["'])res:\/\/design-constraints\.json\1/.test(stripped)) {
+          findings.push({
+            file: rel,
+            message: "res://design-constraints.json is private authoring metadata omitted from game exports. " +
+              "Move gameplay data to a runtime JSON file such as res://data/levels.json and update this reference.",
+          });
+        }
         for (const rule of UNSAFE_GDSCRIPT_PATTERNS) {
           if (rule.pattern.test(stripped)) {
             findings.push({
@@ -689,6 +696,21 @@ export async function stripOfflineArtSourceDir(stagedProjectDir: string, signal?
     if (isOfflineArtSourceEntry(entry.name)) await rm(fullPath, { recursive: true, force: true });
     else await stripOfflineArtSourceDir(fullPath, signal);
   }
+}
+
+/** Only for the temporary export copy, after verifying the complete source digest and before import. */
+export async function prepareGodotExportCopy(stagedProjectDir: string, signal?: AbortSignal) {
+  await stripOfflineArtSourceDir(stagedProjectDir, signal);
+  // Remove the exact root file before Godot evaluates even custom include filters.
+  // A basename exclusion could also suppress legitimate nested runtime data.
+  const metadata = (await readdir(stagedProjectDir, { withFileTypes: true }))
+    .find(entry => entry.isFile() && entry.name === "design-constraints.json");
+  signal?.throwIfAborted();
+  if (metadata) await rm(path.join(stagedProjectDir, metadata.name));
+  return scanGodotScriptsForUnsafeApis(stagedProjectDir, {
+    ...(signal ? { signal } : {}),
+    strippedDesignConstraints: Boolean(metadata),
+  });
 }
 
 interface PresetSection {
@@ -1380,11 +1402,10 @@ export async function exportGodotWeb(
       try {
         await copyWorkspaceNoSymlinks(projectDir, buildWorkDir, opts.signal);
         const builtFromSourceRev = await computeTrackedSourceDigest(buildWorkDir, opts.signal);
-        await stripOfflineArtSourceDir(buildWorkDir, opts.signal);
-        const unsafe = await scanGodotScriptsForUnsafeApis(buildWorkDir);
+        const unsafe = await prepareGodotExportCopy(buildWorkDir, opts.signal);
         if (unsafe.length > 0) {
           throw new Error(
-            `Blocked unsafe GDScript API before Godot export:\n${unsafe.map((u) => `- ${u.file}: ${u.message}`).join("\n")}`,
+            `GDScript checks blocked Godot export:\n${unsafe.map((u) => `- ${u.file}: ${u.message}`).join("\n")}`,
           );
         }
         const presetName = await configureWebExportPreset(buildWorkDir, true);

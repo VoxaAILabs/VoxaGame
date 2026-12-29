@@ -13,13 +13,12 @@ import {
 import {
   copyWorkspaceNoSymlinks,
   OFFLINE_ART_EXPORT_FILTER,
-  stripOfflineArtSourceDir,
+  prepareGodotExportCopy,
   extractGodotErrors,
   pinGodotExecutable,
   type GodotExecutablePin,
   runGodotProcess,
   runIsolatedGodotImport,
-  scanGodotScriptsForUnsafeApis,
   type GodotProcessResult,
   type GodotSandboxPolicy,
 } from "./runner.js";
@@ -746,7 +745,7 @@ export async function atomicSwapDirectory(
  * - Copies verified CAS `sourceDir` into an isolated temp `buildWorkDir` via `copyWorkspaceNoSymlinks`
  *   so live/source workspaces are NEVER mutated.
  * - Verifies `computeTrackedSourceDigest(buildWorkDir)` matches `expectedSourceRev` when supplied.
- * - Runs `scanGodotScriptsForUnsafeApis(buildWorkDir)` and rejects any findings.
+ * - Strips authoring files from the export copy and rejects GDScript findings.
  * - Runs OS-sandboxed `--import` and `--export-release` with `keepUserAppData: false`,
  *   `requireOsSandbox: true`, and read-only `templatesFolder`.
  * - Computes streaming SHA-256 of the staged output and atomically swaps `stageOutDir -> outDir`
@@ -833,13 +832,11 @@ export async function exportGodotDesktop(
             `Godot desktop export sourceRev mismatch: expected ${opts.expectedSourceRev}, got ${builtFromSourceRev}`,
           );
         }
-        await stripOfflineArtSourceDir(buildWorkDir, opts.signal);
-
-        const unsafe = await scanGodotScriptsForUnsafeApis(buildWorkDir);
+        const unsafe = await prepareGodotExportCopy(buildWorkDir, opts.signal);
         if (unsafe.length > 0) {
           throw new GodotDesktopExportError(
             "GODOT_UNSAFE_GDSCRIPT",
-            `Blocked unsafe GDScript API before Godot desktop export:\n${unsafe
+            `GDScript checks blocked Godot desktop export:\n${unsafe
               .map((u) => `- ${u.file}: ${u.message}`)
               .join("\n")}`,
           );
