@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { digest, mediaAdapter, runAuthorLease, type AuthorTool, type TextDeployment } from "../../src/author/index.js";
+import { CloudRouter, digest, mediaAdapter, runAuthorLease, type AuthorTool, type TextDeployment } from "../../src/author/index.js";
 import { deployment, harness, pin, play, secret, signal, stream, write } from "./support.js";
 
 const read = { name: "read_file", path: write.path } as const;
@@ -111,6 +111,48 @@ it("isolates Claude tool blocks by index and counts cached input exactly once", 
     { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 5 } },
     { type: "message_stop" },
   ))).toEqual({ tools: [read, { name: "list_dir" }], usage: 21 });
+});
+
+function providerBatch(provider: TextDeployment["provider"], tools: AuthorTool[]) {
+  const calls = tools.map(({ name, ...args }) => ({ name, args: { payload: JSON.stringify(args) } }));
+  switch (provider) {
+    case "deepseek": return batch(...tools);
+    case "gemini": return sse({ candidates: [{ content: { parts: calls.map(functionCall => ({ functionCall })) },
+      finishReason: "STOP" }], usageMetadata: { totalTokenCount: 73 } });
+    case "codex": return sse({ type: "response.completed", response: { status: "completed", usage: { total_tokens: 73 },
+      output: calls.map(({ name, args }) => ({ type: "function_call", name, arguments: JSON.stringify(args) })) } });
+    case "claude": return sse({ type: "message_start", message: { usage: { input_tokens: 70 } } },
+      ...calls.flatMap(({ name, args }, index) => [
+        { type: "content_block_start", index, content_block: { type: "tool_use", name } },
+        { type: "content_block_delta", index, delta: { partial_json: JSON.stringify(args) } },
+      ]),
+      { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 3 } },
+      { type: "message_stop" });
+  }
+}
+
+const readBatches = (["deepseek", "gemini", "codex", "claude"] as const)
+  .flatMap(provider => [3, 6, 10].map(count => ({ provider, count })));
+it.each(readBatches)("persists $count $provider reads with one heartbeat and one conditional commit", async ({ provider, count }) => {
+  const h = harness();
+  const reads: AuthorTool[] = [read, { name: "list_dir" }, { name: "search_files", query: "jump" }, { name: "read_scene_context" }];
+  const calls = Array.from({ length: count }, (_, i) => reads[i % reads.length]!);
+  const decision = { name: "request_decision", question: "Which speed?" } as const;
+  const current = vi.spyOn(h.control, "current");
+  const commit = vi.spyOn(h.control, "commit");
+  const send = vi.fn(async () => providerBatch(provider, [...calls, decision]));
+  const adapter = deployment(send, provider);
+  h.lease.policy.text.choice = { ...pin, provider, model: adapter.capabilities.model };
+  h.lease.policy.permittedProviders = [provider];
+  const runtime = { ...h.runtime(), router: new CloudRouter([adapter]) };
+  expect((await runAuthorLease(h.launcher, runtime, h.snapshot())).stage).toBe("waiting_decision");
+  expect(send).toHaveBeenCalledOnce();
+  const from = commit.mock.invocationCallOrder[h.commits.findIndex(c => c.settle)]!;
+  const to = commit.mock.invocationCallOrder.at(-2)!;
+  const rpc = [...current.mock.invocationCallOrder, ...commit.mock.invocationCallOrder].filter(n => n > from && n <= to);
+  expect(rpc).toHaveLength(2);
+  expect(h.commits.at(-2)!.checkpoint.phase).toMatchObject({ stage: "reply", reply: { tools: [decision] } });
+  expect(h.commits.at(-2)!.checkpoint.history.map(item => item.tool)).toEqual(calls.map(call => call.name));
 });
 
 it("resumes the paid suffix on the live manifest with the same parent revision", async () => {
@@ -404,4 +446,114 @@ it("commits a valid prefix, rejects a malformed config patch and skips the rest 
       issues: [{ path: "schemaVersion", code: "invalid_literal", message: "Expected 1" }] } },
     { tool: "request_playtest", result: { skipped: true } },
   ]);
+});
+
+it.each(["before write", "after write"])("resumes only the saved suffix %s across read, write and read", async crash => {
+  const h = harness();
+  const send = vi.fn(async () => batch(read, read, write, read, read, play));
+  const prior = h.lease.source.files.find(f => f.path === write.path)!.digest;
+  const access = h.control.access;
+  const reads: string[] = [];
+  h.control.access = fence => ({ read: (hash, signal) => {
+    reads.push(hash);
+    return access(fence).read(hash, signal);
+  } });
+  const commit = h.control.commit;
+  h.control.commit = async (fence, update, signal) => {
+    const saved = await commit(fence, update, signal);
+    if (update.checkpoint.phase.stage === "reply" && !update.settle &&
+        (crash === "after write") === !!update.change) throw Error("SIMULATED_CRASH");
+    return saved;
+  };
+  await expect(runAuthorLease(h.launcher, h.runtime(send), h.snapshot())).rejects.toThrow("SIMULATED_CRASH");
+  const suffix = crash === "after write" ? [read, read, play] : [write, read, read, play];
+  expect(h.lease.checkpoint!.phase).toMatchObject({ stage: "reply", reply: { tools: suffix } });
+  expect(reads).toEqual([prior, prior]);
+  h.control.commit = commit;
+  expect((await runAuthorLease(h.launcher, h.runtime(send), h.reclaim())).stage).toBe("waiting_playtest");
+  const changes = h.commits.filter(c => c.change);
+  expect(changes).toHaveLength(1);
+  const next = changes[0]!.change!.file!.digest;
+  expect(reads).toEqual([prior, prior, next, next]);
+  expect(h.commits.filter(c => c.reserve)).toHaveLength(1);
+  expect(h.commits.filter(c => c.settle)).toHaveLength(1);
+  expect(send).toHaveBeenCalledOnce();
+  const histories = h.commits.filter(c => c.checkpoint.phase.stage === "reply" && !c.settle)
+    .map(c => c.checkpoint.history);
+  expect(histories).toHaveLength(3);
+  expect(histories[0]!.map(e => e.range?.digest)).toEqual([prior, prior]);
+  expect(histories[1]).toMatchObject([{ tool: "write_file", current: { digest: next } }]);
+  expect(histories[2]!.slice(-2).map(e => e.range?.digest)).toEqual([next, next]);
+  expect(JSON.stringify(histories.slice(1))).not.toContain("export const jump = 1;");
+});
+
+it.each(["expired", "conflict", "conditional failure", "read failure"])(
+  "fences a paid batch on %s and resumes it without another submission", async reason => {
+    const h = harness();
+    const send = vi.fn(async () => batch(read, read, write, play));
+    const { access, commit } = h.control;
+    const job = h.lease.job;
+    const expiry = job.leaseExpiresAt;
+    let count = 0;
+    h.control.access = fence => ({ read: async (hash, signal) => {
+      if (++count === 2) {
+        if (reason === "expired") job.leaseExpiresAt = job.claimableAt;
+        if (reason === "conflict") job.checkpointDigest = digest("outside");
+        if (reason === "read failure") throw Error("READ_FAILED");
+      }
+      return access(fence).read(hash, signal);
+    } });
+    h.control.commit = (fence, update, signal) =>
+      reason === "conditional failure" && count === 2 ? Promise.resolve(false) : commit(fence, update, signal);
+    await expect(runAuthorLease(h.launcher, h.runtime(send), h.snapshot()))
+      .rejects.toThrow(reason === "read failure" ? "READ_FAILED" : "STALE_LEASE");
+    expect(h.commits).toHaveLength(2);
+    expect(h.lease.checkpoint!.phase).toMatchObject({ stage: "reply", reply: { tools: [read, read, write, play] } });
+    expect(h.lease.checkpoint!.history).toEqual([]);
+    h.control.commit = commit;
+    job.leaseExpiresAt = expiry;
+    job.checkpointDigest = h.commits.at(-1)!.checkpointDigest;
+    expect((await runAuthorLease(h.launcher, h.runtime(send), h.reclaim())).stage).toBe("waiting_playtest");
+    expect(count).toBe(4);
+    expect(send).toHaveBeenCalledOnce();
+    expect(h.commits.filter(c => c.change)).toHaveLength(1);
+    expect(h.commits.filter(c => c.settle)).toHaveLength(1);
+  });
+
+it("renews a slow batch before the next read and checks the same fence again at commit", async () => {
+  const h = harness();
+  const { access, current } = h.control;
+  const job = h.lease.job;
+  let clock = Date.parse(job.claimableAt);
+  const renew = () => { job.leaseExpiresAt = new Date(clock + 60_000).toISOString(); };
+  renew();
+  const events: string[] = [];
+  h.control.current = (fence, signal) => {
+    if (h.commits.length === 2) {
+      expect(fence.expectedCheckpoint).toBe(h.commits[1]!.checkpointDigest);
+      events.push("heartbeat");
+    }
+    renew();
+    return current(fence, signal);
+  };
+  h.control.access = fence => ({ read: (hash, signal) => {
+    events.push("read");
+    clock += 35_000;
+    return access(fence).read(hash, signal);
+  } });
+  const runtime = { ...h.runtime(async () => batch(read, read, { name: "request_decision", question: "Color?" })),
+    now: () => new Date(clock) };
+  expect((await runAuthorLease(h.launcher, runtime, h.snapshot())).stage).toBe("waiting_decision");
+  expect(events).toEqual(["read", "heartbeat", "read", "heartbeat"]);
+});
+
+it("bounds a repeated paid scan even when a complete batch evicts the preceding read bodies", async () => {
+  const h = harness();
+  h.lease.policy.source.maxBytes = h.lease.policy.source.maxTextBytes = 100_000;
+  const large = { ...write, content: "// " + "x".repeat(32_000) };
+  const send = vi.fn<typeof fetch>(async () => batch(read, read, read, read)).mockResolvedValueOnce(batch(large));
+  await expect(runAuthorLease(h.launcher, h.runtime(send), h.snapshot())).rejects.toThrow("MODEL_NO_PROGRESS");
+  expect(send).toHaveBeenCalledTimes(5);
+  expect(h.lease.checkpoint?.repeatedReads).toBe(3);
+  expect(h.commits.filter(c => c.settle)).toHaveLength(5);
 });

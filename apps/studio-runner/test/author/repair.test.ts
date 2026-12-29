@@ -1,4 +1,6 @@
 import { expect, it, vi } from "vitest";
+import { sha256Hex } from "@pressmake/protocol/node";
+import { fitObservations } from "../../src/author/current-observations.js";
 import { digest, mediaAdapter, runAuthorLease } from "../../src/author/index.js";
 import { BuildDiagnosticsError, RepairExhausted, type IsolatedLauncher, type LaunchRequest } from "../../src/launcher.js";
 import { harness, play, stream, write } from "./support.js";
@@ -145,4 +147,43 @@ it("refuses invented schema errors on a valid config, even in a correctly bound 
   await expect(h.run()).rejects.toThrow("INVALID_OUTPUT");
   expect(h.requests).toHaveLength(2);
   expect(h.lease.checkpoint?.repairCycles).toBeUndefined();
+});
+
+it("focuses a long written module on verified errors without opening an unread diagnostic target", async () => {
+  const h = fixture();
+  const unseen = Buffer.from("export const privateExample = 47;");
+  const hash = sha256Hex(unseen);
+  h.blobs.set(hash, unseen);
+  h.lease.source.files.push({ path: "src/other.ts", usage: "code", digest: hash, bytes: unseen.length });
+  h.lease.sourceManifestDigest = digest(h.lease.source);
+  h.lease.policy.source.maxBytes = h.lease.policy.source.maxTextBytes = 200_000;
+  const access = h.control.access;
+  const reads: string[] = [];
+  h.control.access = fence => ({ read: (digest, signal) => {
+    reads.push(digest);
+    return access(fence).read(digest, signal);
+  } });
+  const padding = "// \u{1F303} sky\n".repeat(2400);
+  const broken = "const result = unknownSkill;";
+  const repaired = "const result = 3;";
+  const diagnostics = [
+    { file: write.path, line: 2401, col: 16, code: "TS2304", message: "Cannot find name." },
+    { file: "src/other.ts", line: 1, col: 1, code: "TS2304", message: "Cannot find name." },
+  ];
+  h.launch.mockImplementationOnce(async (_, request) => {
+    throw new BuildDiagnosticsError({ ...request, code: "BUILD_DIAGNOSTICS", detail: { kind: "tsc", diagnostics } });
+  });
+  h.commands.push({ ...write, content: padding + broken + "\n" + padding }, play,
+    { name: "edit_file", path: write.path, parentRevision: 1, find: broken, replace: repaired }, play);
+  expect((await h.run()).stage).toBe("waiting_playtest");
+  expect(reads).not.toContain(hash);
+  expect(h.requests[1]!.body).not.toContain(broken);
+  const recent = JSON.parse(JSON.parse(h.requests[2]!.body).messages[1].content).recent;
+  for (const projected of [recent, fitObservations(recent, 3200, diagnostics)]) {
+    expect(JSON.stringify(projected)).toContain(broken);
+    expect(JSON.stringify(projected)).not.toContain("privateExample");
+    expect(projected.at(-1).result.diagnostics).toEqual(diagnostics);
+  }
+  expect(h.requests[3]!.body).toContain(repaired);
+  expect(h.requests[3]!.body).not.toContain(broken);
 });
