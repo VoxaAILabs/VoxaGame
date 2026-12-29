@@ -90,3 +90,8 @@ export {
   type VoxaPlayWindowLike,
 } from "./runtime.js";
 export { createPausableTimer } from "./timer.js";
+export {
+  createProgressiveResourceSlot,
+  type ProgressiveResourceOptions,
+  type ProgressiveResourceSlot,
+} from "./progressive-resource.js";

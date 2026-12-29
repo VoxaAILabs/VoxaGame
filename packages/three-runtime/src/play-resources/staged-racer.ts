@@ -135,8 +135,18 @@ export function createStagedKartRacerSlot(
   body.add(standIn.group);
 
   let upgradedHandle: HeroPresentationHandle | null = null;
+  let epoch = 0;
+  const retired = new WeakSet<HeroPresentationHandle>();
   let disposed = false;
   let lastMotion: HeroMotionState | null = null;
+
+  function release(handle: HeroPresentationHandle): void {
+    if (handle === upgradedHandle || retired.has(handle)) return;
+    retired.add(handle);
+    // The handle owns its asset-cache leases. Never traverse and free shared meshes here.
+    try { handle.root.removeFromParent(); } catch { /* Detached before Three fires removed. */ }
+    try { handle.dispose(); } catch { /* Keep the winning binding even if cleanup fails. */ }
+  }
 
   const applyShadowFlag = (obj: THREE.Object3D, castShadow: boolean): void => {
     obj.traverse((child) => {
@@ -171,35 +181,51 @@ export function createStagedKartRacerSlot(
       }
     },
     async upgradeWith(loadHandle, upgradeOpts) {
+      const version = ++epoch;
+      const current = () => !disposed && version === epoch && !upgradeOpts?.signal?.aborted;
+      let handle: HeroPresentationHandle;
       try {
-        const handle = await loadHandle;
-        if (disposed || upgradeOpts?.signal?.aborted) {
-          handle.dispose();
-          return null;
-        }
+        handle = await loadHandle;
+      } catch {
+        return null;
+      }
+      if (!current() || retired.has(handle)) {
+        release(handle);
+        return null;
+      }
+      if (handle === upgradedHandle) return handle;
+
+      const previous = upgradedHandle;
+      const placeholder = standIn;
+      const oldRoot = previous?.root ?? placeholder!.group;
+      try {
         if (upgradeOpts?.castShadow === false) {
           applyShadowFlag(handle.root, false);
         }
-        // Re-parent handle.root under our stable body pivot at local identity so world pose & VFX domes remain seamless.
         handle.root.position.set(0, 0, 0);
         handle.root.rotation.set(0, 0, 0);
         handle.root.scale.set(1, 1, 1);
-        body.add(handle.root);
-        upgradedHandle = handle;
-
-        if (standIn) {
-          standIn.dispose();
-          standIn = null;
-        }
-        if (lastMotion) {
-          handle.setMotion(lastMotion);
-        }
-        upgradeOpts?.onUpgraded?.(handle);
-        return handle;
+        if (lastMotion) handle.setMotion(lastMotion);
+        // Motion and Three's removed/added events can synchronously invalidate the request.
+        if (current()) body.remove(oldRoot);
+        if (current()) body.add(handle.root);
       } catch {
-        // Keep stand-in active cleanly if background upgrade fails or is aborted.
+        // An added listener can throw after the new root is already attached.
+        release(handle);
+      }
+      if (!current() || retired.has(handle) || handle.root.parent !== body) {
+        release(handle);
+        if (!disposed && oldRoot.parent !== body) body.add(oldRoot);
         return null;
       }
+
+      upgradedHandle = handle;
+      standIn = null;
+      if (previous) release(previous);
+      placeholder?.dispose();
+      if (disposed) return null;
+      try { upgradeOpts?.onUpgraded?.(handle); } catch { /* Observers cannot veto a completed swap. */ }
+      return disposed ? null : handle;
     },
     dispose(): void {
       if (disposed) return;
@@ -209,8 +235,9 @@ export function createStagedKartRacerSlot(
         standIn = null;
       }
       if (upgradedHandle) {
-        upgradedHandle.dispose();
+        const handle = upgradedHandle;
         upgradedHandle = null;
+        release(handle);
       }
       root.removeFromParent();
     },

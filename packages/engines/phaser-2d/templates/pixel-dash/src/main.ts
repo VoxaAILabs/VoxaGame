@@ -106,7 +106,7 @@ function clearInputs(): void {
   keyState.queuedDash = false;
 }
 
-function readInputs(): SimInput {
+function readInputs(): Required<SimInput> {
   const dash = keyState.queuedDash;
   if (dash) keyState.queuedDash = false;
   return {
@@ -323,11 +323,6 @@ function renderUpgradeChoices(): void {
     const desc = document.createElement("span");
     desc.textContent = localized?.desc ?? up.desc;
     btn.append(title, desc);
-    btn.addEventListener("click", (e) => {
-      void voxaPlay.notifyUserGesture(e);
-      if (!voxaPlay.audio.muted) void audio.unlock();
-      handleEvents(sim.selectUpgrade(up.id));
-    });
     upgradeListEl.appendChild(btn);
   }
 }
@@ -396,7 +391,7 @@ function applyLocale(nextLocale: GameLocale): void {
   syncUI();
 }
 applyLocale(locale);
-subscribeLocaleChanges(applyLocale);
+const unsubscribeLocale = subscribeLocaleChanges(applyLocale);
 
 if (backdropSlot) {
   menuEl.dataset.backdropHash = backdropSlot.adoptedHash;
@@ -412,7 +407,34 @@ if (backdropSlot) {
   }
 }
 
-const game = new Phaser.Game({
+// Phaser 3's default start installs an anonymous visibility listener and replaces
+// window.onblur/onfocus. Keep the same loop and events with mount-owned listeners.
+class PixelDashGame extends Phaser.Game {
+  override isRunning = false;
+
+  protected override start(): void {
+    this.isRunning = true;
+    this.config.postBoot(this);
+    this.loop.start(this.step.bind(this));
+    const events = Phaser.Core.Events;
+    this.events.on(events.HIDDEN, this.onHidden, this);
+    this.events.on(events.VISIBLE, this.onVisible, this);
+    this.events.on(events.BLUR, this.onBlur, this);
+    this.events.on(events.FOCUS, this.onFocus, this);
+    const { resources } = voxaPlay;
+    resources.addListener(document, "visibilitychange", () => {
+      if (document.hidden) clearInputs();
+      this.events.emit(document.hidden ? events.HIDDEN : events.VISIBLE);
+    });
+    resources.addListener(window, "blur", () => {
+      clearInputs();
+      this.events.emit(events.BLUR);
+    });
+    resources.addListener(window, "focus", () => this.events.emit(events.FOCUS));
+  }
+}
+
+const game = new PixelDashGame({
   // The game owns its Web Audio graph. Avoid a second Phaser context.
   audio: { noAudio: true },
   type: Phaser.AUTO,
@@ -426,11 +448,11 @@ const game = new Phaser.Game({
 });
 
 let hudRafId = 0;
-let isTornDown = false;
+let gameDestroyed = false;
 let isExternallyPaused = false;
 
 function hudRaf(): void {
-  if (isTornDown) return;
+  if (voxaPlay.disposed) return;
   if (!isExternallyPaused && sim.state.phase === "playing") syncUI();
   if (!isExternallyPaused) {
     hudRafId = window.requestAnimationFrame(hudRaf);
@@ -446,7 +468,29 @@ const doRestart = () => {
   handleEvents(evs);
 };
 
-let cleanupPreviewBridge: (() => void) | null = null;
+function pausePlay(): void {
+  isExternallyPaused = true;
+  window.cancelAnimationFrame(hudRafId);
+  hudRafId = 0;
+  toastTimer.pause();
+  touchHintTimer.pause();
+  phaserScene.setExternalPaused(true);
+}
+
+function resumePlay(): void {
+  if (!isExternallyPaused || voxaPlay.disposed) return;
+  isExternallyPaused = false;
+  toastTimer.resume();
+  touchHintTimer.resume();
+  phaserScene.setExternalPaused(false);
+  hudRafId = window.requestAnimationFrame(hudRaf);
+}
+
+function startRun(): void {
+  const events = sim.start();
+  phaserScene.handleJuiceEvents(events);
+  handleEvents(events);
+}
 
 const voxaPlay = createVoxaPlayRuntime({
   declarations: VOXA_PLAY_DECLARATIONS,
@@ -465,53 +509,48 @@ const voxaPlay = createVoxaPlayRuntime({
   },
   hooks: {
     onStart: (mode) => {
+      resumePlay();
       if (mode === "instant" && sim.state.phase === "menu") {
-        handleEvents(sim.start());
+        startRun();
         return { started: true };
       }
     },
-    onPause: () => {
-      isExternallyPaused = true;
-      if (hudRafId) {
-        window.cancelAnimationFrame(hudRafId);
-        hudRafId = 0;
-      }
-      toastTimer.pause();
-      touchHintTimer.pause();
-      phaserScene.setExternalPaused(true);
+    onPause: pausePlay,
+    onContextLost: pausePlay,
+    onResume: resumePlay,
+    onClearInputs: () => {
+      clearInputs();
+      if (voxaPlay.disposed) pausePlay();
     },
-    onResume: () => {
-      if (isTornDown) return;
-      isExternallyPaused = false;
-      toastTimer.resume();
-      touchHintTimer.resume();
-      phaserScene.setExternalPaused(false);
-      if (!hudRafId) {
-        hudRafId = window.requestAnimationFrame(hudRaf);
-      }
-    },
-    onClearInputs: clearInputs,
     onReplay: () => {
+      resumePlay();
       doRestart();
     },
     onTeardown: () => {
-      isTornDown = true;
-      isExternallyPaused = true;
-      if (hudRafId) {
-        window.cancelAnimationFrame(hudRafId);
-        hudRafId = 0;
-      }
       toastTimer.cancel();
       touchHintTimer.cancel();
-      cleanupPreviewBridge?.();
-      cleanupPreviewBridge = null;
+      if (gameDestroyed) return;
       disposePhaserGame(game, { forceLoseContext: true, removeCanvas: true });
+      // Phaser defers destroy to the start of its next step. A hidden mount
+      // may never get another RAF, so drain that step before DISPOSED.
+      if (game.isRunning && !gameDestroyed) game.step(performance.now(), 0);
     },
   },
 });
 
+const { resources } = voxaPlay;
+resources.addCleanup(unsubscribeLocale);
+game.events.once(Phaser.Core.Events.READY, () => {
+  // Begin after core scene creation without waiting for a render or any optional image.
+  phaserScene.events.once(Phaser.Scenes.Events.CREATE, () => phaserScene.loadEnhancements(resources));
+});
+game.events.once(Phaser.Core.Events.DESTROY, () => {
+  gameDestroyed = true;
+  voxaPlay.dispose();
+});
+
 game.events.on(Phaser.Core.Events.POST_RENDER, () => {
-  if (isTornDown) return;
+  if (voxaPlay.disposed) return;
   if (!phaserScene.isSceneReady()) return;
   const canvas = game.canvas;
   voxaPlay.afterRenderFrame(canvas);
@@ -521,28 +560,47 @@ game.events.on(Phaser.Core.Events.POST_RENDER, () => {
 
 hudRafId = window.requestAnimationFrame(hudRaf);
 
-document.getElementById("btn-start")!.addEventListener("click", (e) => {
+function bindInput<K extends keyof WindowEventMap>(
+  target: EventTarget,
+  type: K,
+  listener: (event: WindowEventMap[K]) => void,
+  options?: AddEventListenerOptions,
+): void {
+  resources.addListener(target, type, event => {
+    if (!voxaPlay.paused && !voxaPlay.disposed) listener(event as WindowEventMap[K]);
+  }, options);
+}
+
+bindInput(upgradeListEl, "click", e => {
+  const id = e.target instanceof Element ? e.target.closest<HTMLElement>(".upgrade-btn")?.dataset.upgradeId : null;
+  const upgrade = DASH_UPGRADES.find(up => up.id === id);
+  if (!upgrade || sim.state.phase !== "upgrade") return;
+  void voxaPlay.notifyUserGesture(e);
+  if (!voxaPlay.audio.muted) void audio.unlock();
+  handleEvents(sim.selectUpgrade(upgrade.id));
+});
+
+bindInput(document.getElementById("btn-start")!, "click", (e) => {
   (e.currentTarget as HTMLElement | null)?.blur();
   void voxaPlay.notifyUserGesture(e);
   if (!voxaPlay.audio.muted) void audio.unlock();
-  handleEvents(sim.start());
+  startRun();
 });
 
-document.getElementById("btn-restart")!.addEventListener("click", doRestart);
-document.getElementById("btn-hud-restart")!.addEventListener("click", doRestart);
+bindInput(document.getElementById("btn-restart")!, "click", doRestart);
+bindInput(document.getElementById("btn-hud-restart")!, "click", doRestart);
 
 const toggleMute = (ev?: Event) => {
   const nextMuted = !audio.isMuted();
   void voxaPlay.audio.setMuted(nextMuted, ev);
   syncMuteUI();
 };
-muteBtnEl.addEventListener("click", (e) => {
+bindInput(muteBtnEl, "click", (e) => {
   (e.currentTarget as HTMLElement | null)?.blur();
   toggleMute(e);
 });
 
-window.addEventListener("keydown", (e) => {
-  if (isExternallyPaused || isTornDown) return;
+bindInput(window, "keydown", (e) => {
   void voxaPlay.notifyUserGesture(e);
   if (!voxaPlay.audio.muted) void audio.unlock();
   if (e.code === "ArrowLeft" || e.code === "KeyA") { e.preventDefault(); keyState.left = true; }
@@ -551,12 +609,12 @@ window.addEventListener("keydown", (e) => {
   if (e.code === "ArrowUp" || e.code === "KeyW") {
     e.preventDefault();
     keyState.up = true;
-    if (sim.state.phase === "menu") handleEvents(sim.start());
+    if (sim.state.phase === "menu") startRun();
   }
   if (e.code === "Space") {
     e.preventDefault();
     keyState.space = true;
-    if (sim.state.phase === "menu") handleEvents(sim.start());
+    if (sim.state.phase === "menu") startRun();
   }
   if (e.code === "ShiftLeft" || e.code === "ShiftRight" || e.code === "KeyX" || e.code === "KeyK") {
     e.preventDefault();
@@ -572,7 +630,7 @@ window.addEventListener("keydown", (e) => {
   }
 });
 
-window.addEventListener("keyup", (e) => {
+bindInput(window, "keyup", (e) => {
   if (e.code === "ArrowLeft" || e.code === "KeyA") keyState.left = false;
   if (e.code === "ArrowRight" || e.code === "KeyD") keyState.right = false;
   if (e.code === "ArrowDown" || e.code === "KeyS") keyState.down = false;
@@ -583,7 +641,6 @@ window.addEventListener("keyup", (e) => {
 function bindTouch(id: string, key: "touchLeft" | "touchRight" | "touchJump"): void {
   const el = document.getElementById(id)!;
   const on = (e: Event) => {
-    if (isExternallyPaused || isTornDown) return;
     if (e.cancelable) e.preventDefault();
     void voxaPlay.notifyUserGesture(e);
     if (!voxaPlay.audio.muted) void audio.unlock();
@@ -594,20 +651,19 @@ function bindTouch(id: string, key: "touchLeft" | "touchRight" | "touchJump"): v
     if (e.cancelable) e.preventDefault();
     keyState[key] = false;
   };
-  el.addEventListener("pointerdown", on);
-  el.addEventListener("pointerup", off);
-  el.addEventListener("pointercancel", off);
-  el.addEventListener("pointerleave", off);
-  el.addEventListener("touchstart", on, { passive: false });
-  el.addEventListener("touchend", off, { passive: false });
-  el.addEventListener("touchcancel", off, { passive: false });
+  bindInput(el, "pointerdown", on);
+  bindInput(el, "pointerup", off);
+  bindInput(el, "pointercancel", off);
+  bindInput(el, "pointerleave", off);
+  bindInput(el, "touchstart", on, { passive: false });
+  bindInput(el, "touchend", off, { passive: false });
+  bindInput(el, "touchcancel", off, { passive: false });
 }
 bindTouch("touch-left", "touchLeft");
 bindTouch("touch-right", "touchRight");
 bindTouch("touch-boost", "touchJump");
 
-document.getElementById("touch-dash")!.addEventListener("pointerdown", (e) => {
-  if (isExternallyPaused || isTornDown) return;
+bindInput(document.getElementById("touch-dash")!, "pointerdown", (e) => {
   if (e.cancelable) e.preventDefault();
   void voxaPlay.notifyUserGesture(e);
   if (!voxaPlay.audio.muted) void audio.unlock();
@@ -616,7 +672,7 @@ document.getElementById("touch-dash")!.addEventListener("pointerdown", (e) => {
 });
 
 // Clean-cover hook for Studio cover captures
-window.addEventListener("pressmake:capture-clean-cover", (ev: Event) => {
+resources.addListener(window, "pressmake:capture-clean-cover", (ev: Event) => {
   const detail = (ev as CustomEvent<{ active?: boolean }>).detail;
   const active = Boolean(detail?.active);
   if (active) {
@@ -626,20 +682,16 @@ window.addEventListener("pressmake:capture-clean-cover", (ev: Event) => {
   }
 });
 
-window.addEventListener("blur", clearInputs);
-window.addEventListener("visibilitychange", () => {
-  if (document.hidden) clearInputs();
-});
-window.addEventListener("resize", () => syncUI());
+resources.addListener(window, "resize", syncUI);
 syncMuteUI();
 syncUI();
 
-window.addEventListener("pagehide", (event) => {
-  if (event.persisted) return;
+resources.addListener(window, "pagehide", (event) => {
+  if ((event as PageTransitionEvent).persisted) return;
   voxaPlay.dispose();
 });
 
-cleanupPreviewBridge = initDormantPreviewBridge({
+resources.addCleanup(initDormantPreviewBridge({
   sim,
   recent,
   specs: configFile.specs as readonly TuningSpecLike[],
@@ -654,7 +706,7 @@ cleanupPreviewBridge = initDormantPreviewBridge({
     phaserScene.handleJuiceEvents(evs);
     handleEvents(evs);
   },
-});
+}));
 
 declare global {
   interface Window {
@@ -668,7 +720,7 @@ declare global {
   }
 }
 
-window.__PRESSMAKE__ = {
+const hook: NonNullable<Window["__PRESSMAKE__"]> = {
   schemaVersion: 1,
   getSnapshot() {
     const s = sim.state;
@@ -697,6 +749,7 @@ window.__PRESSMAKE__ = {
         deaths: s.deaths,
         wallSliding: s.player.wallSlideDir !== 0,
         heroTextureLoaded: phaserScene.isHeroTextureLoaded(),
+        skylineLoaded: phaserScene.isSkylineLoaded(),
         heroAnimState: heroAnim.state,
         heroTextureKey: heroAnim.textureKey,
         heroRotationRad: Math.round(heroAnim.rotationRad * 1000) / 1000,
@@ -713,12 +766,14 @@ window.__PRESSMAKE__ = {
     };
   },
   reset(seed?: number) {
+    if (voxaPlay.paused || voxaPlay.disposed) return;
     clearInputs();
     const evs = sim.restart(seed ?? initialSeed, false);
     phaserScene.handleJuiceEvents(evs);
     handleEvents(evs);
   },
   step(ticks: number, simInput?: Partial<SimInput>) {
+    if (voxaPlay.paused || voxaPlay.disposed) return;
     const held = readInputs();
     const merged: SimInput = {
       left: simInput?.left ?? held.left,
@@ -740,8 +795,12 @@ window.__PRESSMAKE__ = {
     syncUI();
   },
   applyConfigPatch(patch: Partial<DashTuningValues>) {
+    if (voxaPlay.paused || voxaPlay.disposed) return;
     sim.applyTuningPatch(patch);
   },
 };
 
-void game;
+window.__PRESSMAKE__ = hook;
+resources.addCleanup(() => {
+  if (window.__PRESSMAKE__ === hook) delete window.__PRESSMAKE__;
+});

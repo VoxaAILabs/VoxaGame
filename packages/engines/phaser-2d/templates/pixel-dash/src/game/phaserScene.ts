@@ -1,5 +1,10 @@
 import Phaser from "phaser";
 import {
+  createProgressiveResourceSlot,
+  type ManagedLifecycleResources,
+  type ProgressiveResourceSlot,
+} from "@pressmake/game-sdk/voxa-play";
+import {
   FEEL_PRESETS,
   createFixedStepPresentation,
   createJuice2D,
@@ -127,6 +132,71 @@ export interface PixelDashAssetUrls {
   jumpPadCompressedUrl?: string;
   jumpPadExtendedUrl?: string;
   portalUrl?: string;
+}
+
+function loadFrame(url: string, signal: AbortSignal): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    const clear = () => {
+      image.onload = image.onerror = null;
+      signal.removeEventListener("abort", cancel);
+    };
+    const cancel = () => {
+      clear();
+      image.removeAttribute("src");
+      reject(new Error("Optional frame unavailable"));
+    };
+    signal.addEventListener("abort", cancel, { once: true });
+    image.onerror = cancel;
+    image.onload = () => {
+      clear();
+      resolve(image);
+    };
+    image.src = url;
+  });
+}
+
+// Same feet anchor and frame size as the authored art, including its dash ghosts.
+function drawFallbackFox(): HTMLCanvasElement {
+  const canvas = document.createElement("canvas");
+  canvas.width = 192;
+  canvas.height = 128;
+  const ctx = canvas.getContext("2d")!;
+  const colors: Record<string, string> = {
+    "#": "#191630", o: "#ff8134", w: "#fff1cc", r: "#f32c55", b: "#363961", c: "#61f8ff",
+  };
+  const rows = [
+    "        ##       ##",
+    "        #o#     #o#",
+    "        #ow#####wo#",
+    "        #owooooowo#",
+    "        #ooooooooo#",
+    "       #ooooo##ooo#",
+    "       #ooooo#cooo###",
+    "       #owwoowwwww###",
+    "        #wwwwwwwww#",
+    "  #rrr##r#########",
+    "   ###rr#rrrrrrr#",
+    "##    ##boowwwb#",
+    "#w##   #boowwwbo#",
+    "#www####boowwwbo#",
+    " #woooo#boowww##",
+    "  #ooooo#bbbbbb#",
+    "   #####bb###bb#",
+    "       #bb# #bb#",
+    "       #cc## #cc##",
+    "       ##### #####",
+  ];
+  rows.forEach((row, y) => {
+    for (let x = 0; x < row.length; x++) {
+      const color = colors[row[x]!];
+      if (color) {
+        ctx.fillStyle = color;
+        ctx.fillRect(21 + x * 6, 6 + y * 6, 6, 6);
+      }
+    }
+  });
+  return canvas;
 }
 
 export interface ProjectedObject {
@@ -495,6 +565,7 @@ export class PixelDashScene extends Phaser.Scene {
   private heroLoaded = false;
   private sceneReady = false;
   private externalPaused = false;
+  private readonly enhancements: ProgressiveResourceSlot<HTMLImageElement>[] = [];
   private skipNextDelta = false;
   private selectedObjectId: string | null = null;
   private scarfColorHex = 0xd92638;
@@ -627,19 +698,6 @@ export class PixelDashScene extends Phaser.Scene {
 
   preload(): void {
     const heroUrl = this.assetUrls.heroUrl ?? "./assets/hero-fox.png";
-    const heroIdle1Url = this.assetUrls.heroIdle1Url ?? "./assets/hero-fox-idle-1.png";
-    const heroRunUrls = this.assetUrls.heroRunUrls ?? [
-      "./assets/hero-fox-run-0.png",
-      "./assets/hero-fox-run-1.png",
-      "./assets/hero-fox-run-2.png",
-      "./assets/hero-fox-run-3.png",
-      "./assets/hero-fox-run-4.png",
-      "./assets/hero-fox-run-5.png",
-    ];
-    const heroJumpUrl = this.assetUrls.heroJumpUrl ?? "./assets/hero-fox-jump.png";
-    const heroFallUrl = this.assetUrls.heroFallUrl ?? "./assets/hero-fox-fall.png";
-    const heroDashUrl = this.assetUrls.heroDashUrl ?? "./assets/hero-fox-dash.png";
-    const skylineUrl = this.assetUrls.skylineUrl ?? "./assets/skyline-bg.webp";
     const crystalUrl = this.assetUrls.crystalUrl ?? "./assets/dash-crystal.png";
     const jumpPadUrl = this.assetUrls.jumpPadUrl ?? "./assets/jump-pad-idle.png";
     const jumpPadCompressedUrl = this.assetUrls.jumpPadCompressedUrl ?? "./assets/jump-pad-compressed.png";
@@ -647,14 +705,6 @@ export class PixelDashScene extends Phaser.Scene {
     const portalUrl = this.assetUrls.portalUrl ?? "./assets/neon-portal.png";
 
     this.load.image("hero-fox", heroUrl);
-    this.load.image("hero-fox-idle-1", heroIdle1Url);
-    for (let i = 0; i < HERO_RUN_FRAME_COUNT; i++) {
-      this.load.image(`hero-fox-run-${i}`, heroRunUrls[i] ?? `./assets/hero-fox-run-${i}.png`);
-    }
-    this.load.image("hero-fox-jump", heroJumpUrl);
-    this.load.image("hero-fox-fall", heroFallUrl);
-    this.load.image("hero-fox-dash", heroDashUrl);
-    this.load.image("skyline-bg", skylineUrl);
     this.load.image("dash-crystal", crystalUrl);
     this.load.image("jump-pad", jumpPadUrl);
     this.load.image("jump-pad-compressed", jumpPadCompressedUrl);
@@ -662,23 +712,50 @@ export class PixelDashScene extends Phaser.Scene {
     this.load.image("neon-portal", portalUrl);
   }
 
+  /** Once core sprites exist, each optional frame can arrive independently. */
+  loadEnhancements(resources: ManagedLifecycleResources): void {
+    if (this.enhancements.length || !this.sceneReady) return;
+    const urls = this.assetUrls;
+    const request = (key: string, url?: string) => {
+      const slot = createProgressiveResourceSlot<HTMLImageElement>(resources, {
+        swap: (image) => {
+          if (!this.textures.addImage(key, image)) throw new Error("Duplicate frame");
+          if (key === "skyline-bg") {
+            const { width, height } = this.cameras.main;
+            this.skylineTile = this.add.tileSprite(0, 0, width, height, key)
+              .setOrigin(0, 0).setDepth(0).setScrollFactor(0);
+          }
+        },
+        release: (image) => {
+          if (this.textures?.exists(key) && this.textures.get(key).getSourceImage() === image) {
+            this.textures.remove(key);
+          }
+          image.removeAttribute("src");
+        },
+      });
+      this.enhancements.push(slot);
+      slot.setPaused(this.externalPaused);
+      void slot.request(signal => loadFrame(url ?? `./assets/${key}.png`, signal));
+    };
+    request("skyline-bg", urls.skylineUrl ?? "./assets/skyline-bg.webp");
+    request("hero-fox-idle-1", urls.heroIdle1Url);
+    for (let i = 0; i < HERO_RUN_FRAME_COUNT; i++) request(`hero-fox-run-${i}`, urls.heroRunUrls?.[i]);
+    request("hero-fox-jump", urls.heroJumpUrl);
+    request("hero-fox-fall", urls.heroFallUrl);
+    request("hero-fox-dash", urls.heroDashUrl);
+  }
+
   create(): void {
+    const shutdown = () => {
+      this.sceneReady = false;
+      for (const slot of this.enhancements.splice(0)) slot.dispose();
+    };
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, shutdown);
+    this.events.once(Phaser.Scenes.Events.DESTROY, shutdown);
+    this.heroLoaded = this.textures.exists("hero-fox");
+    if (!this.heroLoaded) this.textures.addCanvas("hero-fox", drawFallbackFox());
     this.pixelArtBaked = bakeAllPixelDashTextures(this);
-    this.heroLoaded = this.textures.exists("hero-fox") || this.textures.exists("hero-fox-dash");
-
-    const w = this.cameras.main.width || 1280;
-    const h = this.cameras.main.height || 720;
-
     this.farBgGfx = this.add.graphics().setDepth(-1).setScrollFactor(0);
-
-    // Primary cinematic illustrated rain-night cyberpunk skyline parallax layer!
-    if (this.textures.exists("skyline-bg")) {
-      this.skylineTile = this.add
-        .tileSprite(0, 0, w, h, "skyline-bg")
-        .setOrigin(0, 0)
-        .setDepth(0)
-        .setScrollFactor(0);
-    }
 
     this.hoverCarGfx = this.add.graphics().setDepth(1.2).setScrollFactor(0);
     this.worldGfx = this.add.graphics().setDepth(3.5);
@@ -688,12 +765,9 @@ export class PixelDashScene extends Phaser.Scene {
 
     // Pooled translucent cyan/pink dash afterimage sprites using the real hero-fox-dash art!
     this.dashGhostSprites = [];
-    const defaultGhostKey = this.textures.exists("hero-fox-dash")
-      ? ensureRealSpriteGhostTexture(this, "hero-fox-dash", "cyan")
-      : "hero-fox";
     for (let i = 0; i < this.dashGhosts.length; i++) {
       const img = this.add
-        .image(0, 0, defaultGhostKey)
+        .image(0, 0, "hero-fox")
         .setOrigin(0.5, 0.985)
         .setDepth(6.5)
         .setVisible(false);
@@ -701,18 +775,10 @@ export class PixelDashScene extends Phaser.Scene {
     }
 
     // Hero pixel-art sprite anchored cleanly at feet on uniform 192x128 baseline (origin 0.5, 0.985)
-    const initialHeroTex = this.textures.exists("hero-fox")
-      ? "hero-fox"
-      : this.textures.exists("hero-fox-dash")
-        ? "hero-fox-dash"
-        : null;
-    if (initialHeroTex) {
-      this.heroSprite = this.add
-        .image(90, 360, initialHeroTex)
-        .setOrigin(0.5, 0.985)
-        .setScale(HERO_BASE_SCALE)
-        .setDepth(8);
-    }
+    this.heroSprite = this.add.image(90, 360, "hero-fox")
+      .setOrigin(0.5, 0.985)
+      .setScale(HERO_BASE_SCALE)
+      .setDepth(8);
 
     this.cameras.main.setBackgroundColor("#121329");
     this.rebuildWorldSprites();
@@ -837,6 +903,7 @@ export class PixelDashScene extends Phaser.Scene {
 
   isSceneReady(): boolean { return this.sceneReady; }
   isHeroTextureLoaded(): boolean { return this.heroLoaded; }
+  isSkylineLoaded(): boolean { return this.skylineTile !== null; }
   getHeroAnimResolution(): HeroAnimResolution { return { ...this.lastHeroAnim }; }
   getHeroRotationRad(): number { return this.lastHeroAnim.rotationRad; }
   setSelectedObjectId(id: string | null): void { this.selectedObjectId = id; }
@@ -905,6 +972,7 @@ export class PixelDashScene extends Phaser.Scene {
 
     for (const ev of events) {
       if (ev.event === "game_start" || ev.event === "game_restart") {
+        this.accumMs = 0;
         this.juice.reset();
         this.particlePool.clear();
         this.resetPresentationToSim();
@@ -1227,6 +1295,7 @@ export class PixelDashScene extends Phaser.Scene {
 
   setExternalPaused(paused: boolean): void {
     this.externalPaused = paused;
+    for (const slot of this.enhancements) slot.setPaused(paused);
     this.accumMs = 0;
     if (!paused) {
       this.skipNextDelta = true;
@@ -1956,13 +2025,8 @@ export class PixelDashScene extends Phaser.Scene {
     // Resolve multi-state hero animation (Idle / Run 6-frame / Jump / Fall / Dash) on shared 192x128 baseline
     const footY = pose.playerY + PLAYER_HALF_H;
     const resolvedAnim = resolveHeroAnimState(p, this.renderTimeSec, this.runAnimPhase);
-    this.lastHeroAnim = resolvedAnim;
-
-    const baseHeroTex = this.textures.exists(resolvedAnim.textureKey)
-      ? resolvedAnim.textureKey
-      : this.textures.exists("hero-fox")
-        ? "hero-fox"
-        : "hero-fox-dash";
+    const baseHeroTex = this.textures.exists(resolvedAnim.textureKey) ? resolvedAnim.textureKey : "hero-fox";
+    this.lastHeroAnim = { ...resolvedAnim, textureKey: baseHeroTex };
 
     let poseScaleX = HERO_BASE_SCALE * sq.scaleX;
     let poseScaleY = HERO_BASE_SCALE * sq.scaleY;
