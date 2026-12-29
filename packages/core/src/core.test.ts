@@ -5229,6 +5229,11 @@ describe("@pressmake/core — fenced old-worker workspace isolation, DB-trusted 
             postRestartSeed: 42,
             postRestartTickAfterReset: 1,
             postRestartAdvancedTick: 4,
+            postRestartReplay: {
+              startTick: 4, inputTick: 5, endTick: 30, seed: 42, sceneId: "circuit", phase: "cleared",
+              inputs: [{ tick: 5, action: "key_down", key: "KeyW" }],
+              metric: { name: "ringsPassed", before: 0, after: 3 }, newEvents: ["finish"],
+            },
             beforeScreenshotPath: before,
             beforeScreenshotSha256Hex: sha256Hex(playingPng),
             outcomeScreenshotPath: outcome,
@@ -5240,7 +5245,7 @@ describe("@pressmake/core — fenced old-worker workspace isolation, DB-trusted 
             passed: true,
           }],
         });
-        const commitTerminal = () => ledger.commitVerifiedRevision({
+        const commitTerminal = (evidence = verifiedTerminal) => ledger.commitVerifiedRevision({
           projectId: meta.projectId,
           attemptId: att2.attempt.attemptId,
           commandId: att2.attempt.commandId,
@@ -5250,7 +5255,7 @@ describe("@pressmake/core — fenced old-worker workspace isolation, DB-trusted 
           sourceRev: snap2.sourceRev,
           artifactDigestHex: digest1,
           artifactDigestLabel: sha256Base32("artifact-v1-100"),
-          evidence: verifiedTerminal,
+          evidence,
           sessionSnapshot: sessionSnap,
           summary: "Verified terminal frames",
           expectedTestSuiteVersion: PLAYTEST_SUITE_VERSION,
@@ -5262,6 +5267,9 @@ describe("@pressmake/core — fenced old-worker workspace isolation, DB-trusted 
         await writeFile(path.join(casDir, outcome), playingPng);
         expect(commitTerminal).toThrow(/PNG digest mismatch/);
         await writeFile(path.join(casDir, outcome), outcomePng);
+        const legacyTerminal = PlaytestEvidenceSchema.parse(verifiedTerminal);
+        delete legacyTerminal.terminalEvidence![0]!.postRestartReplay;
+        expect(() => commitTerminal(PlaytestEvidenceSchema.parse(legacyTerminal))).toThrow(/replay after restart/);
         expect(commitTerminal().revision.revision).toBe(2);
       } finally {
         ledger.close();

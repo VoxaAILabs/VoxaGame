@@ -36,6 +36,8 @@ const games = [
 type Game = typeof games[number];
 const faults = ["valid", "broken final step", "HUD only", "duplicate settlement", "dirty restart", "idle auto-win"] as const;
 type Fault = typeof faults[number];
+type RestartFault = "lost keys" | "lost touch" | "lost both" | "broken click" | "fake setup" |
+  "late timer" | "stale event" | "duplicate after restart" | "error overlay";
 const three = (game: Game) => ["rescue", "boomerang", "build"].includes(game.name);
 
 let browser: Browser;
@@ -106,7 +108,7 @@ const render2D = `
     }
   }`;
 
-function documentFor(game: Game, fault: Fault, lose: boolean) {
+function documentFor(game: Game, fault: Fault | RestartFault, lose: boolean) {
   return `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
     <style>*{margin:0;touch-action:none}canvas{width:100vw;height:100vh;display:block}
     button,section{position:fixed;top:35%;left:25%;width:50%;height:30%;background:white}
@@ -118,22 +120,34 @@ function documentFor(game: Game, fault: Fault, lose: boolean) {
     const start=document.querySelector("#start"), dialog=document.querySelector("section");
     let phase="menu", tick=0, won=0, streak=0, column=0, grain=0, aboard=0, tagged=0, piers=0, trees=0, over=0, undos=0;
     let beat=0, inFlight=false;
+    let restarted=false, preparedAt, pending=false, recentEvents=[];
     ${three(game) ? render3D : render2D}
     function reset() {
       phase="playing"; tick=0; dialog.hidden=true; start.hidden=true;
       if(fault!=="dirty restart") won=0;
       streak=column=grain=aboard=tagged=piers=trees=over=undos=0;
       inFlight=false;
+      preparedAt=undefined; pending=false; recentEvents=[];
       draw();
     }
     start.onclick=reset;
-    document.querySelector("#btn-restart").onclick=reset;
+    document.querySelector("#btn-restart").onclick=()=>{
+      if(fault==="broken click") return;
+      restarted=true; reset();
+    };
     function settle() {
       phase=${lose ? '"failed"' : '"cleared"'}; won++; dialog.hidden=false;
-      if(fault==="duplicate settlement") document.body.append(dialog.cloneNode(true));
+      if(preparedAt!==undefined && !(restarted && fault==="stale event")) recentEvents=["solved"];
+      if(fault==="duplicate settlement" || restarted && fault==="duplicate after restart")
+        document.body.append(dialog.cloneNode(true));
+      if(restarted && fault==="error overlay") dialog.className="pm-orig-error";
     }
     function act(first) {
       if(phase!=="playing") return;
+      if(preparedAt!==undefined) {
+        if(!first && column===1 && !(restarted && fault==="late timer")) pending=true;
+        return;
+      }
       if(first) {
         document.querySelector("small").textContent="Score +100";
         if(fault==="HUD only") return;
@@ -166,19 +180,31 @@ function documentFor(game: Game, fault: Fault, lose: boolean) {
     }
     onkeyup=release;
     canvas.onpointerup=release;
-    onkeydown=e=>{ if(e.isTrusted && [game.code,game.finish].includes(e.code)) act(e.code===game.code); };
-    canvas.onpointerdown=e=>{ if(e.isTrusted && e.pointerType==="touch") act(e.clientX<innerWidth/2); };
+    onkeydown=e=>{
+      if(restarted && (fault==="lost keys" || fault==="lost both")) return;
+      if(e.isTrusted && [game.code,game.finish].includes(e.code)) act(e.code===game.code);
+    };
+    canvas.onpointerdown=e=>{
+      if(restarted && (fault==="lost touch" || fault==="lost both")) return;
+      if(e.isTrusted && e.pointerType==="touch") act(e.clientX<innerWidth/2);
+    };
     setInterval(()=>{
       if(phase!=="playing") return;
       tick++;
+      if(pending || fault==="late timer" && tick-preparedAt>=32) { settle(); draw(); }
       // Give the mobile compositor time for the before-input capture. Only
       // the timer can end this variant, including in the isolated idle run.
       if(fault==="idle auto-win" && tick===50) settle();
     },16);
-    window.__PRESSMAKE__={getSnapshot:()=>({schemaVersion:1,tick,sceneId:"main",seed:42,phase,
+    window.__PRESSMAKE__={prepareTerminalScenario(id,params) {
+      if(id!=="near_finish" || params.column!==1 || preparedAt!==undefined) return false;
+      preparedAt=tick; column=params.column; recentEvents=["prepared"]; draw();
+      if(restarted && fault==="fake setup") settle();
+      return true;
+    },getSnapshot:()=>({schemaVersion:1,tick,sceneId:"main",seed:42,phase,
       metrics:{streak,column,grain,aboard,tagged,inFlight,piers,trees,over,undos,
         restored:trees===0 && undos===1 && phase==="playing", [game.result]:game.name==="sandbox"?undos:won},
-      recentEvents:[],objects:[]})};
+      recentEvents,objects:[]})};
     draw();
     </script>`;
 }
@@ -372,11 +398,13 @@ describe.each(games)("$name", game => {
       } else {
         const end = terminal?.runs[0];
         expect(terminal?.assertion?.passed, detail).toBe(fault === "valid");
+        const rounds = fault === "valid" || fault === "idle auto-win" ? 2 : 1;
         expect(trace.filter(s => s.action === (touch ? "pointer_tap" : "key_down")), detail)
-          .toHaveLength(game.name === "shortcut" ? 1 : 2);
+          .toHaveLength(rounds * (game.name === "shortcut" ? 1 : 2));
         if (fault === "valid") {
-          expect(end).toMatchObject({ passed: true, restartedCleanly: true, visibleOutcomeDialogCount: 1, reachedPhase: "cleared" });
-          expect(end!.idleComparedTicks).toBeGreaterThanOrEqual(end!.transitionTick);
+          expect(end).toMatchObject({ passed: true, restartedCleanly: true, visibleOutcomeDialogCount: 1, reachedPhase: "cleared",
+            postRestartReplay: { phase: "cleared", metric: { name: game.result, before: 0, after: 1 } } });
+          expect(end!.idleComparedTicks).toBeGreaterThanOrEqual(Math.max(end!.transitionTick, end!.postRestartReplay!.endTick));
         } else {
           const errors = {
             "broken final step": /transitioned 0 .* 0/,
@@ -395,7 +423,7 @@ describe.each(games)("$name", game => {
 it("checks a declared loss and restart independently of any win", async () => {
   const { records } = await run(games[2], "valid", "lose");
   for (const record of records) expect(record.terminal?.runs[0]).toMatchObject({
-    reachedPhase: "failed", passed: true, restartedCleanly: true,
+    reachedPhase: "failed", passed: true, restartedCleanly: true, postRestartReplay: { phase: "failed" },
   });
 });
 
@@ -406,4 +434,115 @@ it("keeps the ordinary representative replay at one visit per device with no rou
     expect(record.actions).toEqual([]);
     expect(record.terminal).toBeUndefined();
   }
+});
+
+async function runPrepared(viewport: ViewportPreset, fault: RestartFault | "valid",
+  options: { eventOnly?: boolean; cancel?: "replay" | "idle" } = {}) {
+  const framesDir = await mkdtemp(join(tmpdir(), "restart-check-"));
+  const visits: string[] = [], stages: string[] = [];
+  const source = sourceFor(viewport, documentFor(games[1], fault, false), visits);
+  const controller = new AbortController();
+  try {
+    const result = await runTerminalPlaytestForViewport({
+      viewport, seed: 42, startSceneId: "main", framesDir, trace: [], frames: [],
+      url: source.url, bootTimeoutMs: source.bootTimeoutMs, signal: controller.signal,
+      parentConsoleErrors: [], parentPageErrors: [], parentWaivedConsoleErrors: [],
+      terminalPlaytest: { kind: "finite", requireRestartAfterOutcome: true, outcomes: [{
+        outcome: "cleared", action: "Slide down", expected: "Solved", settleMs: 120,
+        setup: { hookId: "near_finish", params: { column: 1 } },
+        ...(!options.eventOnly ? { metric: { name: "solved", equals: 1 } } : {}),
+        desktop: [{ type: "key", code: "ArrowDown", holdMs: 80 }],
+        mobile: [{ type: "tap", at: { x: 0.8, y: 0.6 }, holdMs: 80 }],
+      }] },
+      hosts: { async openIsolatedSession(_, role) {
+        const page = await source.open("unavailable");
+        stages.push(role);
+        return {
+          ...page,
+          capturePngBytes: label => { stages.push(label); return page.capturePngBytes(label); },
+          async sendCdp(method, args) {
+            const result = await page.sendCdp(method, args);
+            if (args.type === "rawKeyDown" || args.type === "touchStart") {
+              stages.push("input");
+              if (options.cancel === "replay" && stages.includes("restart")) controller.abort();
+            }
+            return result;
+          },
+          async pause(ms) {
+            if (options.cancel === "idle" && role === "idle") controller.abort();
+            await page.pause(ms);
+          },
+          async close() { await page.close(); stages.push("close " + role); },
+        };
+      } },
+    });
+    expect(result.runs).toHaveLength(1);
+    expect(result.assertion?.passed).toBe(result.runs[0]!.passed);
+    return { run: result.runs[0]!, stages, visits };
+  } finally {
+    await rm(framesDir, { recursive: true, force: true });
+    expect(browser.contexts()).toHaveLength(0);
+    if (options.cancel) {
+      expect(controller.signal.aborted).toBe(true);
+      expect(stages.filter(stage => stage.startsWith("close ")).sort()).toEqual(
+        options.cancel === "idle" ? ["close active", "close idle"] : ["close active"]);
+    }
+  }
+}
+
+describe("prepared finite round after a real restart", () => {
+  it.each(["valid", "lost keys", "lost touch", "lost both"] as const)("%s on desktop and touch", async fault => {
+    for (const viewport of views) {
+      const { run, stages, visits } = await runPrepared(viewport, fault);
+      const broken = fault === "lost both" || fault === (viewport.hasTouch ? "lost touch" : "lost keys");
+      expect(visits).toEqual([viewport.id, viewport.id]);
+      expect(stages).toEqual(["active", "before", "input", "outcome", "restart", "input", "idle", "close idle", "close active"]);
+      expect(run, run.failureReason).toMatchObject({
+        passed: !broken, reachedPhase: "cleared", restartedCleanly: true, setupHookUsed: "near_finish",
+        postRestartReplay: {
+          seed: 42, sceneId: "main", phase: broken ? "playing" : "cleared",
+          inputs: [viewport.hasTouch ? { action: "pointer_tap" } : { action: "key_down", key: "ArrowDown" }],
+          metric: { name: "solved", before: 0, after: broken ? 0 : 1 }, newEvents: broken ? [] : ["solved"],
+        },
+      });
+      const replay = run.postRestartReplay!;
+      expect(replay.startTick).toBeGreaterThanOrEqual(run.postRestartAdvancedTick!);
+      expect(replay.inputTick).toBeGreaterThanOrEqual(replay.startTick);
+      expect(replay.endTick).toBeGreaterThan(replay.inputTick);
+      expect(run.idleComparedTicks).toBeGreaterThanOrEqual(Math.max(
+        run.transitionTick - run.baselineTick, replay.endTick - replay.startTick));
+      if (broken) expect(run.failureReason).toMatch(/Post-restart replay failed: .*solved transitioned 0 .* 0/);
+    }
+  });
+
+  it("rejects a timer that clears only beyond the first round's comparison window", async () => {
+    const { run } = await runPrepared(views[0]!, "late timer");
+    expect(run.transitionTick - run.baselineTick).toBeLessThan(32);
+    expect(run.postRestartReplay).toMatchObject({ phase: "cleared", metric: { before: 0, after: 1 } });
+    expect(run.postRestartReplay!.endTick - run.postRestartReplay!.startTick).toBe(32);
+    expect(run.passed).toBe(false);
+    expect(run.failureReason).toContain("without real gameplay input");
+  });
+
+  it("accepts a fresh gameplay event after both near-finish setups", async () => {
+    const { run } = await runPrepared(views[1]!, "valid", { eventOnly: true });
+    expect(run, run.failureReason).toMatchObject({ passed: true, postRestartReplay: { newEvents: ["solved"] } });
+  });
+
+  it.each([
+    ["broken click", /did not return to playing/],
+    ["fake setup", /Post-restart replay failed: Terminal setup must leave/],
+    ["stale event", /requires a changed gameplay metric or a new gameplay event/],
+    ["duplicate after restart", /Duplicate visible outcome dialogs/],
+    ["error overlay", /Shell error overlay/],
+  ] as const)("rejects %s", async (fault, reason) => {
+    const { run, stages } = await runPrepared(views[0]!, fault, { eventOnly: true });
+    expect(run.passed).toBe(false);
+    expect(run.failureReason).toMatch(reason);
+    if (fault === "fake setup") expect(stages.filter(stage => stage === "input")).toHaveLength(1);
+  });
+
+  it.each(["replay", "idle"] as const)("closes every session on cancellation during %s", async cancel => {
+    await expect(runPrepared(views[1]!, "valid", { cancel })).rejects.toMatchObject({ name: "AbortError" });
+  });
 });
