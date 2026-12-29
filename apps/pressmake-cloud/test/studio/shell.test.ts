@@ -1,8 +1,16 @@
 import { expect, it } from "vitest";
 import { createTestCloudHarness } from "../../src/test-harness/in-memory-bindings.js";
-import { renderShell, shellLocale, shellScript } from "../../src/web/shell.js";
+import { renderShell, shellCss, shellLocale, shellScript } from "../../src/web/shell.js";
 import { seed } from "../play/seed.js";
 const base = "https://play.bigsmart.cc";
+it("paints a dark shell before hydration and only lightens the canvas and avatars on explicit selection", () => {
+  expect(shellCss + shellScript).not.toMatch(/prefers-color-scheme/i);
+  expect(shellCss).toMatch(/:root\{[^}]*color-scheme:dark;[^}]*background:var\(--vg-bg\)[^}]*--vg-bg:#0D0E11/i);
+  expect(shellCss).toMatch(/:root\[data-theme="light"\]\{[^}]*color-scheme:light;[^}]*--vg-bg:#f5f6f8/i);
+  expect(shellCss).toContain(':root[data-theme="light"] .vg-nav .vg-avatar{background:#0001}');
+  expect(shellCss).toContain(':root[data-theme="light"] .vg-nav[data-compact] .vg-avatar{background:radial-gradient');
+});
+
 it("keeps a browser's language across public navigation and honors explicit choices", () => {
   const headers = { "accept-language": "en;q=0.4,zh-Hans;q=0.9" };
   for (const path of ["/p/my-game", "/g/game-id"]) {

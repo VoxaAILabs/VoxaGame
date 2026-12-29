@@ -32,7 +32,7 @@ export function shellLocale(request: Request): Locale {
 export const shellCssPath = "/assets/vg-shell-v2.css";
 export const shellStylesheet = `<link rel="stylesheet" href="${shellCssPath}">`;
 export const shellCss = `
-:root{--vg-nav-height:52px;--vg-bg:#0D0E11;--vg-surface:#13151A;--vg-text:#f4f4f6;--vg-muted:#aaabb2;--vg-line:#ffffff14;--vg-focus:#a9d3ff;--vg-space:8px;--vg-safe:env(safe-area-inset-bottom,0px);--vg-motion:200ms cubic-bezier(.22,1,.36,1)}
+:root{color-scheme:dark;background:var(--vg-bg);--vg-nav-height:52px;--vg-bg:#0D0E11;--vg-surface:#13151A;--vg-text:#f4f4f6;--vg-muted:#aaabb2;--vg-line:#ffffff14;--vg-focus:#a9d3ff;--vg-space:8px;--vg-safe:env(safe-area-inset-bottom,0px);--vg-motion:200ms cubic-bezier(.22,1,.36,1)}
 .vg-nav{position:sticky;top:0;z-index:40;background:var(--vg-bg);color:var(--vg-text);box-shadow:inset 0 -1px var(--vg-line);height:var(--vg-nav-height);display:grid;align-items:center;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:12px;padding:0 24px;font:14px -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC",sans-serif;font-variant-numeric:tabular-nums;box-sizing:border-box}
 .vg-nav a{color:inherit;text-decoration:none}
 .vg-nav button{cursor:pointer;color:inherit;border:0;background:none;font:inherit;padding:0}
@@ -56,13 +56,15 @@ export const shellCss = `
 @media(max-width:900px){.vg-brand span{display:none}.vg-nav{font-size:13px}.vg-left,.vg-context,.vg-actions{gap:6px}}
 @media(max-width:700px){.vg-nav{padding:0 10px;gap:8px;grid-template-columns:auto 1fr auto}.vg-tabs{gap:clamp(8px,3vw,12px);justify-content:center}.vg-end{gap:8px}.vg-nav .vg-avatar{height:28px;width:28px}.vg-left:has(.vg-context input:not([hidden])) .vg-brand{display:none}.vg-nav .vg-locale{font-size:12px}.vg-nav .pm-signin-btn{padding:0 6px}}
 @media(max-width:420px){.vg-nav{font-size:12px;gap:4px;padding-inline:8px}.vg-end{gap:6px}.vg-left{gap:4px}.vg-brand svg{width:20px}}
-@media(prefers-color-scheme:light){:root:has(.vg-nav[data-active="create"]){--vg-bg:#f5f6f8;--vg-surface:#fff;--vg-text:#18191c;--vg-muted:#585b64;--vg-line:#0002;--vg-focus:#226bb5}.vg-nav .vg-avatar{background:#0001}}
+:root[data-theme="light"]{color-scheme:light;--vg-bg:#f5f6f8;--vg-surface:#fff;--vg-text:#18191c;--vg-muted:#585b64;--vg-line:#0002;--vg-focus:#226bb5}
+:root[data-theme="light"] .vg-nav .vg-avatar{background:#0001}
 .vg-balance:empty{display:none}
 .vg-nav[data-active="community"]~main .pm-gallery-stage{min-height:calc(100dvh - var(--vg-nav-height, 52px))}
 @media(max-width:640px){
   .vg-nav[data-compact]{grid-template-columns:minmax(0,1fr) auto;gap:8px;padding-inline:8px;font-size:14px}
   .vg-nav[data-compact] .vg-brand{display:none}
   .vg-nav[data-compact] .vg-avatar{width:44px;height:44px;background:radial-gradient(circle,#ffffff1a 16px,transparent 16.5px);box-shadow:none}
+  :root[data-theme="light"] .vg-nav[data-compact] .vg-avatar{background:radial-gradient(circle,#0001 16px,transparent 16.5px)}
   .vg-nav[data-compact] .vg-context{flex:1}
   .vg-nav .vg-account .vg-tabs{height:auto;display:grid;gap:0;padding:0!important;font-size:14px}
   .vg-account .vg-tabs a,.vg-nav .vg-account .vg-locale{height:44px;padding:0 12px!important;box-shadow:none}
@@ -70,7 +72,6 @@ export const shellCss = `
   .vg-nav .vg-account .vg-locale{width:100%;font-size:14px}
   .vg-account{top:calc(100% + 4px)}
 }
-@media(prefers-color-scheme:light){.vg-nav[data-compact] .vg-avatar{background:radial-gradient(circle,#0001 16px,transparent 16.5px)}}
 @media(prefers-reduced-motion:reduce){:root{--vg-motion:0s}}
 `;
 

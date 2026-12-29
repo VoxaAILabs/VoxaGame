@@ -75,6 +75,10 @@ const SNAP_VELOCITY_PX_PER_SEC = 480;
 type FeedRequest = { readonly signal: AbortSignal; readonly deadline: number };
 type StateListener = (state: PlayFeedControllerState) => void;
 
+interface ControllerOptions extends PlayFeedControllerOptions {
+  readonly onCopyLink?: (url: string) => Promise<void>;
+}
+
 export interface PlayControllerDiagnostics {
   readonly activeMountCount: number;
   readonly maxObservedLiveMounts: number;
@@ -86,7 +90,7 @@ export interface PlayControllerDiagnostics {
 }
 
 export class PlayFeedController {
-  private readonly options: PlayFeedControllerOptions;
+  private readonly options: ControllerOptions;
   private readonly origins: NormalizedCloudOriginConfig;
   private readonly clock: PlayClock;
   private readonly sessionId: string;
@@ -173,14 +177,15 @@ export class PlayFeedController {
   private readonly failureKey = "voxa:play:failures";
   private readonly blockedKey = "voxa:play:blocked";
   private readonly engagementByRelease = new Map<string, PlayCardEngagementState>();
-  private shareFeedback: string | null = null;
+  private shareAttempt = 0;
+  private shareFeedback: { card: PlayFeedCard; message: string } | null = null;
   private shareFeedbackTimer: unknown = null;
   private lastRemixIntent: PlayRemixIntent | null = null;
   private feedFetchAbort = new AbortController();
   private nextPageStatus: PlayFeedControllerState["nextPageStatus"] = "idle";
   private destroyed = false;
 
-  constructor(options: PlayFeedControllerOptions) {
+  constructor(options: ControllerOptions) {
     this.options = options;
     this.origins = normalizeCloudOriginConfig(options.origins);
     this.clock = options.clock ?? createSystemClock();
@@ -311,7 +316,7 @@ export class PlayFeedController {
       activeError: this.activeError,
       feedErrorMessage: this.feedErrorMessage,
       engagementByRelease: engagementRecord,
-      shareFeedback: this.shareFeedback,
+      shareFeedback: this.shareFeedback?.card === activeCard ? this.shareFeedback.message : null,
       lastRemixIntent: this.lastRemixIntent,
     };
   }
@@ -987,19 +992,32 @@ export class PlayFeedController {
   async shareCurrent(): Promise<string | null> {
     if (this.destroyed) return null;
     const card = this.cards[this.currentIndex];
-    if (!card) return null;
-    const shareUrl = buildPortalPlayUrl(card.releaseId, this.origins);
-    try {
-      await this.options.onShare?.({
-        releaseId: card.releaseId,
-        title: card.title,
-        url: shareUrl,
-      });
-      this.setShareFeedback("Link ready");
-    } catch {
-      this.setShareFeedback("Unable to share");
+    if (!card || card.kind === "ugc_poster_click") return null;
+    const attempt = ++this.shareAttempt;
+    const current = () => !this.destroyed && attempt === this.shareAttempt && card === this.cards[this.currentIndex];
+    if (this.shareFeedback) {
+      this.shareFeedback = null;
+      this.emit();
     }
-    return shareUrl;
+    const url = buildPortalPlayUrl(card.releaseId, this.origins);
+    if (this.options.onShare) {
+      try {
+        await this.options.onShare({ releaseId: card.releaseId, title: card.title, url });
+        // The system sheet owns confirmation. It cannot tell us whether a recipient got the link.
+        return url;
+      } catch (error) {
+        if (!current() || (error as { name?: string } | null)?.name === "AbortError") return null;
+      }
+    }
+    try {
+      if (!this.options.onCopyLink) throw new Error("No copy handler");
+      await this.options.onCopyLink(url);
+      if (current()) this.setShareFeedback(card, "Link copied");
+      return url;
+    } catch {
+      if (current()) this.setShareFeedback(card, "Unable to share");
+      return null;
+    }
   }
 
   async triggerRemix(): Promise<PlayRemixIntent | null> {
@@ -2281,8 +2299,8 @@ export class PlayFeedController {
     });
   }
 
-  private setShareFeedback(message: string): void {
-    this.shareFeedback = message;
+  private setShareFeedback(card: PlayFeedCard, message: "Link copied" | "Unable to share"): void {
+    this.shareFeedback = { card, message };
     if (this.shareFeedbackTimer !== null) {
       this.clock.clearTimeout(this.shareFeedbackTimer);
     }

@@ -1,4 +1,4 @@
-body:has(.vg-practice) { margin:0; background:var(--vg-bg,#0e0f11); }
+body:has(.vg-practice) { margin:0; background:var(--vg-bg,#0d0e11); }
 .vg-practice {
   --vp-text:var(--vg-text,#f5f5f5);
   --vp-faint:var(--vg-muted,#acadb4);
@@ -119,8 +119,6 @@ body:has(.vg-practice) { margin:0; background:var(--vg-bg,#0e0f11); }
   .vp-options {margin:0 0 8px}
   .vp-pad button {min-height:42px;min-width:44px}
 }
-@media(prefers-color-scheme:light) {
-  body:has(.vg-practice) {background:var(--vg-bg,#f7f7f8)}
-  .vg-practice {--vp-text:var(--vg-text,#17191e);--vp-faint:var(--vg-muted,#535860);--vp-line:var(--vg-line,#0002);--vp-soft:#0000000a;--vp-hover:#00000009;color-scheme:light}
-  .vg-practice .vp-choice[aria-pressed=true] {color:var(--vg-bg,#fff)}
-}
+:root[data-theme="light"] body:has(.vg-practice) {background:var(--vg-bg,#f7f7f8)}
+:root[data-theme="light"] .vg-practice {--vp-text:var(--vg-text,#17191e);--vp-faint:var(--vg-muted,#535860);--vp-line:var(--vg-line,#0002);--vp-soft:#0000000a;--vp-hover:#00000009;color-scheme:light}
+:root[data-theme="light"] .vg-practice .vp-choice[aria-pressed=true] {color:var(--vg-bg,#fff)}

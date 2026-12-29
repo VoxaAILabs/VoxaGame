@@ -229,6 +229,52 @@ function createFakeDom() {
 }
 
 describe("DOM virtualization, external control rail separation, and openPlay routing", () => {
+  it.each([
+    ["absent", "absent", "Unable to share", 0],
+    ["absent", "denied", "Unable to share", 1],
+    ["absent", "allowed", "Link copied", 1],
+    ["resolved", "allowed", "", 0],
+    ["cancelled", "allowed", "", 0],
+    ["rejected", "allowed", "Link copied", 1],
+    ["rejected", "denied", "Unable to share", 1],
+  ] as const)("reports native share %s and clipboard %s in the external rail", async (native, copy, feedback, writes) => {
+    const { root, win } = createFakeDom();
+    const share = vi.fn(async () => {
+      if (native === "cancelled") throw new DOMException("Cancelled", "AbortError");
+      if (native === "rejected") throw new Error("Share failed");
+    });
+    const writeText = vi.fn(async () => {
+      if (copy === "denied") throw new DOMException("Denied", "NotAllowedError");
+    });
+    Object.assign(win.navigator, {
+      share: native === "absent" ? undefined : share,
+      clipboard: copy === "absent" ? undefined : { writeText },
+    });
+    const card = makeFixtureCard(0);
+    const client = new FakePlayFeedClient({
+      pages: [{ batchId: "share", catalogRevision: 1, nextCursor: null, cards: [card] }],
+    });
+    try {
+      await openPlay(root, new URL(win.location.href), {
+        client, mountFactory: new FakePlayMountFactory(new FakePlayClock()), storage: createMemoryStorageAdapter(),
+      });
+      const rail = root.findOne(el => el.className === "voxa-play-rail")!;
+      const status = rail.findOne(el => el.className === "voxa-share-toast")!;
+      expect(status.getAttribute("role")).toBe("status");
+      rail.findOne(el => el.dataset.action === "share")!.click();
+      await flushMicrotasks();
+      const url = win.location.origin + "/g/" + card.releaseId;
+      if (native !== "absent") expect(share).toHaveBeenCalledWith({ title: card.title, url });
+      expect(writeText).toHaveBeenCalledTimes(writes);
+      if (writes) expect(writeText).toHaveBeenCalledWith(url);
+      expect(status.textContent).toBe(feedback);
+      win.dispatchEvent("vg-locale", { detail: "zh-CN" });
+      expect(status.textContent).toBe(feedback ? PLAY_ZH[feedback] : "");
+    } finally {
+      teardownPreviousSession(root);
+    }
+  });
+
   it("keeps the server image through ticket refresh and cold activation without claiming readiness", async () => {
     const { root, doc } = createFakeDom();
     root.dataset.anonymous = "1";
@@ -252,7 +298,7 @@ describe("DOM virtualization, external control rail separation, and openPlay rou
     expect(root.contains(article)).toBe(false);
     expect(root.findOne(el => el.className === "voxa-play-poster-img")).toBe(image);
     expect(mounts.createdMounts).toHaveLength(0);
-    const status = root.findOne(el => el.className === "voxa-play-status-pill")!;
+    const status = root.findOne(el => el.className === "voxa-play-status")!;
     expect(status.textContent).toBe("");
     root.findOne(el => el.dataset.action === "play")!.click();
     expect(root.contains(image)).toBe(true);
@@ -377,9 +423,18 @@ describe("DOM virtualization, external control rail separation, and openPlay rou
         expect(mountFactory.createdMounts.map(m => m.identity.releaseId))
           .toEqual(["swipe", "next"].includes(gate) ? [second.releaseId] : []);
         if (gate === "trial") {
-          expect(root.findOne(e => e.className === "voxa-play-rail")!.hidden).toBe(false);
-          expect(root.findOne(e => e.dataset.action === "replay")!.hidden).toBe(true);
+          const rail = root.findOne(e => e.className === "voxa-play-rail")!;
+          expect(rail.hidden).toBe(false);
+          expect(rail.findAll(e => e.tagName === "BUTTON" && !e.hidden)).toEqual([next]);
+          const byline = root.findOne(e => e.className === "voxa-poster-byline")!;
+          const status = byline.findOne(e => e.getAttribute("role") === "status")!;
+          expect(byline.children[0]!.textContent).toBe(trial.author);
+          expect(status.textContent).toBe("Experimental");
+          expect(root.findOne(e => e.className === "voxa-play-title")!.getAttribute("title")).toBe(trial.title);
+          win.dispatchEvent("vg-locale", { detail: "zh-CN" });
+          expect(status.textContent).toBe(PLAY_ZH.Experimental);
           next.click();
+          expect(status.textContent).toBe("");
           expect(root.findOne(e => e.className === "voxa-play-title")!.textContent).toBe(second.title);
         }
       } finally {
@@ -453,7 +508,7 @@ describe("DOM virtualization, external control rail separation, and openPlay rou
     try {
       await controller.start();
       const play = root.findOne(el => el.dataset.action === "play")!;
-      const status = root.findOne(el => el.className === "voxa-play-status-pill")!;
+      const status = root.findOne(el => el.className === "voxa-play-status")!;
       const next = root.findOne(el => el.dataset.action === "next")!;
       const first = mounts.latestMount!;
       vi.advanceTimersByTime(16000);
@@ -532,7 +587,7 @@ describe("DOM virtualization, external control rail separation, and openPlay rou
       await started;
       vi.advanceTimersByTime(4000);
       expect(play.textContent).toBe("Opening");
-      expect(root.findOne(el => el.className === "voxa-play-status-pill")!.textContent).toBe("");
+      expect(root.findOne(el => el.className === "voxa-play-status")!.textContent).toBe("");
       vi.advanceTimersByTime(11000);
       expect(play.textContent).toBe("Retry");
       expect(root.findOne(el => el.dataset.action === "next")!.disabled).toBe(true);
@@ -663,6 +718,7 @@ describe("DOM virtualization, external control rail separation, and openPlay rou
 
     // Before play: browse overlay and Remix are visible, Exit is hidden
     expect(browseOverlay.hidden).toBe(false);
+    expect(root.findAll(el => el.dataset.action === "remix")).toEqual([railRemixBtn]);
     expect(railRemixBtn.hidden).toBe(false);
     expect(exitBtn.hidden).toBe(true);
 
