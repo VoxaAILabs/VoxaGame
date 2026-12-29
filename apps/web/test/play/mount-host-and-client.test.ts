@@ -1,8 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { buildSandboxOrigin, WEB_STUDIO_ROUTES } from "@pressmake/cloud-contract";
 import { starterManifests } from "@pressmake/cloud-contract/fixtures/web-studio-fixtures";
 import {
   computeCardFraming,
+  createBrowserIframeMountFactory,
   createHttpPlayFeedClient,
   createMountHostRelay,
   createPlayChallenge,
@@ -352,6 +353,52 @@ describe("Mount host relay (/play/mount/{releaseId}), HTTP client bounds, device
 
     // Confirm untrusted URLs were never fetched at all
     expect(fetchedUrls.some((u) => u.includes("evil.example"))).toBe(false);
+  });
+
+  it.each(["ready", "error", "no relay"])("accepts only the bound outer acknowledgement (%s)", async status => {
+    vi.useFakeTimers();
+    const win = new EventTarget();
+    const portalOrigin = "https://play.bigsmart.cc";
+    const card = makeFixtureCard(0);
+    const identity = { releaseId: card.releaseId, artifactDigest: card.artifactDigest, generation: 2, mountId: "current" };
+    const config = createPlayMountConfig(identity);
+    const frame = Object.assign(new EventTarget(), {
+      dataset: {}, setAttribute: vi.fn(), remove: vi.fn(), contentWindow: {postMessage: vi.fn()},
+    });
+    const factory = createBrowserIframeMountFactory({
+      portalOrigin, win: win as unknown as Window, doc: {createElement: () => frame} as unknown as Document,
+      stageElement: {replaceChildren: vi.fn()} as unknown as HTMLElement,
+    });
+    const handle = await factory.createMount({
+      card, identity, config, signal: new AbortController().signal, framing: computeCardFraming(null),
+      mountUrl: WEB_STUDIO_ROUTES.mountPrefix + card.releaseId, sandboxOrigin: buildSandboxOrigin(card.releaseId),
+    });
+    const fail = vi.fn();
+    handle.onTransportError(fail);
+    const ack = (override = {}, source = frame.contentWindow, origin = portalOrigin) => {
+      const data = {kind: PLAY_MOUNT_ACK_EVENT, ...identity, status:"error", challenge:config.challenge, ...override};
+      win.dispatchEvent(Object.assign(new Event("message"), {source, origin, ports:[], data}));
+    };
+    try {
+      ack({}, {postMessage:vi.fn()});
+      ack({}, frame.contentWindow, "https://example.org");
+      ack({challenge:"other"});
+      ack({generation:1});
+      ack({mountId:"other"});
+      ack({artifactDigest:"f".repeat(64)});
+      ack({releaseId:"other"});
+      expect(fail).not.toHaveBeenCalled();
+      if (status !== "no relay") ack({status});
+      if (status === "error") expect(fail).toHaveBeenCalledWith(expect.objectContaining({code:"MOUNT_UNAVAILABLE"}));
+      else {
+        frame.dispatchEvent(new Event("load"));
+        vi.advanceTimersByTime(8000);
+        expect(fail).toHaveBeenCalledTimes(status === "ready" ? 0 : 1);
+      }
+    } finally {
+      handle.hardDestroy("destroy");
+      vi.useRealTimers();
+    }
   });
 
   it("fails closed with 503 when openPlay is invoked without a DOM host", async () => {

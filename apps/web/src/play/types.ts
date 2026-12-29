@@ -108,6 +108,7 @@ export interface PlayFeedFetchParams {
   readonly profile: PlayDeviceProfile;
   readonly cursor: PlayFeedCursor | null;
   readonly signal: AbortSignal;
+  readonly refreshReleaseId?: string;
   readonly resumeReleaseId?: string;
   readonly includeSeen?: boolean;
   readonly afterProject?: string;
@@ -209,6 +210,7 @@ export interface PlayFeedControllerState {
   readonly hasMore: boolean;
   readonly canRecycle: boolean;
   readonly loadingNextPage: boolean;
+  readonly nextPageStatus: "idle" | "loading" | "error";
   readonly swipeDirection: 1 | -1;
   readonly dragOffsetPx: number;
   readonly isDragging: boolean;
@@ -223,6 +225,7 @@ export interface PlayFeedControllerState {
   readonly inputReadyReceived: boolean;
   readonly iframeRevealed: boolean;
   readonly opening: boolean;
+  readonly silentWarm: boolean;
   readonly audioPreferredUnmuted: boolean;
   readonly audioState: PlayAudioState;
   readonly showAudioUnlockPill: boolean;

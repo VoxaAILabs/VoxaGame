@@ -76,6 +76,7 @@ describe("Two-tier prefetch window, paging threshold, session dedupe, and active
     // Entering playing immediately aborts all competing in-flight prefetch!
     client.setHoldPrewarmUntilAbort(true);
     await controller.swipeNext("gesture");
+    await clock.advanceAndFlush(175);
     await flushMicrotasks();
     const inFlightBeforePlay = client.fetchedManifests.at(-1)!;
     expect(inFlightBeforePlay.aborted()).toBe(false);
@@ -91,15 +92,18 @@ describe("Two-tier prefetch window, paging threshold, session dedupe, and active
     expect(controller.getState().prefetchDisabledReason).toBe("save_data");
     const posterCountAtSaveData = client.prewarmedPosters.length;
     await controller.swipeNext("gesture");
+    await clock.advanceAndFlush(175);
     await flushMicrotasks();
     expect(client.prewarmedPosters.length).toBe(posterCountAtSaveData);
 
     // Turn off saveData, swipe backward from index 2 -> 1: prefetch reverses direction to N-1 (card 0)!
     controller.updateNetworkHealth({ saveData: false });
     await controller.swipeNext("gesture"); // now at index 3
+    await clock.advanceAndFlush(175);
     await flushMicrotasks();
     const postersBeforeBackward = client.prewarmedPosters.length;
     await controller.swipePrev("gesture"); // now at index 2, direction = -1 -> tier1=card1, tier2=card0
+    await clock.advanceAndFlush(175);
     await flushMicrotasks();
     expect(controller.getState().swipeDirection).toBe(-1);
     expect(
@@ -166,6 +170,7 @@ describe("Two-tier prefetch window, paging threshold, session dedupe, and active
 
     // Swipe to index 1: 2 unconsumed ahead (<= 2) -> triggers fetchNextPage with cursor1!
     await controller.swipeNext("gesture");
+    await clock.advanceAndFlush(175);
     await flushMicrotasks(12);
 
     expect(client.fetchFeedCalls).toHaveLength(2);

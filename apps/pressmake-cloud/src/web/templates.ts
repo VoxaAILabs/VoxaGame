@@ -76,40 +76,6 @@ button,input,select,textarea{font:inherit;color:inherit}
   -webkit-backdrop-filter:blur(20px) saturate(180%);
   border-bottom:1px solid var(--c-line);
 }
-.pm-nav-in{
-  height:52px;
-  display:flex;
-  align-items:center;
-  justify-content:space-between;
-  gap:16px;
-}
-.pm-brand{
-  display:inline-flex;
-  align-items:center;
-  gap:9px;
-  color:var(--c-text);
-  font-size:15px;
-  font-weight:600;
-  letter-spacing:-0.02em;
-  transition:opacity 160ms ease;
-}
-.pm-brand:hover{opacity:0.86}
-.pm-brand-mark{
-  width:18px;
-  height:18px;
-  display:inline-flex;
-  align-items:center;
-  justify-content:center;
-  color:#fff;
-  flex-shrink:0;
-}
-.pm-nav-end{
-  display:flex;
-  align-items:center;
-  justify-content:flex-end;
-  gap:10px;
-}
-
 /* Sign-In Trigger & 28px Titanium Avatar */
 .pm-signin-btn{
   appearance:none;
@@ -276,6 +242,24 @@ button,input,select,textarea{font:inherit;color:inherit}
 `;
 
 const GALLERY_STYLES = `
+.pm-load-more{display:flex;justify-content:center;padding-top:6px}
+.pm-gallery-footer{
+  margin-top:auto;
+  padding:20px 0 6px;
+  border-top:1px solid var(--c-line);
+  text-align:center;
+  font-size:12px;
+  color:var(--vg-muted);
+}
+.pm-gallery-footer-link{
+  color:var(--c-text-2);
+  transition:color 150ms ease;
+}
+.pm-gallery-footer-link:hover{
+  color:var(--c-text);
+  text-decoration:underline;
+  text-underline-offset:3px;
+}
 /* Gallery Stage: Generous Breathing Room, ZERO Nested Borders */
 .pm-gallery-stage{
   padding:22px 0 18px;
@@ -697,24 +681,6 @@ const SHARED_STYLES = BASE_STYLES + `
 .pm-like-icon{display:inline-flex;align-items:center}
 
 /* Pagination / Quiet Action Button */
-.pm-load-more{display:flex;justify-content:center;padding-top:6px}
-.pm-gallery-footer{
-  margin-top:auto;
-  padding:20px 0 6px;
-  border-top:1px solid var(--c-line);
-  text-align:center;
-  font-size:12px;
-  color:var(--vg-muted);
-}
-.pm-gallery-footer-link{
-  color:var(--c-text-2);
-  transition:color 150ms ease;
-}
-.pm-gallery-footer-link:hover{
-  color:var(--c-text);
-  text-decoration:underline;
-  text-underline-offset:3px;
-}
 .pm-btn{
   appearance:none;
   border:none;
@@ -1232,7 +1198,7 @@ dialog.pm-modal::backdrop{background:rgba(5,6,9,0.72);backdrop-filter:blur(12px)
 
 const PLAY_SHELL_STYLES = `
 .pm-reveal{
-  position:absolute;inset:0;isolation:isolate;
+  position:absolute;inset:0;isolation:isolate;z-index:1;
   display:flex;flex-direction:column;justify-content:flex-end;align-items:flex-start;
   padding:clamp(20px,4vw,48px);overflow:hidden;
   background:linear-gradient(135deg,#292b30,#111216);color:white;
@@ -1246,11 +1212,16 @@ const PLAY_SHELL_STYLES = `
 .pm-reveal span:not(:empty){margin-top:8px}
 .pm-reveal button{margin-top:12px;min-height:44px}
 .pm-reveal[data-band]::after{
-  content:"";position:absolute;bottom:0;left:0;height:2px;width:25%;
-  background:linear-gradient(90deg,transparent,#fffd,transparent);
-  animation:pm-slide 1.6s ease-in-out infinite;
+  content:"";position:absolute;bottom:0;left:0;height:3px;width:28%;border-radius:3px;
+  background:linear-gradient(90deg,transparent,#fff 32% 68%,transparent);
+  filter:drop-shadow(0 -2px 5px #d6edffbf);
+  animation:pm-slide 1.2s ease-in-out infinite alternate;
 }
-@keyframes pm-slide{from{transform:translateX(-100%)}to{transform:translateX(400%)}}
+@keyframes pm-slide{from{transform:translateX(0)}to{transform:translateX(257%)}}
+.pm-plain{position:absolute;inset:50% auto auto 50%;transform:translate(-50%,-50%)}
+.pm-reveal[data-state]~.pm-plain,.pm-stage-frame[data-src]:not([src]){display:none}
+noscript .pm-stage-frame{position:absolute;inset:0}
+.pm-reveal [data-back]{margin-top:8px}
 /* The stage must remain usable even if the external script never runs. */
 .pm-reveal:not([data-state]){animation:pm-dismiss 180ms 1.5s forwards}
 @keyframes pm-dismiss{to{visibility:hidden;opacity:0}}
@@ -1259,7 +1230,7 @@ const PLAY_SHELL_STYLES = `
 @media(prefers-reduced-motion:reduce){
   .pm-reveal{transition:none}
   .pm-reveal:not([data-state]){animation-duration:0s}
-  .pm-reveal[data-band]::after{animation:none;left:37.5%}
+  .pm-reveal[data-band]::after{animation:none;left:36%}
 }
 html.pm-fs-open{overflow:hidden;overscroll-behavior:none}
 body.pm-fs-open{position:fixed;inset:0;overflow:hidden;overscroll-behavior:none}
@@ -1671,7 +1642,7 @@ function renderLayout(params: {
 
   const community = !params.renderHeader && params.activeNav !== "other";
   const styles = params.playPage
-    ? `<link rel="stylesheet" href="${cinemaCssPath}?v=2">`
+    ? `<link rel="stylesheet" href="${cinemaCssPath}?v=3">`
     : `<style>${SHARED_STYLES}${GALLERY_STYLES}</style>${community ? shellStylesheet : ""}`;
   const headerHtml =
     params.renderHeader?.(authControlHtml) ??
@@ -1687,7 +1658,7 @@ function renderLayout(params: {
   <link rel="icon" href="data:image/svg+xml,${encodeURIComponent(BRAND_PLAY_SVG.replace("<svg ", '<svg xmlns="http://www.w3.org/2000/svg" color="#9098a9" '))}" />
   ${styles}
   ${community && english ? '<script defer src="/assets/gallery-en-v1.js"></script>' : ""}
-  <script src="/assets/portal-client.js?v=5" defer></script>
+  <script src="/assets/portal-client.js?v=6" defer></script>
   ${turnstileScript}
 </head>
 <body${params.playPage ? ' class="pm-page-play"' : ""}>
@@ -2057,6 +2028,7 @@ export function renderPlayEmbedHtml(params: {
 }
 
 export function renderPlayShellHtml(params: {
+  readonly verifiedPlay?: boolean;
   readonly english?: boolean;
   readonly activeVersionCount?: number | undefined;
   readonly release: CloudPublishedRelease;
@@ -2097,6 +2069,10 @@ export function renderPlayShellHtml(params: {
   const primaryCopyUrl = stableShareUrl ?? release.playUrl;
   const primaryCopyKind = stableShareUrl ? "project" : "version";
   const reload = english ? "Reload" : "重新打开";
+  const waitLabels = {
+    en: { plain: "Open game", back: "Back to Community" },
+    zh: { plain: "直接打开", back: "返回社区" },
+  }[english ? "en" : "zh"];
   const cover = release.coverUrl && isAllowedDesktopCloudCoverUrl(release.coverUrl, origins)
     ? `<img src="${escapeHtmlText(release.coverUrl)}" alt="" fetchpriority="high">`
     : "";
@@ -2217,13 +2193,18 @@ export function renderPlayShellHtml(params: {
         <div class="pm-reveal" data-digest="${escapeHtmlText(release.artifactDigestHex)}">
           ${cover}
           <strong dir="auto">${escapeHtmlText(release.title)}</strong>
-          <span role="status"></span>
+          <span role="status" aria-live="polite"></span>
           <button type="button" class="pm-btn" data-reload hidden>${reload}</button>
+          ${params.verifiedPlay ? `<a class="pm-btn" data-back hidden href="/">${waitLabels.back}</a>` : ""}
         </div>
+        ${params.verifiedPlay ? `<a class="pm-btn pm-plain" href="?plain=1">${waitLabels.plain}</a>
+        <noscript><iframe class="pm-stage-frame" src="${escapeHtmlText(iframe.src)}"
+          title="${escapeHtmlText(iframe.title)}" sandbox="${escapeHtmlText(iframe.sandbox)}"
+          allow="${escapeHtmlText(iframe.allow)}" referrerpolicy="no-referrer"></iframe></noscript>` : ""}
         <iframe
           id="pm-game-iframe"
           class="pm-stage-frame"
-          src="${escapeHtmlText(iframe.src)}"
+          ${params.verifiedPlay ? "data-src" : "src"}="${escapeHtmlText(iframe.src)}"
           sandbox="${escapeHtmlText(iframe.sandbox)}"
           allow="${escapeHtmlText(iframe.allow)}"
           referrerpolicy="${escapeHtmlText(iframe.referrerpolicy)}"

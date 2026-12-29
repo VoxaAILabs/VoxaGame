@@ -373,20 +373,22 @@ export const PORTAL_CLIENT_JS = `(function () {
   }
 
   function watchStage(frame, cover) {
-    const origin = new URL(frame.src).origin;
+    const src = frame.dataset?.src;
+    const origin = new URL(src || frame.src).origin;
+    const back = qs("[data-back]", cover);
     const hint = qs("span", cover);
     const reload = qs("button", cover);
     const zh = document.documentElement.lang.startsWith("zh");
     qsa("[data-reload]").forEach(button => button.addEventListener("click", () => window.location.reload()));
     // A delayed script must not put the poster back after the CSS fallback.
-    if (window.getComputedStyle?.(cover).visibility === "hidden") return;
+    if (window.getComputedStyle?.(cover).visibility === "hidden" && !src) return;
     const timers = [
-      setTimeout(() => cover.dataset.band = "", 1000),
-      setTimeout(loaded, 1500),
+      setTimeout(() => cover.dataset.band = "", 250),
       setTimeout(() => hint.textContent = zh ? "正在打开游戏" : "Opening game", 4000),
       setTimeout(() => {
         hint.textContent = zh ? "比平时久一些" : "Taking longer than usual";
         reload.hidden = false;
+        if (back) back.hidden = false;
       }, 15000)
     ];
     function loaded() {
@@ -399,11 +401,24 @@ export const PORTAL_CLIENT_JS = `(function () {
       cover.dataset.state = failed ? "error" : "done";
       hint.textContent = failed ? (zh ? "没能打开" : "Couldn't open") : "";
       reload.hidden = !failed;
+      if (back) back.hidden = !failed;
     }
-    // Only games already announcing a public mount opt in. Never seed legacy games.
+    // Legacy documents keep their original URL and bounded load handoff.
+    if (!src) {
+      timers.push(setTimeout(loaded, 1500));
+      frame.addEventListener("load", loaded, {once:true});
+      window.addEventListener("load", loaded, {once:true});
+      return;
+    }
+    const identity = {releaseId:playReleaseId, artifactDigest:cover.dataset.digest,
+      mountId:crypto.randomUUID(), generation:1};
+    const challenge = crypto.randomUUID();
+    const config = {identity, challenge, contractVersion:1, parentOrigin:window.location.origin,
+      muted:true, inputOwner:false};
     const id = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/;
     function matches(m) {
       return m && m.version === 1 && m.releaseId === playReleaseId && !("buildId" in m) &&
+        m.mountId === identity.mountId && m.generation === identity.generation &&
         m.artifactDigest === cover.dataset.digest && Number.isSafeInteger(m.seq) && m.seq > 0 &&
         typeof m.requestId === "string" && id.test(m.requestId) &&
         m.payload && typeof m.payload === "object" && !Array.isArray(m.payload);
@@ -412,16 +427,15 @@ export const PORTAL_CLIENT_JS = `(function () {
       const m = event.data;
       if (event.source !== frame.contentWindow || event.origin !== origin || event.ports?.length || !matches(m) ||
           m.type !== "HELLO" || m.requestId !== "hello" || m.payload.declarations?.lifecycle?.version !== 1 ||
-          !Number.isSafeInteger(m.generation) || m.generation < 1 ||
-          typeof m.mountId !== "string" || !id.test(m.mountId) ||
-          typeof m.payload.challenge !== "string" || !/^[A-Za-z0-9_-]{22,128}$/.test(m.payload.challenge)) return;
+          m.payload.challenge !== challenge) return;
       const channel = new MessageChannel();
       const port = channel.port1;
-      const identity = {version:1, releaseId:m.releaseId, artifactDigest:m.artifactDigest,
-        mountId:m.mountId, generation:m.generation};
+      const envelope = {...identity, version:1};
       let seq = m.seq, painted = false, input = false;
+      // The transferred port is the one-time challenge-bound capability.
+      // Readiness envelopes on the SDK port carry identity and sequence only.
       port.onmessage = ({data}) => {
-        if (!matches(data) || data.mountId !== m.mountId || data.generation !== m.generation || data.seq <= seq) return;
+        if (!matches(data) || data.seq <= seq) return;
         const payload = data.payload;
         if (data.type === "ERROR" || data.type === "CONTEXT_LOST") {
           if (typeof payload.recoverable !== "boolean") return;
@@ -436,18 +450,21 @@ export const PORTAL_CLIENT_JS = `(function () {
         else return;
         seq = data.seq;
         if (painted && input) {
+          port.postMessage({...envelope, seq:2, requestId:"start", type:"START", payload:{mode:"title"}});
+          // The SDK unlocks suspended audio on a trusted gesture inside the game.
+          port.postMessage({...envelope, seq:3, requestId:"sound", type:"SET_MUTED", payload:{muted:false}});
+          frame.inert = false;
           finish(false);
-          port.postMessage({...identity, seq:2, requestId:"start", type:"START", payload:{mode:"title"}});
         }
       };
-      frame.contentWindow.postMessage({...identity, seq:1, requestId:"hello", type:"READY",
+      frame.contentWindow.postMessage({...envelope, seq:1, requestId:"hello", type:"READY",
         payload:{challenge:m.payload.challenge}}, origin, [channel.port2]);
       window.removeEventListener("message", hello);
-      cover.dataset.state = "waiting";
     }
-    frame.addEventListener("load", loaded, {once:true});
-    window.addEventListener("load", loaded, {once:true});
     window.addEventListener("message", hello);
+    cover.dataset.state = "waiting";
+    frame.inert = true;
+    frame.src = src + "#voxaPlay=" + encodeURIComponent(JSON.stringify(config));
   }
 
   // 7. Fullscreen on /g/{releaseId} and /p/{slug}, without replacing the live iframe.

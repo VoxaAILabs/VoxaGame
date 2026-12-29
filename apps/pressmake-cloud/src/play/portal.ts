@@ -10,15 +10,16 @@ import { audience, validateTicket, resolveProfile, SESSION_COOKIE, type PlayRequ
 import { parseCookieHeader } from "../auth/pkce.js";
 import { feed } from "./feed.js";
 
-const RELAY = WEB_STUDIO_ROUTES.playApi + "/mount.js";
+export const RELAY_VERSION = "2";
+const RELAY = WEB_STUDIO_ROUTES.playApi + "/mount.js?v=" + RELAY_VERSION;
 const escape = (value: string) => value.replaceAll("&", "&amp;").replaceAll("<", "&lt;")
   .replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;");
 const head = '<!doctype html><html lang="en"><head><meta charset="utf-8">' +
   '<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">';
 
-function html(ctx: FeatureRequest, body: string, releaseId?: string, headers?: Record<string, string>) {
+function html(ctx: FeatureRequest, body: string, releaseId?: string, headers?: Record<string, string>, status = 200) {
   return new Response(ctx.request.method === "HEAD" ? null : body, {
-    headers: {
+    status, headers: {
       ...buildPlayResponseHeaders(ctx.config.origins, releaseId),
       "cache-control": "no-store", "content-type": "text/html; charset=utf-8", ...headers,
     },
@@ -46,7 +47,7 @@ export async function shell(ctx: PlayRequest) {
       <a href="/g/${first.releaseId}">${labels.play}</a></article>`
     : `<p>${labels.empty}</p>`;
   // The initial payload is inert. The web player owns focus and decides when
-  // to mount. A cold page never runs a speculative game or records a view.
+  // to mount after checking the device, network and foreground state.
   return html(ctx, `${head.replace('lang="en"','lang="'+locale+'"')}<title>${labels.title}</title>${preload}<style>
     body{margin:0;background:#101116;color:#fff;font:16px system-ui,sans-serif}
     #app{height:calc(100svh - var(--vg-nav-height, 52px));height:calc(100dvh - var(--vg-nav-height, 52px));overflow:hidden;display:grid;place-items:center}
@@ -86,10 +87,25 @@ export async function presentation(ctx: PlayRequest, releaseId: string) {
 }
 
 export async function mount(ctx: PlayRequest, releaseId: string) {
-  const item = await presentation(ctx, releaseId);
-  if (!item) return unavailable(ctx.request, 503);
-  const { manifest } = item;
   const params = ctx.url.searchParams;
+  const failure = () => {
+    // Only a fully identified parent can receive a rejection. No ticket,
+    // title, eligibility detail or game markup goes into the failure page.
+    const rejected = PlayMountConfigSchema.safeParse({
+      identity: { releaseId, artifactDigest: params.get("artifactDigest"),
+        mountId: params.get("mountId"), generation: Number(params.get("generation")) },
+      contractVersion: 1, challenge: params.get("challenge"), muted: true, inputOwner: false,
+    });
+    if (!rejected.success) return unavailable(ctx.request, 503);
+    // New hosts negotiate an acknowledgement document even on rejection.
+    // Its only job is to deliver the failure. Unnegotiated requests keep 503.
+    const status = params.get("relay") === RELAY_VERSION ? 200 : 503;
+    return html(ctx, head + '</head><body><script data-error="' + escape(JSON.stringify(rejected.data)) +
+      '" src="' + RELAY + '"></script></body></html>', releaseId, undefined, status);
+  };
+  const item = await presentation(ctx, releaseId).catch(() => null);
+  if (!item) return failure();
+  const { manifest } = item;
   const config = PlayMountConfigSchema.safeParse({
     identity: {
       releaseId, artifactDigest: manifest.artifactDigest,
@@ -99,7 +115,7 @@ export async function mount(ctx: PlayRequest, releaseId: string) {
     muted: true, inputOwner: false,
   });
   if (!config.success || (params.has("artifactDigest") && params.get("artifactDigest") !== manifest.artifactDigest)) {
-    return unavailable(ctx.request, 503);
+    return failure();
   }
   const locale = shellLocale(ctx.request);
   const iframe = buildGameIframeAttributes({
@@ -110,20 +126,25 @@ export async function mount(ctx: PlayRequest, releaseId: string) {
   const { releaseId: release, artifactDigest, projectId, schemaVersion, contractVersion, engine, runtimeVersion,
     entry, files, sharedRuntime, splash, remix, ...declarations } = manifest;
   return html(ctx, `${head.replace('lang="en"', 'lang="' + locale + '"')}<title>Play</title></head><body>
-    <iframe id="game" title="${escape(iframe.title)}" sandbox="${iframe.sandbox}" allow="${escape(iframe.allow)}"
+    <template id="game"><iframe title="${escape(iframe.title)}" sandbox="${iframe.sandbox}" allow="${escape(iframe.allow)}"
       referrerpolicy="no-referrer" data-origin="${origin}" data-src="${escape(iframe.src)}" data-config="${encoded}"
-      data-declarations="${escape(JSON.stringify(declarations))}"></iframe>
+      data-declarations="${escape(JSON.stringify(declarations))}"></iframe></template>
     <script src="${RELAY}"></script></body></html>`, releaseId);
 }
 
-// Only the two handshake messages cross the mount window. The trusted parent
-// validates HELLO declarations with the protocol schema before returning READY
-// and a single port. Subsequent envelopes travel directly over that port.
+// Report the outer document before constructing the live sandbox. Only the
+// authenticated HELLO and READY handshake follows over the window channel.
 export const MOUNT_RELAY = `(() => {
   "use strict";
-  const frame = document.getElementById("game");
-  if (!frame || parent === window) return;
-  const config = JSON.parse(frame.dataset.config);
+  if (parent === window) return;
+  const error = document.currentScript?.dataset.error;
+  const template = document.getElementById("game");
+  const frame = template?.content.firstElementChild;
+  const config = JSON.parse(error || frame.dataset.config);
+  parent.postMessage({ kind: "voxa:play:mount-ack", ...config.identity,
+    challenge: config.challenge, status: error ? "error" : "ready",
+    ...(error ? {code:"MOUNT_UNAVAILABLE"} : {}) }, location.origin);
+  if (error) return;
   const declarations = JSON.parse(frame.dataset.declarations);
   const id = config.identity;
   const origin = frame.dataset.origin;
@@ -164,4 +185,5 @@ export const MOUNT_RELAY = `(() => {
   frame.style.height = "100%";
   frame.style.border = "0";
   frame.src = frame.dataset.src + "#voxaPlay=" + encodeURIComponent(JSON.stringify({ ...config, parentOrigin: location.origin }));
+  template.replaceWith(frame);
 })();`;

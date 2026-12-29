@@ -39,6 +39,7 @@ describe("Browse-vs-Play ownership, audio unlock, 1-tap Remix, and content-proce
     expect(controller.getState().mode).toBe("browse");
     expect(controller.getState().navigationLocked).toBe(false);
     expect(await controller.swipeNext("keyboard")).toBe(true);
+    await clock.advanceAndFlush(175);
     await flushMicrotasks();
     expect(controller.getState().currentIndex).toBe(1);
 
@@ -134,6 +135,7 @@ describe("Browse-vs-Play ownership, audio unlock, 1-tap Remix, and content-proce
     // when entering Play and requesting unmute, browser reports AUDIO_STATE("blocked") ->
     // shows subtle "Tap for sound" pill!
     await controller.swipeNext("external_rail");
+    await clock.advanceAndFlush(175);
     await flushMicrotasks();
     const mount1 = mountFactory.latestMount!;
     expect(mount1.config.muted).toBe(true);

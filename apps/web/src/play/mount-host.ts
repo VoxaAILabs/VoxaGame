@@ -14,6 +14,8 @@ import {
   type VoxaPlayEnvelope,
 } from "@pressmake/protocol/play";
 import {
+  isPlayMountAckMessage,
+  matchesMountIdentity,
   isPlayMountDestroyMessage,
   isPlayMountInitMessage,
   PLAY_GAME_HANDSHAKE_EVENT,
@@ -228,8 +230,7 @@ export function createMountHostRelay(deps: MountHostRelayDeps): MountHostRelayCo
 
     const ack: PlayMountAckMessage = {
       kind: PLAY_MOUNT_ACK_EVENT,
-      mountId: boundIdentity.mountId,
-      generation: boundIdentity.generation,
+      ...boundIdentity,
       challenge: boundChallenge,
       status: "ready",
     };
@@ -455,6 +456,7 @@ export function createBrowserIframeMountFactory(
       iframe.dataset.fit = framing.fit;
       iframe.setAttribute("aria-hidden", "true");
       iframe.tabIndex = -1;
+      iframe.inert = true;
 
       const channel = new MessageChannel();
       const parentPort = channel.port1;
@@ -464,6 +466,8 @@ export function createBrowserIframeMountFactory(
       const errorListeners = new Set<(err: PlayMountTransportError) => void>();
       let closed = false;
       let initDispatched = false;
+      let outerReady = false;
+      let outerDeadline: ReturnType<typeof setTimeout>;
 
       const hardDestroy = (reason: PlayTerminationCause) => {
         if (closed) return;
@@ -473,6 +477,8 @@ export function createBrowserIframeMountFactory(
         closed = true;
         signal.removeEventListener("abort", onAbort);
         options.win.removeEventListener("message", onAckMessage);
+        clearTimeout(outerDeadline);
+        iframe.removeEventListener("load", onOuterLoad);
         iframe.removeEventListener("error", onIframeError);
 
         try {
@@ -522,15 +528,38 @@ export function createBrowserIframeMountFactory(
       const onAckMessage = (event: MessageEvent) => {
         if (closed || hello || event.ports.length ||
             !verifyWindowMessageOrigin(event, options.portalOrigin, iframe.contentWindow)) return;
+        if (isPlayMountAckMessage(event.data)) {
+          if (outerReady || event.data.challenge !== config.challenge ||
+              !matchesMountIdentity(event.data, identity)) return;
+          if (event.data.status === "error") return unavailable();
+          outerReady = true;
+          clearTimeout(outerDeadline);
+          return;
+        }
         const parsed = VoxaPlayEnvelopeSchema.safeParse(event.data);
         if (!parsed.success || parsed.data.type !== "HELLO" ||
             !acceptsPlayMessage(parsed.data, identity, 0) ||
             parsed.data.payload.challenge !== config.challenge) return;
+        clearTimeout(outerDeadline);
         hello = parsed.data.requestId;
         for (const listener of [...messageListeners]) listener(parsed.data);
       };
 
+      const unavailable = () => {
+        if (closed || outerReady || hello) return;
+        for (const listener of [...errorListeners]) {
+          listener({ code: "MOUNT_UNAVAILABLE", recoverable: false, cause: "resource_error" });
+        }
+      };
+      // An upstream error page can lack our relay. A load alone never counts
+      // as success. Allow the queued acknowledgement to run first.
+      const onOuterLoad = () => {
+        if (closed || outerReady || hello) return;
+        clearTimeout(outerDeadline);
+        outerDeadline = setTimeout(unavailable, 150);
+      };
       const onIframeError = () => {
+        if (!outerReady && !hello) return unavailable();
         if (closed) return;
         for (const listener of [...errorListeners]) {
           listener({
@@ -542,13 +571,15 @@ export function createBrowserIframeMountFactory(
       };
 
       options.win.addEventListener("message", onAckMessage);
+      outerDeadline = setTimeout(unavailable, 7000);
+      iframe.addEventListener("load", onOuterLoad);
       iframe.addEventListener("error", onIframeError);
 
       const target = new URL(mountUrl, options.portalOrigin);
       const activeLang = options.doc.documentElement?.lang?.startsWith("zh") ? "zh-CN" : "en";
       target.search = new URLSearchParams({
         ...Object.fromEntries(target.searchParams),
-        lang: activeLang,
+        lang: activeLang, relay: "2",
         mountId: identity.mountId, generation: String(identity.generation),
         artifactDigest: identity.artifactDigest, challenge: config.challenge,
       }).toString();
@@ -599,6 +630,8 @@ export function createBrowserIframeMountFactory(
           iframe.dataset.revealed = visible ? "true" : "false";
           iframe.dataset.interactive = interactive ? "true" : "false";
           iframe.setAttribute("aria-hidden", visible ? "false" : "true");
+          iframe.inert = !interactive;
+          if (!interactive && options.doc.activeElement === iframe) iframe.blur();
           iframe.tabIndex = interactive ? 0 : -1;
         },
         hardDestroy,

@@ -9,6 +9,8 @@ import { servePreviewRelay } from "../studio/preview.js";
 
 import { featureRequest } from "../feature-routes.js";
 import { checkerTrust } from "../studio/receipts.js";
+import { eligible, candidateKey, intact } from "../play/catalog.js";
+import { resolveProfile, type Device } from "../play/authority.js";
 import { handlePlayPortal } from "../play/index.js";
 import { handleCreatePortal, handlePreviewMount } from "../studio/index.js";
 import {
@@ -40,6 +42,7 @@ import {
   mapProjectRowToPointer,
   mapReleaseRowToPublished,
   type CloudD1Repo,
+  type DbReleaseWithAuthorRow,
 } from "../storage/d1-repo.js";
 import type { CloudR2Store } from "../storage/r2-store.js";
 import { EMBED_LOCALE_JS, GALLERY_EN_JS, PORTAL_CLIENT_JS } from "../web/portal-client.js";
@@ -351,6 +354,33 @@ export async function handlePortalRequest(params: {
   return new Response(method === "HEAD" ? null : notFoundHtml, { status: 404, headers });
 }
 
+// Capability is a property of this exact public artifact. A title, slug,
+// template version or an unverified declaration is never sufficient.
+async function supportsDirectPlay(
+  params: Omit<Parameters<typeof featureRequest>[0], "url" | "env"> & { env: CloudWorkerEnv },
+  row: DbReleaseWithAuthorRow,
+): Promise<boolean> {
+  if (row.visibility !== "public" || row.channel !== "signed") return false;
+  const url = new URL(params.request.url);
+  if (url.searchParams.get("plain") === "1") return false;
+  try {
+    const ctx = { ...featureRequest({ ...params, url }), trust: checkerTrust(params.env) };
+    // A share can be opened on a different device from the certified one.
+    const profiles = new Set<Device>([resolveProfile(ctx) ?? "desktop_pointer",
+      "desktop_pointer", "touch_portrait", "touch_landscape"]);
+    for (const device of profiles) {
+      const item = (await eligible(ctx, device, [row.release_id])).get(candidateKey(row.release_id, device));
+      if (item && item.manifest.artifactDigest === row.artifact_digest_hex &&
+          item.manifest.contractVersion === 1 && item.manifest.lifecycle.version === 1) {
+        return await intact(ctx, item);
+      }
+    }
+  } catch {
+    // Existing public links remain usable if certification cannot be confirmed.
+  }
+  return false;
+}
+
 async function handlePlayShellPage(params: {
   readonly request: Request;
   readonly method: string;
@@ -461,6 +491,7 @@ async function handlePlayShellPage(params: {
     ? (await repo.getActiveVersionCounts(viewer.id, [row.release_id])).get(row.release_id)
     : undefined;
   const html = renderPlayShellHtml({
+    verifiedPlay: await supportsDirectPlay(params, row),
     release,
     activeVersionCount,
     english,
@@ -605,6 +636,7 @@ async function handleProjectPlayShellPage(params: {
     ? (await repo.getActiveVersionCounts(viewer.id, [row.release_id])).get(row.release_id)
     : undefined;
   const html = renderPlayShellHtml({
+    verifiedPlay: await supportsDirectPlay(params, row),
     release,
     activeVersionCount,
     english,

@@ -92,7 +92,7 @@ export function readBrowserNetworkHealth(
     ...(effectiveType !== undefined ? { effectiveType } : {}),
     ...(downlinkMbps !== undefined ? { downlinkMbps } : {}),
     lowBattery: overrides.lowBattery ?? false,
-    hidden: overrides.hidden ?? doc.visibilityState === "hidden",
+    hidden: overrides.hidden ?? doc.visibilityState !== "visible",
     contextLostCount: overrides.contextLostCount ?? 0,
     recentlyRecovered: overrides.recentlyRecovered ?? false,
   };
