@@ -126,6 +126,7 @@ const api = {
     ipcRenderer.invoke(IPC_CHANNELS.generateProcedural3DProp, req),
   generateSfxAsset: (req: unknown) => ipcRenderer.invoke(IPC_CHANNELS.generateSfxAsset, req),
   generateMusicAsset: (req: unknown) => ipcRenderer.invoke(IPC_CHANNELS.generateMusicAsset, req),
+  privateVoxaMaster: (req: unknown) => ipcRenderer.invoke(IPC_CHANNELS.privateVoxaMaster, req),
   generateModel3dAsset: (req: unknown) => ipcRenderer.invoke(IPC_CHANNELS.generateModel3dAsset, req),
   resumeMediaOperation: (req: unknown) => ipcRenderer.invoke(IPC_CHANNELS.resumeMediaOperation, req),
   probeBlenderStatus: () => ipcRenderer.invoke(IPC_CHANNELS.probeBlenderStatus),

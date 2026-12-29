@@ -201,6 +201,7 @@ export const IPC_CHANNELS = {
   generateProcedural3DProp: "pressmake:generateProcedural3DProp",
   generateSfxAsset: "pressmake:generateSfxAsset",
   generateMusicAsset: "pressmake:generateMusicAsset",
+  privateVoxaMaster: "pressmake:privateVoxaMaster",
   generateModel3dAsset: "pressmake:generateModel3dAsset",
   resumeMediaOperation: "pressmake:resumeMediaOperation",
   probeBlenderStatus: "pressmake:probeBlenderStatus",

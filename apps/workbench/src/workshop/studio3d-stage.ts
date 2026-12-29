@@ -8,7 +8,7 @@ import {
   formatStudio3dDisplayName,
   type PersistedMediaTask,
 } from "../workshop-helpers.js";
-import { getActiveWorkbenchLocale, tr } from "../i18n/runtime-locale.js";
+import { getActiveWorkbenchLocale, tr, tt } from "../i18n/runtime-locale.js";
 import {
   buildStudio3dShelfDisambiguators,
   formatPlain3dTaskLabel,
@@ -124,6 +124,7 @@ export interface Studio3dStageCallbacks {
   getLocal3dShelfEntry?(): Local3dShelfEntry | null;
   getLocal3dShelfEntries?(): Local3dShelfEntry[];
   hasUnsavedLocal3dPreview?(): boolean;
+  adoptVoxaCandidate?(slotId: string, token: string): Promise<void>;
 }
 
 export function createStudio3dStageController(
@@ -312,7 +313,7 @@ export function createStudio3dStageController(
     const isWire = Boolean(inlineGlbViewer?.getWireframe());
     const isSpinning = Boolean(inlineGlbViewer?.getAutoSpin());
     const isRawActive = Boolean(active?.relPath && isRawSourceModelPath(active.relPath));
-    const isUnsavedLocal = Boolean(active?.isUnsavedLocalPreview);
+    const isUnsavedLocal = Boolean(active?.isUnsavedLocalPreview || active?.key === "mem:voxa");
 
     viewportHead?.classList.toggle("hidden", !hasHeadTarget);
     // Keep strictly ONE primary CTA per screen: soften dock submit ONLY when unsaved preview's Save CTA is visible.
@@ -699,6 +700,119 @@ export function createStudio3dStageController(
     return btn;
   }
 
+  let derivingSession: string | undefined;
+  let candidate: { id: string; session: string; token: string; model: Studio3dActiveModel } | undefined;
+
+  async function showOriginals(list: HTMLElement, session: { projectId: string; projectSessionId: string }) {
+    const request = desktop.privateVoxaMaster;
+    if (!request) return;
+    const current = () => projectState.snapshot?.projectSessionId === session.projectSessionId && !projectState.projectSwitching;
+    const note = (text: string) => {
+      const el = document.createElement("div");
+      el.className = "studio3d-raw-backup-note";
+      el.textContent = text;
+      list.appendChild(el);
+    };
+    const button = (text: string, click: () => Promise<void>) => {
+      const el = document.createElement("button");
+      el.type = "button";
+      el.className = "outline-btn studio3d-task-btn";
+      el.textContent = text;
+      el.addEventListener("click", () => {
+        if (!current() || !list.isConnected || el.disabled) return;
+        el.disabled = true;
+        void click().catch(() => {
+          if (current()) shell.showToast(tt("studio3d.master.actionFailed"));
+        }).finally(() => { el.disabled = false; });
+      });
+      list.appendChild(el);
+      return el;
+    };
+    const response = await request({ ...session, action: "list" }).catch(() => ({ status: "failed" as const }));
+    if (!current() || !list.isConnected) return;
+    if (response.status !== "listed" || !response.entries.length) {
+      note(response.status === "failed" ? tt("studio3d.master.failed") : tt("studio3d.master.unavailable"));
+      return;
+    }
+    note(tt("studio3d.master.privateNote"));
+    for (const entry of response.entries) {
+      note("Voxa3D · " + new Date(entry.createdAt).toLocaleString(getActiveWorkbenchLocale()));
+      if (entry.status !== "saved") {
+        note(entry.status === "quota" ? tt("studio3d.master.quota")
+          : entry.status === "unverified" ? tt("studio3d.master.unverified") : tt("studio3d.master.writeFailed"));
+      } else {
+        const tier = document.createElement("select");
+        tier.setAttribute("aria-label", tt("studio3d.master.quality"));
+        tier.add(new Option(tt("studio3d.master.standard"), "standard"));
+        tier.add(new Option(tt("studio3d.master.hero"), "hero"));
+        list.appendChild(tier);
+        const make = button(tt("studio3d.master.derive"), async () => {
+          if (derivingSession === session.projectSessionId) return;
+          derivingSession = session.projectSessionId;
+          make.textContent = tt("studio3d.master.working");
+          const quality = tier.value === "hero" ? "hero" : "standard";
+          try {
+            const result = await request({ ...session, action: "derive", id: entry.id, tier: quality });
+            if (!current()) return;
+            if (result.status !== "candidate") {
+              shell.showToast(result.status === "corrupt" ? tt("studio3d.master.corrupt")
+                : result.status === "over-budget" ? tt("studio3d.master.overBudget")
+                : result.status === "unavailable" ? tt("studio3d.master.unavailable") : tt("studio3d.master.actionFailed"));
+              return;
+            }
+            const title = tt("studio3d.master.preview", { quality: tt(`studio3d.master.${quality}`) });
+            const model = {
+              key: "mem:voxa", title, bytes: result.bytes, metaFallback: formatBytes(result.bytes),
+              glbDataUrl: "data:model/gltf-binary;base64," + result.glbBase64, originLabel: title,
+            };
+            candidate = { id: entry.id, session: session.projectSessionId, token: result.token, model };
+            loadModelIntoInlineViewport(model);
+            shell.showToast(tt("studio3d.master.ready"));
+          } finally {
+            if (derivingSession === session.projectSessionId) derivingSession = undefined;
+            make.textContent = tt("studio3d.master.derive");
+          }
+        });
+        const preview = candidate;
+        if (preview?.id === entry.id && preview.session === session.projectSessionId) {
+          button(preview.model.title, async () => loadModelIntoInlineViewport(preview.model));
+          const save = document.createElement("a");
+          save.className = "quiet-btn";
+          save.download = "game-model.glb";
+          save.href = preview.model.glbDataUrl;
+          save.textContent = tt("studio3d.master.download");
+          list.appendChild(save);
+          const slots = projectState.snapshot?.assetsManifest?.slots.filter(slot => slot.kind === "model3d") ?? [];
+          if (slots.length && callbacks.adoptVoxaCandidate) {
+            const target = document.createElement("select");
+            target.setAttribute("aria-label", tt("studio3d.master.slot"));
+            target.add(new Option(tt("studio3d.master.slot"), ""));
+            for (const slot of slots) target.add(new Option(slot.label, slot.slotId));
+            list.appendChild(target);
+            const use = button(tt("studio3d.master.adopt"), async () => {
+              if (target.value && candidate === preview) await callbacks.adoptVoxaCandidate?.(target.value, preview.token);
+            });
+            use.disabled = true;
+            target.addEventListener("change", () => { use.disabled = !target.value; });
+          }
+        }
+      }
+      const remove = button(tt("studio3d.master.remove"), async () => {
+        if (!window.confirm(tt("studio3d.master.confirm"))) return;
+        const result = await request({ ...session, action: "delete", id: entry.id });
+        if (!current()) return;
+        if (result.status !== "deleted") return shell.showToast(tt("studio3d.master.actionFailed"));
+        if (candidate?.id === entry.id) {
+          candidate = undefined;
+          if (localState.studio3dActiveModel?.key === "mem:voxa") clearInlineStudio3dViewport();
+        }
+        shell.showToast(tt("studio3d.master.deleted"));
+        renderStudio3dShelf();
+      });
+      remove.className = "quiet-btn";
+    }
+  }
+
   function renderStudio3dShelf(): void {
     const list = document.getElementById("studio3d-shelf-list");
     const countEl = document.getElementById("studio3d-shelf-count");
@@ -874,7 +988,8 @@ export function createStudio3dStageController(
       list.appendChild(empty);
     }
 
-    if (rawGlbFiles.length > 0) {
+    if (candidate?.session !== snap?.projectSessionId) candidate = undefined;
+    if (rawGlbFiles.length > 0 || (snap && desktop.privateVoxaMaster)) {
       const backupDetails = document.createElement("details");
       backupDetails.id = "studio3d-raw-backup-details";
       backupDetails.className = "studio3d-raw-backup-details";
@@ -886,12 +1001,26 @@ export function createStudio3dStageController(
       const summary = document.createElement("summary");
       summary.className = "studio3d-raw-backup-summary";
       summary.textContent = tr(`高模源文件备份 (${rawGlbFiles.length})`, `High-Poly Source Backups (${rawGlbFiles.length})`);
-      backupDetails.appendChild(summary);
+      if (snap && desktop.privateVoxaMaster) {
+        summary.textContent = tt("studio3d.master.originals");
+        const originals = document.createElement("div");
+        originals.className = "studio3d-raw-backup-list";
+        const load = () => {
+          if (backupDetails.open) void showOriginals(originals, {
+            projectId: snap.project.projectId, projectSessionId: snap.projectSessionId,
+          });
+        };
+        if (backupDetails.open) load();
+        else backupDetails.addEventListener("toggle", load, { once: true });
+        backupDetails.append(summary, originals);
+      } else {
+        backupDetails.appendChild(summary);
+      }
 
       const note = document.createElement("div");
       note.className = "studio3d-raw-backup-note";
       note.textContent = tr("未压缩源文件，不直接进游戏", "Uncompressed source files — not used directly in game");
-      backupDetails.appendChild(note);
+      if (rawGlbFiles.length) backupDetails.appendChild(note);
 
       const backupList = document.createElement("div");
       backupList.className = "studio3d-raw-backup-list";
@@ -934,7 +1063,7 @@ export function createStudio3dStageController(
 
   async function handleEquipSelected3dModel(): Promise<void> {
     const active = localState.studio3dActiveModel;
-    if (!active) return;
+    if (!active || active.key === "mem:voxa") return;
     if (active.relPath) {
       populateComposerWith3dModel({ relPath: active.relPath, label: active.title });
       return;

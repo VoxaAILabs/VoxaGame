@@ -3,6 +3,7 @@ import { mediaPermissionDigest, permittedStageModel, stageModelPlan } from "@pre
 import type { StageModelScope } from "@pressmake/protocol";
 import { creatorMediaPolicy, mediaBlocked, mediaDecision, type CreatorMediaPolicy } from "@pressmake/protocol";
 import { existsSync } from "node:fs";
+import { masterAccountScope, VoxaMasterStore, type MasterAction, type MasterResult } from "./voxa-private-masters.js";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import {
@@ -359,10 +360,17 @@ export class DesktopMediaExecutor {
 
   private readonly model3dStageByJobId = new Map<string, { phase: Voxa3dTaskPhase; stageMessage: string }>();
   private readonly audioNoticeLedger: AudioIntentNoticeLedger;
+  private readonly masters: VoxaMasterStore;
+  private desktopAccount: () => Promise<string | null> = async () => null;
+
+  bindMasterAccount(resolve: () => Promise<string | null>) {
+    this.desktopAccount = resolve;
+  }
 
   constructor(private readonly host: MediaExecutionHost) {
     const noticePath = path.join(path.dirname(this.host.artifactCacheRoot()), "audio-intent-notices.json");
     this.audioNoticeLedger = new AudioIntentNoticeLedger(noticePath);
+    this.masters = new VoxaMasterStore(path.join(path.dirname(noticePath), "private-voxa-originals"));
   }
 
   getAudioIntentNotices(projectId: string, opts?: { capability?: AudioCapability; limit?: number }): AudioIntentNotice[] {
@@ -615,6 +623,37 @@ export class DesktopMediaExecutor {
       throw new Error("The cached media artifact failed SHA-256 verification");
     }
     return bytes;
+  }
+
+  private async masterHooks(config: Model3dProviderConfig | undefined, job: MediaJobRecord, submit: boolean) {
+    if (!config || config.protocol !== "voxa-3d-mcp" || job.model3dResume?.rig) return {};
+    const accountScope = await this.desktopAccount().then(identity => masterAccountScope(config, identity)).catch(() => undefined);
+    if (!accountScope) return {};
+    const scope = { accountScope, projectId: job.projectId, jobId: job.jobId };
+    if (submit) await this.masters.bind(scope).catch(() => this.masters.failure(scope, "save-failed"));
+    else if (!await this.masters.isBound(scope).catch(() => false)) return {};
+    return {
+      savePrivateMaster: (master: import("@pressmake/agent").VoxaStaticMaster) => this.masters.save(scope, master),
+      onPrivateMasterFailure: (reason: "save-failed" | "unverified") => this.masters.failure(scope, reason),
+    };
+  }
+
+  async privateVoxaMaster(projectId: string, action: MasterAction): Promise<MasterResult> {
+    try {
+      const resolveScope = async () => {
+        const apiKey = (await this.host.getAiSecret("voxa3d"))?.trim() ?? "";
+        return masterAccountScope({ protocol: "voxa-3d-mcp", providerId: "voxa3d", apiKey }, await this.desktopAccount());
+      };
+      const accountScope = await resolveScope();
+      if (!accountScope) return { status: "unavailable" };
+      const journal = this.host.getOrOpenMediaJobJournal();
+      if (action.action === "list") await this.masters.cleanup(id => journal.getJob(id));
+      const jobs = journal.listJobs({ projectId, kind: "model3d", providerId: "voxa3d", status: "completed" });
+      const result = await this.masters.run(accountScope, jobs, action);
+      return accountScope === await resolveScope() ? result : { status: "unavailable" };
+    } catch {
+      return { status: "failed" };
+    }
   }
 
   private mediaArtifactOptions() {
@@ -3262,9 +3301,11 @@ export class DesktopMediaExecutor {
           }
         }
 
+        const hooks = await this.masterHooks(config, claimed.claim.job, claimed.claim.action === "submit");
         const execute = (jobSignal: AbortSignal, onProgress?: Parameters<typeof executeClaimedModel3dSubmission>[0]["onProgress"]) =>
           executeClaimedModel3dSubmission({
             ...artifactOpts,
+            ...hooks,
             config: diagnosticConfig,
             request,
             projectId: params.projectId,
@@ -3470,8 +3511,9 @@ export class DesktopMediaExecutor {
         }
         signal.throwIfAborted();
         const diagnosticConfig = config ? { ...config, diagnosticSecrets: secrets } : undefined;
+        const hooks = await this.masterHooks(config, latest, false);
         const execute = (jobSignal: AbortSignal, onProgress?: Parameters<typeof resumeModel3dWithJournal>[0]["onProgress"]) =>
-          resumeModel3dWithJournal({ ...options, signal: jobSignal, ...(onProgress ? { onProgress } : {}) }, latest.jobId, diagnosticConfig);
+          resumeModel3dWithJournal({ ...options, ...hooks, signal: jobSignal, ...(onProgress ? { onProgress } : {}) }, latest.jobId, diagnosticConfig);
         if (needsProvider && config) {
           const result = await this.host.backgroundMediaJobs.runOrAttach<Model3dGenerationOutcome>({
             key: latest.jobId,

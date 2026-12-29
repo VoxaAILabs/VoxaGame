@@ -4735,3 +4735,64 @@ it("forwards bootstrapMode template_fast for official templates, strips it for b
     await rm(root, { recursive: true, force: true });
   }
 });
+
+it("fences private original previews and only stages candidate bytes on explicit adoption", async () => {
+  const root = await mkdtemp(path.join(await realpath(os.tmpdir()), "voxa-ipc-"));
+  const projectDir = path.join(root, "project");
+  await mkdir(projectDir);
+  const ids = { projectId: "private-test", projectSessionId: crypto.randomUUID() };
+  const id = "a".repeat(64);
+  const frame = { url: WORKBENCH_ORIGIN + "/index.html" };
+  const sender = { mainFrame: frame, send: vi.fn() };
+  const invoke = (channel: string, args: object) => handlers.get(channel)!({ sender, senderFrame: frame }, args);
+  const bytes = generateProceduralGlbBuffer({ preset: "crate" }).glbBuffer;
+  const owned = [{ id, status: "saved", createdAt: "2026-01-01" }];
+  let authorized = true;
+  const privateVoxaMaster = vi.fn(async (_project: string, req: { action: string }) =>
+    req.action === "derive" ? { status: "candidate", bytes } : { status: "listed", entries: authorized ? owned : [] });
+  let staged: string | undefined;
+  const call = vi.fn(async (method: string, req?: { sourceFilePath?: string }) => {
+    if (method === "openProject") return { workspaceDir: projectDir, project: { projectId: ids.projectId }, ...ids };
+    if (method === "importAndAdoptLocalAsset") {
+      staged = req!.sourceFilePath!;
+      expect(await readFile(staged)).toEqual(bytes);
+      expect(JSON.stringify(req)).not.toContain(id);
+      expect(req).not.toHaveProperty("voxaCandidate");
+      return { committed: true };
+    }
+    return {};
+  });
+  const controller = registerDesktopIpc({
+    mainWindow: { isDestroyed: () => false, webContents: sender } as unknown as BrowserWindow,
+    worker: { call, onEvent: () => () => {} } as unknown as StudioWorkerBridge,
+    aiRuntime: { privateVoxaMaster, getLibraryRoots: () => [], invalidateCodexProject: vi.fn() } as unknown as DesktopAiRuntime,
+    secretStore: new InMemorySecretStore(), managedProjectsRoot: root, isPackaged: false,
+  });
+  try {
+    await invoke(IPC_CHANNELS.openProject, { projectDir });
+    const derive = { ...ids, id, action: "derive", tier: "standard" };
+    for (const patch of [
+      { projectId: "other" }, { projectSessionId: crypto.randomUUID() }, { id: "../file" },
+      { tier: "original" }, { accountScope: "forged" }, { path: "assets/model.glb" },
+    ]) await expect(invoke(IPC_CHANNELS.privateVoxaMaster, { ...derive, ...patch })).rejects.toThrow();
+    await expect(handlers.get(IPC_CHANNELS.privateVoxaMaster)!({ sender, senderFrame: { ...frame } }, derive))
+      .rejects.toThrow(/non-main subframe/);
+    expect(privateVoxaMaster).not.toHaveBeenCalled();
+    const result = await invoke(IPC_CHANNELS.privateVoxaMaster, derive) as { token: string };
+    expect(result).toEqual({
+      status: "candidate", token: expect.any(String), glbBase64: bytes.toString("base64"), bytes: bytes.length,
+    });
+    expect(staged).toBeUndefined();
+    const adopt = { ...ids, voxaCandidate: result.token, expectedRevision: 2, expectedCasVersion: 1, slotId: "terrain" };
+    authorized = false;
+    await expect(invoke(IPC_CHANNELS.importAndAdoptLocalAsset, adopt)).rejects.toThrow(/unavailable/);
+    authorized = true;
+    await expect(invoke(IPC_CHANNELS.importAndAdoptLocalAsset, { ...adopt, voxaCandidate: "fake" })).rejects.toThrow();
+    expect(staged).toBeUndefined();
+    await expect(invoke(IPC_CHANNELS.importAndAdoptLocalAsset, adopt)).resolves.toEqual({ committed: true });
+    await expect(readFile(staged!)).rejects.toMatchObject({ code: "ENOENT" });
+  } finally {
+    controller.dispose();
+    await rm(root, { recursive: true, force: true });
+  }
+});

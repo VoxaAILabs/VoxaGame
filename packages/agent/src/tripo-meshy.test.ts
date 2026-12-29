@@ -1638,3 +1638,45 @@ describe("Multi-clip cloud animation (Meshy v2 / Tripo v3) & durable task-ID rec
     expect(result.localPath).toBe("assets/models/mecha.glb");
   });
 });
+
+describe("Voxa3D private original provenance", () => {
+  it.each(["legacy export", "rigged", "runtime", "missing fresh model", "native lowpoly"])(
+    "does not promote %s to an original, even with a saved model ID", async kind => {
+      const journal = new InMemoryMediaJobJournal();
+      const { generateProceduralGlbBuffer, optimizeGlbZeroBlender } = await import("@pressmake/core");
+      const raw = generateProceduralGlbBuffer({ preset: "crate" }).glbBuffer;
+      const bytes = kind === "rigged" ? makeAnimatedGlb(["idle"])
+        : kind === "runtime" ? (await optimizeGlbZeroBlender(raw, { draco: true })).bytes : raw;
+      const claim = journal.claimSubmission({
+        projectId: "master-test", kind: "model3d", providerId: "voxa3d", providerAccountId: "voxa3d",
+        model: kind === "native lowpoly" ? "lowpoly" : "textured", idempotencyKey: "private-source",
+        requestFingerprint: "a".repeat(64),
+      });
+      const job = journal.recordRemoteSubmitted(claim.job.jobId, { providerJobId: "task-1", expectedVersion: claim.job.version });
+      journal.recordCheckpoint(job.jobId, {
+        expectedVersion: job.version, checkpoint: {
+          ...(kind === "missing fresh model" || kind === "legacy export" ? { voxaModelId: "old_model" } : {}),
+          ...(kind === "legacy export" ? { voxaExportStarted: true, voxaExportId: "export_1" } : {}),
+        },
+      });
+      const cdn = "https://cdn.voxa3d.ai/data.glb?signature=never-persist-me";
+      const fetchImpl: typeof fetch = async (input, init) => {
+        if (String(input) === cdn) return new Response(new Uint8Array(bytes));
+        const rpc = JSON.parse(String(init?.body));
+        expect(rpc.params.name).toBe(kind === "legacy export" ? "get_export" : "get_task");
+        const payload = kind === "legacy export" ? { id: "export_1", status: "ready", model_url: cdn }
+          : { id: "task-1", status: "SUCCEEDED", model_urls: { glb: cdn },
+              ...(kind === "missing fresh model" ? {} : { model_id: "fresh_model" }) };
+        return jsonResponse({ jsonrpc: "2.0", id: rpc.id, result: { structuredContent: payload } });
+      };
+      const savePrivateMaster = vi.fn(async () => {});
+      const onPrivateMasterFailure = vi.fn(async () => {});
+      const result = await resumeModel3dWithJournal({
+        journal, savePrivateMaster, onPrivateMasterFailure, sleepImpl: async () => {},
+      }, job.jobId, { protocol: "voxa-3d-mcp", providerId: "voxa3d", apiKey: "vx_fixture_test_key", fetchImpl });
+      expect(result.outcome.outcome).toBe("completed");
+      expect(savePrivateMaster).not.toHaveBeenCalled();
+      expect(onPrivateMasterFailure).toHaveBeenCalledExactlyOnceWith("unverified");
+      expect(JSON.stringify(result.job)).not.toContain("never-persist-me");
+    });
+});
