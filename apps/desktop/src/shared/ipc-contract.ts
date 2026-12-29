@@ -224,6 +224,7 @@ export const IPC_CHANNELS = {
   getShareSummary: "pressmake:getShareSummary",
   getRevisionEvidence: "pressmake:getRevisionEvidence",
   getRevisionSummary: "pressmake:getRevisionSummary",
+  getTurnChangesSummary: "pressmake:getTurnChangesSummary",
   exportRevisionZip: "pressmake:exportRevisionZip",
   exportSingleFileHtml: "pressmake:exportSingleFileHtml",
   exportSourceZip: "pressmake:exportSourceZip",
@@ -1037,6 +1038,7 @@ export interface MainToWorkerRpcRequest {
     | "getOnboardingCapabilities"
     | "getRevisionEvidence"
     | "getRevisionSummary"
+    | "getTurnChangesSummary"
     | "exportRevisionZip"
     | "exportSingleFileHtml"
     | "exportSourceZip"

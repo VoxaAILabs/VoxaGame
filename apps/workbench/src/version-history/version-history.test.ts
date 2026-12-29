@@ -637,6 +637,24 @@ describe("createVersionHistoryController DOM behavior (zero innerHTML)", () => {
     expect(undo()?.disabled).toBe(true);
     dirty = false;
     controller.syncPill();
+    // The desktop forwards the batch method directly from preload. An
+    // in-place evidence replacement while it is pending must retire the review.
+    const getTurnChangesSummary = vi.fn(async () => structuredClone({
+      summary: {
+        revision: snap.revisions[1], previousRevision: snap.revisions[0],
+        origin: { kind: "edit", attemptId: "at-2", baseCasVersion: 1, turnStartRevision: 2 },
+        configValues: {}, previousConfigValues: {}, assetSlots: [], previousAssetSlots: [],
+      },
+      ancestors: [],
+    }));
+    Object.assign(window, { pressmakeDesktop: { getTurnChangesSummary } });
+    controller.openChanges(2, snap);
+    snap.revisions[0]!.evidenceId = "new-proof";
+    await vi.waitFor(() => expect(h.statusSub.textContent).toContain("version changed"));
+    expect(undo()).toBeNull();
+    controller.openChanges(2, snap);
+    await vi.waitFor(() => expect(undo()).not.toBeNull());
+    expect(getTurnChangesSummary).toHaveBeenCalledTimes(2);
     const stale = undo()!;
     current = { ...snap, pointers: { ...snap.pointers, casVersion: 4 } };
     stale.click();

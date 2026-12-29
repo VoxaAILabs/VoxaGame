@@ -22,19 +22,76 @@ function identity(rev: Revision) {
 
 export function sameRevision(a: Revision | null | undefined, b: Revision | null | undefined): boolean {
   if (!a || !b) return a === b;
-  return JSON.stringify(identity(a)) === JSON.stringify(identity(b));
+  return a.projectId === b.projectId && a.revision === b.revision && a.parentRevision === b.parentRevision &&
+    a.commandId === b.commandId && a.sourceRev === b.sourceRev && (a.artifactSourceRev ?? null) === (b.artifactSourceRev ?? null) &&
+    a.artifactDigestHex === b.artifactDigestHex && a.evidenceId === b.evidenceId;
+}
+
+function sameHead(a: Snapshot, b: Snapshot | null): b is Snapshot {
+  return !!b && a.projectSessionId === b.projectSessionId && a.project.projectId === b.project.projectId &&
+    a.pointers.projectId === b.pointers.projectId && a.syncState.projectId === b.syncState.projectId &&
+    a.workspaceDir === b.workspaceDir && a.pointers.workerEpoch === b.pointers.workerEpoch &&
+    a.pointers.previewRev === b.pointers.previewRev && a.pointers.casVersion === b.pointers.casVersion &&
+    a.pointers.publishedRev === b.pointers.publishedRev && a.pointers.publishedDigestLabel === b.pointers.publishedDigestLabel &&
+    a.pointers.updatedAt === b.pointers.updatedAt &&
+    a.revisions.length === b.revisions.length;
+}
+
+// Only index detached, immutable history snapshots. Mutable caller data must
+// still be checked for evidence replacement even when CAS has not advanced.
+const indexes = new WeakMap<Snapshot, ReadonlyMap<number, Revision>>();
+function revisionIndex(snap: Snapshot): ReadonlyMap<number, Revision> {
+  return indexes.get(snap) ?? new Map(snap.revisions.map(r => [r.revision, r]));
 }
 
 export function sameWorkspace(a: Snapshot, b: Snapshot | null): b is Snapshot {
-  if (!b || a.projectSessionId !== b.projectSessionId || a.project.projectId !== b.project.projectId ||
-      a.pointers.projectId !== b.pointers.projectId || a.syncState.projectId !== b.syncState.projectId ||
-      a.workspaceDir !== b.workspaceDir || a.pointers.workerEpoch !== b.pointers.workerEpoch ||
-      a.pointers.previewRev !== b.pointers.previewRev || a.pointers.casVersion !== b.pointers.casVersion ||
-      a.revisions.length !== b.revisions.length) return false;
+  if (!sameHead(a, b)) return false;
   if (a.revisions === b.revisions) return true;
-  // Verification can replace evidence without advancing the project CAS.
-  const revisions = new Map(b.revisions.map(r => [r.revision, r]));
-  return a.revisions.every(r => sameRevision(r, revisions.get(r.revision)));
+  // Snapshot order normally agrees. Retain order-independent comparison on
+  // a refresh without allocating another map on the common path.
+  for (let i = 0; i < a.revisions.length; i++) {
+    if (a.revisions[i]!.revision !== b.revisions[i]!.revision) {
+      const records = revisionIndex(b);
+      return records.size === b.revisions.length && a.revisions.every(r => sameRevision(r, records.get(r.revision)));
+    }
+    if (!sameRevision(a.revisions[i], b.revisions[i])) return false;
+  }
+  return true;
+}
+
+export interface HistoryGeneration {
+  readonly token: symbol;
+  readonly snap: Snapshot;
+}
+
+export function createHistorySnapshots() {
+  let active: HistoryGeneration | null = null;
+  let source: Snapshot | null = null;
+  let rows: Revision[] | undefined;
+
+  function ingest(live: Snapshot | null) {
+    source = live;
+    rows = live?.revisions;
+    if (!live) return active = null;
+    if (active && sameWorkspace(active.snap, live)) return active;
+    const revisions = live.revisions.map(r => Object.freeze({ ...r }));
+    Object.freeze(revisions);
+    const snap = Object.freeze({
+      ...live, project: Object.freeze({ ...live.project }), pointers: Object.freeze({ ...live.pointers }),
+      syncState: Object.freeze({ ...live.syncState }), revisions,
+    });
+    indexes.set(snap, revisionIndex(snap));
+    return active = Object.freeze({ token: Symbol(), snap });
+  }
+
+  // During a read reuse the generation admitted by the controller. Recheck
+  // mutable inputs at every ingestion and before displaying or acting on a result.
+  function pending(expected: HistoryGeneration, live: Snapshot | null) {
+    if (active?.token !== expected.token) return false;
+    if (source !== live || rows !== live?.revisions || !sameHead(expected.snap, live)) ingest(live);
+    return active?.token === expected.token;
+  }
+  return { ingest, pending };
 }
 
 export interface TurnChanges {
@@ -63,14 +120,39 @@ function author(origin: Origin | undefined, start: number, cas: number): origin 
     Number.isSafeInteger(origin.baseCasVersion) && origin.baseCasVersion >= 0 && origin.baseCasVersion < cas;
 }
 
+export type TurnChangesBridge = Pick<PressMakeDesktopBridge, "getRevisionSummary"> & {
+  getTurnChangesSummary?(req: {
+    projectId: string; projectSessionId: string; revision: number; workspaceDir: string;
+    casVersion: number; workerEpoch: number; previewRev: number | null; expectedLineage: string[];
+  }): Promise<{
+    summary: RevisionDiffSummary;
+    ancestors: { revision: Revision; origin: Origin }[];
+  } | null>;
+};
+
+// Send only the candidate refinement path and its parent. The host proves the
+// actual boundary independently and can fall back before opening either source.
+function expectedLineage(tip: Revision, records: ReadonlyMap<number, Revision>) {
+  const keys = [JSON.stringify(identity(tip))];
+  let rev = tip;
+  while (rev.parentRevision !== null) {
+    const parent = records.get(rev.parentRevision);
+    if (!parent || parent.projectId !== tip.projectId) break;
+    keys.push(JSON.stringify(identity(parent)));
+    if (parent.revision >= rev.revision || !rev.commandId?.startsWith("studio-refine-")) break;
+    rev = parent;
+  }
+  return keys;
+}
+
 // Resolve only the selected lineage, on demand. The first commit can fork from
 // any earlier revision. Inside a turn every edge must be a direct CAS successor.
 export async function readTurnChanges(
-  snap: Snapshot, revision: number, desktop: Pick<PressMakeDesktopBridge, "getRevisionSummary">,
+  snap: Snapshot, revision: number, desktop: TurnChangesBridge,
   current: () => boolean,
 ): Promise<TurnChanges | null> {
   const projectId = snap.project.projectId;
-  const records = new Map(snap.revisions.map(rev => [rev.revision, rev]));
+  const records = revisionIndex(snap);
   const tip = records.get(revision);
   if (!tip || records.size !== snap.revisions.length || tip.projectId !== projectId ||
       (snap.pointers.projectId && snap.pointers.projectId !== projectId) ||
@@ -88,10 +170,20 @@ export async function readTurnChanges(
 
   const parentOf = (rev: Revision) => rev.parentRevision === null ? null : records.get(rev.parentRevision);
   const parent = parentOf(tip);
-  if (parent === undefined) return null;
-  const selected = await read(tip, parent, true);
+  if (parent === undefined || (parent && parent.projectId !== projectId)) return null;
+  const batch = desktop.getTurnChangesSummary;
+  const canBatch = batch && snap.workspaceDir && snap.projectSessionId && snap.pointers.projectId === projectId;
+  if (canBatch && !current()) return null;
+  const result = canBatch ? await batch({
+    projectId, projectSessionId: snap.projectSessionId, revision, workspaceDir: snap.workspaceDir,
+    casVersion: snap.pointers.casVersion, workerEpoch: snap.pointers.workerEpoch, previewRev: snap.pointers.previewRev,
+    expectedLineage: expectedLineage(tip, records),
+  }) : undefined;
+  if (canBatch && (!result || !current() || !sameRevision(result.summary.revision, tip))) return null;
+  const selected = result ? result.summary : await read(tip, parent, true);
   if (!selected) return null;
-  const single = { tip, base: parent, summary: selected };
+  // A parent fallback is valid only if that exact comparison was returned.
+  const single = sameRevision(selected.previousRevision, parent) ? { tip, base: parent, summary: selected } : null;
   const start = selected.origin?.turnStartRevision;
   if (!start || !Number.isSafeInteger(start) || start < 1 || start > revision ||
       snap.pointers.projectId !== projectId || !snap.workspaceDir || !snap.projectSessionId) return single;
@@ -99,7 +191,7 @@ export async function readTurnChanges(
   const chain: Revision[] = [];
   const attempts = new Set<string>();
   let nextCas: number | null = null;
-  let step = selected;
+  let step: Pick<RevisionDiffSummary, "revision" | "origin"> = selected;
   while (true) {
     const { revision: rev, origin } = step;
     if (!author(origin, start, snap.pointers.casVersion) || attempts.has(origin.attemptId) ||
@@ -115,7 +207,9 @@ export async function readTurnChanges(
       if (base && (!base.commandId || !base.sourceRev || !base.artifactDigestHex || !base.evidenceId)) return single;
       // The host cannot diff against an empty project. Keep the exact
       // previousRevision for display in that case, without inventing a v0.
-      const summary = !base || chain.length === 1 ? selected : await read(tip, base, true);
+      if (result && (result.ancestors.length !== chain.length - 1 ||
+          !sameRevision(selected.previousRevision, base ?? parent))) return null;
+      const summary = result || !base || chain.length === 1 ? selected : await read(tip, base, true);
       if (!summary || summary.origin?.attemptId !== selected.origin?.attemptId || summary.origin?.kind !== selected.origin?.kind ||
           summary.origin?.turnStartRevision !== start || summary.origin?.baseCasVersion !== selected.origin?.baseCasVersion) return null;
       const key = JSON.stringify([base && identity(base), chain.map(identity), [...attempts], nextCas]);
@@ -124,8 +218,9 @@ export async function readTurnChanges(
     if (!base || base.revision < start || origin.kind !== "edit") return single;
     const previous = parentOf(base);
     if (previous === undefined) return single;
-    const prior = await read(base, previous, false);
-    if (!prior) return single;
+    const prior = result ? result.ancestors[chain.length - 1] : await read(base, previous, false);
+    if (!prior || !sameRevision(prior.revision, base) || base.projectId !== projectId ||
+        (previous && previous.projectId !== projectId)) return single;
     step = prior;
   }
 }
@@ -153,7 +248,7 @@ export function createTurnRedo() {
 
   function action(snap: Snapshot, changes: TurnChanges) {
     if (!changes.turn || !changes.base) return null;
-    const records = new Map(snap.revisions.map(r => [r.revision, r]));
+    const records = revisionIndex(snap);
     if (snap.project.projectId !== changes.tip.projectId ||
         ![changes.base, ...changes.turn.revisions].every(r => sameRevision(r, records.get(r.revision)))) return null;
     if (snap.pointers.previewRev === changes.tip.revision) return "undo";

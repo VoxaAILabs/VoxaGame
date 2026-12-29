@@ -373,6 +373,8 @@ import {
   getProjectStorageStatsOp,
   getRevisionEvidenceOp,
   getRevisionSummaryOp,
+  getTurnChangesSummaryOp,
+  type TurnChangesRequest,
   listInstalledPluginsOp,
   listWorkspaceFilesOp,
   pruneProjectCacheOp,
@@ -3170,6 +3172,10 @@ export class StudioHost {
 
   getRevisionSummary(rawReq: GetRevisionSummaryRequest): Promise<RevisionDiffSummary> {
     return getRevisionSummaryOp(this.opsCtx, rawReq);
+  }
+
+  getTurnChangesSummary(rawReq: TurnChangesRequest): ReturnType<typeof getTurnChangesSummaryOp> {
+    return getTurnChangesSummaryOp(this.opsCtx, rawReq);
   }
 
   async getShareSummary(

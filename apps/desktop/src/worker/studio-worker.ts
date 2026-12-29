@@ -1171,6 +1171,10 @@ export function attachStudioHost(
         return host.getRevisionSummary(
           req.params as Parameters<StudioHost["getRevisionSummary"]>[0],
         );
+      case "getTurnChangesSummary":
+        return host.getTurnChangesSummary(
+          req.params as Parameters<StudioHost["getTurnChangesSummary"]>[0],
+        );
       case "exportRevisionZip":
         return host.exportRevisionZip(req.params as Parameters<StudioHost["exportRevisionZip"]>[0]);
       case "exportSingleFileHtml":

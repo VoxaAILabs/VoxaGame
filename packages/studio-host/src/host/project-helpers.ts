@@ -2,6 +2,8 @@ import { existsSync, lstatSync, renameSync } from "node:fs";
 import { lstat, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import type { DatabaseSync } from "node:sqlite";
+import { z } from "zod";
 import { summarizeGameplayRule } from "@pressmake/protocol";
 import { readDesignConstraintsFromSourceRev } from "@pressmake/core";
 import type {
@@ -977,6 +979,122 @@ export async function getRevisionSummaryOp(
           : null;
   }
 
+  const summary = await compareRevisions(host, ctx, rev, prevRev, req.includeFileDiff !== false);
+  const origin = revisionOrigin(ctx.ledger, rev);
+  return { ...summary, ...(origin ? { origin } : {}) };
+}
+
+const turnChangesRequest = GetRevisionSummaryRequestSchema.pick({
+  projectId: true, projectSessionId: true, revision: true,
+}).required().extend({
+  workspaceDir: z.string().min(1),
+  casVersion: z.number().int().nonnegative(),
+  workerEpoch: z.number().int().positive(),
+  previewRev: z.number().int().positive().nullable(),
+  expectedLineage: z.array(z.string()).min(1),
+});
+
+export type TurnChangesRequest = z.infer<typeof turnChangesRequest>;
+type Ancestor = { revision: RevisionRecord; origin: NonNullable<RevisionDiffSummary["origin"]> };
+
+function revisionKey(rev: RevisionRecord) {
+  return JSON.stringify([rev.projectId, rev.revision, rev.parentRevision, rev.commandId, rev.sourceRev,
+    rev.artifactSourceRev ?? null, rev.artifactDigestHex, rev.evidenceId]);
+}
+
+function readTurnLineage(ledger: LocalLedger, req: TurnChangesRequest) {
+  const { projectId, expectedLineage } = req;
+  const pointers = ledger.getProject(projectId)?.pointers;
+  if (!pointers || pointers.casVersion !== req.casVersion || pointers.workerEpoch !== req.workerEpoch ||
+      pointers.previewRev !== req.previewRev) return null;
+
+  // revisionOrigin proves every refinement edge back to the author commit.
+  // Retain that walk for this transaction so no ancestor has to prove it again.
+  const revisions = new Map<number, RevisionRecord | null>();
+  const attempts = new Map<string, ReturnType<LocalLedger["getAttemptByCommandId"]>>();
+  const getRevision = (id: string, n: number) => {
+    if (id !== projectId) return null;
+    if (!revisions.has(n)) revisions.set(n, ledger.getRevision(id, n));
+    return revisions.get(n) ?? null;
+  };
+  const tip = getRevision(projectId, req.revision);
+  if (!tip || revisionKey(tip) !== expectedLineage[0]) return null;
+  // The single-summary API defaults an absent parent to v(n-1) when it
+  // exists. The workbench rejects that comparison for an apparent root.
+  if (tip.parentRevision === null && tip.revision > 1 && getRevision(projectId, tip.revision - 1)) return null;
+  const parent = tip.parentRevision === null ? null : getRevision(projectId, tip.parentRevision);
+  if (tip.parentRevision !== null && (!parent || revisionKey(parent) !== expectedLineage[1])) return null;
+  const origin = revisionOrigin({
+    getRevision,
+    getAttemptByCommandId(id) {
+      if (!attempts.has(id)) attempts.set(id, ledger.getAttemptByCommandId(id));
+      return attempts.get(id) ?? null;
+    },
+    getEvidence: id => ledger.getEvidence(id),
+    getVisibleChat: (id, n) => ledger.getVisibleChat(id, n),
+  }, tip);
+  const single = { tip, origin, base: parent, ancestors: [] as Ancestor[] };
+  const start = origin?.turnStartRevision;
+  if (!origin || !start || start >= tip.revision) return single;
+
+  const ancestors: Ancestor[] = [];
+  const seen = new Set<string>();
+  let rev = tip;
+  for (;;) {
+    const attempt = attempts.get(rev.commandId);
+    if (!attempt || !attempt.attemptId.trim() || seen.has(attempt.attemptId) ||
+        !Number.isSafeInteger(attempt.baseCasVersion) || attempt.baseCasVersion < 0 ||
+        attempt.baseCasVersion >= req.casVersion || !rev.commandId || !rev.sourceRev ||
+        !rev.artifactDigestHex || !rev.evidenceId ||
+        (rev.parentRevision !== null && rev.parentRevision >= rev.revision)) return single;
+    seen.add(attempt.attemptId);
+    if (rev !== tip) {
+      ancestors.push({ revision: rev, origin: {
+        attemptId: attempt.attemptId, kind: attempt.kind, baseCasVersion: attempt.baseCasVersion, turnStartRevision: start,
+      } });
+    }
+    const base = rev.parentRevision === null ? null : getRevision(projectId, rev.parentRevision);
+    if (rev.parentRevision === null && rev.revision > 1 && getRevision(projectId, rev.revision - 1)) return single;
+    if (rev.parentRevision !== null && !base && expectedLineage[seen.size]) return null;
+    if (rev.parentRevision !== null && (!base || revisionKey(base) !== expectedLineage[seen.size] ||
+        !base.commandId || !base.sourceRev || !base.artifactDigestHex || !base.evidenceId)) return single;
+    // A creation turn with no saved base still displays tip versus its parent.
+    if (rev.revision === start) return { tip, origin, base: base ?? parent, ancestors };
+    if (!base || base.revision < start) return single;
+    rev = base;
+  }
+}
+
+export async function getTurnChangesSummaryOp(
+  host: StudioHostOpsContext, rawReq: TurnChangesRequest,
+): Promise<{ summary: RevisionDiffSummary; ancestors: Ancestor[] } | null> {
+  const req = turnChangesRequest.parse(rawReq);
+  const ctx = host.requireProject();
+  host.assertNotClosing(ctx);
+  host.assertMatchingProjectId(ctx, req.projectId, req.projectSessionId);
+  if (req.workspaceDir !== ctx.canonicalWorkspaceDir) return null;
+
+  // Pin the existing ledger connection's WAL snapshot only for synchronous
+  // reads. LocalLedger's write transaction would take a writer lock.
+  const db: DatabaseSync = ctx.ledger["db"];
+  db.exec("BEGIN DEFERRED");
+  let lineage;
+  try {
+    lineage = readTurnLineage(ctx.ledger, req);
+  } finally {
+    db.exec("ROLLBACK");
+  }
+  if (!lineage) return null;
+  const { tip, base, origin, ancestors } = lineage;
+  const summary = await compareRevisions(host, ctx, tip, base, true);
+  host.assertMatchingProjectId(ctx, req.projectId, req.projectSessionId);
+  return { summary: { ...summary, ...(origin ? { origin } : {}) }, ancestors };
+}
+
+async function compareRevisions(
+  host: StudioHostOpsContext, ctx: OpenProjectSession, rev: RevisionRecord,
+  prevRev: RevisionRecord | null, includeFileDiff: boolean,
+): Promise<RevisionDiffSummary> {
   const readConfigAndAssets = async (source: VerifiedSourceSnapshot, revLabel: string) => {
     const maxMetadataBytes = 4 * 1024 * 1024;
     const [rawCfg, rawAssets] = await Promise.all([
@@ -1024,13 +1142,11 @@ export async function getRevisionSummaryOp(
   const [current, previous, fileDiff] = await Promise.all([
     readConfigAndAssets(target, `v${rev.revision}`),
     base && prevRev ? readConfigAndAssets(base, `v${prevRev.revision}`) : null,
-    req.includeFileDiff !== false ? diffSourceSnapshots(base, target) : null,
+    includeFileDiff ? diffSourceSnapshots(base, target) : null,
   ]);
   host.assertNotClosing(ctx);
-  const origin = revisionOrigin(ctx.ledger, rev);
   return {
     revision: rev,
-    ...(origin ? { origin } : {}),
     previousRevision: prevRev ?? null,
     configValues: current.configValues,
     previousConfigValues: previous ? previous.configValues : null,

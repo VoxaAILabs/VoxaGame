@@ -153,6 +153,7 @@ const api = {
   getShareSummary: (req: unknown) => ipcRenderer.invoke(IPC_CHANNELS.getShareSummary, req),
   getRevisionEvidence: (req: unknown) => ipcRenderer.invoke(IPC_CHANNELS.getRevisionEvidence, req),
   getRevisionSummary: (req: unknown) => ipcRenderer.invoke(IPC_CHANNELS.getRevisionSummary, req),
+  getTurnChangesSummary: (req: unknown) => ipcRenderer.invoke(IPC_CHANNELS.getTurnChangesSummary, req),
   exportRevisionZip: (req: unknown) => ipcRenderer.invoke(IPC_CHANNELS.exportRevisionZip, req),
   exportSingleFileHtml: (req: unknown) =>
     ipcRenderer.invoke(IPC_CHANNELS.exportSingleFileHtml, req),
