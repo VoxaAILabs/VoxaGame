@@ -1,4 +1,4 @@
-import { access, mkdtemp, rm } from "node:fs/promises";
+import { access, mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -182,6 +182,10 @@ class FakeNode {
     const list = this.listeners.get(ev.type) ?? [];
     for (const fn of [...list]) fn(ev);
     return true;
+  }
+
+  click() {
+    if (!this.disabled) this.dispatchEvent({ type: "click", target: this });
   }
 
   focus() {}
@@ -599,6 +603,64 @@ describe("projects-workspace — Cut #1 First-Frame Parallelism & Cut #2 Progres
     expect(state.project.managedProjects[0]?.diskBytes).toBe(4_096_000);
     expect(state.project.managedProjects[1]?.diskBytes).toBe(1_024_000);
     expect(dom.hubProjectGrid.children[0]).toBe(card1Ref);
+  });
+
+  it("keeps template dimensions, subtitles and project counts readable on the measured modal surfaces", async () => {
+    const gallery = await readFile(new URL("./rail-templates-craft/rail-templates-craft.css", import.meta.url), "utf8");
+    const hub = await readFile(new URL("./styles.css", import.meta.url), "utf8");
+    const luminance = (rgb: number[]) => rgb.reduce((sum, value, i) => {
+      const c = value / 255;
+      return sum + [0.2126, 0.7152, 0.0722][i]! * (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+    }, 0);
+    const check = (css: string, rule: RegExp, background: number[]) => {
+      const rgba = css.match(rule)?.[1]?.split(",").map(Number);
+      expect(rgba, rule.source).toHaveLength(4);
+      const alpha = rgba![3]!;
+      const foreground = background.map((channel, i) => rgba![i]! * alpha + channel * (1 - alpha));
+      const light = luminance(foreground) + 0.05;
+      const surface = luminance(background) + 0.05;
+      expect(Math.max(light, surface) / Math.min(light, surface), rule.source).toBeGreaterThanOrEqual(4.5);
+    };
+    check(gallery, /^\.pm-arcade-dim\s*\{[^}]*color: rgba\(([^)]+)\)/m, [14, 15, 20]);
+    check(gallery, /^\.pm-arcade-meta-row2\s*\{[^}]*color: rgba\(([^)]+)\)/m, [17, 19, 24]);
+    check(gallery, /\[data-theme="light"\] \.pm-arcade-dim,[^{]+\.pm-arcade-meta-row2\s*\{\s*color: rgba\(([^)]+)\)/, [233, 234, 233]);
+    check(hub, /\[data-theme="light"\] #projects-hub-modal \.hub-modal-sub\s*\{\s*color: rgba\(([^)]+)\)/, [241, 240, 238]);
+  });
+
+  it("keeps status off covers and uses the guarded folder picker separately from removing a missing entry", async () => {
+    const snap = makeSnapshot({ projectId: "a", projectSessionId: "s", name: "Current", workspaceDir: "/a" });
+    const { workspace, state, dom, desktop } = createWelcomeHarness({ initialProject: snap });
+    const projects = ["a", "b", "c"].map((id, index): ManagedProjectSummary => ({
+      projectId: id, name: id, engineId: "phaser-2d", skeletonId: "pixel-dash", workspaceDir: "/" + id,
+      updatedAt: new Date(3000 - index).toISOString(), previewRev: 2, revisionCount: 2,
+      isExternal: index > 0, missing: index === 2, coverDataUrl: null,
+    }));
+    state.project.managedProjects = projects;
+    desktop.listManagedProjects = vi.fn(async () => projects);
+    desktop.pickProjectDirectory = vi.fn(async () => ({ canceled: true }));
+    desktop.deleteProject = vi.fn(async () => ({ closedActive: false }));
+    const find = (el: FakeNode, action: string): FakeNode | undefined =>
+      el.dataset.hubAction === action ? el : el.children.map(child => find(child, action)).find(Boolean);
+    workspace.openProjectsHub();
+    await workspace.refreshManagedProjects({ mode: "full", includeDiskBytes: true });
+    expect(dom.hubProjectGrid.children).toHaveLength(3);
+    for (const card of dom.hubProjectGrid.children) {
+      const [cover, body] = card.children;
+      expect(cover!.children.some(child => child.className.includes("badge"))).toBe(false);
+      expect(body!.children[0]!.children[1]!.className).toBe("proj-card-status");
+    }
+    const card = dom.hubProjectGrid.children[2]!;
+    expect(card.children[0]!.children.some(child => child.tagName === "IMG")).toBe(false);
+    expect(find(card, "open")).toBeUndefined();
+    find(card, "open-folder")!.click();
+    await Promise.resolve();
+    expect(desktop.pickProjectDirectory).toHaveBeenCalledOnce();
+    expect(desktop.openProject).not.toHaveBeenCalled();
+    expect(dom.projectsHubModal.classList.contains("open")).toBe(true);
+    find(card, "delete")!.click();
+    expect(desktop.deleteProject).not.toHaveBeenCalled();
+    find(dom.hubProjectGrid.children[2]!, "confirm-delete")!.click();
+    expect(desktop.deleteProject).toHaveBeenCalledWith({ workspaceDir: "/c", projectId: "c", mode: "remove_recent" });
   });
 
   it("renders All Projects Hub with zero Chinese copy in en-US and aligns Move to Trash confirmation", () => {

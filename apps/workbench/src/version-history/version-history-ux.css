@@ -152,6 +152,7 @@
 /* Anchored Frosted Version History Popover */
 #verPopover.popover {
   --pm-version-popover-width: min(352px, calc(100vw - 16px));
+  --pm-version-secondary: rgba(255, 255, 255, 0.68);
   position: fixed;
   top: 44px;
   left: 12px;
@@ -176,6 +177,11 @@
 #verPopover.popover.open {
   display: flex;
   flex-direction: column;
+}
+
+/* Refresh parks focus on the dialog so Enter cannot trigger a rollback. */
+#verPopover.popover:focus {
+  outline: none;
 }
 
 .pm-ver-pop-head {
@@ -203,7 +209,7 @@
 
 .pm-ver-pop-latency {
   font-size: 11px;
-  color: rgba(255, 255, 255, 0.42);
+  color: var(--pm-version-secondary);
   font-family: var(--pm-font-mono);
   font-variant-numeric: tabular-nums;
   overflow: hidden;
@@ -214,7 +220,27 @@
 .pm-ver-pop-subtitle {
   font-size: 12px;
   line-height: 1.45;
-  color: rgba(255, 255, 255, 0.56);
+  color: var(--pm-version-secondary);
+}
+
+.pm-ver-pop-subtitle:empty {
+  display: none;
+}
+
+.pm-ver-conflict {
+  color: var(--pm-text);
+  font-size: 12.5px;
+  line-height: 1.5;
+  text-wrap: pretty;
+}
+
+.pm-ver-pop-quick [data-ver-action="refresh-versions"] {
+  align-self: flex-start;
+}
+
+.pm-ver-pop-quick [data-ver-action="refresh-versions"]:focus-visible {
+  outline: none;
+  box-shadow: var(--pm-focus-ring);
 }
 
 .pm-ver-pop-quick {
@@ -329,7 +355,7 @@
   padding: 2px 8px 4px;
   font-size: 11px;
   font-weight: 500;
-  color: rgba(255, 255, 255, 0.38);
+  color: var(--pm-version-secondary);
 }
 
 #verPopover #ver-list {
@@ -372,7 +398,7 @@
   font-variant-numeric: tabular-nums;
 }
 
-.pm-ver-current-badge {
+#verPopover .pm-ver-current-badge {
   display: inline-flex;
   align-items: center;
   height: 18px;
@@ -385,9 +411,17 @@
   flex-shrink: 0;
 }
 
-#verPopover #ver-list .pop-main .pm-ver-row-sub {
+#verPopover .pm-ver-row-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+}
+
+#verPopover .pm-ver-row-sub,
+#verPopover .pm-ver-row-meta time {
   font-size: 11px;
-  color: var(--pm-text-2);
+  font-variant-numeric: tabular-nums;
+  color: var(--pm-version-secondary);
   overflow-wrap: anywhere;
 }
 
@@ -425,7 +459,7 @@
 
 .pm-ver-row-btn.is-ghost {
   background: transparent;
-  color: rgba(255, 255, 255, 0.56);
+  color: var(--pm-version-secondary);
 }
 
 .pm-ver-row-btn.is-ghost:hover:not(:disabled) {
@@ -474,6 +508,7 @@
 
 /* Light theme version popover */
 [data-theme="light"] #verPopover.popover {
+  --pm-version-secondary: rgba(22, 22, 24, 0.74);
   border-color: rgba(15, 20, 28, 0.10);
   background: rgba(251, 251, 250, 0.92);
   backdrop-filter: blur(24px) saturate(160%);
@@ -486,14 +521,6 @@
 
 [data-theme="light"] .pm-ver-pop-title {
   color: rgba(22, 22, 24, 0.94);
-}
-
-[data-theme="light"] .pm-ver-pop-latency {
-  color: rgba(22, 22, 24, 0.46);
-}
-
-[data-theme="light"] .pm-ver-pop-subtitle {
-  color: rgba(22, 22, 24, 0.58);
 }
 
 [data-theme="light"] .pm-ver-quick-primary {
@@ -519,10 +546,6 @@
   background: rgba(15, 20, 28, 0.08);
 }
 
-[data-theme="light"] .pm-ver-section-label {
-  color: rgba(22, 22, 24, 0.44);
-}
-
 [data-theme="light"] #verPopover #ver-list .pop-row:hover {
   background: rgba(15, 20, 28, 0.045);
 }
@@ -535,7 +558,7 @@
   color: rgba(22, 22, 24, 0.92);
 }
 
-[data-theme="light"] .pm-ver-current-badge {
+[data-theme="light"] #verPopover .pm-ver-current-badge {
   background: rgba(15, 20, 28, 0.075);
   color: rgba(22, 22, 24, 0.76);
 }
@@ -552,7 +575,7 @@
 
 [data-theme="light"] .pm-ver-row-btn.is-ghost {
   background: transparent;
-  color: rgba(22, 22, 24, 0.56);
+  color: var(--pm-version-secondary);
 }
 
 [data-theme="light"] .pm-ver-row-btn.is-ghost:hover:not(:disabled) {

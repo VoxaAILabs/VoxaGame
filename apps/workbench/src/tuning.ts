@@ -1130,6 +1130,7 @@ export function createTuningPanel(context: TuningPanelContext) {
   async function handleRollback(
     target: number | ReviewedInverse, draftToKeep?: Record<string, number | boolean>,
     turn?: TurnRestore,
+    onConflict?: () => boolean,
   ): Promise<void> {
     const inverse = typeof target === "number" ? undefined : target;
     const expected = inverse?.expected ?? turn?.expected;
@@ -1175,11 +1176,20 @@ export function createTuningPanel(context: TuningPanelContext) {
       }
       let res: TurnExecutionResult;
       if (typeof target === "number") {
-        res = await desktop.submitRollback({
-          projectId: snap.project.projectId, projectSessionId: snap.projectSessionId,
-          targetRevision: target, expectedRevision: snap.pointers.previewRev,
-          expectedCasVersion: snap.pointers.casVersion, turnToken: token,
-        });
+        try {
+          res = await desktop.submitRollback({
+            projectId: snap.project.projectId, projectSessionId: snap.projectSessionId,
+            targetRevision: target, expectedRevision: snap.pointers.previewRev,
+            expectedCasVersion: snap.pointers.casVersion, turnToken: token,
+          });
+        } catch (error) {
+          // The host can reject a stale request before starting a turn. IPC may only retain the message.
+          const code = error && typeof error === "object" && "code" in error ? error.code : null;
+          const conflict = code === "CAS_CONFLICT" || code === "MANUAL_EDIT_CONFLICT" ||
+            (error instanceof Error && /\b(?:CAS_CONFLICT|MANUAL_EDIT_CONFLICT|Revision or CAS changed before rollback|(?:Revision|Monotonic) CAS conflict)\b/.test(error.message));
+          if (conflict && isCurrent() && onConflict?.()) return;
+          throw error;
+        }
       } else {
         const response = await desktop.submitTurnRestore!({
           ...target.request, reviewDigest: target.plan.reviewDigest, turnToken: token,
@@ -1277,6 +1287,9 @@ export function createTuningPanel(context: TuningPanelContext) {
         }
       } else if (res.errorCode === "TURN_CANCELLED") {
         shell.showToast(tr("回退已取消", "Rollback cancelled"));
+      } else if (!res.committed && (res.workspaceConflict || res.errorCode === "CAS_CONFLICT" ||
+          res.errorCode === "MANUAL_EDIT_CONFLICT") && onConflict?.()) {
+        return;
       } else if (inverse) {
         shell.showToast(res.workspaceConflict ? describeRestoreConflict({
           status: "blocked", reason: "workspace", paths: res.workspaceConflict.changedFiles,

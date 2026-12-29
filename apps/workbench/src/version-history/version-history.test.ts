@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createWorkbenchI18n } from "../i18n.js";
 import type { StudioProjectSnapshot } from "../types.js";
@@ -557,6 +558,7 @@ describe("createVersionHistoryController DOM behavior (zero innerHTML)", () => {
       hasUnsavedDraft: () => false, isBlankPreV1: () => false, isSyncPending: () => false, isWriteRunning: () => false,
       isProjectSwitching: () => false, isInAbCompare: () => false, canSaveTemplateV1: () => false,
       getLastRollbackBadge: () => "", getLocale: i18n.getLocale, t: i18n.t, showToast: vi.fn(),
+      refreshVersions: vi.fn(),
       onDiscardUnsavedDraft: vi.fn(), onRollbackToRevision: vi.fn(), onMountRevision: vi.fn(),
       onStartAbCompare: vi.fn(), onSaveTemplateAsV1: vi.fn(),
     });
@@ -602,6 +604,7 @@ describe("createVersionHistoryController DOM behavior (zero innerHTML)", () => {
       isBlankPreV1: () => false, isSyncPending: () => false, isWriteRunning: () => false,
       isProjectSwitching: () => false, isInAbCompare: () => false, canSaveTemplateV1: () => false,
       getLastRollbackBadge: () => "", getLocale: i18n.getLocale, t: i18n.t, showToast: vi.fn(),
+      refreshVersions: vi.fn(),
       onDiscardUnsavedDraft: vi.fn(), onRollbackToRevision: vi.fn(), onMountRevision: vi.fn(),
       onStartAbCompare: vi.fn(), onSaveTemplateAsV1: vi.fn(),
       changes: {
@@ -694,6 +697,7 @@ describe("createVersionHistoryController DOM behavior (zero innerHTML)", () => {
       isBlankPreV1: () => false, isSyncPending: () => false, isWriteRunning: () => false,
       isProjectSwitching: () => false, isInAbCompare: () => false, canSaveTemplateV1: () => false,
       getLastRollbackBadge: () => "", getLocale: i18n.getLocale, t: i18n.t, showToast: vi.fn(),
+      refreshVersions: vi.fn(),
       onDiscardUnsavedDraft: vi.fn(), onRollbackToRevision: rollback, onMountRevision: vi.fn(),
       onStartAbCompare: vi.fn(), onSaveTemplateAsV1: vi.fn(),
       changes: {
@@ -775,6 +779,7 @@ describe("createVersionHistoryController DOM behavior (zero innerHTML)", () => {
       getLocale: () => i18n.getLocale(),
       t: i18n.t,
       showToast: vi.fn(),
+      refreshVersions: vi.fn(),
       onDiscardUnsavedDraft: vi.fn(async () => {}),
       onRollbackToRevision,
       onMountRevision: vi.fn(async () => {}),
@@ -812,7 +817,119 @@ describe("createVersionHistoryController DOM behavior (zero innerHTML)", () => {
 
     resolveRollback();
     await Promise.resolve();
+    expect(controller.isOpen()).toBe(false);
     controller.dispose();
+  });
+
+  function conflictHarness() {
+    const h = createHarness();
+    const i18n = createWorkbenchI18n({ initialLocale: "en-US", storage: null });
+    const revisions = [1, 2, 3, 4].map(revision => ({
+      revision, parentRevision: revision === 1 ? null : revision - 1, summary: "Edit " + revision,
+    }));
+    let snap = makeSnapshot({ revisions: revisions.slice(0, 3) });
+    const showToast = vi.fn();
+    const refreshVersions = vi.fn(async (_sessionId: string): Promise<StudioProjectSnapshot | null> => {
+      const next = makeSnapshot({ revisions });
+      snap = { ...next, pointers: { ...next.pointers, casVersion: 3 }, syncState: { ...next.syncState, syncedCasVersion: 3 } };
+      return snap;
+    });
+    const onRollbackToRevision = vi.fn(async (_target: number, before: StudioProjectSnapshot): Promise<void> => {
+      const recover = controller.rollbackConflictHandler(before);
+      await Promise.resolve();
+      recover();
+    });
+    const controller = createVersionHistoryController({
+      verBtn: h.verBtn as unknown as HTMLButtonElement,
+      verBtnDot: h.verBtnDot as unknown as HTMLElement, verBtnLabel: h.verBtnLabel as unknown as HTMLElement,
+      verPopover: h.verPopover as unknown as HTMLElement, verList: h.verList as unknown as HTMLElement,
+      rollbackLatencyBadge: h.rollbackLatencyBadge as unknown as HTMLElement,
+      getSnapshot: () => snap, getMountedRevision: () => 3, hasUnsavedDraft: () => false,
+      isBlankPreV1: () => false, isSyncPending: () => false, isWriteRunning: () => false,
+      isProjectSwitching: () => false, isInAbCompare: () => false, canSaveTemplateV1: () => false,
+      getLastRollbackBadge: () => "", getLocale: i18n.getLocale, t: i18n.t, showToast,
+      refreshVersions, onRollbackToRevision, onDiscardUnsavedDraft: vi.fn(), onMountRevision: vi.fn(),
+      onStartAbCompare: vi.fn(), onSaveTemplateAsV1: vi.fn(),
+    });
+    const action = (name: string, revision?: number) => h.verPopover.find(el =>
+      el.dataset.verAction === name && (!revision || el.dataset.targetRev === String(revision)));
+    controller.syncPill();
+    return {
+      ...h, controller, action, onRollbackToRevision, refreshVersions, snap, showToast,
+      switchProject: () => { snap = { ...snap, projectSessionId: "other" }; controller.syncPill(); },
+    };
+  }
+
+  it("suppresses the dialog outline after refresh while keeping the refresh button keyboard ring", async () => {
+    const css = await readFile(new URL("./version-history-ux.css", import.meta.url), "utf8");
+    expect(css).toMatch(/#verPopover\.popover:focus\s*\{[^}]*outline: none;/);
+    expect(css).toMatch(/\[data-ver-action="refresh-versions"\]:focus-visible\s*\{[^}]*box-shadow: var\(--pm-focus-ring\)/);
+  });
+
+  it.each([["rollback-row", 1], ["quick-rollback", 2]] as const)(
+    "keeps %s conflicts in place and requires a fresh choice after a read-only refresh", async (name, target) => {
+      const h = conflictHarness();
+      h.controller.openPopover();
+      const stale = h.action(name, target)!;
+      stale.click();
+      expect(h.controller.isOpen()).toBe(true);
+      await vi.waitFor(() => expect(h.controller.hasActionInFlight()).toBe(false));
+      expect(h.onRollbackToRevision).toHaveBeenCalledWith(target, h.snap);
+      expect(h.quickActions.textContent).toContain("workspace changed");
+      expect(h.showToast).not.toHaveBeenCalled();
+      expect(h.action("rollback-row")).toBeNull();
+      expect(h.refreshVersions).not.toHaveBeenCalled();
+      const refresh = h.action("refresh-versions")!;
+      expect(refresh.focused).toBe(true);
+      refresh.click();
+      refresh.click();
+      await vi.waitFor(() => expect(h.controller.hasActionInFlight()).toBe(false));
+      expect(h.refreshVersions).toHaveBeenCalledExactlyOnceWith("sess-1");
+      expect(h.action("refresh-versions")).toBeNull();
+      expect(h.controller.isOpen()).toBe(true);
+      expect(h.statusTitle.textContent).toBe("Editing v4 · Playing v3");
+      expect(h.verList.textContent).toContain("v4");
+      expect(h.verPopover.focused).toBe(true);
+      stale.click();
+      expect(h.onRollbackToRevision).toHaveBeenCalledTimes(1);
+      h.action("rollback-row", 2)!.click();
+      expect(h.onRollbackToRevision).toHaveBeenLastCalledWith(2, expect.objectContaining({
+        pointers: expect.objectContaining({ previewRev: 4, casVersion: 3 }),
+      }));
+      h.controller.dispose();
+    },
+  );
+
+  it("recovers keyboard undo outside History and keeps a failed refresh retryable without writing", async () => {
+    const h = conflictHarness();
+    expect(h.controller.rollbackConflictHandler(h.snap)()).toBe(true);
+    expect(h.controller.isOpen()).toBe(true);
+    h.refreshVersions.mockResolvedValueOnce(null);
+    h.action("refresh-versions")!.click();
+    await vi.waitFor(() => expect(h.quickActions.textContent).toContain("Try again"));
+    expect(h.action("quick-rollback")).toBeNull();
+    h.action("refresh-versions")!.click();
+    await vi.waitFor(() => expect(h.action("refresh-versions")).toBeNull());
+    expect(h.refreshVersions).toHaveBeenCalledTimes(2);
+    expect(h.onRollbackToRevision).not.toHaveBeenCalled();
+    h.controller.dispose();
+  });
+
+  it("keeps a dismissed conflict out of a reopened panel and ignores it after a project switch", async () => {
+    const h = conflictHarness();
+    h.controller.openPopover();
+    h.action("rollback-row", 1)!.click();
+    h.controller.closePopover();
+    h.controller.openPopover();
+    await vi.waitFor(() => expect(h.controller.hasActionInFlight()).toBe(false));
+    expect(h.action("refresh-versions")).toBeNull();
+    expect(h.showToast).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("workspace changed"));
+    const recover = h.controller.rollbackConflictHandler(h.snap);
+    h.switchProject();
+    expect(recover()).toBe(false);
+    expect(h.showToast).toHaveBeenCalledOnce();
+    expect(h.controller.isOpen()).toBe(false);
+    h.controller.dispose();
   });
 
   it("allows opening template draft popover and offers Save as v1 action", async () => {
@@ -842,6 +959,7 @@ describe("createVersionHistoryController DOM behavior (zero innerHTML)", () => {
       getLocale: () => i18n.getLocale(),
       t: i18n.t,
       showToast,
+      refreshVersions: vi.fn(),
       onDiscardUnsavedDraft: vi.fn(async () => {}),
       onRollbackToRevision: vi.fn(async () => {}),
       onMountRevision: vi.fn(async () => {}),
@@ -896,6 +1014,7 @@ describe("createVersionHistoryController DOM behavior (zero innerHTML)", () => {
       getLocale: () => i18n.getLocale(),
       t: i18n.t,
       showToast: vi.fn(),
+      refreshVersions: vi.fn(),
       onDiscardUnsavedDraft: vi.fn(async () => {}),
       onRollbackToRevision,
       onMountRevision: vi.fn(async () => {}),
