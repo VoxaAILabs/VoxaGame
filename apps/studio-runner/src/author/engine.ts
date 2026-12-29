@@ -6,7 +6,7 @@ import {
 } from "@pressmake/cloud-contract";
 import { canonicalJson } from "@pressmake/protocol";
 import { inspectGlbBufferAsync, probeImageBytes } from "@pressmake/core";
-import { probeAudioAsset } from "@pressmake/protocol/node";
+import { decodeUtf8, probeAudioAsset } from "@pressmake/protocol/node";
 import { PlayDigestSchema, PlayIdSchema } from "@pressmake/protocol/play";
 import { PreviewMomentSchema, StudioModelChoiceSchema, StudioStartSchema } from "@pressmake/protocol/studio";
 import { BuildDiagnosticsError, RepairExhausted, type IsolatedLauncher } from "../launcher.js";
@@ -14,6 +14,9 @@ import { verifyDiagnostics, verifySchemaEvidence } from "../build/diagnostics.js
 import { BuildDiagnosticDetailSchema, type BuildDiagnosticsEnvelope } from "../build/types.js";
 import { schemaHint } from "./project-json.js";
 import { AuthorVfs, EditRejected, type Change } from "./vfs.js";
+import {
+  currentObservations, currentSource, fitObservations, historyBytes, invalidatePath, isRead, isTextFile, migrateHistory,
+} from "./current-observations.js";
 import { digest, type AuthorTool, type MediaTool } from "./tools.js";
 import { defaultComposeContext, prepareText } from "./providers.js";
 import { animationPlan, animationQuote } from "./media.js";
@@ -98,14 +101,15 @@ function verifyLease(lease: AuthorLease) {
   const priorEditsDigest = priorEdits.length ? digest(priorEdits) : undefined;
   if (cp && cp.priorEditsDigest !== priorEditsDigest) throw new AuthorCheckpointConflict();
   if (priorEdits.some(edit => scanTextForSecrets(JSON.stringify(edit)).length)) throw Error("INVALID_SOURCE");
-  if (cp && (!z.number().int().min(0).max(maxRepairCycles).safeParse(cp.repairCycles ?? 0).success ||
+  if (cp && ((cp.projectionVersion !== undefined && cp.projectionVersion !== 1) ||
+      !z.number().int().min(0).max(maxRepairCycles).safeParse(cp.repairCycles ?? 0).success ||
       !z.number().int().min(0).max(maxRepairTurns).safeParse(cp.repairTextTurns ?? 0).success ||
       (cp.repairCycles && (!PlayDigestSchema.safeParse(cp.failedManifest).success ||
         !PlayDigestSchema.safeParse(cp.lastDiagnosticHash).success)))) throw new AuthorCheckpointConflict();
   const fence: Fence = { projectId: job.projectId, userId: job.userId, jobId: job.jobId,
     baseRevision: job.baseRevision, generation: job.generation, leaseOwner: job.leaseOwner,
     expectedCheckpoint: job.checkpointDigest };
-  const initial: Checkpoint = { version: 1, identity, step: 0, manifest: source,
+  const initial: Checkpoint = { version: 1, projectionVersion: 1, identity, step: 0, manifest: source,
     ...(priorEditsDigest ? { priorEditsDigest } : {}),
     history: [], decisions: [], phase: { stage: "editing" } };
   return { fence, start, edit, priorEdits, job, project, checkpoint: structuredClone(lease.checkpoint ?? initial) };
@@ -168,10 +172,6 @@ async function verifyAsset(change: Change, receipt: Extract<Resume, { kind: "med
   if (!type || !isAllowedContentTypeForPath(path, type)) throw Error("INVALID_SOURCE");
 }
 
-function isRead(name: string) {
-  return ["list_dir", "read_file", "read_scene_context", "search_files"].includes(name);
-}
-
 function changedSource(root: SourceManifest, manifest: SourceManifest, excludeDesign: boolean) {
   const sources = (m: SourceManifest) => m.files.filter(f => ["code", "config", "data"].includes(f.usage) &&
     (!excludeDesign || f.path !== "design-constraints.json"))
@@ -185,17 +185,20 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
   const { policy } = lease;
   const signal = AbortSignal.any([runtime.signal, lease.signal]);
   const now = runtime.now ?? (() => new Date());
+  let renewAt = 0;
   const guard = async () => {
     signal.throwIfAborted();
     const current = StudioJobSchema.parse(await control.current({ ...fence }, signal));
     signal.throwIfAborted();
+    const checkedAt = now().getTime();
     if (current.cancelledAt || current.status === "cancelled") throw Error("CANCELLED");
     if (current.kind !== "author" || current.status !== "running" || current.jobId !== fence.jobId ||
       current.projectId !== fence.projectId || current.userId !== fence.userId ||
       current.commandId !== job.commandId || current.payloadDigest !== job.payloadDigest ||
       current.leaseOwner !== fence.leaseOwner || current.generation !== fence.generation ||
       current.baseRevision !== fence.baseRevision || current.checkpointDigest !== fence.expectedCheckpoint ||
-      !current.leaseExpiresAt || Date.parse(current.leaseExpiresAt) <= now().getTime()) throw Error("STALE_LEASE");
+      !current.leaseExpiresAt || Date.parse(current.leaseExpiresAt) <= checkedAt) throw Error("STALE_LEASE");
+    renewAt = (checkedAt + Date.parse(current.leaseExpiresAt)) / 2;
   };
   const save = async (phase: Phase, extra: Omit<Commit, "checkpoint" | "checkpointDigest" | "status"> = {}) => {
     await guard();
@@ -210,10 +213,11 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
     fence.expectedCheckpoint = checkpointDigest;
     return phase;
   };
-  const record = (tool: string, result: unknown, call?: AuthorTool) => {
+  const record = (tool: string, result: unknown, call?: AuthorTool,
+    source?: Pick<Checkpoint["history"][number], "range" | "current">) => {
     const phase = checkpoint.phase;
     const turn = phase.stage === "reply" ? phase.turn ?? checkpoint.step : checkpoint.step;
-    const entry = { tool, result, turn,
+    const entry = { tool, result, turn, ...source,
       ...(call && "path" in call && call.path ? { path: call.path } : {}),
       ...(call?.name === "read_file" && call.offset ? { offset: call.offset } : {}),
       ...(call?.name === "search_files" ? { query: call.query } : {}) };
@@ -226,7 +230,7 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
     for (let i = checkpoint.history.length - 1; i >= 0; i--) {
       const item = checkpoint.history[i]!;
       bytes += Buffer.byteLength(JSON.stringify(item));
-      if (item.turn !== turn && (bytes > 128_000 || checkpoint.history.length - i > 48)) {
+      if (item.turn !== turn && (bytes > historyBytes || checkpoint.history.length - i > 48)) {
         // Keep the current failure available for both recovery and exhaustion
         // even after a large read has used up the observation window.
         const diagnostics = checkpoint.history.slice(0, i + 1).filter(item => item.tool === "device_checks");
@@ -290,7 +294,7 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
     c.efforts.includes(textChoice.effort) && authorCapabilities.every(cap => c.capabilities.includes(cap)) &&
     (textChoice.mode === "auto" ? textChoice.allowedProviders.includes(c.provider) :
       textChoice.provider === c.provider && textChoice.model === c.model)).map(c => c.contextTokens));
-  const prompt = () => {
+  const prompt = (limit = contextLimit) => {
     // Keep the original brief before the observations in canonical key order.
     // Otherwise a stateless model can mistake the brief for a new instruction
     // to repeat its first steps on every turn.
@@ -312,8 +316,9 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
     const policyDigest = PlayDigestSchema.parse(composed.policyDigest);
     if (!composed.system.trim()) throw new AuthorCheckpointConflict();
     checkpoint.policyDigest = policyDigest;
-    const recent = checkpoint.history.map(entry => projected && entry.tool === "request_decision"
+    const history = checkpoint.history.map(entry => projected && entry.tool === "request_decision"
       && typeof entry.result === "string" ? { ...entry, result: { answered: true } } : entry);
+    let recent = checkpoint.projectionVersion ? currentObservations(history, checkpoint.manifest) : history;
     let baseProject = checkpoint.baseProject;
     const encode = () => prepareText({ system: composed.system, prompt: canonicalJson({
       ...(composed.context !== undefined ? { context: composed.context } : {}),
@@ -339,15 +344,24 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
       tuningFiles: policy.source.tuningFiles,
     }) });
     let prepared = encode();
-    if (contextLimit && prepared.contextTokens > contextLimit && baseProject) {
+    if (limit && prepared.contextTokens > limit && baseProject) {
       baseProject = undefined;
       prepared = encode();
     }
-    if (!contextLimit || prepared.contextTokens <= contextLimit) return prepared;
+    if (checkpoint.projectionVersion) {
+      const size = Buffer.byteLength(canonicalJson(recent));
+      const budget = Math.min(historyBytes, limit ? limit - prepared.contextTokens + size : historyBytes);
+      if (size <= budget) return prepared;
+      recent = fitObservations(recent, budget, checkpoint.repairCycles ? lastDiagnostic(checkpoint).diagnostics : []);
+      return encode();
+    }
+    // Only an unexecuted legacy reservation can take this path. Reproduce
+    // the pre-projection prompt exactly before verifying its request digest.
+    if (!limit || prepared.contextTokens <= limit) return prepared;
     // A single batch of reads can exceed the selected model's context even
     // after checkpoint eviction. Compact only the wire projection, oldest
     // observations first. Keep the brief, ordered edits and diagnostics intact.
-    let excess = prepared.contextTokens - contextLimit;
+    let excess = prepared.contextTokens - limit;
     const omitted = { omittedForContext: true, hint: "Read the relevant range if needed." };
     const markerBytes = Buffer.byteLength(canonicalJson(omitted));
     for (const [index, entry] of recent.entries()) {
@@ -435,6 +449,10 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
   for (;;) {
     signal.throwIfAborted();
     const phase = checkpoint.phase;
+    if (checkpoint.projectionVersion === undefined && phase.stage !== "submitted" && phase.stage !== "pending_reconciliation") {
+      checkpoint.history = migrateHistory(checkpoint.history, checkpoint.manifest);
+      checkpoint.projectionVersion = 1;
+    }
     const vfs = new AuthorVfs(checkpoint.manifest, job.baseRevision, policy.source, control.access({ ...fence }));
     switch (phase.stage) {
       case "editing": {
@@ -456,6 +474,7 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
             ...(rule?.kind === "contrast" ? {previousDeclaration: {quote: rule.quote, expected: rule.expected}} : {}),
             scope: "Previous observations only. Follow the latest creator request and answers. Preserve working controls. Boot does not verify gameplay rules."});
         }
+        checkpoint.projectionLimit = contextLimit;
         const input = prompt();
         const result = await submit({ kind: "text", operation: await prepare(input) }, input.input);
         if (result.stage !== "reply") return result;
@@ -472,7 +491,7 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
           resume.requestDigest !== route.requestDigest) throw Error("OPERATION_CONFLICT");
         const { result } = resume;
         resume = undefined;
-        const replay = result === "not_executed" && submission.kind === "text" ? prompt() : undefined;
+        const replay = result === "not_executed" && submission.kind === "text" ? prompt(checkpoint.projectionLimit) : undefined;
         if (replay && (replay.requestDigest !== route.requestDigest || replay.requestDigest !== request.requestDigest))
           throw new AuthorCheckpointConflict();
         if (result === "not_executed") await router.resolve(request, signal, route);
@@ -501,6 +520,36 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
         const batch = "tools" in reply ? reply.tools : [reply.tool];
         const tool = batch[0]!;
         if (phase.turn === undefined && batch.some(call => !isRead(call.name))) delete checkpoint.repeatedReads;
+        const turn = phase.turn ?? checkpoint.step;
+        const persist = (suffix: AuthorTool[], change?: Change) =>
+          save(suffix.length ? { stage: "reply", turn, reply: { tools: suffix, usage: reply.usage } }
+            : { stage: "editing" }, change ? { change } : {});
+        if (isRead(tool.name)) {
+          // Capture previous observations before a large new batch can
+          // evict them. Repetitions within one turn do not count as a loop.
+          const observation = ({ turn: _, ...entry }: Checkpoint["history"][number]) => digest(entry);
+          const seen = new Set(checkpoint.history.filter(entry => entry.turn !== turn && isRead(entry.tool)).map(observation));
+          // Keep one immutable snapshot and the original call order. A crash
+          // before this save can only repeat side-effect-free operations.
+          let count = 0;
+          for (const call of batch) {
+            if (!isRead(call.name)) break;
+            // The daemon renews during a slow individual RPC. Recheck the
+            // fence between reads if this run spans half the observed lease.
+            if (now().getTime() >= renewAt) await guard();
+            const { output, range } = await vfs.execute(call, lease.scene, signal, directionMode());
+            record(call.name, output, call, range ? { range } : {});
+            count++;
+          }
+          if (count === batch.length) {
+            const entries = checkpoint.history.filter(entry => entry.turn === turn);
+            if (entries.every(entry => isRead(entry.tool) && seen.has(observation(entry)))) {
+              checkpoint.repeatedReads = (checkpoint.repeatedReads ?? 0) + 1;
+            } else delete checkpoint.repeatedReads;
+          }
+          await persist(batch.slice(count));
+          break;
+        }
         const remaining = batch.slice(1);
         const stop = (result: unknown) => {
           record(tool.name, result, tool);
@@ -572,26 +621,22 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
           await save({ stage: "editing" });
           break;
         }
-        if (change) checkpoint.manifest = vfs.manifest(change);
+        if (change) {
+          checkpoint.manifest = vfs.manifest(change);
+          checkpoint.history = invalidatePath(checkpoint.history, change.path, !change.previous || !change.file);
+        }
+        const current = change?.file && change.blob && isTextFile(change.file)
+          ? currentSource(decodeUtf8(change.blob.bytes), change.file.digest, executed.edit,
+            checkpoint.repairCycles ? lastDiagnostic(checkpoint).diagnostics.filter(d => d.file === change.path) : [])
+          : undefined;
         if (change?.preview) {
           await guard();
           const preview = await control.preview({ ...fence }, structuredClone(change.preview), signal);
-          record(tool.name, { output, preview }, tool);
-        } else record(tool.name, output, tool);
-        if (!remaining.length) {
-          const turn = phase.turn ?? checkpoint.step;
-          const entries = checkpoint.history.filter(entry => entry.turn === turn);
-          const previous = checkpoint.history.filter(entry => entry.turn !== turn);
-          const observation = ({ turn: _, ...entry }: Checkpoint["history"][number]) => digest(entry);
-          const seen = new Set(previous.filter(entry => isRead(entry.tool)).map(observation));
-          if (entries.every(entry => isRead(entry.tool) && seen.has(observation(entry)))) {
-            checkpoint.repeatedReads = (checkpoint.repeatedReads ?? 0) + 1;
-          } else delete checkpoint.repeatedReads;
-        }
+          record(tool.name, { output, preview }, tool, current ? { current } : {});
+        } else record(tool.name, output, tool, current ? { current } : {});
         // Commit each CAS mutation together with the unexecuted suffix. A
         // reclaimed lease reads the new manifest without paying for a replay.
-        await save(remaining.length ? { stage: "reply", turn: phase.turn ?? checkpoint.step,
-          reply: { tools: remaining, usage: reply.usage } } : { stage: "editing" }, change ? { change } : {});
+        await persist(remaining, change);
         break;
       }
       case "waiting_decision": {
@@ -617,6 +662,7 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
         const bytes = await new AuthorVfs(checkpoint.manifest, job.baseRevision, policy.source, control.access({ ...fence }))
           .bytes(change.path, signal);
         await verifyAsset(change, resume, bytes, signal);
+        checkpoint.history = invalidatePath(checkpoint.history, change.path, true);
         const stagedAssets = checkpoint.stagedAssets ??= [];
         stagedAssets.push({path: change.path, digest: resume.digest, operationId: resume.operationId,
           license: policy.mediaLicense ?? null});
@@ -650,6 +696,15 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
           checkpoint.repairCycles = cycles + 1;
           checkpoint.failedManifest = request.manifestDigest;
           checkpoint.lastDiagnosticHash = digest(detail);
+          // Expand only previously written text on the failed manifest. A
+          // diagnostic alone does not authorize disclosing an unread file.
+          for (const entry of checkpoint.history) {
+            if (!entry.current?.partial || !entry.path) continue;
+            const positions = detail.diagnostics.filter(d => d.file === entry.path);
+            if (!positions.length || !checkpoint.manifest.files.some(file =>
+              file.path === entry.path && file.digest === entry.current!.digest && isTextFile(file))) continue;
+            entry.current = currentSource(await vfs.text(entry.path, signal), entry.current.digest, entry.current.edit, positions);
+          }
           record("build_diagnostics", {
             code: "BUILD_DIAGNOSTICS", ...detail, attempt: cycles + 1,
             guidance: repairGuidance(detail.kind),

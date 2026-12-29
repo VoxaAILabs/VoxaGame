@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { outputWindows, runAuthorLease, type TextDeployment } from "../../src/author/index.js";
-import { deployment, harness, pin, signal, stream, write } from "./support.js";
+import { canonicalJson } from "@pressmake/protocol";
+import { CloudRouter, digest, outputWindows, prepareText, runAuthorLease, type TextDeployment } from "../../src/author/index.js";
+import { deployment, harness, pin, play, signal, stream, write } from "./support.js";
 
 afterEach(() => { vi.useRealTimers(); });
 
@@ -155,3 +156,74 @@ it.each(["deepseek", "claude", "codex", "gemini"] as const)(
     expect(await adapter.text!(route, {prompt: "Build"}, signal)).toEqual({repair: "INVALID_STREAM", usage: 57});
     expect(send).toHaveBeenCalledOnce();
   });
+
+it("replays an unexecuted legacy reservation byte for byte before migrating its stale reads", async () => {
+  const h = harness();
+  const read = { name: "read_file", path: write.path } as const;
+  const send = vi.fn<typeof fetch>().mockResolvedValueOnce(stream("deepseek", read))
+    .mockResolvedValueOnce(stream("deepseek", write)).mockResolvedValueOnce(stream("deepseek", play, true));
+  const phase = await runAuthorLease(h.launcher, h.runtime(send), h.snapshot());
+  expect(phase.stage).toBe("pending_reconciliation");
+  const cp = h.lease.checkpoint!;
+  if (cp.phase.stage !== "pending_reconciliation") throw Error("Missing submission");
+  // Restore the old append-only shape and its request digest. The
+  // unversioned request included the pre-edit read next to the write receipt.
+  delete cp.projectionVersion;
+  delete cp.projectionLimit;
+  const { current: _, ...receipt } = cp.history[0]!;
+  cp.history = [{ tool: "read_file", path: read.path, turn: 2, result: { content: "export const jump = 1;", next: null } },
+    receipt];
+  const wire = JSON.parse(String(send.mock.calls[2]![1]!.body));
+  wire.messages[1].content = canonicalJson({ ...JSON.parse(wire.messages[1].content), recent: cp.history });
+  const input = prepareText({ system: wire.messages[0].content, prompt: wire.messages[1].content });
+  const { request, route } = cp.phase.submission.operation;
+  request.requestDigest = route.requestDigest = input.requestDigest;
+  request.contextTokens = input.contextTokens;
+  h.lease.job.checkpointDigest = digest(cp);
+  const { operationId, requestDigest } = route;
+  const resume = { kind: "reconciled", operationId, requestDigest, result: "not_executed" } as const;
+  h.commands.push({ name: "edit_file", path: write.path, parentRevision: 1, find: "12", replace: "26" }, play);
+  expect((await runAuthorLease(h.launcher, h.runtime(), h.reclaim(resume))).stage).toBe("waiting_playtest");
+  expect(h.requests[0]).toEqual({ body: JSON.stringify(wire), operationId });
+  expect(h.requests[1]!.body).not.toContain("export const jump = 1;");
+  expect(h.requests[1]!.body).toContain("export const jump = 26;");
+  expect(h.lease.checkpoint!.projectionVersion).toBe(1);
+});
+
+it("pins the projection budget for a submitted turn across a larger deployment window", async () => {
+  const h = harness();
+  h.lease.policy.source.maxBytes = h.lease.policy.source.maxTextBytes = 100_000;
+  const large = { ...write, content: "export const speed = 17;\n//" + "x".repeat(31_000) };
+  const send = vi.fn<typeof fetch>().mockResolvedValueOnce(stream("deepseek", large))
+    .mockResolvedValueOnce(stream("deepseek", play, true));
+  const adapter = deployment(send);
+  adapter.capabilities.contextTokens = 28_000;
+  const runtime = { ...h.runtime(), router: new CloudRouter([adapter]) };
+  const phase = await runAuthorLease(h.launcher, runtime, h.snapshot());
+  if (phase.stage !== "pending_reconciliation") throw Error("Missing submission");
+  const { operationId, requestDigest } = phase.submission.operation.route;
+  const body = String(send.mock.calls[1]![1]!.body);
+  expect(JSON.parse(JSON.parse(body).messages[1].content).recent[0].current.partial).toBe(true);
+  h.commands.push(play);
+  const resume = { kind: "reconciled", operationId, requestDigest, result: "not_executed" } as const;
+  expect((await runAuthorLease(h.launcher, h.runtime(), h.reclaim(resume))).stage).toBe("waiting_playtest");
+  expect(h.requests).toEqual([{ body, operationId }]);
+});
+
+it("executes a reconciled read prefix and write suffix only once after losing the settlement acknowledgement", async () => {
+  const h = harness();
+  const send = vi.fn(async () => stream("deepseek", write, true));
+  const phase = await runAuthorLease(h.launcher, h.runtime(send), h.snapshot());
+  if (phase.stage !== "pending_reconciliation") throw Error("Missing submission");
+  const { operationId, requestDigest } = phase.submission.operation.route;
+  const read = { name: "read_file", path: write.path } as const;
+  const resume = { kind: "reconciled" as const, operationId, requestDigest,
+    result: { tools: [read, read, write, play], usage: 57 } };
+  h.state.crashAfter = "reply";
+  await expect(runAuthorLease(h.launcher, h.runtime(send), h.reclaim(resume))).rejects.toThrow("SIMULATED_CRASH");
+  expect((await runAuthorLease(h.launcher, h.runtime(send), h.reclaim())).stage).toBe("waiting_playtest");
+  expect(send).toHaveBeenCalledOnce();
+  expect(h.commits.filter(c => c.reserve)).toHaveLength(1);
+  expect(h.commits.filter(c => c.settle).map(c => c.settle!.operation.route.operationId)).toEqual([operationId]);
+  expect(h.commits.filter(c => c.change)).toHaveLength(1);
+});

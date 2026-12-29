@@ -4,6 +4,7 @@ import type { CloudRouter, MediaInput, Operation, Provider, TextResult } from ".
 import type { BaseProject, Change, SourceAccess, SourcePolicy } from "./vfs.js";
 import type { Decision, PlaytestTarget, Review } from "./quality.js";
 import type { Media, TuningPatch } from "./tools.js";
+import type { CurrentSource, ReadRange } from "./current-observations.js";
 
 export interface RoutePolicy {
   choice: StudioModelChoice;
@@ -39,6 +40,9 @@ export type Phase =
 
 export interface Checkpoint {
   version: 1;
+  // Absent on legacy requests whose original prompt must still be reproducible.
+  projectionVersion?: 1;
+  projectionLimit?: number;
   identity: string;
   priorEditsDigest?: string;
   baseProject?: BaseProject;
@@ -54,7 +58,8 @@ export interface Checkpoint {
   failedManifest?: string;
   lastDiagnosticHash?: string;
   manifest: SourceManifest;
-  history: { tool: string; result: unknown; turn?: number; path?: string; offset?: number; query?: string }[];
+  history: { tool: string; result: unknown; turn?: number; path?: string; offset?: number; query?: string;
+    range?: ReadRange; current?: CurrentSource }[];
   decisions: string[];
   phase: Phase;
 }

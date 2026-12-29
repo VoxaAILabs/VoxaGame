@@ -8,6 +8,7 @@ import { decodeUtf8, sha256Hex } from "@pressmake/protocol/node";
 import { PlayDigestSchema } from "@pressmake/protocol/play";
 import { AuthorToolSchema, digest, SceneSchema, sourcePath, type Media, type TuningPatch } from "./tools.js";
 import { designRecord, keepOmittedRule, projectJsonIssues, savedRule, schemaHint, validateTuning, type ProjectIssue } from "./project-json.js";
+import { editedRegion, isTextFile, readLimit, readRange, type ReadRange } from "./current-observations.js";
 
 type File = SourceManifest["files"][number];
 export interface BaseProject {
@@ -52,6 +53,8 @@ export interface Change {
 export interface ToolResult {
   output: unknown;
   change?: Change;
+  range?: ReadRange;
+  edit?: [number, number];
 }
 
 // Only local, side-effect-free editing mistakes can be repaired by the model.
@@ -63,9 +66,6 @@ export class EditRejected extends Error {
 }
 
 const tooling = /^(?:package\.json|(?:npm-shrinkwrap|package-lock|deno|jsr|tsconfig[^/]*|jsconfig)\.json|(?:bun|yarn|deno)\.lockb?|pnpm-(?:lock|workspace)\.yaml|(?:vite|webpack|esbuild|rollup|babel|postcss|tailwind|next)\.config\..+)$/i;
-function isTextFile(file: File) {
-  return file.usage === "code" || file.usage === "config" || file.usage === "data";
-}
 function writableUsage(path: string): File["usage"] {
   if (/\.(?:[cm]?[jt]sx?|css|html|glsl|vert|frag|wgsl)$/i.test(path)) return "code";
   if (/\.json$/i.test(path)) return "config";
@@ -150,7 +150,7 @@ export class AuthorVfs {
     return blob.bytes;
   }
 
-  private async text(path: string, signal: AbortSignal) {
+  async text(path: string, signal: AbortSignal) {
     const file = this.entry(path);
     if (!file || !isTextFile(file)) throw Error("INVALID_SOURCE");
     if (file.bytes > this.#policy.maxTextBytes) throw Error("BUDGET_EXCEEDED");
@@ -269,10 +269,11 @@ export class AuthorVfs {
           hint: "Only read code, configuration and data files. Leave protected files and binary assets unchanged." } };
         const value = await this.text(tool.path, signal);
         const offset = tool.offset ?? 0;
-        let end = Math.min(offset + 32_768, value.length);
+        let end = Math.min(offset + readLimit, value.length);
         if (/[\uD800-\uDBFF]/.test(value[end - 1] ?? "")) end--;
         if (offset > end || /[\uDC00-\uDFFF]/.test(value[offset] ?? "")) throw Error("INVALID_SOURCE");
-        return { output: { content: value.slice(offset, end), next: end < value.length ? end : null } };
+        return { output: { content: value.slice(offset, end), next: end < value.length ? end : null },
+          range: readRange(value, file.digest, offset, end) };
       }
       case "search_files": {
         const matches = [];
@@ -307,6 +308,7 @@ export class AuthorVfs {
     const usage = writableUsage(path);
     let content: string;
     let original: string | undefined;
+    let replacement: [number, number] | undefined;
     if (tool.name === "write_file") {
       content = tool.content;
     } else {
@@ -315,6 +317,7 @@ export class AuthorVfs {
         const index = original.indexOf(tool.find);
         if (index < 0 || original.lastIndexOf(tool.find) !== index) throw new EditRejected("EDIT_CONFLICT");
         content = original.replace(tool.find, () => tool.replace);
+        replacement = [index, index + tool.replace.length];
       } else {
         if (!this.#policy.tuningFiles.includes(path) || usage !== "config") throw Error("INVALID_SOURCE");
         const config = validateTuning(original);
@@ -363,6 +366,8 @@ export class AuthorVfs {
     if (previous?.digest === file.digest) throw new EditRejected("EDIT_CONFLICT");
     const result = this.changed({ path, previous: previous?.digest ?? null, file, blob: { kind: "file", bytes },
       ...(tool.name === "apply_tuning_patch" ? { preview: tool } : {}) });
+    if (original !== undefined) result.edit = replacement && path !== "design-constraints.json"
+      ? replacement : editedRegion(original, content);
     if (direction) result.output = { path, digest: file.digest, direction };
     return result;
   }
