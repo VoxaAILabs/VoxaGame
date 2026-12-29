@@ -929,14 +929,13 @@ describe("PressMake Cloud R6-C mobile play shell & same-iframe fullscreen E2E (d
     try {
       const cdp = await page.context().newCDPSession(page);
       await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: PORTRAIT_INSETS });
-      await page.goto(gateRushRelease.playUrl, { waitUntil: "domcontentloaded" });
+      // The portal's DOMContentLoaded can precede even the download of Gate Rush.
+      // Finish the cold iframe navigation before timing the in-game phase.
+      await page.goto(gateRushRelease.playUrl, { waitUntil: "load" });
       const frame = await waitForSandboxFrame(page, gateRushRelease.sandboxOrigin);
-      await waitForGamePhase(frame, "menu");
-      // The menu can render before the parent receives the iframe's initial
-      // load. Start the zero-reloads assertion on a fully loaded document.
       await frame.waitForLoadState("load");
-      await page.waitForLoadState("load");
       const unchanged = await trackLiveIframe(page);
+      await waitForGamePhase(frame, "menu");
       const before = await checkPortraitToolbar(page);
       await page.locator(".pm-play-nav-in").evaluate(actions => {
         const row = document.createElement("span");
@@ -948,8 +947,9 @@ describe("PressMake Cloud R6-C mobile play shell & same-iframe fullscreen E2E (d
       expect(after.navRect.height).toBeGreaterThanOrEqual(before.navRect.height + 44);
       expect(before.iframeRect.height - after.iframeRect.height).toBeCloseTo(after.navRect.height - before.navRect.height);
       await unchanged();
+      expect((await readFrameSnapshot(frame)).phase).toBe("menu");
     } finally { await page.close(); }
-  });
+  }, 60_000);
 
   it("renders >=70% portrait viewport stage with >=44px controls, zero overflow, and real touch gameplay on 2D Phaser (/g/:id) and 3D Clockwork (/p/:slug) anonymously", async () => {
     const cases = [

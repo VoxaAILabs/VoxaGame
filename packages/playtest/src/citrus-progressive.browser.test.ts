@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import type { Browser, Frame, Page, Route } from "playwright-core";
 import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
 import { chromium, chromiumPlatformArgs, chromiumRenderingArgs, resolveChromiumBinary } from "./browser.js";
-import { mount, type Mount } from "./voxa-play/mount.js";
+import { mount, renderTimeout, type Mount } from "./voxa-play/mount.js";
 import type { ProbeInput } from "./voxa-play/policy.js";
 
 const assets = ["paddock.glb", "roan.webp", "nap.webp", "occlusion.webp", "karst.webp", "pinea.webp"];
@@ -192,7 +192,9 @@ function observe() {
 
 async function preparePage(normal: boolean) {
   errors = [];
-  page = await browser.newPage({ viewport: { width: 640, height: 360 }, hasTouch: true, locale: "en-US" });
+  // Use the declared minimum height in landscape. This cuts the number of
+  // pixels in every HDR pass by a third while retaining the full scene.
+  page = await browser.newPage({ viewport: { width: 480, height: 320 }, hasTouch: true, locale: "en-US" });
   page.on("pageerror", e => errors.push(e.message));
   page.on("crash", () => errors.push("crash"));
   page.on("console", message => {
@@ -272,7 +274,29 @@ async function drive(game: Mount, control: "idle" | "keyboard" | "touch", frames
   return state;
 }
 
+// A virtual RAF can return with seconds of SwiftShader work still queued.
+// Wait for that frame on the host clock before starting the protocol deadline.
+// This neither advances the race nor releases any intercepted assets.
+async function waitForRenderedFrame(frame: Frame) {
+  const pending = await frame.evaluateHandle(() => {
+    const gl = document.querySelector<HTMLCanvasElement>("#three-root canvas")!.getContext("webgl2")!;
+    const fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    if (!fence) throw new Error("Could not fence the Citrus frame");
+    gl.flush();
+    return { gl, fence };
+  });
+  try {
+    await expect.poll(() => pending.evaluate(({ gl, fence }) =>
+      gl.getSyncParameter(fence, gl.SYNC_STATUS) === gl.SIGNALED
+    ), { timeout: renderTimeout(input) }).toBe(true);
+  } finally {
+    await pending.evaluate(({ gl, fence }) => gl.deleteSync(fence));
+    await pending.dispose();
+  }
+}
+
 async function dispose(game: Visit) {
+  await waitForRenderedFrame(game.child);
   await game.receive("DISPOSED", await game.send("TEARDOWN", {}));
   await game.child.evaluate(() => (window as unknown as Game).audit.watchAfterTeardown());
   await page.clock.fastForward(96);
@@ -285,6 +309,10 @@ async function dispose(game: Visit) {
   return stats;
 }
 
+// Windows SwiftShader took up to 116 s for a single fallback grid. Budget
+// the three drives and the two 20-frame collision runs by workload, keeping
+// the individual asset, control and teardown deadlines independent.
+const driveTimeout = 240_000;
 it.each([...assets, "stalled", "corrupt"])("drives from the real title with %s unavailable", async fault => {
   const game = await openGame();
   if (fault !== "stalled") {
@@ -312,7 +340,7 @@ it.each([...assets, "stalled", "corrupt"])("drives from the real title with %s u
   const final = await dispose(game);
   if (fault === "stalled") expect(final.aborted).toBe(6);
   await game.close();
-}, 120_000);
+}, driveTimeout);
 
 const full = { drivers: 4, terrain: 2048, rock: 2048, wall: 2048, pine: 1024 };
 
@@ -383,7 +411,7 @@ it("uses the original full-detail render path and the same collision trace as th
   expect((await loaded.scan()).poses).not.toEqual(grid.poses);
   await dispose(loaded);
   await loaded.close();
-}, 120_000);
+}, 2 * driveTimeout);
 
 it("clears input and waits for both WebGL restoration and host resume", async () => {
   const game = await openGame();
@@ -417,13 +445,14 @@ it("clears input and waits for both WebGL restoration and host resume", async ()
   await game.close();
 }, 60_000);
 
+const mountCount = 10;
 it("balances scene resources over ten mounts with seeded response, rejection and late decode ordering", async () => {
   let seed = 311;
   function random() {
     seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
     return seed / 2 ** 32;
   }
-  for (let i = 0; i < 10; i++) {
+  for (let i = 0; i < mountCount; i++) {
     const game = await openGame();
     const order = assets.map(name => ({ name, n: random() })).sort((a, b) => a.n - b.n).map(x => x.name);
     const late = i % 3 === 1;
@@ -454,7 +483,7 @@ it("balances scene resources over ten mounts with seeded response, rejection and
     await game.close();
     await page.close();
   }
-}, 240_000);
+}, mountCount * 60_000);
 
 it("cancels a pending renderer mount before onInit and starts no optional requests", async () => {
   const { routes } = await preparePage(false);
