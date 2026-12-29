@@ -244,7 +244,11 @@ export class StudioRuntimeController {
   private readonly maxReconnectAttempts: number;
   private readonly userInputGraceMs: number;
   private lastUserInputAtMs = -Infinity;
-  private streamAbort: AbortController | null = null;
+  private stream: { controller: AbortController; signal: AbortSignal } | undefined;
+  private foreground = new AbortController();
+  private foregroundRead: Promise<void> | undefined;
+  private readonly visibilityDocument = typeof document === "undefined" ? undefined : document;
+  private readonly onVisibility = () => this.setDocumentVisible(this.visibilityDocument?.visibilityState !== "hidden");
   private streamGeneration = 0;
   private previewTargetGeneration = 0;
   private previewRequestGeneration = 0;
@@ -257,9 +261,12 @@ export class StudioRuntimeController {
   async hydrate(projectId: string, cursors: WorkspaceCursor = {}, guard?: AbortSignal) {
     const session = this.session;
     if (!session || this.disposed || (this.state.projectId && this.state.projectId !== projectId)) return;
-    const sessionSignal = session.signal;
-    const page = await session.loadWorkspace(projectId, cursors, guard);
-    if (!page || this.disposed || sessionSignal.aborted || guard?.aborted) return;
+    const owner = session.transport.ownerSignal;
+    const sessionSignal = owner ? AbortSignal.any([session.signal, owner]) : session.signal;
+    const readSignal = guard ? AbortSignal.any([sessionSignal, guard]) : sessionSignal;
+    if (readSignal.aborted) return;
+    const page = await session.loadWorkspace(projectId, cursors, readSignal);
+    if (!page || this.disposed || readSignal.aborted) return;
     const priorRef = this.state.workspace?.preview;
     const ref = page.preview;
     const targetChanged = priorRef?.buildId !== ref?.buildId ||
@@ -275,7 +282,7 @@ export class StudioRuntimeController {
         current.status !== writer.status ||
         current.stage !== writer.stage ||
         (current.streamMode === "idle" && (writer.status !== "waiting" ||
-          (writer.stage === "pending_reconciliation" && !this.streamAbort))));
+          (writer.stage === "pending_reconciliation" && !this.stream))));
     if (!writer && current) this.stopProgressStream();
     this.update({
       ...workspacePatch(page, this.state),
@@ -283,9 +290,11 @@ export class StudioRuntimeController {
       ...(targetChanged ? { pendingPreview: null } : {}),
     });
     if (resume && writer) {
-      void this.attachToJob({ ...writer, projectId, commandId: writer.jobId }).catch(() =>
-        this.setNotice("warning", "STREAM_FAILED", "Reconnect to continue."),
-      );
+      const lastSeq = current?.jobId === writer.jobId ? Math.max(current.lastSeq, writer.lastSeq) : writer.lastSeq;
+      void this.attachToJob({ ...writer, lastSeq, projectId, commandId: writer.jobId }).catch(() => {
+        if (!sessionSignal.aborted && !guard?.aborted && this.state.activeJob?.jobId === writer.jobId)
+          this.setNotice("warning", "STREAM_FAILED", "Reconnect to continue.");
+      });
     }
     const live = this.state.activePreview;
     if (
@@ -305,22 +314,38 @@ export class StudioRuntimeController {
         (targetChanged && live.build.buildId !== ref.buildId))
     ) {
       // A settled workspace ends its polling guard. The session still owns the grant.
-      await this.mountOrQueuePreview(ref.buildId, ref.revision, sessionSignal);
+      // A failed grant must not turn a successful read into a retry of the preview POST.
+      try {
+        await this.mountOrQueuePreview(ref.buildId, ref.revision, sessionSignal);
+      } catch (error) {
+        if (!guard) throw error;
+        if (!sessionSignal.aborted && !this.stopOnAccessLoss(error))
+          this.setNotice("error", "WORKSPACE_FAILED", "Workspace unavailable");
+      }
     }
   }
 
+  private stopOnAccessLoss(error: unknown): boolean {
+    if (this.state.mode !== "cloud" || ![401, 403, 404].includes((error as { status?: number })?.status ?? 0))
+      return false;
+    this.stopProgressStream();
+    this.setNotice("error", "ACCESS_LOST", "Workspace unavailable");
+    return true;
+  }
+
   async refreshWorkspace(guard?: AbortSignal) {
-    if (!this.session || !this.state.projectId || this.disposed) return;
+    // The workbench also requests a refresh in its visibilitychange handler.
+    if (!guard && this.foregroundRead) {
+      const read = this.foregroundRead;
+      this.foregroundRead = undefined;
+      return read;
+    }
+    if (!this.session || !this.state.projectId || this.disposed || guard?.aborted) return;
     try {
       await this.hydrate(this.state.projectId, {}, guard);
     } catch (error) {
-      if (this.disposed) return;
-      const status = (error as { status?: number }).status;
-      this.setNotice(
-        "error",
-        status === 401 || status === 403 || status === 404 ? "ACCESS_LOST" : "WORKSPACE_FAILED",
-        "Workspace unavailable",
-      );
+      if (this.disposed || guard?.aborted || this.stopOnAccessLoss(error)) return;
+      this.setNotice("error", "WORKSPACE_FAILED", "Workspace unavailable");
     }
   }
 
@@ -388,6 +413,10 @@ export class StudioRuntimeController {
       comparison: null,
       notice: null,
     };
+    if (options.transport.mode === "cloud" && this.visibilityDocument) {
+      this.visibilityDocument.addEventListener?.("visibilitychange", this.onVisibility);
+      if (this.visibilityDocument.visibilityState === "hidden") this.setDocumentVisible(false);
+    }
   }
 
   getSnapshot(): StudioRuntimeSnapshot {
@@ -526,33 +555,66 @@ export class StudioRuntimeController {
   }
 
   setDocumentVisible(visible: boolean): void {
+    if (this.disposed || visible === this.state.documentVisible) return;
     this.diagnostics.setForeground(visible);
     this.update({
       documentVisible: visible,
       diagnosticState: this.diagnostics.getState(),
     });
-    this.watchSettlement();
-  }
-
-  private settlement: AbortController | undefined;
-  private watchSettlement() {
-    const job = this.state.activeJob;
-    if (!this.session || this.disposed || !this.state.documentVisible ||
-        job?.status !== "waiting" || job.stage !== "pending_reconciliation" || !this.streamAbort) {
-      this.settlement?.abort();
-      this.settlement = undefined;
+    if (this.state.mode !== "cloud") return;
+    if (!visible) {
+      this.foreground.abort();
+      this.foregroundRead = undefined;
       return;
     }
-    if (this.settlement) return;
-    const controller = this.settlement = new AbortController();
-    const { signal } = controller;
+    this.foreground = new AbortController();
+    const active = this.state.activeJob;
+    if (!active || !this.stream || this.stream.signal.aborted || TERMINAL_STATUSES.has(active.status)) return;
+    const signal = AbortSignal.any([this.stream.signal, this.foreground.signal]);
+    const read = this.resumeProgress(signal);
+    this.foregroundRead = read;
+    void read.finally(() => {
+      if (this.foregroundRead === read) this.foregroundRead = undefined;
+    });
+  }
+
+  // Reconcile once before resuming. A different writer, a changed stage or a
+  // settled workspace takes ownership in hydrate() and aborts this generation.
+  private async resumeProgress(signal: AbortSignal, backoff = 0): Promise<void> {
+    if (backoff) await delay(backoff, signal);
+    const projectId = this.state.projectId;
+    const job = this.state.activeJob;
+    if (signal.aborted || !projectId || !job) return;
+    try {
+      if (this.session) await this.hydrate(projectId, {}, signal);
+      else if (!(await this.recoverViaHttpSnapshot(job.jobId, projectId, signal))) return;
+    } catch (error) {
+      if (signal.aborted || this.stopOnAccessLoss(error)) return;
+      // Retry only the read. The caller (including cancel) can finish immediately.
+      void this.resumeProgress(signal, Math.min(backoff ? backoff * 2 : 1000, 4000));
+      return;
+    }
+    const current = this.state.activeJob;
+    if (signal.aborted || !current || current.jobId !== job.jobId) return;
+    if (pauseProgress(current)) {
+      if (current.streamMode !== "idle") this.update({ activeJob: { ...current, streamMode: "idle" } });
+      this.watchSettlement(signal);
+      return;
+    }
+    this.update({ activeJob: { ...current, streamMode: "sse" } });
+    void this.consumeJobProgressLoop(job.jobId, projectId, this.streamGeneration, signal);
+  }
+
+  private watchSettlement(signal: AbortSignal) {
+    const job = this.state.activeJob;
+    if (!this.session || signal.aborted || job?.status !== "waiting" || job.stage !== "pending_reconciliation") return;
     // A parked job has no live event stream. Read only, with one request in
     // flight and a capped backoff. Hydration owns the transition back to SSE.
     void (async () => {
       for (let ms = 2000; !signal.aborted; ms = Math.min(ms * 2, 30000)) {
         await delay(ms, signal);
         if (signal.aborted) return;
-        await this.refreshWorkspace(AbortSignal.any([signal, AbortSignal.timeout(15000)]));
+        await this.refreshWorkspace(signal);
       }
     })();
   }
@@ -924,11 +986,9 @@ export class StudioRuntimeController {
     job: Pick<StudioJob, "jobId" | "projectId" | "commandId" | "kind" | "stage" | "lastSeq" | "status">,
   ): Promise<void> {
     if (this.disposed || (this.session && job.projectId !== this.state.projectId)) return;
-    this.stopProgressStream();
+    const signal = AbortSignal.any([this.beginProgress(), this.foreground.signal]);
     const nowIso = this.isoNow();
-    const myGen = ++this.streamGeneration;
-    const abortController = new AbortController();
-    this.streamAbort = abortController;
+    const myGen = this.streamGeneration;
 
     this.update({
       projectId: job.projectId,
@@ -947,15 +1007,15 @@ export class StudioRuntimeController {
 
     if (TERMINAL_STATUSES.has(job.status)) {
       if (this.options.transport.job) {
-        await this.recoverViaHttpSnapshot(job.jobId, job.projectId, abortController.signal);
+        await this.recoverViaHttpSnapshot(job.jobId, job.projectId, signal);
       } else {
-        await this.reconcileProjectAfterTerminal(job.projectId, job.jobId, job.status, abortController.signal);
+        await this.reconcileProjectAfterTerminal(job.projectId, job.jobId, job.status, signal);
       }
       return;
     }
 
     if (pauseProgress(job)) {
-      this.watchSettlement();
+      this.watchSettlement(signal);
       this.appendTechnicalLog({
         at: nowIso,
         jobId: job.jobId,
@@ -967,7 +1027,7 @@ export class StudioRuntimeController {
       });
       return;
     }
-    await this.consumeJobProgressLoop(job.jobId, job.projectId, myGen, abortController.signal);
+    await this.consumeJobProgressLoop(job.jobId, job.projectId, myGen, signal);
   }
 
   /**
@@ -982,12 +1042,23 @@ export class StudioRuntimeController {
     }
   }
 
+  private beginProgress(): AbortSignal {
+    this.stopProgressStream();
+    const controller = new AbortController();
+    const signals = [controller.signal];
+    if (this.session) signals.push(this.session.signal);
+    const owner = (this.options.transport as CloudStudioTransport).ownerSignal;
+    if (owner) signals.push(owner);
+    const signal = AbortSignal.any(signals);
+    this.stream = { controller, signal };
+    return signal;
+  }
+
   private stopProgressStream(): void {
-    this.settlement?.abort();
-    this.settlement = undefined;
     this.streamGeneration += 1;
-    this.streamAbort?.abort();
-    this.streamAbort = null;
+    this.stream?.controller.abort();
+    this.stream = undefined;
+    this.foregroundRead = undefined;
   }
 
   /**
@@ -998,17 +1069,22 @@ export class StudioRuntimeController {
     if (!active || TERMINAL_STATUSES.has(active.status)) return;
     const cancelCommandId = this.generateId("cancel");
     this.stopProgressStream();
+    const generation = this.streamGeneration;
+    const session = this.session?.signal;
+    const owner = this.session?.transport.ownerSignal;
+    const stale = () => generation !== this.streamGeneration || session?.aborted || owner?.aborted;
     try {
       await this.options.transport.cancel(active.jobId, cancelCommandId);
     } catch (error) {
-      if (this.disposed || this.state.activeJob?.jobId !== active.jobId) return;
-      if (this.session) {
-        this.update({ activeJob: { ...active, streamMode: "idle" } });
-        await this.refreshWorkspace();
+      if (stale()) return;
+      if (this.session && !this.stopOnAccessLoss(error)) {
+        const signal = AbortSignal.any([this.beginProgress(), this.foreground.signal]);
+        this.update({ activeJob: { ...active, streamMode: "reconnecting" } });
+        await this.resumeProgress(signal);
       }
       throw error;
     }
-    if (this.disposed || this.state.activeJob?.jobId !== active.jobId) return;
+    if (stale()) return;
     const at = this.isoNow();
     this.update({
       activeJob: {
@@ -1116,16 +1192,7 @@ export class StudioRuntimeController {
         const latest = this.state.activeJob;
         if (!latest || pauseProgress(latest)) return;
 
-        if (
-          this.session &&
-          error instanceof Error &&
-          "status" in error &&
-          [401, 403, 404].includes(Number(error.status))
-        ) {
-          this.stopProgressStream();
-          this.setNotice("error", "ACCESS_LOST", "Workspace unavailable");
-          return;
-        }
+        if (this.stopOnAccessLoss(error)) return;
         const pruned = isCursorPrunedError(error);
         this.appendTechnicalLog({
           at: this.isoNow(),
@@ -1139,7 +1206,14 @@ export class StudioRuntimeController {
             : `SSE error at seq ${latest.lastSeq}: ${error instanceof Error ? error.message : String(error)}`,
         });
 
-        if (pruned) {
+        const inactive = (error as { code?: string })?.code === "PROGRESS_INACTIVE";
+        if (inactive && this.session) {
+          this.update({ activeJob: { ...latest, streamMode: "reconnecting" } });
+          await this.resumeProgress(signal);
+          return;
+        }
+
+        if (pruned || inactive) {
           const recovered = await this.recoverViaHttpSnapshot(jobId, projectId, signal);
           if (!recovered || !this.state.activeJob || pauseProgress(this.state.activeJob)) {
             return;
@@ -1171,6 +1245,7 @@ export class StudioRuntimeController {
   }
 
   private async recoverViaHttpSnapshot(jobId: string, projectId: string, signal: AbortSignal): Promise<boolean> {
+    if (signal.aborted) return false;
     const active = this.state.activeJob;
     if (active && active.jobId === jobId) {
       this.update({ activeJob: { ...active, streamMode: "snapshot_fallback" } });
@@ -1202,6 +1277,7 @@ export class StudioRuntimeController {
         return true;
       }
     } catch (error) {
+      if (signal.aborted || this.stopOnAccessLoss(error)) return false;
       this.appendTechnicalLog({
         at: this.isoNow(),
         jobId,
@@ -1213,12 +1289,14 @@ export class StudioRuntimeController {
       });
     }
 
+    if (signal.aborted) return false;
     try {
       if (this.session) {
-        await this.refreshWorkspace();
-        return !!this.state.activeJob;
+        await this.refreshWorkspace(signal);
+        return !signal.aborted && !!this.state.activeJob;
       }
       const project = await this.options.transport.project(projectId, signal);
+      if (signal.aborted) return false;
       this.syncProjectPointers(project);
       return true;
     } catch {
@@ -1238,7 +1316,7 @@ export class StudioRuntimeController {
     const seq = message.data.seq;
     if (signal.aborted || this.disposed) return;
     if (this.session && (seq > active.lastSeq + 1 || message.type === "snapshot" || pauseProgress(message.data))) {
-      await this.refreshWorkspace();
+      await this.hydrate(projectId, {}, signal);
       if (
         this.disposed ||
         signal.aborted ||
@@ -1346,13 +1424,14 @@ export class StudioRuntimeController {
     const revForMount = message.data.revision ?? nextJob.revision ?? this.state.draftRevision ?? 1;
 
     if (this.session) {
-      if (buildIdToMount && buildIdToMount !== this.state.activePreviewBuildId) await this.refreshWorkspace();
+      if (buildIdToMount && buildIdToMount !== this.state.activePreviewBuildId) await this.hydrate(projectId, {}, signal);
       return;
     }
     if (buildIdToMount && message.type === "event" && message.data.kind === "mount") {
       await this.mountOrQueuePreview(buildIdToMount, revForMount, signal);
     }
 
+    if (signal.aborted) return;
     if (TERMINAL_STATUSES.has(message.data.status)) {
       if (message.data.status === "succeeded") {
         if (
@@ -1363,6 +1442,7 @@ export class StudioRuntimeController {
           await this.mountOrQueuePreview(buildIdToMount, revForMount, signal);
         }
         await this.reconcileProjectAfterTerminal(projectId, message.data.jobId, message.data.status, signal);
+        if (signal.aborted) return;
         const revLabel = nextJob.revision !== undefined ? `v${nextJob.revision}` : "new build";
         this.appendMessage(
           "assistant",
@@ -1389,15 +1469,16 @@ export class StudioRuntimeController {
     status: StudioJobStatus,
     signal: AbortSignal,
   ): Promise<void> {
-    if (status !== "succeeded") return;
+    if (status !== "succeeded" || signal.aborted) return;
     try {
       const project = await this.options.transport.project(projectId, signal);
+      if (signal.aborted) return;
       this.syncProjectPointers(project);
       if (project.currentRevision !== null) {
         const rev = await this.options.transport
           .revision(projectId, project.currentRevision, signal)
           .catch(() => null);
-        if (rev) {
+        if (rev && !signal.aborted) {
           const existing = this.state.revisions[rev.revision];
           this.update({
             revisions: {
@@ -1786,6 +1867,7 @@ export class StudioRuntimeController {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.visibilityDocument?.removeEventListener?.("visibilitychange", this.onVisibility);
     this.session?.dispose();
     this.stopProgressStream();
     this.diagnostics.disarm("runtime_disposed");
