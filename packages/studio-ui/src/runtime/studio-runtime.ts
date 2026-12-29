@@ -246,7 +246,8 @@ export class StudioRuntimeController {
   private lastUserInputAtMs = -Infinity;
   private streamAbort: AbortController | null = null;
   private streamGeneration = 0;
-  private previewGeneration = 0;
+  private previewTargetGeneration = 0;
+  private previewRequestGeneration = 0;
   private remixCommandId: string | null = null;
   private remixForkPromise: Promise<StudioForkResponse> | null = null;
   private seenUsageKeys = new Set<string>();
@@ -256,9 +257,15 @@ export class StudioRuntimeController {
   async hydrate(projectId: string, cursors: WorkspaceCursor = {}, guard?: AbortSignal) {
     const session = this.session;
     if (!session || this.disposed || (this.state.projectId && this.state.projectId !== projectId)) return;
+    const sessionSignal = session.signal;
     const page = await session.loadWorkspace(projectId, cursors, guard);
-    if (!page || this.disposed || guard?.aborted) return;
+    if (!page || this.disposed || sessionSignal.aborted || guard?.aborted) return;
     const priorRef = this.state.workspace?.preview;
+    const ref = page.preview;
+    const targetChanged = priorRef?.buildId !== ref?.buildId ||
+      priorRef?.revision !== ref?.revision || priorRef?.artifactDigest !== ref?.artifactDigest;
+    // Returning to the already mounted build can supersede a request without issuing another one.
+    if (targetChanged) this.invalidatePreviewRequest();
     const current = this.state.activeJob;
     const writer = page.activeJob;
     const resume =
@@ -270,20 +277,21 @@ export class StudioRuntimeController {
         (current.streamMode === "idle" && (writer.status !== "waiting" ||
           (writer.stage === "pending_reconciliation" && !this.streamAbort))));
     if (!writer && current) this.stopProgressStream();
-    this.update({ ...workspacePatch(page, this.state), ...(!writer ? { activeJob: null } : {}) });
+    this.update({
+      ...workspacePatch(page, this.state),
+      ...(!writer ? { activeJob: null } : {}),
+      ...(targetChanged ? { pendingPreview: null } : {}),
+    });
     if (resume && writer) {
       void this.attachToJob({ ...writer, projectId, commandId: writer.jobId }).catch(() =>
         this.setNotice("warning", "STREAM_FAILED", "Reconnect to continue."),
       );
     }
-    const ref = page.preview;
     const live = this.state.activePreview;
-    if (priorRef && !ref && !live) this.invalidatePreviewRequest();
     if (
       live &&
       (!ref || (ref.buildId === live.build.buildId && ref.artifactDigest !== live.build.artifactDigest))
     ) {
-      this.previewGeneration++;
       this.update({ activePreview: null, activePreviewBuildId: null, pendingPreview: null });
       this.diagnostics.disarm("preview_unavailable");
       const { mountId, generation } = live.mount.identity;
@@ -294,11 +302,10 @@ export class StudioRuntimeController {
       ref &&
       (!live ||
         Date.parse(live.expiresAt) <= this.now() ||
-        (priorRef?.buildId !== ref.buildId &&
-          live.build.buildId !== ref.buildId &&
-          this.state.pendingPreview?.buildId !== ref.buildId))
+        (targetChanged && live.build.buildId !== ref.buildId))
     ) {
-      await this.mountOrQueuePreview(ref.buildId, ref.revision, session.signal);
+      // A settled workspace ends its polling guard. The session still owns the grant.
+      await this.mountOrQueuePreview(ref.buildId, ref.revision, sessionSignal);
     }
   }
 
@@ -1426,7 +1433,22 @@ export class StudioRuntimeController {
 
   /** A new selection can keep the current frame, or wait for a cover before mounting. */
   invalidatePreviewRequest(): void {
-    this.previewGeneration++;
+    this.previewTargetGeneration++;
+  }
+
+  private queueIfPlaying(buildId: string, revision: number): boolean {
+    const live = this.state.activePreview;
+    if (!live || !(Date.parse(live.expiresAt) > this.now()) || !this.isUserActivelyPlaying()) return false;
+    this.update({
+      pendingPreview: { buildId, revision, readyAt: this.isoNow(), reason: "user_playing" },
+    });
+    return true;
+  }
+
+  private async discardPreviewGrant(identity: PlayMountConfig["identity"]): Promise<void> {
+    const active = this.state.activePreview?.mount.identity;
+    if (active?.mountId === identity.mountId && active.generation === identity.generation) return;
+    await this.options.transport.revoke(identity.mountId, identity.generation).catch(() => {});
   }
 
   /**
@@ -1439,50 +1461,41 @@ export class StudioRuntimeController {
     signal?: AbortSignal,
     opts?: { readonly forceSwap?: boolean },
   ): Promise<"mounted" | "queued" | "rejected"> {
-    if (this.disposed) return "rejected";
-    const live = this.state.activePreview;
+    const sessionSignal = this.session?.signal;
+    if (this.disposed || signal?.aborted || sessionSignal?.aborted) return "rejected";
+    // A queued selection supersedes older grants even though it sends no request.
+    const target = ++this.previewTargetGeneration;
+    if (!opts?.forceSwap && this.queueIfPlaying(buildId, revision)) return "queued";
 
-    if (!opts?.forceSwap && live && Date.parse(live.expiresAt) > this.now() && this.isUserActivelyPlaying()) {
-      this.update({
-        pendingPreview: {
-          buildId,
-          revision,
-          readyAt: this.isoNow(),
-          reason: "user_playing",
-        },
-      });
-      return "queued";
-    }
-
-    const controller = new AbortController();
-    const request = ++this.previewGeneration;
-    const preview = await this.options.transport.preview(
-      buildId,
-      signal ?? this.session?.signal ?? controller.signal,
-    ).catch((error: unknown) => {
-      if (this.disposed || signal?.aborted || request !== this.previewGeneration) return null;
+    const request = ++this.previewRequestGeneration;
+    const requestSignal = signal && sessionSignal && signal !== sessionSignal
+      ? AbortSignal.any([signal, sessionSignal])
+      : signal ?? sessionSignal ?? new AbortController().signal;
+    const stale = () => this.disposed || requestSignal.aborted ||
+      target !== this.previewTargetGeneration || request !== this.previewRequestGeneration;
+    const preview = await this.options.transport.preview(buildId, requestSignal).catch((error: unknown) => {
+      if (stale()) return null;
       throw error;
     });
     if (!preview) return "rejected";
     const ref = this.state.workspace?.preview;
     const identity = preview.mount.identity;
     if (
-      this.disposed ||
-      signal?.aborted ||
-      request !== this.previewGeneration ||
+      stale() ||
       (this.session &&
         (preview.build.status === "rejected" ||
           !(Date.parse(preview.expiresAt) > this.now()) ||
+          (!opts?.forceSwap && ref?.buildId !== buildId) ||
           (ref?.buildId === buildId &&
             (ref.artifactDigest !== preview.build.artifactDigest || ref.revision !== preview.build.revision)))) ||
       preview.build.buildId !== buildId ||
       !("buildId" in identity) ||
       identity.buildId !== buildId ||
       identity.artifactDigest !== preview.build.artifactDigest ||
-      (this.options.transport.job &&
+      ((this.session || this.options.transport.job) &&
         (preview.build.projectId !== this.state.projectId || preview.build.revision !== revision))
     ) {
-      await this.options.transport.revoke(identity.mountId, identity.generation).catch(() => {});
+      await this.discardPreviewGrant(identity);
       return "rejected";
     }
     const originCheck = extractOriginFromPreviewUrl(preview.url, {
@@ -1494,9 +1507,14 @@ export class StudioRuntimeController {
     });
 
     if (!originCheck.ok) {
-      await this.options.transport.revoke(identity.mountId, identity.generation).catch(() => {});
-      this.setNotice("error", "PREVIEW_ORIGIN_REJECTED", originCheck.reason);
+      await this.discardPreviewGrant(identity);
+      if (!stale()) this.setNotice("error", "PREVIEW_ORIGIN_REJECTED", originCheck.reason);
       return "rejected";
+    }
+
+    if (!opts?.forceSwap && this.queueIfPlaying(buildId, revision)) {
+      await this.discardPreviewGrant(identity);
+      return "queued";
     }
 
     const previous = this.state.activePreview;

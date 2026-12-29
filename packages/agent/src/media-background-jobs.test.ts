@@ -7,6 +7,40 @@ type TestOutcome =
   | { outcome: "failed"; errorMessage: string };
 
 describe("BackgroundMediaJobManager", () => {
+  it("withholds late success from both notice channels after revoking a shared job", async () => {
+    vi.useFakeTimers();
+    const manager = new BackgroundMediaJobManager();
+    const ready = vi.fn();
+    manager.subscribe(ready);
+    let finish!: () => void;
+    const gate = new Promise<void>((resolve) => { finish = resolve; });
+    const start = vi.fn(async ({ signal }: { signal: AbortSignal }) => {
+      await gate;
+      return { outcome: "completed" as const, value: "late" };
+    });
+    const run = () => manager.runOrAttach<TestOutcome>({
+      key: "shared", projectId: "project", kind: "image", operationId: "op", provider: "images",
+      model: "test", outputPath: "assets/demo.png", waitBudgetMs: 0, start,
+      makePending: (snapshot) => ({ outcome: "pending", ...snapshot }),
+    });
+    try {
+      expect((await Promise.all([run(), run()])).map((r) => r.outcome)).toEqual(["pending", "pending"]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(start).toHaveBeenCalledOnce();
+      manager.revoke("project", () => true);
+      expect(start.mock.calls[0]![0].signal.aborted).toBe(true);
+      finish();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(manager.size).toBe(0);
+      expect(ready).not.toHaveBeenCalled();
+      expect(manager.drainNotices({ projectId: "project" })).toEqual([]);
+    } finally {
+      finish();
+      await manager.disposeAll();
+      vi.useRealTimers();
+    }
+  });
+
   it("settles every queued waiter on shutdown and shares the account limit across media kinds", async () => {
     const manager = new BackgroundMediaJobManager({ maxPerAccountConcurrent: 1 });
     let started!: () => void;

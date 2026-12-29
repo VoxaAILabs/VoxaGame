@@ -13,11 +13,20 @@ export interface CoverTarget {
   generation?: number;
 }
 
+// Renames use a version counter independent of the timestamp for other project updates.
+function preserveTitle<T extends Summary>(latest: T, other: Summary): T {
+  return other.metadataVersion > latest.metadataVersion
+    ? { ...latest, title: other.title, metadataVersion: other.metadataVersion }
+    : latest;
+}
+
 export function mergeProjects(old: readonly Summary[], page: Page<Summary>): Page<Summary> {
   const byId = new Map(old.map((p) => [p.projectId, p]));
   for (const item of page.items) {
     const prev = byId.get(item.projectId);
-    if (!prev || item.updatedAt >= prev.updatedAt) byId.set(item.projectId, item);
+    if (!prev) byId.set(item.projectId, item);
+    else if (item.updatedAt >= prev.updatedAt) byId.set(item.projectId, preserveTitle(item, prev));
+    else byId.set(item.projectId, preserveTitle(prev, item));
   }
   return {
     ...page,
@@ -38,10 +47,7 @@ function mergeWorkspace(old: Workspace | null, page: Workspace, cursors: Workspa
   const revisions = new Map([...old.revisions.items, ...page.revisions.items].map((r) => [r.revision, r]));
   return {
     ...page,
-    project:
-      old.project.metadataVersion > page.project.metadataVersion
-        ? { ...page.project, title: old.project.title, metadataVersion: old.project.metadataVersion }
-        : page.project,
+    project: preserveTitle(page.project, old.project),
     messages: {
       items: mergeMessages(old.messages.items, page.messages.items),
       nextCursor: cursors.beforeMessageId ? page.messages.nextCursor : old.messages.nextCursor,

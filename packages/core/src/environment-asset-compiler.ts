@@ -1,5 +1,6 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { isUint8Array } from "node:util/types";
 import { deflateSync } from "node:zlib";
 import { Document, Logger, NodeIO } from "@gltf-transform/core";
 import { prune } from "@gltf-transform/functions";
@@ -287,6 +288,8 @@ function makePngChunk(type: string, data: Uint8Array): Buffer {
 }
 
 const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+// Match the protocol decoder's limit, including one filter byte per scanline.
+const MAX_PNG_SCANLINE_BYTES = 64 * 1024 * 1024;
 
 /**
  * Pure-Node deterministic PNG encoder (RGB colorType=2 or RGBA colorType=6).
@@ -298,8 +301,19 @@ export function encodeProceduralPng(
   pixels: Uint8Array,
   channels: 3 | 4 = 3,
 ): Uint8Array {
+  if (!Number.isSafeInteger(width) || width <= 0 || !Number.isSafeInteger(height) || height <= 0) {
+    throw new RangeError("PNG dimensions must be positive safe integers");
+  }
+  if (channels !== 3 && channels !== 4) throw new RangeError("PNG requires 3 or 4 channels");
+  if (!isUint8Array(pixels)) throw new TypeError("PNG pixels must be a Uint8Array");
   const rowBytes = width * channels;
-  const raw = Buffer.allocUnsafe((rowBytes + 1) * height);
+  const scanlineBytes = (rowBytes + 1) * height;
+  if (scanlineBytes > MAX_PNG_SCANLINE_BYTES) throw new RangeError("PNG exceeds the 64 MiB scanline limit");
+  const expectedBytes = rowBytes * height;
+  if (pixels.byteLength !== expectedBytes) {
+    throw new RangeError(`PNG expected ${expectedBytes} pixel bytes, received ${pixels.byteLength}`);
+  }
+  const raw = Buffer.allocUnsafe(scanlineBytes);
   for (let y = 0; y < height; y += 1) {
     const rowStart = y * (rowBytes + 1);
     raw[rowStart] = 0; // PNG filter type 0 (None)
