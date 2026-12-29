@@ -140,7 +140,9 @@ func _reset_run(next_seed: int, auto_play: bool) -> void:
 	_move_cooldown = 0.0
 	player_cell = BASELINE_PLAYER
 	crate_cells = [BASELINE_CRATES[0], BASELINE_CRATES[1]]
-	recent_events = ["game_restart"] if auto_play else []
+	recent_events.clear()
+	if auto_play:
+		recent_events.append("game_restart")
 	_snap_all_meshes()
 	_apply_visual_tuning()
 
