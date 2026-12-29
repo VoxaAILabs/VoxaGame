@@ -7,7 +7,7 @@ import {
 interface Observer {
   input(): {
     touch: number; mouse: number; key: number; keyUp: number;
-    released: number; moved: number; dual: number;
+    released: number; cancelled: number; moved: number; dual: number;
   };
   media(): { audible: boolean; playing: boolean };
 }
@@ -22,7 +22,7 @@ export function installObservers() {
   if (window === window.parent) return;
   let seed = 0x12345678;
   Math.random = () => ((seed = (Math.imul(1664525, seed) + 1013904223) >>> 0) / 4294967296);
-  const count = { touch: 0, mouse: 0, key: 0, keyUp: 0, released: 0, moved: 0, dual: 0 };
+  const count = { touch: 0, mouse: 0, key: 0, keyUp: 0, released: 0, cancelled: 0, moved: 0, dual: 0 };
   const held = new Map<number, boolean>();
   addEventListener("pointerdown", event => {
     if (!event.isTrusted) return;
@@ -37,7 +37,7 @@ export function installObservers() {
     count.moved++;
   }, true);
   addEventListener("pointercancel", event => {
-    if (event.isTrusted) held.delete(event.pointerId);
+    if (event.isTrusted && held.delete(event.pointerId)) count.cancelled++;
   }, true);
   addEventListener("pointerup", event => {
     if (event.isTrusted && held.delete(event.pointerId)) count.released++;
