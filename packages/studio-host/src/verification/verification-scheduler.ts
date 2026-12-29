@@ -20,7 +20,8 @@ import {
   SharedVerificationSuiteSchema,
   VerificationEvidenceRecordSchema,
   VerificationEnvironmentProfileSchema,
-  computeActionTraceHash,
+  computePreparedActionTraceHash,
+  computeVerificationTestVersion,
   computeEvidenceDigest,
   computeVerificationCacheKey,
   evaluateSharedMilestoneAssertions,
@@ -478,15 +479,7 @@ export class VerificationScheduler {
       throw new Error("Browser verification requires the served artifact digest and requirement version");
     }
     const prepared = params.driver.prepareRun?.(selectedSpecs);
-    const actionTraceHash = computeActionTraceHash(
-      selectedSpecs.map((m) => m.actionTrace),
-      sha256Hex(canonicalJson([params.bookmarkDigest ?? null, prepared?.bookmarkDigest ?? null])),
-    );
-    const testVersion = sha256Hex(canonicalJson({
-      suite: params.suite,
-      driverVersion: params.driver.driverVersion,
-      missingCoverage: params.missingCoverage,
-    }));
+    const actionTraceHash = computePreparedActionTraceHash(selectedSpecs, prepared?.bookmarkDigest, params.bookmarkDigest);
     const envProfile = VerificationEnvironmentProfileSchema.parse(params.driver.resolveEnvironmentProfile
       ? await params.driver.resolveEnvironmentProfile(params.signal)
       : params.driver.environmentProfile);
@@ -510,7 +503,13 @@ export class VerificationScheduler {
         ? { compilationReceiptId: params.contentIdentity.compilationReceiptId }
         : {}),
       ...(params.contentIdentity.sourceRev !== undefined ? { sourceRev: params.contentIdentity.sourceRev } : {}),
-      testVersion,
+      testVersion: computeVerificationTestVersion({
+        suite: params.suite,
+        driverVersion: params.driver.driverVersion,
+        missingCoverage: params.missingCoverage,
+        actionTraceHash,
+        viewport: envProfile.viewport,
+      }),
       seed: params.seed,
       actionTraceHash,
       environmentProfile: envProfile,
@@ -621,8 +620,14 @@ export class VerificationScheduler {
       }
       const desktop = evaluateSharedMilestoneAssertions(spec, obs);
       if (!obs.mobileObservation) {
+        if (spec.applicable && normalizedInput.environmentProfile.viewport === "desktop_and_mobile") {
+          extraHardDefects.push(`Missing mobile observation for "${spec.milestone}"`);
+        }
         milestoneResults.push(desktop);
         continue;
+      }
+      if (obs.mobileObservation.driverKind !== obs.driverKind || obs.mobileObservation.milestone !== obs.milestone) {
+        throw new Error("Verification driver returned a mismatched mobile observation");
       }
       // Cross-viewport aggregate metrics are evaluated once. Gameplay checks must pass in both viewports.
       const mobile = evaluateSharedMilestoneAssertions({

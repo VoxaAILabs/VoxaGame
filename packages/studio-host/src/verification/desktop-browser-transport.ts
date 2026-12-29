@@ -1,6 +1,5 @@
-import { canonicalJson, type BuiltArtifact } from "@pressmake/protocol";
-import { sha256Hex } from "@pressmake/protocol/node";
-import type { BrowserActionBinding } from "./browser-verification-adapter.js";
+import type { BuiltArtifact } from "@pressmake/protocol";
+import { computeBrowserBookmarkDigest, type BrowserActionBinding } from "./browser-verification-adapter.js";
 import {
   VerificationEnvironmentProfileSchema,
   type SharedVerificationSuite,
@@ -10,6 +9,9 @@ import {
   type VerificationMilestoneObservation,
   type VerificationMilestoneSpec,
 } from "./verification-contract.js";
+
+// Pinned independently of persisted provenance for distribution checks.
+export const CURRENT_ELECTRON_VERIFICATION_DRIVER_VERSION = "electron-shared-verification@1.3.0";
 
 /**
  * Serializable request passed from the sandboxed StudioHost worker to an injected
@@ -163,16 +165,10 @@ export function createTransportBrowserVerificationDriver(
       return resolved;
     },
     prepareRun(milestones) {
-      const bmDigest = sha256Hex(
-        canonicalJson({
-          artifactDigestHex: artifact.artifactDigestHex,
-          startSceneId,
-          actionBindings: actionBindings ?? null,
-          bookmarks: milestones.map((m) => [m.milestone, bookmarksByMilestone?.[m.milestone] ?? null]),
-        }),
-      );
       return {
-        bookmarkDigest: bmDigest,
+        bookmarkDigest: computeBrowserBookmarkDigest(
+          artifact.artifactDigestHex, startSceneId, milestones, actionBindings, bookmarksByMilestone,
+        ),
         runMilestones: execute,
       };
     },

@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { encodePngRgba } from "@pressmake/core";
 import type { BuiltArtifact } from "@pressmake/protocol";
 import { normalizeAndHashManifest, sha256Hex } from "@pressmake/protocol/node";
+import { CURRENT_ELECTRON_VERIFICATION_DRIVER_VERSION } from "@pressmake/studio-host";
 import type { SharedBrowserVerificationTransportRequest } from "@pressmake/studio-host/main";
 import {
   buildElectronGpuCapabilityProbe,
@@ -112,6 +113,8 @@ describe("createElectronSharedVerificationTransport", () => {
             }
             return {
               tick,
+              seed: 42,
+              sceneId: "main",
               elapsedSec: tick / 60,
               phase: "playing",
               metrics: {
@@ -148,6 +151,7 @@ describe("createElectronSharedVerificationTransport", () => {
 
     expect(transport.driverKind).toBe("browser_electron");
     expect(transport.driverVersion).toBe(ELECTRON_SHARED_VERIFICATION_DRIVER_VERSION);
+    expect(transport.driverVersion).toBe(CURRENT_ELECTRON_VERIFICATION_DRIVER_VERSION);
 
     const env = await transport.resolveEnvironmentProfile({ requiresWebGL: false });
     expect(env.driverKind).toBe("browser_electron");
@@ -231,6 +235,13 @@ describe("createElectronSharedVerificationTransport", () => {
     const obs = observations[0]!;
     expect(obs.driverKind).toBe("browser_electron");
     expect(obs.tick).toBe(32);
+    const start = { tick: 12, seed: 42, sceneId: "main", bookmarkId: "bm-start", metrics: { score: 0 } };
+    for (const viewport of [obs, obs.mobileObservation!]) {
+      expect(viewport.replay).toMatchObject({
+        idle: { start, end: { ...start, tick: 32 } },
+        active: { start, end: { ...start, tick: 32, metrics: { score: 25 } } },
+      });
+    }
     expect(obs.idleMetrics).toMatchObject({ score: 0 });
     expect(obs.metrics).toMatchObject({
       score: 25,

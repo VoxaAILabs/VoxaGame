@@ -269,10 +269,16 @@ function makeMockBrowserDriver(
 ): { driver: VerificationDriver; calls: ReturnType<typeof vi.fn> } {
   const calls = vi.fn(async (input: Parameters<VerificationDriver["runMilestones"]>[0]) => {
     const simObs = await simDriver.runMilestones(input);
-    return simObs.map((obs): VerificationMilestoneObservation => ({
+    const start = { tick: 0, sceneId: "main", seed: input.seed, metrics: { score: 0 } };
+    const desktop = simObs.map((obs): VerificationMilestoneObservation => ({
       ...obs,
       driverKind: "browser_playwright",
+      ...(obs.idleMetrics ? { replay: {
+        idle: { start, end: { ...start, tick: obs.tick, metrics: obs.idleMetrics } },
+        active: { start, end: { ...start, tick: obs.tick, metrics: obs.metrics } },
+      } } : {}),
     }));
+    return desktop.map(obs => ({ ...obs, mobileObservation: structuredClone(obs) }));
   });
   return {
     calls,
@@ -381,9 +387,11 @@ describe("VerificationScheduler & Shared Milestone Contract", () => {
     expect(browserCalls).toHaveBeenCalledTimes(1);
     expect(result.simulationEvidence?.milestoneResults.map((m) => m.milestone)).toEqual([...VERIFICATION_MILESTONE_KINDS]);
     expect(result.browserEvidence?.milestoneResults.map((m) => m.milestone)).toEqual([...VERIFICATION_MILESTONE_KINDS]);
-    expect(result.simulationEvidence?.assertionResults.map((a) => [a.assertionId, a.passed])).toEqual(
-      result.browserEvidence?.assertionResults.map((a) => [a.assertionId, a.passed]),
-    );
+    const expected = result.simulationEvidence!.assertionResults.map(a => [a.assertionId, a.passed]);
+    for (const mobile of [false, true]) {
+      const results = result.browserEvidence!.assertionResults.filter(a => a.message.startsWith("[mobile]") === mobile);
+      expect(results.map(a => [a.assertionId, a.passed])).toEqual(expected);
+    }
     expect(verifyEvidenceIntegrity(result.simulationEvidence).valid).toBe(true);
     expect(verifyEvidenceIntegrity(result.browserEvidence).valid).toBe(true);
     // Live session state was not mutated by verification replay!
@@ -606,6 +614,20 @@ describe("VerificationScheduler & Shared Milestone Contract", () => {
     expect(opaque.simulationEvidence).toBeNull();
     await expect(scheduler.executePlan({ ...input, browserDriver: simulationDriver })).rejects.toThrow(/requires a Playwright or Electron/);
     const browserDriver = makeMockBrowserDriver(simulationDriver).driver;
+    const missingMobile = await scheduler.executePlan({
+      ...input,
+      instantChecker: () => ({ ok: true, hardDefects: [] }),
+      browserDriver: {
+        ...browserDriver,
+        async runMilestones(request) {
+          const observations = await browserDriver.runMilestones(request);
+          return observations.map(({ mobileObservation, ...obs }) =>
+            obs.milestone === "core_action" ? obs : { ...obs, mobileObservation: mobileObservation! });
+        },
+      },
+    });
+    expect(missingMobile.passed).toBe(false);
+    expect(missingMobile.browserEvidence?.hardDefects).toContain('Missing mobile observation for "core_action"');
     const incomplete = await scheduler.executePlan({ ...input, browserDriver, suite: { ...input.suite, milestones: input.suite.milestones.slice(0, 1) } });
     expect(incomplete.passed).toBe(false);
     expect(incomplete.missingCoverage).toContain("missing_milestone:restart_continue");

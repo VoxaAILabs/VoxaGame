@@ -12,10 +12,13 @@ import type { OpenProjectSession } from "../host/types.js";
 import type { CompilationReceiptCache } from "../session/compilation-receipt-cache.js";
 import {
   CasVerificationEvidenceStore,
+  PLAYWRIGHT_VERIFICATION_DRIVER_VERSION,
+  computeBrowserBookmarkDigest,
   createPlaywrightVerificationDriver,
   type BrowserActionBinding,
 } from "./browser-verification-adapter.js";
 import {
+  CURRENT_ELECTRON_VERIFICATION_DRIVER_VERSION,
   createTransportBrowserVerificationDriver,
   type SharedBrowserVerificationTransport,
 } from "./desktop-browser-transport.js";
@@ -26,6 +29,8 @@ import {
 } from "./qualification-report.js";
 import {
   SharedVerificationSuiteSchema,
+  computePreparedActionTraceHash,
+  computeVerificationTestVersion,
   VerificationMilestoneKindSchema,
   type VerificationMilestoneKind,
 } from "./verification-contract.js";
@@ -121,6 +126,23 @@ async function resolveCompilationReceiptForSealedSource(
   } finally {
     await staging.cleanup().catch(() => {});
   }
+}
+
+function normalizeActionBindings(
+  contract: DeclaredProjectVerificationContract,
+): Record<string, BrowserActionBinding> | undefined {
+  return contract.actionBindings
+    ? Object.fromEntries(
+        Object.entries(contract.actionBindings).map(([k, v]) => [
+          k,
+          {
+            ...(v.key !== undefined ? { key: v.key } : {}),
+            ...(v.selector !== undefined ? { selector: v.selector } : {}),
+            ...(v.normalizedPoint !== undefined ? { normalizedPoint: v.normalizedPoint } : {}),
+          },
+        ]),
+      )
+    : undefined;
 }
 
 function collectExplicitRequirements(
@@ -221,19 +243,7 @@ export async function runHostSharedVerificationIfDeclared(
   });
   const scheduler = new VerificationScheduler({ evidenceStore: input.retryFailedCache ? evidenceStore.forPublish() : evidenceStore });
 
-  const actionBindings: Record<string, BrowserActionBinding> | undefined = contract.actionBindings
-    ? Object.fromEntries(
-        Object.entries(contract.actionBindings).map(([k, v]) => [
-          k,
-          {
-            ...(v.key !== undefined ? { key: v.key } : {}),
-            ...(v.selector !== undefined ? { selector: v.selector } : {}),
-            ...(v.normalizedPoint !== undefined ? { normalizedPoint: v.normalizedPoint } : {}),
-          },
-        ]),
-      )
-    : undefined;
-
+  const actionBindings = normalizeActionBindings(contract);
   const bookmarksByMilestone: Partial<Record<VerificationMilestoneKind, Readonly<Record<string, unknown>>>> | undefined =
     contract.bookmarksByMilestone
       ? (contract.bookmarksByMilestone as Partial<Record<VerificationMilestoneKind, Readonly<Record<string, unknown>>>>)
@@ -414,10 +424,18 @@ export async function verifySharedBrowserRecord(ctx: OpenProjectSession, revisio
   const record = verified.evidence;
   if (!verified.valid || !record || !verified.envelope) throw new Error("Invalid signed shared browser evidence");
   const key = record.keyInput;
-  const driverVersion = verified.envelope.provenance.driverVersion;
+  const driverVersion = record.driverKind === "browser_electron"
+    ? CURRENT_ELECTRON_VERIFICATION_DRIVER_VERSION : PLAYWRIGHT_VERIFICATION_DRIVER_VERSION;
   const missingCoverage = key.environmentProfile.isRealTargetDevice ? [] : ["real_target_device_unverified"];
-  const testVersion = sha256Hex(canonicalJson({ suite: contract.suite, driverVersion, missingCoverage }));
   const profile = ctx.engine.playtestProfile(ctx.project);
+  const bookmarkDigest = computeBrowserBookmarkDigest(
+    revision.artifactDigestHex, contract.startSceneId ?? profile.defaultSceneId,
+    contract.suite.milestones, normalizeActionBindings(contract), contract.bookmarksByMilestone,
+  );
+  const actionTraceHash = computePreparedActionTraceHash(contract.suite.milestones, bookmarkDigest);
+  const testVersion = computeVerificationTestVersion({
+    suite: contract.suite, driverVersion, missingCoverage, actionTraceHash, viewport: "desktop_and_mobile",
+  });
   const constraints = await ctx.store.readSourceFile(revision.sourceRev, "design-constraints.json");
   const requirement = contract.requirementVersion ?? (constraints ? sha256Hex(constraints) : revision.sourceRev);
   const compilationReceiptId = sha256Hex(canonicalCompilationInputIdentity({
@@ -430,10 +448,12 @@ export async function verifySharedBrowserRecord(ctx: OpenProjectSession, revisio
       key.artifactDigest !== revision.artifactDigestHex || key.sourceRev !== revision.sourceRev ||
       key.requirementVersion !== requirement || key.projectId !== ctx.project.projectId ||
       key.compilationReceiptId !== compilationReceiptId || (expectedReceiptId && expectedReceiptId !== compilationReceiptId) ||
-      key.testVersion !== testVersion || key.seed !== (contract.seed ?? profile.defaultSeed) ||
+      key.actionTraceHash !== actionTraceHash || key.seed !== (contract.seed ?? profile.defaultSeed) ||
       key.environmentProfile.viewport !== "desktop_and_mobile" ||
       canonicalJson(record.missingCoverage) !== canonicalJson(missingCoverage) || contract.suite.milestones.some((m) => !key.milestones.includes(m.milestone))) {
     throw new Error("Shared browser verification binding mismatch");
   }
+  // Authenticated history remains readable. Returning null requests a fresh run on publish.
+  if (verified.envelope.provenance.driverVersion !== driverVersion || key.testVersion !== testVersion) return null;
   return record.passed ? { evidenceId, compilationReceiptId } : null;
 }

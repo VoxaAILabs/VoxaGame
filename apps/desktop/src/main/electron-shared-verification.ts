@@ -150,6 +150,9 @@ export interface ElectronSharedVerificationOptions {
 }
 
 interface InPageObservationPayload {
+  readonly sceneId?: string;
+  readonly seed?: number;
+  readonly bookmarkId?: string;
   readonly tick: number;
   readonly elapsedSec: number;
   readonly phase?: string;
@@ -272,7 +275,8 @@ const IN_PAGE_READ_OBSERVATION_EXPR = `(() => {
   for (const [k, v] of Object.entries(diag)) {
     if (!(k in metricsBase)) metricsBase[k] = v;
   }
-  const tick = typeof snap.tick === "number" && Number.isFinite(snap.tick) ? Math.max(0, Math.floor(snap.tick)) : 0;
+  if (!Number.isSafeInteger(snap.tick) || snap.tick < 0) throw new Error("Invalid verification tick");
+  const tick = snap.tick;
   const elapsedSec =
     typeof snap.elapsedSec === "number" && Number.isFinite(snap.elapsedSec)
       ? Math.max(0, snap.elapsedSec)
@@ -289,7 +293,8 @@ const IN_PAGE_READ_OBSERVATION_EXPR = `(() => {
       events.push(entry);
     }
   }
-  const out = { tick, elapsedSec, metrics: metricsBase, events };
+  const out = { tick, elapsedSec, metrics: metricsBase, events,
+    sceneId: snap.sceneId ?? snap.scene, seed: snap.seed, bookmarkId: snap.bookmarkId };
   if (typeof snap.phase === "string") out.phase = snap.phase;
   if (snap.paramValues && typeof snap.paramValues === "object") out.paramValues = snap.paramValues;
   if (snap.entityProps && typeof snap.entityProps === "object") out.entityProps = snap.entityProps;
@@ -998,13 +1003,13 @@ export function createElectronSharedVerificationTransport(
           const missingAssets: string[] = [];
           let offlineBlocked = false;
           let primaryObs: InPageObservationPayload | null = null;
-          let idleMetrics: Record<string, unknown> | undefined;
+          let desktopReplay: VerificationMilestoneObservation["replay"];
           let mobileObservation: VerificationMilestoneObservation | undefined;
           let viewportCountOk = 0;
 
           for (const vp of DUAL_VIEWPORTS) {
             signal?.throwIfAborted();
-            const runSinglePass = async (replayEvents: boolean): Promise<InPageObservationPayload> => {
+            const runSinglePass = async (replayEvents: boolean) => {
               const page = await createPage({
                 viewport: vp,
                 allowedOrigin,
@@ -1194,9 +1199,16 @@ export function createElectronSharedVerificationTransport(
                   }
 
                   await uiAudit?.sampleCanvas(inputExercised);
-                  if (uiAudit) return await uiAudit.finish(final, pageErrors);
                 }
-                return final;
+                const end = uiAudit ? await uiAudit.finish(final, pageErrors) : final;
+                const bookmarkId = bookmarkPayload?.bookmarkId;
+                if (typeof bookmarkId === "string") {
+                  return {
+                    start: { ...initialObs, bookmarkId: initialObs.bookmarkId ?? bookmarkId },
+                    end: { ...end, bookmarkId: end.bookmarkId ?? bookmarkId },
+                  };
+                }
+                return { start: initialObs, end };
               } finally {
                 try {
                   await page.close();
@@ -1209,18 +1221,20 @@ export function createElectronSharedVerificationTransport(
             const baseline = spec.assertions.some((a) => a.operator === "changed_from_idle")
               ? await runSinglePass(false)
               : undefined;
-            const obs = await runSinglePass(true);
+            const active = await runSinglePass(true);
+            const obs = active.end;
+            const replay = baseline ? { idle: baseline, active } : undefined;
             viewportCountOk += 1;
             const existingPrimary = primaryObs as InPageObservationPayload | null;
             if (vp.id === "desktop") {
               primaryObs = obs;
-              idleMetrics = baseline?.metrics;
+              desktopReplay = replay;
             } else if (existingPrimary) {
               mobileObservation = {
                 ...obs,
                 driverKind: "browser_electron",
                 milestone: spec.milestone,
-                ...(baseline ? { idleMetrics: baseline.metrics } : {}),
+                ...(replay ? { replay, idleMetrics: replay.idle.end.metrics } : {}),
               };
               const desktopHints = Array.isArray(existingPrimary.metrics.uiLayoutFixHints)
                 ? (existingPrimary.metrics.uiLayoutFixHints as readonly UiLayoutAuditIssue[])
@@ -1271,7 +1285,7 @@ export function createElectronSharedVerificationTransport(
             elapsedSec: obsData.elapsedSec,
             ...(obsData.phase ? { phase: obsData.phase } : {}),
             metrics: obsData.metrics,
-            ...(idleMetrics ? { idleMetrics } : {}),
+            ...(desktopReplay ? { replay: desktopReplay, idleMetrics: desktopReplay.idle.end.metrics } : {}),
             events: obsData.events,
             ...(obsData.paramValues ? { paramValues: obsData.paramValues } : {}),
             ...(obsData.entityProps ? { entityProps: obsData.entityProps } : {}),

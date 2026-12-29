@@ -3,18 +3,24 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PlaytestExecutor } from "@pressmake/core";
-import { PlaytestEvidenceSchema } from "@pressmake/protocol";
+import { chromium } from "@pressmake/playtest";
+import { sha256Hex } from "@pressmake/protocol/node";
+import { canonicalJson, PlaytestEvidenceSchema } from "@pressmake/protocol";
 import { StudioHost } from "../host.js";
+import * as rules from "./verification-contract.js";
 import {
   CasVerificationEvidenceStore,
+  hasVerifiedSharedShipEvidence,
+  verifySharedBrowserRecord,
   type DeclaredProjectVerificationContract,
 } from "./index.js";
 
 const tempDirs: string[] = [];
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop()!;
     await rm(dir, { recursive: true, force: true }).catch(() => {});
@@ -374,6 +380,15 @@ describe("StudioHost.runFullShipVerification -> VerificationScheduler + Playwrig
           ),
         ).toBe(true);
         expect(browserEv.assertionResults.every((a) => a.passed)).toBe(true);
+        const paired = browserEv.assertionResults.filter(a => a.assertionId === "boost-changed-from-idle");
+        expect(paired).toHaveLength(2);
+        const start = { tick: 10, sceneId: "bridge-arena", seed: 77, bookmarkId: "bm-core-t10", value: 10 };
+        for (const assertion of paired) {
+          expect(assertion.idleComparison).toEqual({
+            idle: { start, end: { ...start, tick: 14 } },
+            active: { start, end: { ...start, tick: 14, value: 35 } },
+          });
+        }
 
         // 2. Honest Four-Layer Qualification: target_device_budget MUST remain unverified_on_target_device!
         const qual = shared1!.qualificationReport;
@@ -414,6 +429,7 @@ describe("StudioHost.runFullShipVerification -> VerificationScheduler + Playwrig
         const host2 = new StudioHost({ playtest: makePassingPlaytest() });
         try {
           await host2.openProject({ projectDir, autoBootstrapV1: false });
+          const launch = vi.spyOn(chromium, "launch");
           const secondRun = await host2.runFullShipVerification({
             projectId,
             revision: rev2,
@@ -424,6 +440,7 @@ describe("StudioHost.runFullShipVerification -> VerificationScheduler + Playwrig
           expect(shared2!.passed).toBe(true);
           expect(shared2!.schedulerResult.cacheHits).toBe(1);
           expect(shared2!.schedulerResult.cacheMisses).toBe(0);
+          expect(launch).not.toHaveBeenCalled();
           expect(shared2!.schedulerResult.browserEvidence?.evidenceId).toBe(browserEv.evidenceId);
           expect((await host2.getShareSummary({ projectId, revision: rev2 })).readiness.readyForInstantShare).toBe(true);
           const scope = { projectId, revision: rev2 };
@@ -433,7 +450,54 @@ describe("StudioHost.runFullShipVerification -> VerificationScheduler + Playwrig
           expect((await host2.getShareSummary(scope)).readiness.canVerifyOnPublish).toBe(false);
           await expect(host2.prepareSealedArtifactForCloudPublish(scope)).rejects.toThrow();
           await writeFile(envelopePath, original);
+          const ctx = (host2 as unknown as { activeProject: Parameters<typeof verifySharedBrowserRecord>[0] }).activeProject;
+          const raw = JSON.stringify(contract);
+          const current = (id: string) => verifySharedBrowserRecord(ctx, secondRun.revisionRecord, raw, id);
+          await expect(current(browserEv.evidenceId)).resolves.toMatchObject({ evidenceId: browserEv.evidenceId });
+          await expect(verifySharedBrowserRecord(ctx, secondRun.revisionRecord, JSON.stringify({
+            ...contract, actionBindings: { boost: { key: "Enter" } },
+          }), browserEv.evidenceId)).rejects.toThrow(/binding mismatch/);
+
+          // Simulate a previous installation writing its old cache key through the real ledger and CAS.
+          const previous = vi.spyOn(rules, "computeVerificationTestVersion").mockImplementationOnce(
+            ({ suite, driverVersion, missingCoverage }) => sha256Hex(canonicalJson({ suite, driverVersion, missingCoverage })),
+          );
+          const legacyRun = await host2.runFullShipVerification({ ...scope, skipIfAlreadyVerified: false });
+          previous.mockRestore();
+          expect(legacyRun.ok).toBe(true);
+          const legacy = host2.getLatestSharedVerification(rev2)!.schedulerResult.browserEvidence!;
+          expect(legacy.keyInput.testVersion).not.toBe(browserEv.keyInput.testVersion);
+          expect(legacy.cacheKey).not.toBe(browserEv.cacheKey);
+          const history = await freshCasStore.loadAndVerifyEvidence(legacy.evidenceId);
+          expect(history.valid).toBe(true);
+          expect(history.evidence?.passed).toBe(true);
+          await expect(current(legacy.evidenceId)).resolves.toBeNull();
+          const attached = (await host2.getRevisionEvidence(scope)).evidence;
+          expect(await hasVerifiedSharedShipEvidence(ctx, legacyRun.revisionRecord, attached)).toBe(false);
+          expect((await freshCasStore.forPublish().loadVerifiedByCacheKey(legacy.cacheKey)).valid).toBe(false);
+          expect((await host2.getShareSummary(scope)).readiness).toMatchObject({
+            readyForInstantShare: false, canVerifyOnPublish: true,
+          });
+          await expect(host2.markRevisionPublished(scope)).rejects.toThrow(/signed shared browser/);
+
+          // A failed signature must still block even if the record also has obsolete rules.
+          const legacyPath = freshCasStore.getEnvelopePath(legacy.evidenceId);
+          const bytes = await readFile(legacyPath);
+          const invalidSignature = { ...history.envelope!, persistentSeal: "0".repeat(64) };
+          await writeFile(legacyPath, JSON.stringify(invalidSignature, null, 2) + "\n");
+          await expect(current(legacy.evidenceId)).rejects.toThrow(/Invalid signed/);
+          expect((await host2.getShareSummary(scope)).readiness.canVerifyOnPublish).toBe(false);
+          await expect(host2.prepareSealedArtifactForCloudPublish(scope)).rejects.toThrow();
+          await writeFile(legacyPath, bytes);
+
+          // With only a legacy cache entry, publish must execute the current judge once.
+          await rm(path.join(freshCasStore.byCacheKeyDir, browserEv.cacheKey + ".json"));
+          launch.mockClear();
           await host2.prepareSealedArtifactForCloudPublish(scope);
+          expect(launch).toHaveBeenCalledTimes(1);
+          expect((await host2.getShareSummary(scope)).readiness.readyForInstantShare).toBe(true);
+          expect((await freshCasStore.loadAndVerifyEvidence(legacy.evidenceId)).valid).toBe(true);
+          launch.mockRestore();
           const state = await host2.getProjectState();
           // Changing only the sealed suite keeps the artifact digest but invalidates the prior source proof.
           const changed = await host2.submitManualFileEdit({ projectId, expectedRevision: rev2,
