@@ -7,6 +7,7 @@ import {
   computeScreenBounds,
   computeVisibleObjectBounds,
   computeWcagContrastRatio,
+  createAsyncThreeGameShell,
   createOriginalThreeGame,
   createRuntimeSession,
   createTactileMaterialCraftCapability,
@@ -468,6 +469,38 @@ describe("createThreeGameShell LookSpec binding & focal/occluder tracking", () =
 });
 
 describe("createOriginalThreeGame", () => {
+  it("keeps the original context, frame callback and game handle on each replacement renderer", async () => {
+    const shell = await createAsyncThreeGameShell({
+      requestedBackend: "webgl2", selfManagedWorld: true, autoResize: false,
+      backendOptions: {
+        canvasFactory: () => Object.assign(new EventTarget(), { getContext: () => ({}) }) as unknown as HTMLCanvasElement,
+        createWebGlRenderer: ({ canvas }) => createMockWebGL2Renderer({ domElement: canvas }).renderer,
+      },
+    });
+    const frames: THREE.WebGLRenderer[] = [];
+    const game = createOriginalThreeGame({
+      title: "Renderer recovery", selfManagedWorld: true, preCreatedShell: shell,
+      onFrame: ctx => { frames.push(ctx.renderer); },
+    });
+    const context = game.context;
+    try {
+      expect(frames.at(-1)).toBe(shell.renderer);
+      for (const width of [400, 380]) {
+        const previous = game.renderer;
+        await shell.recoverBackend("webgl2");
+        shell.resize(width, 270);
+        game.advanceRenderFrame(1 / 60);
+        expect(shell.renderer).not.toBe(previous);
+        expect(game.renderer).toBe(shell.renderer);
+        expect(context.renderer).toBe(shell.renderer);
+        expect(frames.at(-1)).toBe(shell.renderer);
+      }
+    } finally {
+      game.dispose();
+    }
+    expect(globalThis).not.toHaveProperty("__PRESSMAKE__");
+  });
+
   it("exposes measured asset study samples in author snapshots and clears them on restart", () => {
     const env = createMockBrowserEnv();
     const { renderer } = createMockWebGL2Renderer();

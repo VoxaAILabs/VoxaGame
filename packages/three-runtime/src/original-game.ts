@@ -3025,7 +3025,9 @@ export function createOriginalThreeGame<
     shell,
     scene: shell.scene,
     camera: shell.camera,
-    renderer: shell.renderer,
+    get renderer() {
+      return shell.renderer;
+    },
     container,
     get phase() {
       return phase;
@@ -3371,7 +3373,9 @@ export function createOriginalThreeGame<
     shell,
     scene: shell.scene,
     camera: shell.camera,
-    renderer: shell.renderer,
+    get renderer() {
+      return shell.renderer;
+    },
     get phase() {
       return phase;
     },
@@ -3580,7 +3584,7 @@ export async function mountOriginalThreeGame<
   return {
     ...game,
     get renderer() {
-      return asyncShell.renderer;
+      return game.renderer;
     },
     get phase() {
       return game.phase;
