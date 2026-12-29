@@ -1,4 +1,4 @@
-import { access, mkdtemp, rm } from "node:fs/promises";
+import { access, mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -603,6 +603,28 @@ describe("projects-workspace — Cut #1 First-Frame Parallelism & Cut #2 Progres
     expect(state.project.managedProjects[0]?.diskBytes).toBe(4_096_000);
     expect(state.project.managedProjects[1]?.diskBytes).toBe(1_024_000);
     expect(dom.hubProjectGrid.children[0]).toBe(card1Ref);
+  });
+
+  it("keeps template dimensions, subtitles and project counts readable on the measured modal surfaces", async () => {
+    const gallery = await readFile(new URL("./rail-templates-craft/rail-templates-craft.css", import.meta.url), "utf8");
+    const hub = await readFile(new URL("./styles.css", import.meta.url), "utf8");
+    const luminance = (rgb: number[]) => rgb.reduce((sum, value, i) => {
+      const c = value / 255;
+      return sum + [0.2126, 0.7152, 0.0722][i]! * (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+    }, 0);
+    const check = (css: string, rule: RegExp, background: number[]) => {
+      const rgba = css.match(rule)?.[1]?.split(",").map(Number);
+      expect(rgba, rule.source).toHaveLength(4);
+      const alpha = rgba![3]!;
+      const foreground = background.map((channel, i) => rgba![i]! * alpha + channel * (1 - alpha));
+      const light = luminance(foreground) + 0.05;
+      const surface = luminance(background) + 0.05;
+      expect(Math.max(light, surface) / Math.min(light, surface), rule.source).toBeGreaterThanOrEqual(4.5);
+    };
+    check(gallery, /^\.pm-arcade-dim\s*\{[^}]*color: rgba\(([^)]+)\)/m, [14, 15, 20]);
+    check(gallery, /^\.pm-arcade-meta-row2\s*\{[^}]*color: rgba\(([^)]+)\)/m, [17, 19, 24]);
+    check(gallery, /\[data-theme="light"\] \.pm-arcade-dim,[^{]+\.pm-arcade-meta-row2\s*\{\s*color: rgba\(([^)]+)\)/, [233, 234, 233]);
+    check(hub, /\[data-theme="light"\] #projects-hub-modal \.hub-modal-sub\s*\{\s*color: rgba\(([^)]+)\)/, [241, 240, 238]);
   });
 
   it("keeps status off covers and uses the guarded folder picker separately from removing a missing entry", async () => {

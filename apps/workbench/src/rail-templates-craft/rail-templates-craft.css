@@ -490,7 +490,7 @@
 .pm-arcade-dim {
   font-size: 10.5px;
   font-weight: 500;
-  color: rgba(255, 255, 255, 0.36);
+  color: rgba(255, 255, 255, 0.54);
   letter-spacing: 0.01em;
   flex-shrink: 0;
 }
@@ -509,12 +509,10 @@
 }
 
 .pm-arcade-meta-dot {
-  color: rgba(255, 255, 255, 0.24);
   flex-shrink: 0;
 }
 
 .pm-arcade-engine-text {
-  color: rgba(255, 255, 255, 0.42);
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -1459,20 +1457,13 @@
   color: rgba(22, 22, 24, 0.45);
 }
 
-[data-theme="light"] .pm-arcade-dim {
-  color: rgba(22, 22, 24, 0.46);
-}
-
 [data-theme="light"] .pm-arcade-meta-row2 {
   color: rgba(22, 22, 24, 0.56);
 }
 
-[data-theme="light"] .pm-arcade-engine-text {
-  color: rgba(22, 22, 24, 0.48);
-}
-
-[data-theme="light"] .pm-arcade-meta-dot {
-  color: rgba(22, 22, 24, 0.28);
+[data-theme="light"] .pm-arcade-dim,
+[data-theme="light"] #new-project-modal .template-card-meta.pm-arcade-meta-row2 {
+  color: rgba(22, 22, 24, 0.68);
 }
 
 [data-theme="light"] .pm-arcade-blank-art {

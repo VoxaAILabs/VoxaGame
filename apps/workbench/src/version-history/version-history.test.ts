@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createWorkbenchI18n } from "../i18n.js";
 import type { StudioProjectSnapshot } from "../types.js";
@@ -858,6 +859,12 @@ describe("createVersionHistoryController DOM behavior (zero innerHTML)", () => {
       switchProject: () => { snap = { ...snap, projectSessionId: "other" }; controller.syncPill(); },
     };
   }
+
+  it("suppresses the dialog outline after refresh while keeping the refresh button keyboard ring", async () => {
+    const css = await readFile(new URL("./version-history-ux.css", import.meta.url), "utf8");
+    expect(css).toMatch(/#verPopover\.popover:focus\s*\{[^}]*outline: none;/);
+    expect(css).toMatch(/\[data-ver-action="refresh-versions"\]:focus-visible\s*\{[^}]*box-shadow: var\(--pm-focus-ring\)/);
+  });
 
   it.each([["rollback-row", 1], ["quick-rollback", 2]] as const)(
     "keeps %s conflicts in place and requires a fresh choice after a read-only refresh", async (name, target) => {

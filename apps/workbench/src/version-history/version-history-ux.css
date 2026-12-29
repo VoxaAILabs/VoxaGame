@@ -179,6 +179,11 @@
   flex-direction: column;
 }
 
+/* Refresh parks focus on the dialog so Enter cannot trigger a rollback. */
+#verPopover.popover:focus {
+  outline: none;
+}
+
 .pm-ver-pop-head {
   flex-shrink: 0;
   padding: 12px 14px 10px;

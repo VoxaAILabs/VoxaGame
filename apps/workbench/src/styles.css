@@ -3637,7 +3637,7 @@ select:focus-visible {
 }
 
 [data-theme="light"] #projects-hub-modal .hub-modal-sub {
-  color: rgba(22, 23, 26, 0.54);
+  color: rgba(22, 23, 26, 0.66);
 }
 
 [data-theme="light"] #projects-hub-modal .hub-ghost-btn {
