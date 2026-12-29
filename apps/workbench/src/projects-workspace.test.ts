@@ -6,7 +6,9 @@ import {
   LOCAL_HARBOR_POST_SKELETON_ID,
   LOCAL_PLAYABLE_PILOTS,
   type ArtRecipeFamilyId,
+  type UserPromptImageAttachment,
 } from "@pressmake/protocol";
+import * as attachmentStore from "./composer-attachments.js";
 import {
   createProjectsWorkspace,
   formatBlankStageCreatingPhase,
@@ -1510,6 +1512,8 @@ function makeR5AHarness(opts?: {
   unmountImpl?: () => Promise<void>;
 }) {
   const storage = opts?.storage ?? createMemoryStorage();
+  let images: UserPromptImageAttachment[] = [];
+  let attachmentsChanged: (() => void) | null = null;
   vi.stubGlobal("localStorage", storage);
   const windowListeners = new Map<string, Array<(ev: unknown) => void>>();
   vi.stubGlobal("window", {
@@ -1838,6 +1842,12 @@ function makeR5AHarness(opts?: {
       renderGuardrailsSection: vi.fn(),
     } as never,
     turns: {
+      getDraftAttachments: () => [...images],
+      setDraftAttachments: (_owner: string, next: UserPromptImageAttachment[]) => {
+        images = next;
+        return true;
+      },
+      setOnHomeAttachmentsChanged: (listener: () => void) => { attachmentsChanged = listener; },
       clearPromptQueueAndRetry: vi.fn(),
       setComposerPromptText: vi.fn((text: string) => {
         dom.composerInput.value = text;
@@ -1873,6 +1883,10 @@ function makeR5AHarness(opts?: {
     setComposerPromptStyleSpy,
     openAiSettingsSpy,
     toasts,
+    changeImages: (next: UserPromptImageAttachment[]) => {
+      images = next;
+      attachmentsChanged?.();
+    },
     setAiReady: (next: boolean) => {
       aiReady = next;
     },
@@ -2168,6 +2182,111 @@ describe("Lane R5-A: Welcome Original Immediate Feedback, True Cancel & Epoch Fe
     expect(next.composerSubmitSpy).toHaveBeenCalledTimes(1);
     expect(readInstantOriginalDrafts(storage).some(d => d.state === "awaiting_connection")).toBe(false);
     next.workspace.disposeWelcomeOriginal();
+  });
+
+  it("shows only a saved line for the bound, exact Home idea and retains manual restore after edits or reload", async () => {
+    vi.useFakeTimers();
+    const storage = createMemoryStorage();
+    const h = makeR5AHarness({ storage, aiReady: false, locale: "en-US" });
+    const prompt = "A cat leaps across neon rooftops on a rainy night.";
+    const edit = (text: string) => {
+      h.dom.inpWelcomeHeroIdea.value = text;
+      h.dom.inpWelcomeHeroIdea.dispatchEvent({ type: "input" });
+    };
+    edit(prompt);
+    h.submitSync();
+    await vi.advanceTimersByTimeAsync(20);
+    const records = readInstantOriginalDrafts(storage);
+    expect(h.recoveryEl.dataset.recoveryCompact).toBe("true");
+    expect(h.recoveryEl.children[0]?.textContent).toBe("Draft saved on this device");
+    expect(findNodeByAttr(h.recoveryEl, "welcomeRecoveryAction", "restore_input")).toBeNull();
+    h.setLocale("zh-CN");
+    expect(h.recoveryEl.children[0]?.textContent).not.toBe("Draft saved on this device");
+    for (const changed of ["", prompt + " ", "A new idea"]) {
+      edit(changed);
+      expect(h.recoveryEl.dataset.recoveryCompact).toBeUndefined();
+      expect(readInstantOriginalDrafts(storage)).toEqual(records);
+    }
+    h.clickRecoveryAction("restore_input");
+    expect(h.dom.inpWelcomeHeroIdea.value).toBe("A new idea");
+    h.clickRecoveryAction("cancel_replace");
+    edit(prompt);
+    expect(h.recoveryEl.dataset.recoveryCompact).toBe("true");
+    const saved = records[0]!;
+    for (const change of [{ style: "tactile-clockwork-diorama" as const },
+      { decoratedPrompt: "Decorated" }, { engineId: saved.engineId === "phaser-2d" ? "three-3d" as const : "phaser-2d" as const },
+      { attachmentState: "pending" as const }, { attachmentState: "failed" as const }]) {
+      upsertInstantOriginalDraft({ ...saved, ...change }, storage);
+      h.workspace.refreshWelcomeOriginalRecovery();
+      expect(h.recoveryEl.dataset.recoveryCompact).toBeUndefined();
+    }
+    expect(h.composerSubmitSpy).not.toHaveBeenCalled();
+    h.workspace.disposeWelcomeOriginal();
+    upsertInstantOriginalDraft(saved, storage);
+    const next = makeR5AHarness({ storage, aiReady: true });
+    next.dom.inpWelcomeHeroIdea.value = prompt;
+    next.workspace.refreshWelcomeOriginalRecovery();
+    expect(next.recoveryEl.dataset.recoveryCompact).toBeUndefined();
+    next.clickRecoveryAction("restore_input");
+    expect(next.recoveryEl.dataset.recoveryCompact).toBe("true");
+    next.clickRecoveryAction("dismiss");
+    expect(readInstantOriginalDrafts(storage)).toEqual([]);
+    expect(next.dom.inpWelcomeHeroIdea.value).toBe(prompt);
+    expect(next.composerSubmitSpy).not.toHaveBeenCalled();
+    next.workspace.disposeWelcomeOriginal();
+  });
+
+  it("requires readable identical images and ignores a late read after an edit", async () => {
+    vi.useFakeTimers();
+    const h = makeR5AHarness({ aiReady: false });
+    const image = { id: "image", name: "cat.png", mediaType: "image/png" as const, dataUrl: "data:image/png;base64,Y2F0" };
+    const stored = { ok: true as const, attachments: [image] };
+    const save = vi.spyOn(attachmentStore, "saveWelcomeDraftAttachments").mockResolvedValue({ ok: true });
+    const load = vi.spyOn(attachmentStore, "loadWelcomeDraftAttachments").mockResolvedValue(stored);
+    try {
+      h.dom.inpWelcomeHeroIdea.value = "A cat jumps over rooftops.";
+      h.changeImages([image]);
+      h.submitSync();
+      await vi.advanceTimersByTimeAsync(20);
+      expect(h.recoveryEl.dataset.recoveryCompact).toBe("true");
+      for (const change of [{ id: "other" }, { name: "other.png" }, { dataUrl: "data:image/png;base64,ZG9n" }]) {
+        h.changeImages([{ ...image, ...change }]);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(h.recoveryEl.dataset.recoveryCompact).toBeUndefined();
+      }
+      load.mockResolvedValueOnce({ ok: false, reason: "not_found" });
+      h.changeImages([image]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(h.recoveryEl.dataset.recoveryCompact).toBeUndefined();
+      const late = deferred<typeof stored>();
+      load.mockReturnValueOnce(late.promise);
+      h.changeImages([image]);
+      h.changeImages([]);
+      late.resolve(stored);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(h.recoveryEl.dataset.recoveryCompact).toBeUndefined();
+      expect(findNodeByAttr(h.recoveryEl, "welcomeRecoveryAction", "restore_input")).not.toBeNull();
+      expect(readInstantOriginalDrafts(h.storage)).toHaveLength(1);
+      expect(h.composerSubmitSpy).not.toHaveBeenCalled();
+    } finally {
+      load.mockRestore();
+      save.mockRestore();
+      h.workspace.disposeWelcomeOriginal();
+    }
+  });
+
+  it("keeps recovery visible when storage falls back to memory", async () => {
+    vi.useFakeTimers();
+    const storage = createMemoryStorage();
+    const h = makeR5AHarness({ storage, aiReady: false });
+    vi.spyOn(storage, "setItem").mockImplementation(() => { throw new Error("quota"); });
+    h.dom.inpWelcomeHeroIdea.value = "A rooftop race.";
+    h.submitSync();
+    await vi.advanceTimersByTimeAsync(20);
+    expect(h.recoveryEl.dataset.recoveryCompact).toBeUndefined();
+    expect(findNodeByAttr(h.recoveryEl, "welcomeRecoveryAction", "restore_input")).not.toBeNull();
+    expect(h.composerSubmitSpy).not.toHaveBeenCalled();
+    h.workspace.disposeWelcomeOriginal();
   });
 
   it("does not revive a discarded disconnected idea on restart", async () => {

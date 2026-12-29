@@ -1,4 +1,5 @@
 import type { AiSettings, ArtRecipeFamilyId } from "@pressmake/protocol";
+import { tt } from "./i18n/runtime-locale.js";
 import { ART_RECIPE_SHORT_NAMES } from "./studio-ux/fast-brief-bar.js";
 import type { ManagedProjectSummary, StudioProjectSnapshot } from "./types.js";
 
@@ -764,9 +765,11 @@ export function readInstantOriginalDrafts(
   storage: Storage | null = getDefaultStorage(),
   nowMs: number = Date.now(),
   onExpired?: (expired: InstantOriginalDraftRecord[]) => void,
+  onMemoryFallback?: () => void,
 ): InstantOriginalDraftRecord[] {
   const memState = getMemoryInstantDraftState(storage);
   const fromMemory = (): InstantOriginalDraftRecord[] => {
+    onMemoryFallback?.();
     const live: InstantOriginalDraftRecord[] = [];
     const expired: InstantOriginalDraftRecord[] = [];
     for (const [id, rec] of memState.map) {
@@ -832,7 +835,7 @@ export function readInstantOriginalDrafts(
   }
   valid.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
   if (needsRewrite) {
-    writeInstantOriginalDraftsRaw(valid, storage);
+    if (!writeInstantOriginalDraftsRaw(valid, storage)) onMemoryFallback?.();
   } else {
     memState.degraded = false;
     memState.map.clear();
@@ -1113,6 +1116,7 @@ export interface WelcomeOriginalControllerOptions {
   readonly onDraftCleared?: (prev: WelcomeOriginalDraftRecord) => void;
   readonly onInstantDraftCleared?: (prev: InstantOriginalDraftRecord) => void;
   readonly hasConflictingDraftOptions?: (draft: { style: ArtRecipeFamilyId | null; rawPrompt: string }) => boolean;
+  readonly isHomeDraftLoaded?: (draft: InstantOriginalDraftRecord) => boolean | Promise<boolean>;
   readonly storage?: Storage | null;
   readonly now?: () => number;
   readonly slowThresholdMs?: number;
@@ -1351,17 +1355,18 @@ export function createWelcomeOriginalController(options: WelcomeOriginalControll
     return loaded;
   }
 
-  function loadInstantDrafts(): InstantOriginalDraftRecord[] {
+  function loadInstantDrafts(onMemoryFallback?: () => void): InstantOriginalDraftRecord[] {
     return readInstantOriginalDrafts(resolveStorage(), nowFn(), (expired) => {
       for (const item of expired) {
         options.onInstantDraftCleared?.(item);
       }
-    });
+    }, onMemoryFallback);
   }
 
   function renderInstantRecoveryCard(
     domRefs: WelcomeOriginalDomRefs,
     draft: InstantOriginalDraftRecord,
+    persisted: boolean,
   ): void {
     if (!domRefs.recoveryEl) return;
     const copy = getWelcomeOriginalCopy(options.getLocale());
@@ -1383,6 +1388,9 @@ export function createWelcomeOriginalController(options: WelcomeOriginalControll
       detailText = isEn
         ? "Saved on this device. Restore the idea and send it when you're ready."
         : "创意已保存在本机。恢复输入后，由你决定何时发送。";
+      if (!persisted || draft.attachmentState === "failed") {
+        detailText = tt("home.draftIncomplete", undefined, options.getLocale());
+      }
       buttons.push(
         { action: "restore_input", label: copy.btnRestoreInput, variant: "primary-btn" },
         { action: "dismiss", label: copy.btnDismiss, variant: "text-link" },
@@ -1551,18 +1559,22 @@ export function createWelcomeOriginalController(options: WelcomeOriginalControll
       });
       actions.append(reattachBtn, textOnlyBtn, cancelBtn);
     } else {
+      let dismiss: HTMLButtonElement | undefined;
       for (const def of buttons) {
         const btn = document.createElement("button");
+        if (def.action === "dismiss") dismiss = btn;
         btn.type = "button";
         btn.className = `${def.variant} welcome-original-recovery-btn`;
         btn.dataset.welcomeRecoveryAction = def.action;
         btn.textContent = def.label;
         btn.addEventListener("click", () => {
-          const currentInput = options.inputEl?.value.trim() ?? "";
+          const input = options.inputEl?.value ?? "";
+          const exact = draft.state === "awaiting_connection";
+          const currentInput = exact ? input : input.trim();
           const overwritesInput = def.action === "restore_input";
           if (
             overwritesInput &&
-            ((currentInput.length > 0 && currentInput !== draft.rawPrompt.trim()) ||
+            ((currentInput.length > 0 && currentInput !== (exact ? draft.rawPrompt : draft.rawPrompt.trim())) ||
               options.hasConflictingDraftOptions?.(draft))
           ) {
             pendingInstantConflictAction = { action: def.action, draft };
@@ -1573,6 +1585,28 @@ export function createWelcomeOriginalController(options: WelcomeOriginalControll
         });
         actions.appendChild(btn);
       }
+      if (draft.state === "awaiting_connection" && persisted && dismiss && options.isHomeDraftLoaded) {
+        const recovery = domRefs.recoveryEl;
+        const dismissButton = dismiss;
+        const compact = () => {
+          recovery.dataset.recoveryCompact = "true";
+          descEl.className = "welcome-draft-saved";
+          descEl.textContent = tt("home.draftSavedHere", undefined, options.getLocale());
+          clearNodeChildren(recovery);
+          recovery.append(descEl, dismissButton);
+        };
+        const loaded = options.isHomeDraftLoaded(draft);
+        if (loaded === true) {
+          compact();
+          return;
+        }
+        if (loaded) {
+          // A later render (including a confirmation) owns its own controls.
+          void loaded.then(matches => {
+            if (matches && head.parentElement === recovery) compact();
+          });
+        }
+      }
     }
 
     domRefs.recoveryEl.append(head, promptRow, descEl, actions);
@@ -1581,20 +1615,18 @@ export function createWelcomeOriginalController(options: WelcomeOriginalControll
   function renderRecovery(): void {
     const domRefs = resolveDomRefs();
     if (!domRefs.recoveryEl) return;
+    delete domRefs.recoveryEl.dataset.recoveryCompact;
     const draft = loadDraft();
-    const instantDrafts = loadInstantDrafts();
+    let persisted = true;
+    const instantDrafts = loadInstantDrafts(() => { persisted = false; });
     const newestInstant = instantDrafts[0] ?? null;
     if ((!draft && !newestInstant) || isBusy()) {
       domRefs.recoveryEl.classList.add("hidden");
       clearNodeChildren(domRefs.recoveryEl);
       return;
     }
-    if (!draft && newestInstant) {
-      renderInstantRecoveryCard(domRefs, newestInstant);
-      return;
-    }
-    if (draft && newestInstant && newestInstant.updatedAtMs > draft.updatedAtMs && options.onInstantRecoveryAction) {
-      renderInstantRecoveryCard(domRefs, newestInstant);
+    if (newestInstant && (!draft || (newestInstant.updatedAtMs > draft.updatedAtMs && options.onInstantRecoveryAction))) {
+      renderInstantRecoveryCard(domRefs, newestInstant, persisted);
       return;
     }
     if (!draft) return;

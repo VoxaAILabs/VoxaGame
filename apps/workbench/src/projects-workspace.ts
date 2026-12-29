@@ -965,6 +965,26 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
     onCancelClick: () => cancelWelcomePreparation("button"),
     onRecoveryAction: handleWelcomeRecoveryAction,
     onInstantRecoveryAction: handleInstantRecoveryAction,
+    isHomeDraftLoaded: (draft) => {
+      // Home submits the undecorated idea with automatic style and engine selection.
+      if (homeDraftId !== draft.creationId || dom.inpWelcomeHeroIdea?.value !== draft.rawPrompt ||
+          draft.style !== null || draft.decoratedPrompt !== draft.rawPrompt ||
+          resolveInstantOriginalPromptStart(draft.rawPrompt).engineId !== draft.engineId ||
+          context.turns.isReadingDraftAttachments?.("home")) return false;
+      const images = context.turns.getDraftAttachments?.("home");
+      if (!images) return false;
+      if (draft.attachmentState === "none") {
+        return !draft.attachmentDraftKey && !draft.attachmentCount && !images.length;
+      }
+      if (draft.attachmentState !== "ready" || !draft.attachmentDraftKey ||
+          !draft.attachmentCount || draft.attachmentCount !== images.length) return false;
+      return loadWelcomeDraftAttachments(draft.attachmentDraftKey, { expectedCount: images.length })
+        .then(saved => saved.ok && saved.attachments.every((item, index) => {
+          const current = images[index];
+          return current?.id === item.id && current.name === item.name &&
+            current.mediaType === item.mediaType && current.dataUrl === item.dataUrl;
+        }), () => false);
+    },
     hasConflictingDraftOptions: () => Boolean(
       context.turns.getDraftAttachments?.("home").length ||
       context.turns.isReadingDraftAttachments?.("home"),
@@ -1079,6 +1099,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
         } finally {
           restoringWelcomeDraft = false;
         }
+        welcomeOriginal.refreshRecoveryView();
         dom.inpWelcomeHeroIdea?.focus?.();
         return;
       }
@@ -4219,16 +4240,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
     });
     context.turns.setOnHomeAttachmentsChanged?.(() => {
       showcase?.pause();
-      if (homeDraftId && !restoringWelcomeDraft) {
-        const bound = welcomeOriginal.getInstantDrafts().find(item => item.creationId === homeDraftId);
-        if (bound?.state === "awaiting_connection" && (bound.attachmentCount ?? 0) >
-            (context.turns.getDraftAttachments?.("home")?.length ?? 0)) {
-          // A removed reference must not reappear when the saved idea is restored.
-          welcomeOriginal.dismissInstantDraft(homeDraftId);
-          homeDraftId = undefined;
-        }
-      }
-      cancelWelcomePreparation("attachments");
+      if (!restoringWelcomeDraft) cancelWelcomePreparation("attachments");
     });
     const handleWelcomeHeroSubmit = async (opts?: {
       draft?: WelcomeOriginalDraftRecord;
@@ -4427,8 +4439,9 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
             });
             if (savedLocally || welcomeOriginal.getInstantDrafts().some(item => item.creationId === creationId)) homeDraftId = creationId;
             else if (key && stored?.ok && !isAttachmentKeyReferencedByAnyDraft(key)) void deleteWelcomeDraftAttachments(key);
+            welcomeOriginal.refreshRecoveryView();
             if (!savedLocally || (key && !stored?.ok)) {
-              shell.showToast(tr("草稿未能完整保存，关闭前请备份输入和参考图。", "Could not save the full draft. Keep a copy of your text and images before closing."), 5000);
+              shell.showToast(I18N_DICTIONARIES[currentLocale()]["home.draftIncomplete"], 5000);
             }
             if (!context.settings.isAiReady()) {
               await context.settings.openAiSettingsModal("agent");
@@ -4962,12 +4975,11 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
       }
     };
     welcomeSubmitHandler = handleWelcomeHeroSubmit;
+    dom.inpWelcomeHeroIdea?.addEventListener("focus", () => {
+      if (homeDraftId) welcomeOriginal.refreshRecoveryView();
+    });
     dom.inpWelcomeHeroIdea?.addEventListener("input", () => {
       autoResizeWelcomeHeroInput();
-      if (!restoringWelcomeDraft && homeDraftId && !dom.inpWelcomeHeroIdea.value.trim()) {
-        welcomeOriginal.dismissInstantDraft(homeDraftId);
-        homeDraftId = undefined;
-      }
       if (!restoringWelcomeDraft) cancelWelcomePreparation("input");
       syncWelcomeHeroIdeaPlaceholder();
     });

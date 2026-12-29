@@ -123,6 +123,15 @@ export const STAGE_ZH_CN = {
   "diag.presetSquare": "1:1 方形",
 
   // Console Drawer
+  "stage.gettingReady": "准备开始",
+  "stage.resumeRepair": "定向续修候选版本",
+  "stage.continueVerification": "继续验收已有候选",
+  "home.draftSavedHere": "草稿已保存在本机",
+  "home.draftIncomplete": "草稿未能完整保存。关闭前请备份输入和参考图。",
+  "console.viewIssues": "查看运行问题 ({count})",
+  "console.issueSummary": "游戏运行时遇到了问题。你可以查看详情，或将报错发给 AI 修复。",
+  "console.details": "技术详情",
+  "console.close": "关闭",
   "console.filterAria": "控制台级别筛选",
   "console.all": "全部",
   "console.error": "错误",
@@ -130,7 +139,7 @@ export const STAGE_ZH_CN = {
   "console.log": "日志",
   "console.clear": "清空",
   "console.copy": "复制",
-  "console.sendToAi": "把报错发给 AI 修复",
+  "console.sendToAi": "发送给 AI 修复",
   "console.empty": "当前预览无运行期日志或报错。",
 
   // Scene Inspector Drawer
@@ -282,6 +291,15 @@ export const STAGE_EN_US: Readonly<Record<keyof typeof STAGE_ZH_CN, string>> = {
   "diag.presetMobileLandscape": "16:9 Mobile Landscape (667×375)",
   "diag.presetSquare": "1:1 Square",
 
+  "stage.gettingReady": "Getting ready",
+  "stage.resumeRepair": "Resuming targeted repair",
+  "stage.continueVerification": "Continuing verification",
+  "home.draftSavedHere": "Draft saved on this device",
+  "home.draftIncomplete": "Could not save the full draft. Keep a copy of your text and images before closing.",
+  "console.viewIssues": "View runtime issues ({count})",
+  "console.issueSummary": "The game ran into a problem. Review the details or send the errors to AI for a fix.",
+  "console.details": "Technical details",
+  "console.close": "Close",
   "console.filterAria": "Filter console by level",
   "console.all": "All",
   "console.error": "Errors",

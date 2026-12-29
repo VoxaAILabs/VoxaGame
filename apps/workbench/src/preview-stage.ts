@@ -417,7 +417,7 @@ interface ActiveStageRecording {
 type PreviewStageContext = Pick<WorkbenchAppContext,
   "assets" | "desktop" | "dom" | "projects" | "revisions" | "settings" | "shell" | "stage"
   | "state" | "stream" | "tuning" | "turns"
-> & Partial<Pick<WorkbenchAppContext, "creatorSession" | "exporter" | "objectInspector" | "liveGrowth">>;
+> & Partial<Pick<WorkbenchAppContext, "creatorSession" | "exporter" | "objectInspector" | "liveGrowth" | "uiMode">>;
 
 export function createPreviewStage(context: PreviewStageContext) {
   const { dom, desktop, stage, shell, state } = context;
@@ -432,6 +432,7 @@ export function createPreviewStage(context: PreviewStageContext) {
   const localState = {
     pickMode: false,
     consoleOpen: false,
+    consoleDetailsOpen: false,
     consoleFilter: "all" as "all" | "error" | "warn" | "log",
     mountRequestSeq: 0,
     lanPreviewSeq: 0,
@@ -1428,10 +1429,46 @@ export function createPreviewStage(context: PreviewStageContext) {
     applyStageViewportPreset(portrait ? "mobile-9x16" : "desktop-16x9");
   }
 
+  const runtimeIssues = dom.stageMorePopover?.querySelector?.<HTMLButtonElement>("#btn-runtime-issues");
+  const consoleDetails = dom.stageConsoleDrawer?.querySelector?.<HTMLButtonElement>("#btn-console-details");
+  const consoleClose = dom.stageConsoleDrawer?.querySelector?.<HTMLButtonElement>("#btn-console-close");
+
+  function canSendConsoleErrors(): boolean {
+    const snap = projectState.snapshot;
+    const preview = stage.getCurrentPreview();
+    return Boolean(snap && preview && !localState.stageTransitioning && !snap.needsRepair &&
+      preview.revision === snap.pointers.previewRev &&
+      (!preview.projectSessionId || preview.projectSessionId === snap.projectSessionId) &&
+      !projectState.projectSwitching && !snap.activeTurn && !snap.busyByOtherProcess &&
+      !shell.isAnyWriteRunning() && !shell.isSyncPendingSnapshot(snap) && !stage.getAbState()?.active);
+  }
+
   function renderStageConsoleDrawer(): void {
     const entries = stage.getConsoleEntries();
     const errCount = entries.filter((e) => e.level === "error").length;
     const warnCount = entries.filter((e) => e.level === "warn").length;
+    const creator = !context.uiMode?.isDeveloperMode();
+    const showIssues = creator && errCount > 0;
+    if (runtimeIssues) {
+      const label = showIssues ? tt("console.viewIssues", { count: errCount }) : "";
+      runtimeIssues.classList.toggle("hidden", !showIssues);
+      if (label !== runtimeIssues.textContent) {
+        runtimeIssues.textContent = label;
+        if (dom.stageMorePopover.classList.contains("open")) positionStageMorePopover();
+      }
+    }
+    if (creator && !showIssues && localState.consoleOpen) {
+      localState.consoleOpen = false;
+      if (dom.stageConsoleDrawer.contains(document.activeElement)) dom.btnStageMore.focus({ preventScroll: true });
+    }
+    if (!localState.consoleOpen || !creator) localState.consoleDetailsOpen = false;
+    const collapsed = creator && !localState.consoleDetailsOpen;
+    runtimeIssues?.setAttribute("aria-expanded", String(localState.consoleOpen));
+    dom.stageConsoleDrawer.classList.toggle("is-runtime-summary", creator);
+    dom.stageConsoleDrawer.classList.toggle("is-collapsed", collapsed);
+    consoleDetails?.setAttribute("aria-expanded", String(!collapsed));
+    if (creator) dom.stageConsoleDrawer.setAttribute("aria-describedby", "console-summary");
+    else dom.stageConsoleDrawer.removeAttribute("aria-describedby");
 
     dom.btnConsoleToggle.classList.toggle("active", localState.consoleOpen);
     dom.consoleErrBadge.textContent = String(errCount);
@@ -1453,15 +1490,12 @@ export function createPreviewStage(context: PreviewStageContext) {
       pill.classList.toggle("active", pill.dataset.consoleFilter === localState.consoleFilter);
     }
 
-    const canFix = Boolean(
-      (errCount > 0 || warnCount > 0) &&
-        projectState.snapshot &&
-        !shell.isAnyWriteRunning() &&
-        !stage.getAbState()?.active,
-    );
-    dom.btnConsoleSendAi.disabled = !canFix;
+    dom.btnConsoleSendAi.disabled = !(errCount || warnCount) || !canSendConsoleErrors();
 
-    if (!localState.consoleOpen) return;
+    if (!localState.consoleOpen || collapsed) {
+      if (dom.stageConsoleList.childElementCount) dom.stageConsoleList.replaceChildren();
+      return;
+    }
 
     const filtered = entries.filter((e) => {
       if (localState.consoleFilter === "all") return true;
@@ -1535,6 +1569,7 @@ export function createPreviewStage(context: PreviewStageContext) {
   }
 
   async function handleSendConsoleErrorsToAi(): Promise<void> {
+    if (!localState.consoleOpen || !canSendConsoleErrors()) return;
     const prompt = buildRuntimeConsoleRepairPrompt(stage.getConsoleEntries());
     if (!prompt) {
       shell.showToast(tr("当前没有可发送给 AI 的报错或警告", "No errors or warnings to send to AI"));
@@ -1554,7 +1589,10 @@ export function createPreviewStage(context: PreviewStageContext) {
         `Fix runtime console issues (${errCount > 0 ? `${errCount} error${errCount === 1 ? "" : "s"}` : "runtime warnings"})`,
       ),
     );
-    await context.turns.runAiAgentTurn(prompt);
+    const generation = stage.getMountGeneration();
+    await context.turns.runAiAgentTurn(prompt, {
+      beforeSubmit: () => stage.getMountGeneration() === generation && !localState.stageTransitioning && !stage.getAbState()?.active,
+    });
   }
 
   function positionStageMorePopover(): void {
@@ -4545,8 +4583,22 @@ export function createPreviewStage(context: PreviewStageContext) {
       }
     });
     // Live Runtime Console / JS Error Drawer
-    dom.btnConsoleToggle.addEventListener("click", () => {
-      localState.consoleOpen = !localState.consoleOpen;
+    function setConsoleOpen(open: boolean): void {
+      localState.consoleOpen = open;
+      if (open) localState.consoleFilter = "all";
+      renderStageConsoleDrawer();
+      (localState.consoleOpen ? dom.stageConsoleDrawer : dom.btnStageMore).focus({ preventScroll: true });
+    }
+    runtimeIssues?.addEventListener("click", () => setConsoleOpen(true));
+    dom.btnConsoleToggle.addEventListener("click", () => setConsoleOpen(!localState.consoleOpen));
+    consoleClose?.addEventListener("click", () => setConsoleOpen(false));
+    dom.stageConsoleDrawer.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
+      event.preventDefault();
+      setConsoleOpen(false);
+    });
+    consoleDetails?.addEventListener("click", () => {
+      localState.consoleDetailsOpen = !localState.consoleDetailsOpen;
       renderStageConsoleDrawer();
     });
     for (const pill of dom.consoleFilterPills.querySelectorAll<HTMLButtonElement>("[data-console-filter]")) {

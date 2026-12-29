@@ -1364,10 +1364,16 @@ function createLanPreviewHarness() {
     },
   };
 
+  const nodes = dom as unknown as Record<string, FakeElement>;
+  const queryControl = (selector: string) => ensureById(selector.slice(1));
+  Object.assign(nodes.stageMorePopover!, { querySelector: queryControl });
+  Object.assign(nodes.stageConsoleDrawer!, { querySelector: queryControl, contains: () => false });
   const previewStage = createPreviewStage(context as never);
   previewStage.bindEvents();
 
   return {
+    nodes,
+    settings: context.settings,
     V1_HEX,
     V1_LABEL,
     V2_HEX,
@@ -1424,6 +1430,66 @@ describe("createPreviewStage draft-safe LAN QR mobile play controller", () => {
     vi.stubGlobal("window", originalWindow);
     vi.stubGlobal("document", originalDocument);
     vi.stubGlobal("getComputedStyle", originalGetComputedStyle);
+  });
+
+  it("exposes only current preview errors, keeps details opt-in and gates each repair click", async () => {
+    const h = createLanPreviewHarness();
+    try {
+      await h.previewStage.mountPreviewRevision({ preview: h.v1Preview, captureFreeze: false });
+      const issues = h.extraById.get("btn-runtime-issues")!;
+      const details = h.extraById.get("btn-console-details")!;
+      const drawer = h.nodes.stageConsoleDrawer!;
+      const send = h.nodes.btnConsoleSendAi!;
+      const source = h.dom.stageFrame.contentWindow;
+      const post = (level: string, origin = h.v1Preview.origin) =>
+        h.stage.handleConsoleMessageEvent({ origin, source, data: {
+          type: "pm:preview:console", level, source: "console", message: "Test issue", stack: "at jump()",
+        } });
+      expect(post("error", h.v2Preview.origin)).toBeNull();
+      post("warn");
+      expect(issues.classList.contains("hidden")).toBe(true);
+      post("error");
+      expect(issues.classList.contains("hidden")).toBe(false);
+      expect(issues.textContent).toContain("(1)");
+      const click = (element: FakeElement) => element.dispatchEvent(new Event("click"));
+      click(issues);
+      expect(drawer.classList.contains("hidden")).toBe(false);
+      expect(details.getAttribute("aria-expanded")).toBe("false");
+      click(details);
+      expect(details.getAttribute("aria-expanded")).toBe("true");
+      expect(h.aiSpy).not.toHaveBeenCalled();
+      expect(h.settings.openAiSettingsModal).not.toHaveBeenCalled();
+      click(send);
+      expect(h.settings.openAiSettingsModal).toHaveBeenCalledOnce();
+      expect(h.aiSpy).not.toHaveBeenCalled();
+      h.settings.isAiReady = () => true;
+      h.setWriteRunning(true);
+      click(send);
+      h.setWriteRunning(false);
+      const ab = vi.spyOn(h.stage, "getAbState").mockReturnValue({ active: true } as never);
+      click(send);
+      ab.mockRestore();
+      expect(h.aiSpy).not.toHaveBeenCalled();
+      await h.previewStage.mountPreviewRevision({ preview: h.v2Preview, captureFreeze: false });
+      expect(post("error")).toBeNull();
+      expect(issues.classList.contains("hidden")).toBe(true);
+      expect(drawer.classList.contains("hidden")).toBe(true);
+      post("error", h.v2Preview.origin);
+      click(issues);
+      expect(details.getAttribute("aria-expanded")).toBe("false");
+      expect(send.disabled).toBe(true);
+      click(send);
+      expect(h.aiSpy).not.toHaveBeenCalled();
+      const focus = vi.spyOn(h.nodes.btnStageMore!, "focus");
+      drawer.dispatchEvent(Object.assign(new Event("keydown", { cancelable: true }), { key: "Escape" }));
+      expect(focus).toHaveBeenCalled();
+      click(issues);
+      click(h.nodes.btnConsoleClear!);
+      expect(drawer.classList.contains("hidden")).toBe(true);
+      expect(issues.classList.contains("hidden")).toBe(true);
+    } finally {
+      h.stage.dispose();
+    }
   });
 
   it("formats expiry labels, detects expiry, and classifies no-NIC errors accurately", () => {

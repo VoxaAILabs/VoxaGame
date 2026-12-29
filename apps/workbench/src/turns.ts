@@ -2687,15 +2687,14 @@ export function createTurnController(context: TurnControllerContext) {
       if (draft === activeDraft()) shell.showToast(message);
       else draft.pendingNotice = message;
     };
-    if (draft === drafts.home && files.some((file) =>
+    const notifyHome = draft === drafts.home && files.some((file) =>
       ALLOWED_ATTACHMENT_MIME_TYPES.has(file.type.toLowerCase() as UserPromptImageAttachment["mediaType"])) &&
-      draft.attachments.length < MAX_COMPOSER_ATTACHMENTS) {
-      onHomeAttachmentsChanged?.();
-    }
+      draft.attachments.length < MAX_COMPOSER_ATTACHMENTS;
     const batch = ++reads.started;
     reads.pending++;
     let added = 0;
     try {
+      if (notifyHome) onHomeAttachmentsChanged?.();
       for (const file of files) {
         if (!current()) break;
         if (!ALLOWED_ATTACHMENT_MIME_TYPES.has(file.type.toLowerCase() as UserPromptImageAttachment["mediaType"])) {
@@ -2731,6 +2730,7 @@ export function createTurnController(context: TurnControllerContext) {
       }
     } finally {
       if (--reads.pending === 0) reads.removed.clear();
+      if (notifyHome && current()) onHomeAttachmentsChanged?.();
     }
     if (added > 0 && current() && draft === activeDraft()) {
       renderComposerAttachments();
@@ -3409,16 +3409,17 @@ export function createTurnController(context: TurnControllerContext) {
     turnState.activeTurnToken = turnToken;
     agentTurnBeforeSubmitToken = turnToken;
     turnState.activeTurnCancelledLocally = false;
-    turnState.activeTurnPhase = opts?.initialPhaseLabel ?? (
-      approvingLockedRules ? tr("继续验收已有候选", "Continuing verification") :
-        opts?.resumeFromCandidateSourceRev ? tr("定向续修候选版本", "Resuming targeted repair") : tr("思考与修改代码", "Thinking & editing code")
+    const initialPhase = opts?.initialPhaseLabel ?? (
+      approvingLockedRules ? tt("stage.continueVerification") :
+        opts?.resumeFromCandidateSourceRev ? tt("stage.resumeRepair") : tt("stage.gettingReady")
     );
+    turnState.activeTurnPhase = initialPhase;
     beginTurnTimeline(
       opts?.initialPhaseLabel
         ? opts.initialPhaseLabel
         : opts?.resumeFromCandidateSourceRev
           ? tr("载入失败候选快照并准备定向修复", "Loading failed snapshot for targeted repair")
-          : tr("准备隔离候选环境", "Preparing isolated sandbox"),
+          : initialPhase,
     );
     context.liveGrowth?.beginTurn(turnToken, origSessionId);
     shell.updateStatusChrome();
@@ -3455,15 +3456,11 @@ export function createTurnController(context: TurnControllerContext) {
         workingSnap.project.skeletonId !== "blank" &&
         !workingSnap.interruptedBeforeV1
       ) {
-        const resumePhase = opts?.initialPhaseLabel ?? (
-          approvingLockedRules ? tr("继续验收已有候选", "Continuing verification") :
-            opts?.resumeFromCandidateSourceRev ? tr("定向续修候选版本", "Resuming targeted repair") : tr("思考与修改代码", "Thinking & editing code")
-        );
         const prepared = await ensureInitialTemplateV1Inline(
           workingSnap,
           turnToken,
           origSessionId,
-          resumePhase,
+          initialPhase,
           () => void runAiAgentTurn(prompt, opts),
         );
         if (!prepared.ok) {
