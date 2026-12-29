@@ -128,7 +128,7 @@ async function exerciseDrafts(engineId: "three-3d" | "phaser-2d", windowsThree: 
       return draft.candidateId;
     }
     async function play() {
-      if (three) await page.locator("#btn-start").click();
+      await page.locator("#btn-start").click();
       const state = () => page.evaluate(() => (globalThis as unknown as {
         __PRESSMAKE__?: { getSnapshot(): { phase: string; tick: number; metrics: Record<string, number> } };
       }).__PRESSMAKE__?.getSnapshot());
