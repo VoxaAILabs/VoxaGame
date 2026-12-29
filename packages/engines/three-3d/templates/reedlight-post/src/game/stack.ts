@@ -11,8 +11,8 @@ export const RIDER_STOPS = [
   { x: -7.05, z: -29.05, tint: "#d08369", coat: "#e5c2a4", name: "饼饼", label: "南边小埠", size: .89 },
 ] as const;
 
-export const DECK_PILE = { x: -.052, y: .398, z: .746 };
-const SCALE = .62;
+export const DECK_PILE = { x: 0, y: .342, z: .84 };
+const SCALE = .51;
 const JUMP_TIME = .44;
 const SWIM_GRACE = 1.05;
 const cap = (n: number, bound: number) => Math.max(-bound, Math.min(bound, n));
@@ -44,10 +44,10 @@ export function riderScale(id: number): number { return SCALE * RIDER_STOPS[id]!
 
 export function makePile(): Pile {
   return {
-    riders: RIDER_STOPS.map((post, id) => ({ id, mode: "waiting", x: post.x, y: .252, z: post.z,
+    riders: RIDER_STOPS.map((post, id) => ({ id, mode: "waiting", x: post.x, y: .273, z: post.z,
       vx: 0, vy: 0, vz: 0, roll: 0, pitch: 0, spin: 0, rollSpeed: 0, pitchSpeed: 0,
       pressure: 0, slipTime: 0, age: 0, turn: Math.PI-(id%2 ? .25 : -.16),
-      from: { x: post.x, y: .252, z: post.z }, rescued: false,
+      from: { x: post.x, y: .273, z: post.z }, rescued: false,
     })),
     order: [], drops: 0, recoveries: 0,
   };
@@ -61,7 +61,7 @@ function toRiver(boat: Pose, x: number, z: number) {
 function support(pile: Pile, below?: number) {
   if (below === undefined) return { ...DECK_PILE, vx: 0, vy: 0, vz: 0, roll: 0, pitch: 0 };
   const rider = pile.riders[below]!;
-  const rise = riderScale(below) * (.67 - rider.pressure * .035);
+  const rise = riderScale(below) * (.963 - rider.pressure * .105);
   return {
     x: rider.x - Math.sin(rider.roll) * rise * .77,
     y: rider.y + rise,
@@ -114,7 +114,7 @@ export function stepPile(pile: Pile, boat: Pose, dt: number, forwardLoad: number
     p.x += p.vx * dt;
     p.z += p.vz * dt;
     const weight = Math.max(0,pile.order.length - rank - 1) * .0085;
-    const desired = floor.y - weight;
+    const desired = floor.y;
     const advance = 86 * (desired - p.y) - (p.vy - floor.vy) * 13.4;
     p.vy += advance * dt;
     p.y += p.vy * dt;
@@ -179,7 +179,7 @@ export function stepPile(pile: Pile, boat: Pose, dt: number, forwardLoad: number
     const destination = toRiver(boat,deck.x,deck.z);
     p.x = mix(p.from.x,destination.x,horizontal);
     p.z = mix(p.from.z,destination.z,horizontal);
-    p.y = mix(p.from.y,deck.y,horizontal) + Math.sin(Math.PI * t) * (.69 + pile.order.length * .09);
+    p.y = mix(p.from.y,deck.y,horizontal) + Math.sin(Math.PI * t) * (1.71 + pile.order.length * .13);
     p.pressure = Math.sin(Math.PI * t) * -.44;
     p.pitch = .31 * Math.sin(t * Math.PI * 2);
     p.turn = boat.yaw + Math.PI;
@@ -198,7 +198,7 @@ export function stepPile(pile: Pile, boat: Pose, dt: number, forwardLoad: number
   if (jumping || pile.order.length === RIDER_STOPS.length) return;
   const candidate = pile.riders.find((p) => {
     const available = p.mode === "waiting" || p.mode === "swimming" && p.age > SWIM_GRACE;
-    const reach = p.mode === "swimming" ? 2.22 : 1.60;
+    const reach = p.mode === "swimming" ? 2.22 : 2.51;
     return available && Math.hypot(boat.x - p.x, boat.z - p.z) < reach;
   });
   if (!candidate) return;

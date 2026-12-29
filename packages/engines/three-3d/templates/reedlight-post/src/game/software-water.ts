@@ -16,8 +16,8 @@ import {
 export class SoftwareRiverSurface {
   private readonly water: ReactiveWaterHandle;
   private readonly boatUniforms: ReedlightBoatUniforms;
-  private readonly baseShallow = new T.Color("#57afad");
-  private readonly baseDeep = new T.Color("#246f98");
+  private readonly baseShallow = new T.Color("#55bfa0");
+  private readonly baseDeep = new T.Color("#146e77");
   private readonly baseSand = new T.Color("#caba8c");
   private readonly workShallow = new T.Color();
   private readonly workDeep = new T.Color();
@@ -43,8 +43,8 @@ export class SoftwareRiverSurface {
       },
       tier: "low-capability",
       palette: {
-        shallow: "#57afad",
-        deep: "#246f98",
+        shallow: "#55bfa0",
+        deep: "#146e77",
         sand: "#caba8c",
       },
       sunDirection: SUN_OFFSET,

@@ -54,7 +54,7 @@ export function bedSurfaceAt(x:number,z:number):number {
 export type Phase = "menu" | "playing" | "paused" | "cleared";
 export interface Drive { gas: number; steer: number; }
 export interface Tuning { paddlePower: number; glow: number; waves: number; }
-export interface Pose { x: number; z: number; yaw: number; speed: number; turn: number; }
+export interface Pose { x: number; z: number; yaw: number; speed: number; turn: number; stroke: number; pull: number; helm: number; load: number; }
 export interface Run extends Pose {
   phase: Phase;
   seed: number;
@@ -68,7 +68,7 @@ export interface Run extends Pose {
 }
 
 export function createRun(seed: number, sceneId: string, phase: Phase = "menu"): Run {
-  return { ...SPAWN, yaw: 0, speed: 0, turn: 0, phase, seed, sceneId, tick: 0,
+  return { ...SPAWN, yaw: 0, speed: 0, turn: 0, stroke: 0, pull: 0, helm: 0, load: 0, phase, seed, sceneId, tick: 0,
     fenceContacts: 0, lastContactTick: -120, contact: null, pile: makePile(), events: [] };
 }
 
@@ -86,6 +86,11 @@ export function tickRun(run: Run, input: Drive, tuning: Tuning): void {
   const before = run.speed;
   run.speed = clamp((run.speed + drive * tuning.paddlePower * STEP) * drag, -2.5, 6.2);
   run.turn = lerp(run.turn, steer * (1.55 - .45 * clamp(Math.abs(run.speed) / 6, 0, 1)), .12);
+  run.pull = lerp(run.pull, drive, .16);
+  run.helm = lerp(run.helm, steer, .14);
+  run.stroke += STEP * (1.36 + 4.86 * Math.max(Math.abs(run.pull), Math.abs(run.helm)));
+  // Ease the framing in over several seconds as the tower grows.
+  run.load += clamp(run.pile.order.length - run.load, -.011, .011);
   moveBoat(run);
 
   stepPile(run.pile, run, STEP, (run.speed - before) / STEP, inWater, (name) => event(run, name));
@@ -129,4 +134,29 @@ function moveBoat(run: Run): void {
     event(run, contact + "-touch");
   }
   run.speed = Math.abs(run.speed) > 1.25 ? -.18 * run.speed : 0;
+}
+
+// Keep the mutable spring state out of the previous frame. Riders switch
+// between river and deck space, so only blend like coordinate systems.
+const axes = ["x","z","speed","turn","yaw","stroke","pull","helm","load"] as const;
+const joints = ["x","y","z","roll","pitch","turn","pressure","age"] as const;
+export function capturePose(target: Run, run: Run) {
+  for (const key of axes) target[key] = run[key];
+  target.tick = run.tick;
+  run.pile.riders.forEach((r,i) => Object.assign(target.pile.riders[i]!, r));
+}
+
+export function interpolatePose(frame: Run, previous: Run, run: Run, alpha: number) {
+  frame.phase = run.phase;
+  frame.tick = lerp(previous.tick,run.tick,alpha);
+  for (const key of axes) frame[key] = lerp(previous[key],run[key],alpha);
+  frame.pile.order = run.pile.order;
+  run.pile.riders.forEach((r,i)=>{
+    const before = previous.pile.riders[i]!;
+    const out = frame.pile.riders[i]!;
+    Object.assign(out,r);
+    if (before.mode === r.mode) {
+      for (const key of joints) out[key] = lerp(before[key],r[key],alpha);
+    }
+  });
 }

@@ -89,6 +89,13 @@ export function createReedlightWaterStyle(): {
       `,
       bowFoam: `
         vec2 rlBowLocal = rlBoatLocal(p);
+        vec2 rlLight=rlBowLocal + vec2(slope.x * .84, 1.82 + slope.y);
+        float amber=exp(-dot(rlLight*vec2(5.,2.8),rlLight*vec2(5.,2.8)));
+        color += vec3(1.48,.48,.108)*amber*(.37+.76*lace);
+        float sparkle=pow(max(0.,dot(N,normalize(V+uLight))),69.);
+        color+=vec3(.46,.33,.21)*sparkle*smoothstep(.65,.93,grain)*lace;
+        bladeFoam*=2.18;
+        wake*=1.68;
         float rlMove = smoothstep(.5, 3.8, abs(uRlBoatSpeed));
         float rlFront = -rlBowLocal.y * sign(uRlBoatSpeed);
         float rlShoulder = abs(rlBowLocal.x);
@@ -96,6 +103,12 @@ export function createReedlightWaterStyle(): {
         float rlArc = abs(rlFront - rlBow - .046 * (grain - .5));
         bowFoam = (1. - smoothstep(.025, .105, rlArc)) * smoothstep(.27, .58, rlShoulder)
           * (1. - smoothstep(.84, 1.19, rlShoulder)) * smoothstep(.75, 1.51, rlFront) * rlMove;
+        float rlStern=-rlFront-1.19;
+        float rlDistance=abs(rlShoulder-.48-.34*rlStern-.086*(grain-.5));
+        float rlVee=(1.-smoothstep(.018,.137,rlDistance))*smoothstep(.04,.5,rlStern)
+          *(1.-smoothstep(1.2,4.65,rlStern));
+        bowFoam+=rlVee*rlMove*(.27+.89*lace);
+        color=mix(color,vec3(.78,.86,.73),smoothstep(30.,68.,length(ray)));
       `,
     },
     software: {
@@ -213,8 +226,8 @@ export class RiverSurface {
   private readonly finish = screenPass(this.screenGeometry, this.finishMaterial);
   private readonly screen = new T.Camera();
   private readonly projected = new T.Vector3();
-  private readonly baseShallow = new T.Color("#49a9c5");
-  private readonly baseDeep = new T.Color("#246f98");
+  private readonly baseShallow = new T.Color("#49c6b2");
+  private readonly baseDeep = new T.Color("#146e77");
   private readonly baseSky = new T.Color("#9ec8dc");
   private readonly workShallow = new T.Color();
   private readonly workDeep = new T.Color();
@@ -222,6 +235,35 @@ export class RiverSurface {
   private time = 0;
   private accumulated = 0;
   private waveTick = 0;
+  private readonly blend = { value: 0 };
+  private readonly previousHeight = { value: null as T.Texture | null };
+  private surface: T.ShaderMaterial | null = null;
+
+  // Keep the other ping-pong attachment for the full interval between ticks.
+  // The same blend drives both the displaced mesh and its refracted normals.
+  private bindHeightField() {
+    const mesh = this.water.group.getObjectByName("ReactiveWaterSurface");
+    if (!(mesh instanceof T.Mesh) || !(mesh.material instanceof T.ShaderMaterial)) return;
+    const material = mesh.material;
+    if (this.surface === material) return;
+    this.surface = material;
+    this.previousHeight.value = material.uniforms.uHeight!.value;
+    material.uniforms.uRlPrevious = this.previousHeight;
+    material.uniforms.uRlAlpha = this.blend;
+    const blend = (src: string) =>
+      src.replace(/texture2D\(uHeight, (fieldUV\(p\)|field[^)]*)\)\.r/g, "sampleRipple($1)").replace(
+        "uniform sampler2D uHeight;",
+        `
+        uniform sampler2D uHeight, uRlPrevious;
+        uniform float uRlAlpha;
+        float sampleRipple(vec2 uv) {
+          return mix(texture2D(uRlPrevious,uv).r,texture2D(uHeight,uv).r,uRlAlpha);
+        }`,
+      );
+    material.vertexShader = blend(material.vertexShader);
+    material.fragmentShader = blend(material.fragmentShader);
+    material.needsUpdate = true;
+  }
   private disposed = false;
 
   constructor(
@@ -260,8 +302,8 @@ export class RiverSurface {
         },
       },
       palette: {
-        shallow: "#49a9c5",
-        deep: "#246f98",
+        shallow: "#49c6b2",
+        deep: "#146e77",
         sky: "#9ec8dc",
       },
       sunDirection: SUN_OFFSET,
@@ -289,15 +331,11 @@ export class RiverSurface {
       return;
     }
     const isNoir = recipe.family === "atmospheric-twilight-noir";
-    this.workShallow
-      .copy(this.baseShallow)
-      .lerp(new T.Color(recipe.palette.skyHorizon), isNoir ? 0.58 : 0.36);
+    this.workShallow.copy(this.baseShallow).lerp(new T.Color(recipe.palette.skyHorizon), isNoir ? 0.58 : 0.36);
     this.workDeep
       .copy(this.baseDeep)
       .lerp(new T.Color(isNoir ? recipe.palette.skyZenith : recipe.palette.shadowTint), isNoir ? 0.62 : 0.38);
-    this.workSky
-      .copy(this.baseSky)
-      .lerp(new T.Color(recipe.palette.skyZenith), isNoir ? 0.68 : 0.48);
+    this.workSky.copy(this.baseSky).lerp(new T.Color(recipe.palette.skyZenith), isNoir ? 0.68 : 0.48);
     this.water.setPalette({
       shallow: this.workShallow,
       deep: this.workDeep,
@@ -344,7 +382,9 @@ export class RiverSurface {
 
     const createTarget = (width: number, height: number, depth: boolean, count: number): T.WebGLRenderTarget | null => {
       const target = new T.WebGLRenderTarget(width, height, {
-        type: T.HalfFloatType, samples: count, depthBuffer: depth,
+        type: T.HalfFloatType,
+        samples: count,
+        depthBuffer: depth,
       });
       try {
         renderer.setRenderTarget(target);
@@ -360,7 +400,7 @@ export class RiverSurface {
       const canUseMsaa = samples.includes(2) && depthSamples.includes(2);
       this.frameTarget = (canUseMsaa ? createTarget(w, h, true, 2) : null) ?? createTarget(w, h, true, 0);
       if (!this.frameTarget) return;
-      this.bloomTarget = createTarget(Math.max(1, Math.round(w * .25)), Math.max(1, Math.round(h * .25)), false, 0);
+      this.bloomTarget = createTarget(Math.max(1, Math.round(w * 0.25)), Math.max(1, Math.round(h * 0.25)), false, 0);
       if (!this.bloomTarget) {
         this.frameTarget.dispose();
         this.frameTarget = null;
@@ -400,15 +440,18 @@ export class RiverSurface {
     this.time = seconds;
     if (dt > 0 && Math.abs(pose.speed) > 0.55) {
       const origin = pose.speed >= 0 ? 1.34 : -1.59;
-      this.water.recordWakePoint(
-        pose.x + Math.sin(pose.yaw) * origin,
-        pose.z + Math.cos(pose.yaw) * origin,
-        pose.speed,
-        { foamOnly: true, time: seconds },
-      );
+      this.water.recordWakePoint(pose.x + Math.sin(pose.yaw) * origin, pose.z + Math.cos(pose.yaw) * origin, pose.speed, {
+        foamOnly: true,
+        time: seconds,
+      });
     }
 
-    // Retain legacy render-time accumulator converted into the shared fixed-step queue.
+    this.bindHeightField();
+    if (this.surface && this.accumulated + dt >= STEP) {
+      const current = this.surface.uniforms.uHeight!.value;
+      const ticks = Math.min(3, Math.floor((this.accumulated + dt) / STEP));
+      if (ticks % 2 === 1) this.previousHeight.value = current;
+    }
     this.accumulated = Math.min(this.accumulated + dt, STEP * 3);
     while (this.accumulated >= STEP) {
       this.waveTick += 1;
@@ -416,6 +459,7 @@ export class RiverSurface {
       this.accumulated -= STEP;
     }
 
+    this.blend.value = this.accumulated / STEP;
     this.boatUniforms.uRlBoatSpeed.value = pose.speed;
     this.boatUniforms.uRlBoat.value.set(pose.x, pose.z, Math.cos(pose.yaw), Math.sin(pose.yaw));
     this.boatUniforms.uRlHullFromWorld.value.copy(hull).invert();

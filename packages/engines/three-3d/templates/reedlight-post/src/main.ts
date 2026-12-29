@@ -9,7 +9,7 @@ import {
   type PlayDeclarations,
 } from "@pressmake/game-sdk/voxa-play";
 import config from "./config.json";
-import { SCENE, STEP, clamp, createRun, lerp, tickRun, type Drive, type Phase, type Pose, type Tuning } from "./game/state.ts";
+import { SCENE, STEP, clamp, createRun, capturePose, interpolatePose, tickRun, type Drive, type Phase, type Tuning } from "./game/state.ts";
 import { BERTH } from "./game/river.ts";
 import { initDormantPreviewBridge, type TuningSpecLike } from "./game/previewBridge.ts";
 import { createView } from "./game/view.ts";
@@ -45,10 +45,12 @@ const initialSeed = Number(prefs.get("seed") ?? 42);
 const initialScene = prefs.get("scene") || SCENE;
 const base: Tuning = { ...config.values };
 const pressed = new Set<string>(), held = new Map<number,string>();
+const controls = new AbortController();
+const listener = { signal: controls.signal };
 const actionCodes = new Set(["ArrowUp","ArrowLeft","ArrowDown","ArrowRight","KeyW","KeyA","KeyS","KeyD","Space","KeyR","Escape"]);
 let run = createRun(Number.isSafeInteger(initialSeed) ? initialSeed : 42, initialScene);
-const previous: Pose = { ...run };
-const renderPose: Pose = { ...run };
+const previous = createRun(run.seed, run.sceneId);
+const renderPose = createRun(run.seed, run.sceneId);
 const neutral: Drive = { gas: 0, steer: 0 };
 let scripted: Drive | null = null;
 let alertUntil = 0;
@@ -66,6 +68,15 @@ let automatic = true;
 let accumulator = 0;
 let audio: AudioContext | null = null;
 let audioOutput: AnalyserNode | null = null;
+const playingNotes = new Set<OscillatorNode>();
+function silence() {
+  for (const note of playingNotes) {
+    note.disconnect();
+    note.stop();
+  }
+  playingNotes.clear();
+  if (audio && audio.state !== "closed") void audio.suspend().catch(() => {});
+}
 const audioSamples = new Float32Array(1024);
 let audioCueCount = 0;
 let audioMuted = false;
@@ -124,16 +135,18 @@ function applyLocale(locale: Locale): void {
 }
 
 void view.ready.then(() => {
+  if (isTornDown) return;
   startButton.disabled = false;
   voxaPlay.notifyInputReady();
 }).catch(() => {
+  if (isTornDown) return;
   loadFailed = true;
   welcomeNote.textContent = getReedlightCopy(currentLocale).loadError;
   voxaPlay.notifyError("ASSET_LOAD_FAILED", false);
 });
 
 function cue(notes: readonly number[], volume = .105, duration = .24): boolean {
-  if (audioMuted || !audio || !audioOutput || audio.state !== "running") return false;
+  if (isTornDown || externalPaused || audioMuted || !audio || !audioOutput || audio.state !== "running") return false;
   for (let i = 0; i < notes.length; i++) {
     const source = audio.createOscillator();
     const gain = audio.createGain();
@@ -145,6 +158,12 @@ function cue(notes: readonly number[], volume = .105, duration = .24): boolean {
     gain.gain.exponentialRampToValueAtTime(.0001, start + duration - .01);
     source.connect(gain);
     gain.connect(audioOutput);
+    playingNotes.add(source);
+    source.onended = () => {
+      source.disconnect();
+      gain.disconnect();
+      playingNotes.delete(source);
+    };
     source.start(start);
     source.stop(start + duration);
   }
@@ -153,7 +172,7 @@ function cue(notes: readonly number[], volume = .105, duration = .24): boolean {
 }
 
 function enableAudio(): Promise<boolean> {
-  if (audioMuted || !window.AudioContext) return Promise.resolve(false);
+  if (audioMuted || externalPaused || isTornDown || run.phase === "paused" || !window.AudioContext) return Promise.resolve(false);
   if (!audio) {
     audio = new AudioContext();
     audioOutput = audio.createAnalyser();
@@ -220,14 +239,14 @@ function ui(force = false): void {
   const azimuth = Math.atan2(-dx,-dz)-run.yaw;
   const bearing = Math.atan2(Math.sin(azimuth),Math.cos(azimuth));
   const arrow = Math.abs(bearing) < .54 ? "↑" : Math.abs(bearing) > 2.65 ? "↓" : bearing > 0 ? "←" : "→";
-  direction.textContent = `${arrow} ${label} · ${Math.ceil(Math.hypot(dx,dz))} m`;
+  direction.textContent = `${arrow} ${label} · ${Math.ceil(Math.hypot(dx,dz))} ${currentLocale === "en" ? "m" : "米"}`;
   const sway = Math.round(clamp(stackSway() * 100, 0, 100));
   balance.style.setProperty("--sway", sway + "%");
   balance.setAttribute("aria-valuenow", String(sway));
   const seconds = run.tick * STEP;
   clock.textContent = timeLabel(seconds);
   clock.dateTime = `PT${seconds.toFixed(1)}S`;
-  if (run.tick >= alertUntil) {
+  if (run.tick >= alertUntil || run.phase === "cleared") {
     activeToast = null;
     toast.textContent = "";
   }
@@ -239,17 +258,20 @@ const recent = createStageRetry<typeof run, Drive>(1 / STEP, state => {
   resetPresentation();
 });
 function restart(start?: Start | number, play = true) {
+  if (externalPaused || isTornDown) return snapshot();
+  const resume = run.phase === "paused";
   recent.clear();
   const options = typeof start === "number" ? { seed: start } : (start ?? {});
   run = createRun(typeof options.seed === "number" && Number.isSafeInteger(options.seed) ? options.seed : run.seed,
     options.startSceneId || options.sceneId || run.sceneId, play ? "playing" : "menu");
   resetPresentation();
+  if (resume && play && audio) void enableAudio();
   if (play) voxaPlay.notifyStarted();
   return snapshot();
 }
 
 function resetPresentation() {
-  Object.assign(previous, run);
+  capturePose(previous, run);
   accumulator = 0;
   updateAfter = 0;
   alertUntil = 0;
@@ -262,26 +284,27 @@ function resetPresentation() {
 }
 
 function togglePause(): void {
-  if (run.phase !== "playing" && run.phase !== "paused") return;
+  if (externalPaused || isTornDown || (run.phase !== "playing" && run.phase !== "paused")) return;
   run.phase = run.phase === "paused" ? "playing" : "paused";
+  if (run.phase === "paused") silence();
+  else if (audio) void enableAudio();
   accumulator = 0;
-  Object.assign(previous, run);
+  capturePose(previous, run);
   clearControls();
   ui(true);
 }
 
 startButton.addEventListener("click", (event) => {
   void voxaPlay.notifyUserGesture(event);
-  if (!audioMuted) void enableAudio();
   restart();
-});
-restartButton.addEventListener("click", () => restart());
-pauseButton.addEventListener("click", togglePause);
-replay.addEventListener("click", () => { if (run.phase === "paused") togglePause(); else restart(); });
+}, listener);
+restartButton.addEventListener("click", () => restart(), listener);
+pauseButton.addEventListener("click", togglePause, listener);
+replay.addEventListener("click", () => { if (run.phase === "paused") togglePause(); else restart(); }, listener);
 glowButton.addEventListener("click", () => {
   causticOn = !causticOn;
   glowButton.setAttribute("aria-pressed", String(causticOn));
-});
+}, listener);
 window.addEventListener("keydown", (event) => {
   if (externalPaused || isTornDown) return;
   if (!actionCodes.has(event.code)) return;
@@ -289,35 +312,35 @@ window.addEventListener("keydown", (event) => {
   if (event.code === "KeyR" && !event.repeat && run.phase !== "menu") { restart(); return; }
   if (event.code === "Escape" && !event.repeat) { togglePause(); return; }
   pressed.add(event.code);
-});
-window.addEventListener("keyup", (event) => pressed.delete(event.code));
-window.addEventListener("blur", clearControls);
+}, listener);
+window.addEventListener("keyup", (event) => pressed.delete(event.code), listener);
+window.addEventListener("blur", clearControls, listener);
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) clearControls();
-});
+}, listener);
 
 // WebKit can open a selection callout during a long touch even after pointerdown is canceled.
 const cancelTouchDefault = (event: Event) => {
   if (event.cancelable) event.preventDefault();
 };
-touchPad.addEventListener("touchstart", cancelTouchDefault, { passive: false });
-touchPad.addEventListener("contextmenu", cancelTouchDefault);
-touchPad.addEventListener("selectstart", cancelTouchDefault);
+touchPad.addEventListener("touchstart", cancelTouchDefault, { ...listener, passive: false });
+touchPad.addEventListener("contextmenu", cancelTouchDefault, listener);
+touchPad.addEventListener("selectstart", cancelTouchDefault, listener);
 for (const button of touchPad.querySelectorAll<HTMLButtonElement>("[data-move]")) {
   button.addEventListener("pointerdown", (event) => {
-    if (event.button !== 0 || run.phase !== "playing") return;
+    if (externalPaused || isTornDown || event.button !== 0 || run.phase !== "playing") return;
     event.preventDefault();
     held.set(event.pointerId, button.dataset.move!);
     button.classList.add("is-held");
     button.setPointerCapture(event.pointerId);
-  });
+  }, listener);
   const release = (event: PointerEvent) => {
     held.delete(event.pointerId);
     if (![...held.values()].includes(button.dataset.move!)) button.classList.remove("is-held");
   };
-  button.addEventListener("pointerup", release);
-  button.addEventListener("pointercancel", release);
-  button.addEventListener("lostpointercapture", release);
+  button.addEventListener("pointerup", release, listener);
+  button.addEventListener("pointercancel", release, listener);
+  button.addEventListener("lostpointercapture", release, listener);
 }
 
 function drive(): Drive {
@@ -332,7 +355,7 @@ function step(input: Drive): void {
   const count = run.pile.order.length;
   const dropped = run.pile.drops;
   const rescued = run.pile.recoveries;
-  Object.assign(previous, run);
+  capturePose(previous, run);
   tickRun(run,input,base);
   if (input.gas !== 0 && run.tick >= nextStrokeTick && cue([196, 246.94], .075, .23)) {
     nextStrokeTick = run.tick + 31;
@@ -423,8 +446,8 @@ const hook = {
   setConfig: (next: Record<string, unknown>) => applyConfigPatch(next.values && typeof next.values === "object" ? next.values as Record<string,unknown> : next),
   step(ticks = 1, input: Partial<Drive> = {}) {
     const count = Number.isFinite(ticks) ? clamp(Math.floor(ticks), 0, 3600) : 0;
-    for (let frame = 0; frame < count; frame++) if (run.phase === "playing") step({ ...neutral, ...input });
-    Object.assign(previous,run);
+    for (let frame = 0; frame < count; frame++) if (!externalPaused && !isTornDown && run.phase === "playing") step({ ...neutral, ...input });
+    capturePose(previous,run);
     ui(true);
     return snapshot();
   },
@@ -448,7 +471,7 @@ const cleanupBridge = initDormantPreviewBridge({
   projectObjects: () => [...view.objects(run), view.getArtRecipeDescriptor(run.sceneId)],
   applyObjectPatch: (objectId, patch, meta) => view.applyObjectPatch(objectId, patch, meta),
   clearInputs: clearControls,
-  suspendAudio: () => { void audio?.suspend().catch(() => {}); },
+  suspendAudio: silence,
   restartRun: (seed, autoPlay) => { restart(seed, autoPlay); },
 });
 
@@ -467,16 +490,13 @@ const voxaPlay = createVoxaPlayRuntime({
     getAudioContext: () => audio,
     onMuteChange: (muted) => {
       audioMuted = muted;
-      if (muted && audio?.state === "running") {
-        void audio.suspend().catch(() => {});
-      }
+      if (muted) silence();
     },
     onUnlockInGesture: () => enableAudio(),
-    onSuspend: () => {
-      if (audio?.state === "running") void audio.suspend().catch(() => {});
-    },
-    onClose: () => {
-      if (audio && audio.state !== "closed") void audio.close().catch(() => {});
+    onSuspend: silence,
+    onClose: async () => {
+      silence();
+      if (audio && audio.state !== "closed") await audio.close().catch(() => {});
       audio = null;
       audioOutput = null;
     },
@@ -500,7 +520,7 @@ const voxaPlay = createVoxaPlayRuntime({
       if (isTornDown) return;
       externalPaused = false;
       accumulator = 0;
-      Object.assign(previous, run);
+      capturePose(previous, run);
       if (!animation) animation = requestAnimationFrame(frame);
     },
     onClearInputs: clearControls,
@@ -514,6 +534,7 @@ const voxaPlay = createVoxaPlayRuntime({
         cancelAnimationFrame(animation);
         animation = 0;
       }
+      controls.abort();
       cleanupLocale();
       cleanupBridge();
       view.dispose();
@@ -525,7 +546,7 @@ const voxaPlay = createVoxaPlayRuntime({
 window.addEventListener("pagehide", event => {
   if (event.persisted) return;
   voxaPlay.dispose();
-});
+}, listener);
 
 function frame(now: number): void {
   if (isTornDown || externalPaused) return;
@@ -539,13 +560,9 @@ function frame(now: number): void {
     }
   }
   const alpha = run.phase === "playing" && automatic ? accumulator / STEP : 1;
-  renderPose.x = lerp(previous.x, run.x, alpha);
-  renderPose.z = lerp(previous.z, run.z, alpha);
-  renderPose.yaw = lerp(previous.yaw, run.yaw, alpha);
-  renderPose.speed = lerp(previous.speed, run.speed, alpha);
-  renderPose.turn = lerp(previous.turn, run.turn, alpha);
+  interpolatePose(renderPose, previous, run, alpha);
   const presentation = { ...base, glow: causticOn ? base.glow : 0 };
-  view.render(run,renderPose,dt,presentation);
+  view.render(renderPose,dt,presentation);
   voxaPlay.afterRenderFrame(view.canvas);
   voxaPlay.notifyFirstFrame(view.canvas.clientWidth || window.innerWidth, view.canvas.clientHeight || window.innerHeight, view.canvas);
   ui();

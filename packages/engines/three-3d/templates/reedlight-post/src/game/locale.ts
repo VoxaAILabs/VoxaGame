@@ -138,7 +138,7 @@ const COPY: Record<Locale, ReedlightCopy> = {
     canvasAria: "Reedlight Post 3D river surface",
     title: "Reedlight Post",
     subtitle: "Riverbend Capybara Ferry",
-    welcomeNote: "Pick up all eight capybaras along the riverbend, then dock at the upstream wharf. Skirt the shallows and ease off before turns to keep the stack steady.",
+    welcomeNote: "Pick up eight capybaras, then dock at the upstream post. Ease off before turns to keep your passengers steady.",
     loadError: "The capybara model failed to load. Please reopen this playable build.",
     startBtn: "Set Sail",
     berthLabel: "Reedlight Wharf",
