@@ -42,7 +42,7 @@ export async function shell(ctx: PlayRequest) {
   const poster = first ? buildPortalCoverUrl(first.releaseId, first.poster, ctx.config.origins) : "";
   const preload = poster ? `<link rel="preload" as="image" href="${escape(poster)}" fetchpriority="high">` : "";
   const card = first
-    ? `<article><img src="${escape(poster)}" fetchpriority="high" alt=""><h1 dir="auto">${escape(first.title)}</h1>
+    ? `<article data-first-poster><img src="${escape(poster)}" fetchpriority="high" alt=""><h1 dir="auto">${escape(first.title)}</h1>
       <a href="/g/${first.releaseId}">${labels.play}</a></article>`
     : `<p>${labels.empty}</p>`;
   // The initial payload is inert. The web player owns focus and decides when

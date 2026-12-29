@@ -290,8 +290,10 @@ it("uses creator-facing labels and handles one or many changed files", () => {
   expect(t("stage.restore", {rev: 1})).toBe("Restore v1");
   for (const locale of ["en-US", "zh-CN"] as const) {
     const translator = createCreateTranslator(locale);
+    expect(translator.t("stage.wait")).toBe(locale === "en-US" ? "Still opening" : "还没打开");
     for (const key of Object.keys(CREATE_EN_MESSAGES) as (keyof typeof CREATE_EN_MESSAGES)[]) {
       const text = translator.t(key).replace(/\{\w+\}/g, "");
+      expect(text).not.toMatch(/首帧|first frame/i);
       expect(text).not.toMatch(/\b(?:private|best|CAS|reconciliation|digest|lease|device_diagnostic)\b/i);
     }
   }

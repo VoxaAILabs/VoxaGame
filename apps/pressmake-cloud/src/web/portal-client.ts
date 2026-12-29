@@ -6,6 +6,7 @@
 
 import { clearCreatorDrafts } from "./shell.js";
 
+// Strip standalone comments and indentation once, keeping the cold share within its transfer budget.
 export const PORTAL_CLIENT_JS = `(function () {
   "use strict";
   ${clearCreatorDrafts}
@@ -334,6 +335,8 @@ export const PORTAL_CLIENT_JS = `(function () {
   var playShell = qs("[data-play-release-id]");
   if (playShell) {
     var playReleaseId = playShell.getAttribute("data-play-release-id");
+    var reveal = qs(".pm-reveal");
+    if (reveal) watchStage(document.getElementById("pm-game-iframe"), reveal);
     if (playReleaseId) {
       var nonce = "";
       try {
@@ -367,6 +370,84 @@ export const PORTAL_CLIENT_JS = `(function () {
         })
         .catch(function () {});
     }
+  }
+
+  function watchStage(frame, cover) {
+    const origin = new URL(frame.src).origin;
+    const hint = qs("span", cover);
+    const reload = qs("button", cover);
+    const zh = document.documentElement.lang.startsWith("zh");
+    qsa("[data-reload]").forEach(button => button.addEventListener("click", () => window.location.reload()));
+    // A delayed script must not put the poster back after the CSS fallback.
+    if (window.getComputedStyle?.(cover).visibility === "hidden") return;
+    const timers = [
+      setTimeout(() => cover.dataset.band = "", 1000),
+      setTimeout(loaded, 1500),
+      setTimeout(() => hint.textContent = zh ? "正在打开游戏" : "Opening game", 4000),
+      setTimeout(() => {
+        hint.textContent = zh ? "比平时久一些" : "Taking longer than usual";
+        reload.hidden = false;
+      }, 15000)
+    ];
+    function loaded() {
+      if (!cover.dataset.state) finish(false);
+    }
+    function finish(failed) {
+      timers.forEach(clearTimeout);
+      window.removeEventListener("message", hello);
+      delete cover.dataset.band;
+      cover.dataset.state = failed ? "error" : "done";
+      hint.textContent = failed ? (zh ? "没能打开" : "Couldn't open") : "";
+      reload.hidden = !failed;
+    }
+    // Only games already announcing a public mount opt in. Never seed legacy games.
+    const id = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/;
+    function matches(m) {
+      return m && m.version === 1 && m.releaseId === playReleaseId && !("buildId" in m) &&
+        m.artifactDigest === cover.dataset.digest && Number.isSafeInteger(m.seq) && m.seq > 0 &&
+        typeof m.requestId === "string" && id.test(m.requestId) &&
+        m.payload && typeof m.payload === "object" && !Array.isArray(m.payload);
+    }
+    function hello(event) {
+      const m = event.data;
+      if (event.source !== frame.contentWindow || event.origin !== origin || event.ports?.length || !matches(m) ||
+          m.type !== "HELLO" || m.requestId !== "hello" || m.payload.declarations?.lifecycle?.version !== 1 ||
+          !Number.isSafeInteger(m.generation) || m.generation < 1 ||
+          typeof m.mountId !== "string" || !id.test(m.mountId) ||
+          typeof m.payload.challenge !== "string" || !/^[A-Za-z0-9_-]{22,128}$/.test(m.payload.challenge)) return;
+      const channel = new MessageChannel();
+      const port = channel.port1;
+      const identity = {version:1, releaseId:m.releaseId, artifactDigest:m.artifactDigest,
+        mountId:m.mountId, generation:m.generation};
+      let seq = m.seq, painted = false, input = false;
+      port.onmessage = ({data}) => {
+        if (!matches(data) || data.mountId !== m.mountId || data.generation !== m.generation || data.seq <= seq) return;
+        const payload = data.payload;
+        if (data.type === "ERROR" || data.type === "CONTEXT_LOST") {
+          if (typeof payload.recoverable !== "boolean") return;
+          port.close();
+          finish(true);
+          return;
+        }
+        if (cover.dataset.state !== "waiting") return;
+        if (data.type === "FIRST_FRAME" && Number.isSafeInteger(payload.width) && payload.width > 0 &&
+            Number.isSafeInteger(payload.height) && payload.height > 0) painted = true;
+        else if (data.type === "INPUT_READY" && !Object.keys(payload).length) input = true;
+        else return;
+        seq = data.seq;
+        if (painted && input) {
+          finish(false);
+          port.postMessage({...identity, seq:2, requestId:"start", type:"START", payload:{mode:"title"}});
+        }
+      };
+      frame.contentWindow.postMessage({...identity, seq:1, requestId:"hello", type:"READY",
+        payload:{challenge:m.payload.challenge}}, origin, [channel.port2]);
+      window.removeEventListener("message", hello);
+      cover.dataset.state = "waiting";
+    }
+    frame.addEventListener("load", loaded, {once:true});
+    window.addEventListener("load", loaded, {once:true});
+    window.addEventListener("message", hello);
   }
 
   // 7. Fullscreen on /g/{releaseId} and /p/{slug}, without replacing the live iframe.
@@ -912,7 +993,7 @@ export const PORTAL_CLIENT_JS = `(function () {
     }, { passive: false });
   }
 })();
-`;
+`.replace(/^ *\/\/.*$/gm, "").replace(/^ +/gm, "");
 
 // Only the English gallery requests these translations.
 export const GALLERY_EN_JS = `(function () {

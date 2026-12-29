@@ -93,12 +93,16 @@ function createRailButton(
  */
 export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHandle {
   const { root, win, doc, controller } = options;
-  root.textContent = "";
+  // Keep the server card visible through profile checks and any ticket refresh.
+  let firstPoster = root.querySelector?.<HTMLImageElement>("[data-first-poster] img");
+  const serverCard = firstPoster?.parentElement;
+  if (!serverCard) root.textContent = "";
 
   const shell = doc.createElement("section");
   shell.className = "voxa-play-shell";
   shell.setAttribute("aria-label", "VoxaGame Instant Play Feed");
   shell.dataset.navigationLocked = "false";
+  if (serverCard) shell.style.visibility = "hidden";
 
   const main = doc.createElement("div");
   main.className = "voxa-play-main";
@@ -128,7 +132,7 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
 
   const statusPill = doc.createElement("span");
   statusPill.className = "voxa-play-status-pill";
-  statusPill.textContent = "Loading";
+  statusPill.setAttribute("role", "status");
 
   topBar.append(brand, statusPill);
 
@@ -153,7 +157,9 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
   browseRemixButton.dataset.action = "remix";
   browseRemixButton.hidden = true;
 
-  ctaRow.append(playButton, browseRemixButton);
+  const skipButton = createButton(doc, "voxa-btn voxa-btn-secondary", "Next");
+  skipButton.hidden = true;
+  ctaRow.append(playButton, skipButton, browseRemixButton);
   const author = doc.createElement("span");
   author.className = "voxa-poster-author";
   author.dir = titleEl.dir = "auto";
@@ -274,11 +280,11 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
       const posterLayer = doc.createElement("div");
       posterLayer.className = "voxa-play-poster-layer";
 
-      const posterImg = doc.createElement("img");
+      const posterImg = slot.isActive && firstPoster?.src === slot.posterUrl ? firstPoster : doc.createElement("img");
       posterImg.className = "voxa-play-poster-img";
       posterImg.alt = slot.card.title;
       posterImg.decoding = "async";
-      posterImg.src = slot.posterUrl;
+      if (posterImg !== firstPoster) posterImg.src = slot.posterUrl;
 
       posterLayer.style.backgroundImage = `url("${slot.posterUrl}")`;
       posterLayer.append(posterImg);
@@ -308,7 +314,7 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
     browseRemixButton.setAttribute("aria-label", t("Remix this game in Studio"));
     browseRemixButton.textContent = t("Remix this game");
     audioPill.textContent = t("Tap for sound");
-    statusPill.textContent = t("Loading");
+    skipButton.textContent = t("Next");
     for (const [control, name, hint] of [
       [exitBtn, "Exit", "Exit active game"],
       [replayBtn, "Replay", "Replay current game"],
@@ -335,7 +341,7 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
     const status = posterIssue?.status ?? state.status;
     if (status === "error") {
       title = t("Feed unavailable");
-      desc = (!zh && state.feedErrorMessage) || t("Could not load instant play games.");
+      desc = t("Could not load instant play games.");
       buttons.push({
         label: t("Retry"),
         primary: true,
@@ -350,8 +356,8 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
         action: refresh,
       });
     } else if (state.phase === "error" || state.phase === "context_lost") {
-      title = state.phase === "context_lost" ? t("Graphics context lost") : t("Game could not start");
-      desc = (!zh && state.activeError?.message) || t("Try again or skip to the next game.");
+      title = t("Game could not start");
+      desc = canAdvance ? t("Try again or skip to the next game.") : "";
       if (state.activeError?.recoverable) {
         buttons.push({
           label: t("Retry"),
@@ -464,16 +470,29 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
   let poster: PlayVirtualizedSlot | undefined;
   let posterHasMore = false;
   let observedPoster = "";
+  let waitingFor: string | undefined;
+  let waitMs = 0;
+  let timers: ReturnType<typeof setTimeout>[] = [];
+  function watchOpening(mountId?: string) {
+    if (mountId === waitingFor) return;
+    timers.forEach(clearTimeout);
+    waitingFor = mountId;
+    waitMs = 0;
+    timers = mountId ? [1000, 4000, 15000].map(ms => setTimeout(() => {
+      waitMs = ms;
+      render(latestState);
+    }, ms)) : [];
+  }
   function startCold(action: "play" | "next") {
     if (!activate) return false;
     const start = activate;
     activate = undefined;
-    poster = undefined;
     for (const control of [muteBtn, replayBtn, likeBtn, shareBtn]) control.button.hidden = false;
     start(action);
     return true;
   }
   const render = (state: PlayFeedControllerState) => {
+    if (!activate && state.status !== "loading") poster = undefined;
     if (poster)
       state = {
         ...state,
@@ -484,12 +503,18 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
         canRecycle: posterHasMore,
       };
     latestState = state;
+    watchOpening(state.opening ? state.activeMount?.mountId : undefined);
     shell.dataset.navigationLocked = state.navigationLocked ? "true" : "false";
     shell.dataset.cold = String(!!poster);
     shell.dataset.phase = state.phase;
     shell.dataset.mode = state.mode;
 
     renderVirtualCards(state);
+    if (firstPoster && (state.activeCard || posterIssue || state.status === "error" || state.status === "empty")) {
+      serverCard?.remove();
+      firstPoster = null;
+      shell.style.visibility = "";
+    }
 
     const card = state.activeCard;
     if (card) {
@@ -513,15 +538,13 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
     browseOverlay.hidden = !showBrowseOverlay;
     browseRemixButton.hidden = !state.showRemixControl;
 
-    if (state.phase === "booting" || state.phase === "handshaking" || state.phase === "waiting_ready") {
-      statusPill.textContent = t("Preparing…");
-      playButton.textContent = t("Play");
-    } else if (state.phase === "revealed") {
-      statusPill.textContent = t("Ready · Swipe for next");
-      playButton.textContent = t("Play");
-    } else {
-      statusPill.textContent = poster && posterHasMore ? t("Ready · Swipe for next") : "";
-    }
+    const hasNext = state.currentIndex < state.cards.length - 1 || (state.cards.length > 1 && state.canRecycle);
+    const slow = waitMs >= 15000;
+    statusPill.textContent = waitMs >= 4000 && !slow && hasNext ? t("Swipe for another") : "";
+    skipButton.hidden = !slow || !hasNext;
+    if (slow) browseRemixButton.hidden = true;
+    playButton.disabled = state.opening && !slow;
+    playButton.setAttribute("aria-busy", String(playButton.disabled));
 
     const experimental = card?.kind === "ugc_poster_click";
     shell.dataset.experimental = String(experimental);
@@ -539,8 +562,8 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
       playButton.setAttribute("aria-label", playButton.textContent);
       browseRemixButton.hidden = true;
     } else {
-      playButton.textContent = t("Play");
-      playButton.setAttribute("aria-label", t("Play this game"));
+      playButton.textContent = slow ? t("Retry") : waitMs >= 1000 ? t("Opening") : t("Play");
+      playButton.setAttribute("aria-label", waitMs ? playButton.textContent : t("Play this game"));
     }
     audioPill.hidden = !state.showAudioUnlockPill;
     const canAdvance =
@@ -568,6 +591,7 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
     likeBtn.label.textContent = engagement?.likeCount !== undefined ? String(engagement.likeCount) : t("Like");
 
     nextBtn.button.disabled = !canAdvance;
+    nextBtn.button.hidden = !skipButton.hidden;
 
     shareToast.hidden = !state.shareFeedback;
     shareToast.textContent = state.shareFeedback
@@ -577,6 +601,10 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
 
   // Button handlers
   const onPlayClick = () => {
+    if (latestState.opening) {
+      if (waitMs >= 15000) void controller.retryCurrentCard();
+      return;
+    }
     const card = latestState.activeCard;
     if (card?.kind === "ugc_poster_click") {
       const form = doc.createElement("form");
@@ -623,6 +651,7 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
   };
 
   playButton.addEventListener("click", onPlayClick);
+  skipButton.addEventListener("click", onNextClick);
   browseRemixButton.addEventListener("click", onRemixClick);
   audioPill.addEventListener("click", onAudioPillClick);
   exitBtn.button.addEventListener("click", onExitClick);
@@ -811,8 +840,10 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
     },
     destroy() {
       unsubscribe();
+      watchOpening();
       win.removeEventListener("vg-locale", changeLocale);
       playButton.removeEventListener("click", onPlayClick);
+      skipButton.removeEventListener("click", onNextClick);
       browseRemixButton.removeEventListener("click", onRemixClick);
       audioPill.removeEventListener("click", onAudioPillClick);
       exitBtn.button.removeEventListener("click", onExitClick);
@@ -848,7 +879,6 @@ export const PLAY_ZH = {
   "Experimental": "实验作品", "Play now": "点击试玩",
   "Play is unavailable": "暂时无法试玩",
   "VoxaGame Instant Play Feed": "VoxaGame 刷游戏",
-  Loading: "加载中",
   "Now viewing": "正在浏览",
   Play: "试玩",
   "Play this game": "试玩这款游戏",
@@ -867,7 +897,7 @@ export const PLAY_ZH = {
   Share: "分享",
   "Share game link": "分享游戏链接",
   Remix: "改编",
-  Next: "下一个",
+  Next: "下一款",
   "Next game": "下一款游戏",
   "Feed unavailable": "游戏列表暂不可用",
   "Could not load instant play games.": "未能加载游戏，请稍后再试。",
@@ -875,7 +905,6 @@ export const PLAY_ZH = {
   "No more games right now": "暂时没有更多游戏",
   "You reached the end of this feed batch.": "这一组游戏已看完。",
   "Refresh Feed": "换一组",
-  "Graphics context lost": "图形连接中断",
   "Game could not start": "游戏启动失败",
   "Try again or skip to the next game.": "请重试，或跳到下一款游戏。",
   "Next Game": "下一款游戏",
@@ -884,8 +913,8 @@ export const PLAY_ZH = {
   Resume: "继续",
   "Round complete": "本局结束",
   "Ready for another run?": "再来一局吗？",
-  "Preparing…": "准备中…",
-  "Ready · Swipe for next": "准备好了 · 上滑切换",
+  Opening: "正在打开",
+  "Swipe for another": "可上滑换一款",
   Sound: "声音",
   Tap: "开启",
   "Link ready": "链接已就绪",

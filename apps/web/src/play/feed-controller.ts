@@ -141,8 +141,8 @@ export class PlayFeedController {
   private firstFrameReceived = false;
   private inputReadyReceived = false;
   private iframeRevealed = false;
+  private pendingPlay: { mount: PlayReleaseMountIdentity; mode: "instant" | "title" } | null = null;
   private pendingReplayConfirmation = false;
-  private pendingColdRestartStart = false;
 
   private audioPreferredUnmuted: boolean;
   private audioState: PlayAudioState = "muted";
@@ -287,6 +287,7 @@ export class PlayFeedController {
       firstFrameReceived: this.firstFrameReceived,
       inputReadyReceived: this.inputReadyReceived,
       iframeRevealed: this.iframeRevealed,
+      opening: this.pendingPlay !== null && this.pendingPlay.mount === this.activeIdentity,
       audioPreferredUnmuted: this.audioPreferredUnmuted,
       audioState: this.audioState,
       showAudioUnlockPill: this.showAudioUnlockPill,
@@ -330,6 +331,7 @@ export class PlayFeedController {
       readonly resumeFromStorage?: boolean;
       readonly page?: PlayFeedPage;
       readonly targetReleaseId?: string;
+      readonly playCandidateId?: string;
       readonly includeSeen?: boolean;
       readonly afterProject?: string;
       readonly userRefresh?: boolean;
@@ -413,7 +415,10 @@ export class PlayFeedController {
       this.currentIndex = targetIdx;
       this.status = "ready";
       this.emit();
-      await this.activateCardAt(targetIdx, "boot", { userRequested: params.userRefresh === true });
+      await this.activateCardAt(targetIdx, "boot", {
+        userRequested: params.userRefresh === true,
+        playOnReady: params.playCandidateId === this.cards[targetIdx]!.candidateId,
+      });
       return true;
     } catch (err) {
       if (this.destroyed || epoch !== this.profileEpoch) return false;
@@ -545,6 +550,7 @@ export class PlayFeedController {
     if (!this.isDragging && this.dragOffsetPx === 0) return;
     this.isDragging = false;
     this.dragOffsetPx = 0;
+    this.startPendingPlay();
     this.emit();
   }
 
@@ -579,6 +585,7 @@ export class PlayFeedController {
     if (shouldRetreat && this.currentIndex > 0) {
       return this.swipePrev("gesture");
     }
+    this.startPendingPlay();
     this.emit();
     return false;
   }
@@ -588,6 +595,8 @@ export class PlayFeedController {
     if (this.mode === "play" && source !== "external_rail" && source !== "programmatic") {
       return false;
     }
+    // Revoke the tap before waiting for a cursor page or a recycled pass.
+    this.cancelPendingPlay();
     const startProfileEpoch = this.profileEpoch;
     const startNavEpoch = this.navigationEpoch;
     const startGeneration = this.generation;
@@ -644,6 +653,7 @@ export class PlayFeedController {
       return false;
     }
 
+    this.cancelPendingPlay();
     this.navigationEpoch += 1;
     this.swipeDirection = targetIndex >= this.currentIndex ? 1 : -1;
     this.isDragging = false;
@@ -662,10 +672,23 @@ export class PlayFeedController {
     return true;
   }
 
-  enterPlay(requestedMode?: "title" | "instant"): boolean {
+  private cancelPendingPlay(): void {
+    if (!this.pendingPlay) return;
+    this.pendingPlay = null;
+    this.emit();
+  }
+
+  private startPendingPlay(): void {
+    const pending = this.pendingPlay;
+    if (pending && pending.mount === this.activeIdentity && this.iframeRevealed && !this.isDragging) {
+      this.enterPlay(pending.mode);
+    }
+  }
+
+  enterPlay(requestedMode: "title" | "instant" = "title"): boolean {
     if (this.destroyed) return false;
     const card = this.cards[this.currentIndex];
-    if (!card || !this.activeMountHandle || !this.activeSession) return false;
+    if (!card || !this.activeIdentity || !this.activeSession) return false;
     if (
       this.phase === "error" ||
       this.phase === "context_lost" ||
@@ -674,6 +697,13 @@ export class PlayFeedController {
       return false;
     }
 
+    if (!this.iframeRevealed || this.isDragging) {
+      this.pendingPlay ??= { mount: this.activeIdentity, mode: requestedMode };
+      this.emit();
+      return true;
+    }
+    if (!this.activeMountHandle) return false;
+    this.pendingPlay = null;
     this.navigationEpoch += 1;
     this.telemetry.markFirstInput(card);
     this.mode = "play";
@@ -792,8 +822,7 @@ export class PlayFeedController {
 
     // Cold restart on the exact same releaseId with fresh generation.
     this.pendingReplayConfirmation = true;
-    this.pendingColdRestartStart = true;
-    await this.activateCardAt(this.currentIndex, "user_exit");
+    await this.activateCardAt(this.currentIndex, "user_exit", { playOnReady: true });
     return true;
   }
 
@@ -802,7 +831,7 @@ export class PlayFeedController {
     const card = this.cards[this.currentIndex];
     if (!card) return;
     this.activeError = null;
-    await this.activateCardAt(this.currentIndex, "user_exit");
+    await this.activateCardAt(this.currentIndex, "user_exit", { playOnReady: this.pendingPlay !== null });
   }
 
   toggleMute(): void {
@@ -981,7 +1010,7 @@ export class PlayFeedController {
     this.recycleAfterProject = null;
     this.pendingNextPagePromise = null;
     this.loadingNextPage = this.iframeRevealed = this.isDragging = this.showAudioUnlockPill = false;
-    this.firstFrameReceived = this.inputReadyReceived = this.pendingColdRestartStart = this.pendingReplayConfirmation = false;
+    this.firstFrameReceived = this.inputReadyReceived = this.pendingReplayConfirmation = false;
     this.activeRoundId = this.activeError = this.declarations = null;
     this.retryCountsByRelease.clear();
     this.prefetch = this.makePrefetch();
@@ -1008,6 +1037,7 @@ export class PlayFeedController {
       hidden,
     };
     if (hidden) {
+      this.pendingPlay = null;
       this.telemetry.setForegroundState(false);
       this.muteEnforced = true;
       this.sendToActiveMount("SET_MUTED", { muted: true });
@@ -1029,6 +1059,7 @@ export class PlayFeedController {
 
   handleWindowBlur(): void {
     if (this.destroyed) return;
+    this.pendingPlay = null;
     this.windowFocused = false;
     this.telemetry.setForegroundState(false);
     this.muteEnforced = true;
@@ -1050,6 +1081,7 @@ export class PlayFeedController {
 
   handlePageHide(): void {
     if (this.destroyed) return;
+    this.pendingPlay = null;
     this.networkHealth = { ...this.networkHealth, hidden: true };
     this.telemetry.setForegroundState(false);
     this.muteEnforced = true;
@@ -1069,6 +1101,7 @@ export class PlayFeedController {
     if (this.destroyed) return;
     if (this.isDragging) {
       this.cancelDrag();
+      return;
     }
     if (this.phase === "playing") {
       this.pausePlay();
@@ -1212,7 +1245,7 @@ export class PlayFeedController {
   private async activateCardAt(
     targetIndex: number,
     cause: PlayTerminationCause,
-    options: { readonly restoredGeneration?: number; readonly userRequested?: boolean } = {},
+    options: { readonly restoredGeneration?: number; readonly userRequested?: boolean; readonly playOnReady?: boolean } = {},
   ): Promise<void> {
     const card = this.cards[targetIndex];
     if (!card || this.destroyed) return;
@@ -1237,7 +1270,7 @@ export class PlayFeedController {
     this.activeError = null;
     if (options.userRequested) {
       // A replay requested on the previous card must not start the newly selected game.
-      this.pendingColdRestartStart = this.pendingReplayConfirmation = false;
+      this.pendingReplayConfirmation = false;
     }
     this.clearBootTimer();
 
@@ -1267,7 +1300,7 @@ export class PlayFeedController {
     this.options.storage?.removeItem(this.pendingKey);
     if (card.kind === "ugc_poster_click") {
       this.phase = "idle";
-      this.pendingColdRestartStart = this.pendingReplayConfirmation = false;
+      this.pendingReplayConfirmation = false;
       this.prefetch.abortAll();
       this.persistCheckpoint();
       this.maybeTriggerNextPageFetch();
@@ -1298,6 +1331,7 @@ export class PlayFeedController {
     const session = new PlayEnvelopeSession(identity, challenge);
 
     this.activeIdentity = identity;
+    if (options.playOnReady) this.pendingPlay = { mount: identity, mode: "title" };
     this.activeSession = session;
     this.phase = "booting";
 
@@ -1366,6 +1400,7 @@ export class PlayFeedController {
   }
 
   private async teardownActiveMount(cause: PlayTerminationCause): Promise<void> {
+    this.pendingPlay = null;
     if (this.pendingTeardownPromise) {
       await this.pendingTeardownPromise;
     }
@@ -1458,6 +1493,7 @@ export class PlayFeedController {
   }
 
   private hardDisposeActiveHandle(cause: PlayTerminationCause): void {
+    this.pendingPlay = null;
     const handle = this.activeMountHandle;
     handle?.setRevealState(false, false);
     this.activeMountAbort?.abort();
@@ -1525,6 +1561,7 @@ export class PlayFeedController {
       }
 
       case "FIRST_FRAME": {
+        if (!this.activeSession.isHandshakeCompleted) return;
         this.firstFrameReceived = true;
         this.maybeRevealLiveIframe();
         this.emit();
@@ -1532,6 +1569,7 @@ export class PlayFeedController {
       }
 
       case "INPUT_READY": {
+        if (!this.activeSession.isHandshakeCompleted) return;
         this.inputReadyReceived = true;
         this.maybeRevealLiveIframe();
         this.emit();
@@ -1702,10 +1740,7 @@ export class PlayFeedController {
     }
     this.activeMountHandle?.setRevealState(true, this.mode === "play");
 
-    if (this.pendingColdRestartStart) {
-      this.pendingColdRestartStart = false;
-      this.enterPlay();
-    }
+    this.startPendingPlay();
   }
 
   private recordFailure() {
@@ -1770,6 +1805,7 @@ export class PlayFeedController {
     cause: PlayTerminationCause,
   ): void {
     const releaseId = this.cards[this.currentIndex]?.releaseId ?? "";
+    this.pendingPlay = null;
     this.recordFailure();
     const retryCount = (this.retryCountsByRelease.get(releaseId) ?? 0) + 1;
     if (releaseId) {

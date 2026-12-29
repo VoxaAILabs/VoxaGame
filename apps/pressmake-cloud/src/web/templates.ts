@@ -1231,6 +1231,36 @@ dialog.pm-modal::backdrop{background:rgba(5,6,9,0.72);backdrop-filter:blur(12px)
 `;
 
 const PLAY_SHELL_STYLES = `
+.pm-reveal{
+  position:absolute;inset:0;isolation:isolate;
+  display:flex;flex-direction:column;justify-content:flex-end;align-items:flex-start;
+  padding:clamp(20px,4vw,48px);overflow:hidden;
+  background:linear-gradient(135deg,#292b30,#111216);color:white;
+  transition:opacity 180ms ease,visibility 180ms;
+}
+.pm-reveal img,.pm-reveal::before{position:absolute;inset:0;width:100%;height:100%;z-index:-1;object-fit:cover}
+.pm-reveal::before{content:"";background:linear-gradient(transparent 45%,#000b)}
+.pm-reveal img{z-index:-2}
+.pm-reveal strong{font-size:clamp(20px,3vw,32px);line-height:1.2;letter-spacing:-.02em;overflow-wrap:anywhere}
+.pm-reveal span{color:#fffc;font-size:14px}
+.pm-reveal span:not(:empty){margin-top:8px}
+.pm-reveal button{margin-top:12px;min-height:44px}
+.pm-reveal[data-band]::after{
+  content:"";position:absolute;bottom:0;left:0;height:2px;width:25%;
+  background:linear-gradient(90deg,transparent,#fffd,transparent);
+  animation:pm-slide 1.6s ease-in-out infinite;
+}
+@keyframes pm-slide{from{transform:translateX(-100%)}to{transform:translateX(400%)}}
+/* The stage must remain usable even if the external script never runs. */
+.pm-reveal:not([data-state]){animation:pm-dismiss 180ms 1.5s forwards}
+@keyframes pm-dismiss{to{visibility:hidden;opacity:0}}
+.pm-reveal[data-state=done]{opacity:0;visibility:hidden;pointer-events:none}
+.pm-reveal[data-state=error]{transition:none}
+@media(prefers-reduced-motion:reduce){
+  .pm-reveal{transition:none}
+  .pm-reveal:not([data-state]){animation-duration:0s}
+  .pm-reveal[data-band]::after{animation:none;left:37.5%}
+}
 html.pm-fs-open{overflow:hidden;overscroll-behavior:none}
 body.pm-fs-open{position:fixed;inset:0;overflow:hidden;overscroll-behavior:none}
 .pm-fs-open .pm-play-nav,.pm-fs-open .pm-cinema-meta,.pm-fs-open .pm-landscape-fab{visibility:hidden;pointer-events:none}
@@ -1273,6 +1303,8 @@ body.pm-fs-open{position:fixed;inset:0;overflow:hidden;overscroll-behavior:none}
 .pm-cinema-stage.is-expanded::after,.pm-cinema-stage.is-native-stage::after{display:none}
 .pm-cinema-stage.is-expanded .pm-stage-frame,.pm-cinema-stage.is-native-stage .pm-stage-frame{flex:1 1 0%;min-height:0;height:auto}
 .pm-stage-fs-bar{
+  position:relative;
+  z-index:1;
   flex-shrink:0;
   padding:4px 12px;
   display:flex;
@@ -1409,7 +1441,7 @@ body.pm-fs-open{position:fixed;inset:0;overflow:hidden;overscroll-behavior:none}
     }
     .pm-play-left{flex:1 1 120px;min-width:120px;gap:4px}
     .pm-back-link{padding:0}
-    .pm-back-label,.pm-play-heading .pm-rev-pill,.pm-play-stat,.pm-play-copy-btn,.pm-play-report,.pm-play-auth,.pm-play-fs-btn [data-fullscreen-label]{display:none}
+    .pm-back-label,.pm-play-heading .pm-rev-pill,.pm-play-stat,.pm-play-copy-btn,.pm-play-reload,.pm-play-report,.pm-play-auth,.pm-play-fs-btn [data-fullscreen-label]{display:none}
     .pm-play-actions{flex:0 1 auto;justify-content:flex-end;gap:4px}
     .pm-play-fs-btn,.pm-play-more-btn,.pm-play-act.pm-unpublish{padding:0}
     .pm-play-act.pm-unpublish span{display:none}
@@ -1484,7 +1516,9 @@ body.pm-fs-open{position:fixed;inset:0;overflow:hidden;overscroll-behavior:none}
 
 // Release and project pages use the cinema header instead of the shared navigation.
 export const cinemaCssPath = "/assets/portal-play-v1.css";
-export const cinemaCss = SHARED_STYLES + PLAY_SHELL_STYLES;
+export const cinemaCss = (SHARED_STYLES + PLAY_SHELL_STYLES)
+  .replace(/\/\*[\s\S]*?\*\//g, "")
+  .replace(/([,;{}])\s*\n\s*/g, "$1");
 
 const BRAND_PLAY_SVG = `<svg width="17" height="17" viewBox="0 0 20 20" fill="none" aria-hidden="true"><rect x="1.5" y="1.5" width="17" height="17" rx="5.2" stroke="currentColor" stroke-width="1.5" stroke-opacity="0.92"/><path d="M8.1 6.75L13.75 10L8.1 13.25V6.75Z" fill="currentColor"/></svg>`;
 
@@ -1637,7 +1671,7 @@ function renderLayout(params: {
 
   const community = !params.renderHeader && params.activeNav !== "other";
   const styles = params.playPage
-    ? `<link rel="stylesheet" href="${cinemaCssPath}">`
+    ? `<link rel="stylesheet" href="${cinemaCssPath}?v=2">`
     : `<style>${SHARED_STYLES}${GALLERY_STYLES}</style>${community ? shellStylesheet : ""}`;
   const headerHtml =
     params.renderHeader?.(authControlHtml) ??
@@ -1653,6 +1687,7 @@ function renderLayout(params: {
   <link rel="icon" href="data:image/svg+xml,${encodeURIComponent(BRAND_PLAY_SVG.replace("<svg ", '<svg xmlns="http://www.w3.org/2000/svg" color="#9098a9" '))}" />
   ${styles}
   ${community && english ? '<script defer src="/assets/gallery-en-v1.js"></script>' : ""}
+  <script src="/assets/portal-client.js?v=5" defer></script>
   ${turnstileScript}
 </head>
 <body${params.playPage ? ' class="pm-page-play"' : ""}>
@@ -1661,7 +1696,6 @@ function renderLayout(params: {
     ${params.bodyHtml}
   </main>
   <div id="pm-toast" class="pm-toast" role="status" aria-live="polite" hidden></div>
-  <script src="/assets/portal-client.js?v=4" defer></script>
 </body>
 </html>`;
 }
@@ -2062,6 +2096,10 @@ export function renderPlayShellHtml(params: {
   const stableSlug = project?.slug ?? release.projectSlug;
   const primaryCopyUrl = stableShareUrl ?? release.playUrl;
   const primaryCopyKind = stableShareUrl ? "project" : "version";
+  const reload = english ? "Reload" : "重新打开";
+  const cover = release.coverUrl && isAllowedDesktopCloudCoverUrl(release.coverUrl, origins)
+    ? `<img src="${escapeHtmlText(release.coverUrl)}" alt="" fetchpriority="high">`
+    : "";
   const primaryCopyLabel = english
     ? (stableShareUrl ? "Copy stable link" : "Copy link")
     : (stableShareUrl ? "复制稳定链接" : "复制链接");
@@ -2108,6 +2146,7 @@ export function renderPlayShellHtml(params: {
         </div>
       </div>
       <div class="pm-play-actions">
+        <button class="pm-play-act pm-play-reload" type="button" data-reload>${reload}</button>
         <span class="pm-play-stat" title="${english ? "Views" : "浏览量"}">${EYE_ICON_SVG}<span data-play-view-count="true">${viewCount}</span></span>
         ${renderLikeButtonHtml({ releaseId: release.releaseId, likeCount, liked, extraClass: "pm-play-act", english })}
         <button class="pm-play-act pm-play-copy-btn" type="button" data-copy-text="${escapeHtmlText(primaryCopyUrl)}" data-copy-kind="${primaryCopyKind}"${stableShareUrl ? ' data-copy-project-url="true"' : ""}>${LINK_ICON_SVG}<span data-copy-label="true">${primaryCopyLabel}</span></button>
@@ -2145,6 +2184,7 @@ export function renderPlayShellHtml(params: {
       ${renderLikeButtonHtml({ releaseId: release.releaseId, likeCount, liked, extraClass: "pm-pop-item", label: english ? "Like" : "点赞", english })}
       <button class="pm-pop-item" role="menuitem" type="button" data-copy-text="${escapeHtmlText(primaryCopyUrl)}" data-copy-kind="${primaryCopyKind}">${LINK_ICON_SVG}<span data-copy-label="true">${primaryCopyLabel}</span></button>
       <button class="pm-pop-item" role="menuitem" type="button" data-menu-action="fullscreen">${FULLSCREEN_ICON_SVG}<span data-fullscreen-label="true">${english ? "Fullscreen" : "全屏"}</span></button>
+      <button class="pm-pop-item" role="menuitem" type="button" data-reload>${reload}</button>
       <button class="pm-pop-item pm-pop-muted" role="menuitem" type="button" data-menu-action="report">${FLAG_ICON_SVG}<span>${english ? "Report game" : "举报作品"}</span></button>
       ${owns ? unpublishButton(release, params.activeVersionCount ?? 1, labels, "menu") : ""}
       ${menuAuthHtml}
@@ -2173,6 +2213,12 @@ export function renderPlayShellHtml(params: {
         <div class="pm-stage-fs-bar" data-expanded-bar="true" hidden>
           <span class="pm-stage-fs-title">${escapeHtmlText(release.title)}</span>
           <button class="pm-stage-fs-exit" type="button" data-exit-expanded="true" aria-label="${english ? "Exit fullscreen" : "退出全屏"}">${EXIT_FULLSCREEN_ICON_SVG}<span>${english ? "Exit fullscreen" : "退出全屏"}</span></button>
+        </div>
+        <div class="pm-reveal" data-digest="${escapeHtmlText(release.artifactDigestHex)}">
+          ${cover}
+          <strong dir="auto">${escapeHtmlText(release.title)}</strong>
+          <span role="status"></span>
+          <button type="button" class="pm-btn" data-reload hidden>${reload}</button>
         </div>
         <iframe
           id="pm-game-iframe"

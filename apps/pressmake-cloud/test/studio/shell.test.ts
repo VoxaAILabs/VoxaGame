@@ -96,11 +96,11 @@ it("loads shared navigation styles before the body and keeps gallery translation
     expect(defaultHomeHtml).not.toContain("社区画廊");
     expect(defaultHomeHtml).not.toContain("搜索作品或创作者");
     expect(await (await h.fetch(base + "/g/" + id + "?embed=1")).text()).not.toContain('rel="stylesheet"');
-    const client = await (await h.fetch(base + "/assets/portal-client.js?v=4")).text();
+    const client = await (await h.fetch(base + "/assets/portal-client.js?v=5")).text();
     expect(client).not.toContain("Search games or creators");
     for (const [path, type, token] of [
       ["/assets/vg-shell-v2.css", "text/css", ".vg-nav{"],
-      ["/assets/portal-play-v1.css", "text/css", ".pm-cinema-stage"],
+      ["/assets/portal-play-v1.css?v=2", "text/css", ".pm-cinema-stage"],
       ["/assets/gallery-en-v1.js", "text/javascript", "Search games or creators"],
       ["/assets/embed-locale-v1.js", "text/javascript", "pressmake:set-locale"],
     ] as const) {

@@ -140,7 +140,7 @@
   background: #191b20 center / cover;
   overflow: hidden;
   opacity: 1;
-  transition: opacity 220ms ease;
+  transition: opacity 180ms ease;
   pointer-events: none;
 }
 
@@ -200,7 +200,7 @@
   border: 0;
   opacity: 0;
   pointer-events: none;
-  transition: opacity 200ms ease;
+  transition: opacity 180ms ease;
 }
 
 .voxa-play-mount-iframe[data-revealed="true"] {
@@ -313,6 +313,16 @@
   transform: scale(0.97);
 }
 
+.voxa-btn[aria-busy="true"] {
+  cursor: default;
+  opacity: .78;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .voxa-play-shell * { transition: none !important; }
+  .voxa-play-shell button:active { transform: none; }
+}
+
 .voxa-btn:focus-visible {
   outline: 2px solid var(--voxa-accent);
   outline-offset: 2px;
@@ -401,6 +411,12 @@
   margin: 0;
   font-size: 18px;
   font-weight: 650;
+}
+
+.voxa-play-shell:is([data-phase="error"], [data-phase="context_lost"]) .voxa-play-sheet-card {
+  background: none;
+  border: 0;
+  box-shadow: none;
 }
 
 .voxa-play-sheet-desc {
