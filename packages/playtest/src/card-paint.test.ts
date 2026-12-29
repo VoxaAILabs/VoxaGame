@@ -3,12 +3,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, type Browser, type Page } from "playwright-core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { encodePngRgba } from "@pressmake/core";
 import {
   UiCraftReportSchema, VisualCriticDimensionIdSchema, VisualCriticVerdictSchema, isVisuallyDeliverable,
   resolveVisualDeliveryStatus, type GameSnapshot, type PlaytestProfile, type UiCraftReport,
 } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
 import { resolveChromiumBinary } from "./browser.js";
+import { verifyCardPaint, type PaintProbe } from "./card-paint.js";
 import { runTerminalPlaytestForViewport } from "./terminal-probe.js";
 import { createCardCapture } from "./ui-craft-capture.js";
 import { assessUiCraftEvidence, collectViewportQuality, persistViewportQualityFrames } from "./quality-gate.js";
@@ -26,6 +28,28 @@ beforeAll(async () => {
 }, 60_000);
 
 afterAll(async () => { await browser?.close(); });
+
+it("distinguishes rounded-edge raster noise from faint badge paint and restored-frame drift", () => {
+  const width = 280, height = 180;
+  const probe: PaintProbe = {
+    size: [width, height],
+    regions: [{
+      rect: [8, 8, 262, 158], masks: [], uncertain: false,
+      sources: [{ kind: "detail", rect: [21, 23, 48, 48], badge: true }],
+    }],
+  };
+  const frame = (points: [number, number][], delta = 1) => {
+    const rgba = Buffer.alloc(width * height * 4, 255);
+    for (const [x, y] of points) rgba[(y * width + x) * 4] = 255 - delta;
+    return encodePngRgba({ width, height, rgba });
+  };
+  const original = frame([]);
+  // Headless Shell can shift these rounded corners by one level when the covered image is hidden.
+  const corners = frame([[17, 9], [11, 13], [9, 23], [9, 155]]);
+  expect(verifyCardPaint(probe, original, corners, original)).toEqual(["placeholder"]);
+  expect(verifyCardPaint(probe, original, frame([[45, 27]]), original)).toEqual(["unknown"]);
+  expect(verifyCardPaint(probe, original, corners, frame([[17, 9]], 4))).toEqual(["unknown"]);
+});
 
 function blindPass(uiCraft: UiCraftReport) {
   const artifactDigestHex = uiCraft.artifactDigestHex!;
@@ -375,6 +399,25 @@ for (const screen of screens) describe(`card paint on ${screen.id}`, () => {
       expect(await evaluate('getComputedStyle(document.querySelector("img")).visibility')).toBe("visible");
       expect(await evaluate("document.adoptedStyleSheets.length")).toBe(0);
     }
+  });
+
+  it("distinguishes full and partial badge covers at fractional coordinates and 125% scale", async () => {
+    const scaled = await browser.newPage({ viewport: screen, deviceScaleFactor: 1.25 });
+    try {
+      await fixture(scaled, "occluded");
+      await scaled.addStyleTag({ content: `
+        html { overflow-y: scroll; scrollbar-gutter: stable }
+        body { margin: 8.375px; font: 16px/1.15 "Segoe UI", Arial, sans-serif }
+        .cover { pointer-events: none }
+      ` });
+      for (const [width, paint] of [[60.25, "placeholder"], [36, "painted"]] as const) {
+        await scaled.locator(".cover").evaluate((el, w) => { el.style.width = w + "px"; }, width);
+        const input = await createCardCapture(viewport, 1, digest).sample({
+          evaluate: script => scaled.evaluate(script), capture: () => scaled.screenshot(),
+        });
+        expect(input?.cardSurfaces?.[0]?.paint).toBe(paint);
+      }
+    } finally { await scaled.close(); }
   });
 
   async function observe(style: string) {

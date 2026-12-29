@@ -271,8 +271,10 @@ function compareRegion(region: PaintRegion, [width, height]: PaintProbe["size"],
         usable++;
         current = -2;
         const difference = delta(original, color(b, pixel));
-        if (difference > 0 && difference <= 12) faint++;
-        if (difference > 12 && detail.some(s => inside(s.rect, x, y))) {
+        // Hiding a covered badge can rerasterize distant rounded corners. Attribute even faint changes to a source.
+        const changedInDetail = difference > 0 && detail.some(s => inside(s.rect, x, y));
+        if (changedInDetail && difference <= 12) faint++;
+        else if (changedInDetail) {
           changed++;
           current = original;
           tones.add(original & 0xe0e0e0);
