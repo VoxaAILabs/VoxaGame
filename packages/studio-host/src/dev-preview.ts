@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { copyFile, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { copyFile, lstat, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -7,6 +7,7 @@ import {
   canonicalJson,
   type ArtifactFileEntry,
   type BuiltArtifact,
+  type CompilationReceipt,
   type EngineAdapter,
   type PlaytestProfile,
 } from "@pressmake/protocol";
@@ -17,6 +18,7 @@ import {
 } from "@pressmake/protocol/node";
 import {
   createRestrictedWorkspaceOps,
+  createTempWorkspace,
   isOutsideRoot,
   type LocalCasStore,
   type RestrictedWorkspaceOps,
@@ -27,6 +29,7 @@ import {
   type SealedArtifactServerOptions,
 } from "@pressmake/playtest/kernel";
 import { deriveProjectPreviewPort } from "./host/project-helpers.js";
+import type { OpenProjectSession } from "./host/types.js";
 import type { CompilationReceiptCache } from "./session/compilation-receipt-cache.js";
 
 export interface DraftPreviewEdit {
@@ -127,6 +130,118 @@ function makeAbortError(message: string): Error {
   err.name = "AbortError";
   (err as { code?: string }).code = "ABORT_ERR";
   return err;
+}
+
+// The cache verifies its private source and the consumer's copy. Only that
+// copy can bypass a second seal. The server still hashes every byte it serves.
+async function assertReceiptOutput(
+  cache: CompilationReceiptCache,
+  receipt: CompilationReceipt,
+  artifact: BuiltArtifact,
+  expectedOutDir: string,
+): Promise<void> {
+  if (artifact.outDir !== expectedOutDir || !(await lstat(expectedOutDir)).isDirectory() ||
+      await realpath(expectedOutDir) !== expectedOutDir) {
+    throw new Error("Preview output must be the isolated staging directory");
+  }
+  const current = receipt && cache.getReceipt(receipt.receiptId);
+  if (!current?.validation.ok || current.createdAt !== receipt.createdAt ||
+      !receipt.validation.ok || !receipt.sourceRev || current.sourceRev !== receipt.sourceRev ||
+      (artifact.builtFromSourceRev && artifact.builtFromSourceRev !== receipt.sourceRev) ||
+      current.artifactDigestHex !== receipt.artifactDigestHex || current.artifactDigestLabel !== receipt.artifactDigestLabel ||
+      receipt.artifactDigestHex !== artifact.artifactDigestHex ||
+      receipt.artifactDigestLabel !== artifact.artifactDigestLabel) {
+    throw new Error("Expired or mismatched preview compilation receipt");
+  }
+}
+
+// The project owns this output until close. A prepared legacy template can
+// have a different compilation source hash from its sealed ledger baseline.
+class BaselinePreview {
+  constructor(
+    readonly projectSessionId: string,
+    readonly sourceRev: string,
+    readonly casVersion: number,
+    readonly receipt: CompilationReceipt,
+    readonly artifact: BuiltArtifact,
+    readonly outDir: string,
+  ) {}
+
+  async verify(cache: CompilationReceiptCache): Promise<boolean> {
+    try {
+      await assertReceiptOutput(cache, this.receipt, this.artifact, this.outDir);
+      await verifyBuiltArtifactOnDisk(this.artifact);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
+// Arbitrary engine output may live outside staging. Keep the independent
+// copy, file-by-file hash check and seal verification for that path.
+async function sealEngineOutput(
+  rawBuilt: BuiltArtifact,
+  privateTmpDir: string,
+  draftId: string,
+  signal: AbortSignal,
+): Promise<BuiltArtifact> {
+  const verifiedRaw = await verifyBuiltArtifactOnDisk(rawBuilt, signal);
+
+  const sealedDraftRoot = path.join(privateTmpDir, `sealed-${draftId}`);
+  const sealedFilesDir = path.join(sealedDraftRoot, "files");
+  await mkdir(sealedFilesDir, { recursive: true, mode: 0o700 });
+
+  const sealedFiles: ArtifactFileEntry[] = [];
+  let totalBytes = 0;
+  for (const entry of verifiedRaw.canonicalManifest.files) {
+    signal.throwIfAborted();
+    const srcAbs = path.join(verifiedRaw.canonicalOutDir, entry.path);
+    const dstAbs = path.join(sealedFilesDir, entry.path);
+    await mkdir(path.dirname(dstAbs), { recursive: true });
+    await copyFile(srcAbs, dstAbs);
+    const hashed = await sha256FileStreaming(dstAbs, signal);
+    if (hashed.bytes !== entry.bytes || hashed.sha256Hex !== entry.sha256Hex) {
+      throw new Error(`Draft artifact file mismatch after temp seal: ${entry.path}`);
+    }
+    totalBytes += hashed.bytes;
+    sealedFiles.push({
+      path: entry.path,
+      bytes: hashed.bytes,
+      sha256Hex: hashed.sha256Hex,
+      contentType: entry.contentType,
+    });
+  }
+
+  const rehashed = normalizeAndHashManifest({
+    schemaVersion: 1,
+    engineId: verifiedRaw.canonicalManifest.engineId,
+    entry: verifiedRaw.canonicalManifest.entry,
+    servingProfile: verifiedRaw.canonicalManifest.servingProfile,
+    files: sealedFiles,
+    totalBytes,
+  });
+  if (rehashed.artifactDigestHex !== rawBuilt.artifactDigestHex) {
+    throw new Error(
+      `Sealed draft artifact digest mismatch: sealed=${rehashed.artifactDigestHex}, builder=${rawBuilt.artifactDigestHex}`,
+    );
+  }
+  await writeFile(path.join(sealedDraftRoot, "manifest.json"), rehashed.canonicalBytes);
+  await writeFile(
+    path.join(sealedDraftRoot, "sealed.json"),
+    canonicalJson({ schemaVersion: 1, draftId, artifactDigestHex: rehashed.artifactDigestHex }),
+  );
+
+  const sealedDraftArtifact: BuiltArtifact = {
+    manifest: rehashed.canonicalManifest,
+    artifactDigestHex: rehashed.artifactDigestHex,
+    artifactDigestLabel: rehashed.artifactDigestLabel,
+    outDir: sealedFilesDir,
+    durationMs: rawBuilt.durationMs,
+    warnings: rawBuilt.warnings,
+  };
+  await verifyBuiltArtifactOnDisk(sealedDraftArtifact, signal);
+  return sealedDraftArtifact;
 }
 
 async function startDraftArtifactServer(
@@ -391,6 +506,54 @@ export class DraftPreviewManager {
     await this.closeDraft(pending.draft);
   }
 
+  /** Desktop and LAN may request the same unversioned project concurrently. */
+  resolveBaselineArtifact(
+    ctx: Pick<OpenProjectSession, "engine" | "store" | "projectSessionId" | "draftPreview">,
+    cache: CompilationReceiptCache,
+    sourceRev: string,
+    casVersion: number,
+    assertCurrent: () => void,
+  ): Promise<BuiltArtifact> {
+    return this.withServerLock(async () => {
+      assertCurrent();
+      const previous = ctx.draftPreview;
+      if (previous instanceof BaselinePreview && previous.projectSessionId === ctx.projectSessionId &&
+          previous.sourceRev === sourceRev && previous.casVersion === casVersion) {
+        // A retained output can be missing or corrupt. Check it before the
+        // formal preview releases its port and rebuild only from sealed bytes.
+        const valid = await previous.verify(cache);
+        assertCurrent();
+        if (valid) return previous.artifact;
+      }
+
+      const root = await createTempWorkspace("pressmake-baseline-");
+      try {
+        const staging = await ctx.store.createIsolatedStagingFromSourceRev(sourceRev, { externalBaseDir: root });
+        await ctx.engine.prepareCandidateWorkspace?.(staging.stagingWorkspace);
+        const outDir = await createTempWorkspace("pressmake-preview-");
+        try {
+          const { artifact, receipt, validation } = await cache.validateAndBuildWithReceipt(
+            ctx.engine, staging.stagingWorkspace, outDir, { timeoutMs: 25_000, assertCurrent },
+          );
+          if (!validation.ok || !artifact) {
+            throw new Error(`Baseline validation failed: ${validation.issues.map(i => i.message).join("; ")}`);
+          }
+          await assertReceiptOutput(cache, receipt, artifact, outDir);
+          assertCurrent();
+          ctx.draftPreview = new BaselinePreview(ctx.projectSessionId, sourceRev, casVersion, receipt, artifact, outDir);
+        } catch (error) {
+          await rm(outDir, { recursive: true, force: true }).catch(() => {});
+          throw error;
+        }
+      } finally {
+        await rm(root, { recursive: true, force: true }).catch(() => {});
+      }
+      if (previous) await rm(previous.outDir, { recursive: true, force: true }).catch(() => {});
+      assertCurrent();
+      return ctx.draftPreview.artifact;
+    });
+  }
+
   async buildAndStartDraftPreview(params: BuildDraftPreviewParams): Promise<BuildDraftPreviewResult> {
     if (params.signal?.aborted) {
       throw makeAbortError("Draft preview build aborted before start");
@@ -471,12 +634,19 @@ export class DraftPreviewManager {
 
       let validation;
       let rawBuilt: BuiltArtifact;
-      if (params.compilationCache) {
-        const compiled = await params.compilationCache.validateAndBuildWithReceipt(
+      const cache = params.compilationCache;
+      let receipt: CompilationReceipt | undefined;
+      if (cache) {
+        const compiled = await cache.validateAndBuildWithReceipt(
           params.engine,
           staging.stagingWorkspace,
           staging.stagingOutDir,
-          limits,
+          {
+            ...limits,
+            assertCurrent: () => {
+              if (isSuperseded()) throw makeAbortError("Draft preview superseded");
+            },
+          },
         );
         if (isSuperseded()) {
           return supersededResult();
@@ -489,6 +659,7 @@ export class DraftPreviewManager {
           throw new Error(`Draft validation failed: ${errDetails.join("; ") || "unknown validation error"}`);
         }
         rawBuilt = compiled.artifact;
+        receipt = compiled.receipt;
       } else {
         validation = await params.engine.validate(staging.stagingWorkspace, limits);
         if (isSuperseded()) {
@@ -511,74 +682,16 @@ export class DraftPreviewManager {
         }
       }
 
-      // Cryptographically verify raw build output and seal into isolated temp draft dir (never mutating CAS!).
-      const verifiedRaw = await verifyBuiltArtifactOnDisk(rawBuilt, buildController.signal);
-      if (isSuperseded()) {
-        return supersededResult();
-      }
-
-      const sealedDraftRoot = path.join(staging.privateTmpDir, `sealed-${draftId}`);
-      const sealedFilesDir = path.join(sealedDraftRoot, "files");
-      await mkdir(sealedFilesDir, { recursive: true, mode: 0o700 });
-
-      const sealedFiles: ArtifactFileEntry[] = [];
-      let totalBytes = 0;
-      for (const entry of verifiedRaw.canonicalManifest.files) {
-        if (isSuperseded()) return supersededResult();
-        const srcAbs = path.join(verifiedRaw.canonicalOutDir, entry.path);
-        const dstAbs = path.join(sealedFilesDir, entry.path);
-        await mkdir(path.dirname(dstAbs), { recursive: true });
-        await copyFile(srcAbs, dstAbs);
-        const hashed = await sha256FileStreaming(dstAbs, buildController.signal);
-        if (hashed.bytes !== entry.bytes || hashed.sha256Hex !== entry.sha256Hex) {
-          throw new Error(`Draft artifact file mismatch after temp seal: ${entry.path}`);
-        }
-        totalBytes += hashed.bytes;
-        sealedFiles.push({
-          path: entry.path,
-          bytes: hashed.bytes,
-          sha256Hex: hashed.sha256Hex,
-          contentType: entry.contentType,
-        });
-      }
-
-      const rehashed = normalizeAndHashManifest({
-        schemaVersion: 1,
-        engineId: verifiedRaw.canonicalManifest.engineId,
-        entry: verifiedRaw.canonicalManifest.entry,
-        servingProfile: verifiedRaw.canonicalManifest.servingProfile,
-        files: sealedFiles,
-        totalBytes,
-      });
-      if (rehashed.artifactDigestHex !== rawBuilt.artifactDigestHex) {
-        throw new Error(
-          `Sealed draft artifact digest mismatch: sealed=${rehashed.artifactDigestHex}, builder=${rawBuilt.artifactDigestHex}`,
-        );
-      }
-      await writeFile(path.join(sealedDraftRoot, "manifest.json"), rehashed.canonicalBytes);
-      await writeFile(
-        path.join(sealedDraftRoot, "sealed.json"),
-        canonicalJson({ schemaVersion: 1, draftId, artifactDigestHex: rehashed.artifactDigestHex }),
-      );
-
       const warnings = [
         ...validation.issues
           .filter((i) => i.severity === "warning")
           .map((i) => `${i.code}: ${i.message}`),
         ...rawBuilt.warnings,
       ];
-      const sealedDraftArtifact: BuiltArtifact = {
-        manifest: rehashed.canonicalManifest,
-        artifactDigestHex: rehashed.artifactDigestHex,
-        artifactDigestLabel: rehashed.artifactDigestLabel,
-        outDir: sealedFilesDir,
-        durationMs: rawBuilt.durationMs,
-        warnings,
-      };
-      await verifyBuiltArtifactOnDisk(sealedDraftArtifact, buildController.signal);
-      if (isSuperseded()) {
-        return supersededResult();
-      }
+      const sealedDraftArtifact = cache
+        ? rawBuilt
+        : await sealEngineOutput(rawBuilt, staging.privateTmpDir, draftId, buildController.signal);
+      if (isSuperseded()) return supersededResult();
 
       const seed = params.seed ?? params.profile.defaultSeed;
       const sceneId = params.sceneId ?? params.profile.defaultSceneId;
@@ -586,6 +699,10 @@ export class DraftPreviewManager {
       const buildDurationMs = Math.max(0, Date.now() - startMs);
 
       return await this.withServerLock(async (): Promise<BuildDraftPreviewResult> => {
+        if (cache) {
+          if (!receipt) throw new Error("Missing preview compilation receipt");
+          await assertReceiptOutput(cache, receipt, sealedDraftArtifact, staging.stagingOutDir);
+        }
         if (isSuperseded()) {
           return supersededResult();
         }

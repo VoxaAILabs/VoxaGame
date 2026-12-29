@@ -4,7 +4,7 @@ import { generateTitlePosterOp } from "./host/title-poster.js";
 import { Local3dOps } from "./host/local-3d-ops.js";
 import type { Local3dApi, Local3dWorkerStart } from "@pressmake/protocol";
 import { existsSync } from "node:fs";
-import { lstat, mkdir, readdir, readFile, realpath, rm } from "node:fs/promises";
+import { lstat, readdir, readFile, realpath, rm } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -2546,25 +2546,19 @@ export class StudioHost {
     if (this.prebuiltSampleArtifact) {
       return { targetRevNum: null, artifact: this.prebuiltSampleArtifact, isPrebuiltSample: true };
     }
-    if (!ctx.draftPreview) {
-      const draftOutDir = path.join(
-        ctx.store.stagingDir,
-        `draft-preview-${ctx.projectSessionId.slice(0, 8)}-${Date.now().toString(36)}`,
-      );
-      await mkdir(draftOutDir, { recursive: true });
-      try {
-        const builtDraft = await ctx.engine.build(
-          ctx.canonicalWorkspaceDir,
-          draftOutDir,
-          { timeoutMs: 25_000 },
-        );
-        ctx.draftPreview = { artifact: builtDraft, outDir: draftOutDir };
-      } catch (err) {
-        await rm(draftOutDir, { recursive: true, force: true }).catch(() => {});
-        throw err;
-      }
-    }
-    return { targetRevNum: null, artifact: ctx.draftPreview.artifact, isPrebuiltSample: true };
+    const { sourceRev, casVersion } = this.resolveCurrentSourceRev(ctx);
+    const { projectSessionId } = ctx;
+    const artifact = await this.draftPreviewManager.resolveBaselineArtifact(
+      ctx, this.compilationCache, sourceRev, casVersion, () => {
+        this.assertNotClosing(ctx);
+        const sync = ctx.ledger.getProjectSyncState(ctx.project.projectId);
+        if (this.activeProject !== ctx || ctx.projectSessionId !== projectSessionId ||
+            sync?.previewRev !== null || sync.baselineSourceRev !== sourceRev || sync.casVersion !== casVersion) {
+          throw new Error("Preview baseline has changed");
+        }
+      },
+    );
+    return { targetRevNum: null, artifact, isPrebuiltSample: true };
   }
 
   setPreviewGameServicesOrigin(req: {

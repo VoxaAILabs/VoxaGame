@@ -1,15 +1,32 @@
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { access, copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type BuiltArtifact, type EngineAdapter, type PlaytestProfile } from "@pressmake/protocol";
-import { normalizeAndHashManifest, sha256Hex } from "@pressmake/protocol/node";
+import { normalizeAndHashManifest, sha256FileStreaming, sha256Hex, verifyBuiltArtifactOnDisk } from "@pressmake/protocol/node";
 import { LocalCasStore, LocalLedger, SandboxViolationError } from "@pressmake/core";
+import { startSealedArtifactServer } from "@pressmake/playtest/kernel";
 import { DraftPreviewManager } from "./dev-preview.js";
 import { STUDIO_TEMPLATE_CATALOG } from "./engine-catalog.js";
 import { deriveProjectPreviewPort } from "./host/project-helpers.js";
 import { StudioHost } from "./host.js";
 import { createStudioEngineAdapter } from "./project-lifecycle.js";
+import { CompilationReceiptCache } from "./session/compilation-receipt-cache.js";
+
+vi.mock("node:fs/promises", async (original) => {
+  const fs = await original<typeof import("node:fs/promises")>();
+  return { ...fs, copyFile: vi.fn(fs.copyFile) };
+});
+
+vi.mock("@pressmake/protocol/node", async (original) => {
+  const node = await original<typeof import("@pressmake/protocol/node")>();
+  return { ...node, sha256FileStreaming: vi.fn(node.sha256FileStreaming), verifyBuiltArtifactOnDisk: vi.fn(node.verifyBuiltArtifactOnDisk) };
+});
+
+vi.mock("@pressmake/playtest/kernel", async (original) => {
+  const kernel = await original<typeof import("@pressmake/playtest/kernel")>();
+  return { ...kernel, startSealedArtifactServer: vi.fn(kernel.startSealedArtifactServer) };
+});
 
 function latch() {
   let resolve!: () => void;
@@ -141,6 +158,7 @@ describe("DraftPreviewManager", () => {
   const managers: DraftPreviewManager[] = [];
 
   afterEach(async () => {
+    vi.clearAllMocks();
     while (managers.length > 0) {
       await managers.pop()!.stop();
     }
@@ -173,6 +191,106 @@ describe("DraftPreviewManager", () => {
 
     return { root, workspaceDir, store, ledger, engine, baseSourceRev };
   }
+
+  it("hands off exactly the verified cache destination, retaining the independent seal for arbitrary engine output", async () => {
+    const { store, ledger, engine, baseSourceRev, root } = await setupFixture();
+    const manager = new DraftPreviewManager();
+    managers.push(manager);
+    const cache = new CompilationReceiptCache();
+    const params = {
+      projectId: "proj-draft", projectSessionId: "sess-cache", baseRevision: null, baseSourceRev, store, engine,
+      profile: { defaultSeed: 77, defaultSceneId: "garden-glade" }, frameAncestorsOrigin: "pressmake://workbench",
+    };
+    const external = path.join(await realpath(root), "external-output");
+    const build = engine.build.bind(engine);
+    const start = vi.mocked(startSealedArtifactServer);
+    try {
+      engine.build = (dir, _out, limits) => build(dir, external, limits);
+      await manager.buildAndStartDraftPreview(params);
+      const sealed = start.mock.calls[0]![0];
+      expect(sealed.outDir).not.toBe(external);
+      expect(vi.mocked(verifyBuiltArtifactOnDisk).mock.calls.map(([a]) => a.outDir)).toEqual([external, sealed.outDir]);
+      for (const file of sealed.manifest.files) {
+        const to = path.join(sealed.outDir, file.path);
+        expect(copyFile).toHaveBeenCalledWith(path.join(external, file.path), to);
+        expect(sha256FileStreaming).toHaveBeenCalledWith(to, expect.any(AbortSignal));
+      }
+      expect(await readFile(path.join(external, "index.html"), "utf8")).toContain("baseline-v1");
+
+      engine.build = build;
+      const cached = { ...params, compilationCache: cache };
+      await manager.buildAndStartDraftPreview(cached);
+      const compile = vi.spyOn(cache, "validateAndBuildWithReceipt");
+      vi.clearAllMocks();
+      const hot = await manager.buildAndStartDraftPreview(cached);
+      if (hot.superseded) throw new Error("Expected cache hit");
+      const result = await compile.mock.results[0]!.value;
+      const outDir = compile.mock.calls[0]![2];
+      expect(result.cacheHit).toBe(true);
+      expect(result.io).toMatchObject({
+        cacheValidation: { count: 1 }, materializeCopy: { count: 1 }, destinationVerification: { count: 1 },
+      });
+      expect(start.mock.calls[0]![0].outDir).toBe(outDir);
+      expect(verifyBuiltArtifactOnDisk).toHaveBeenCalledTimes(2);
+      expect(vi.mocked(verifyBuiltArtifactOnDisk).mock.calls[1]![0].outDir).toBe(outDir);
+      const sealPrefix = path.join(path.dirname(outDir), "tmp", "sealed-");
+      expect(vi.mocked(copyFile).mock.calls.filter(([src, dst]) =>
+        String(src).startsWith(outDir) || String(dst).startsWith(sealPrefix))).toEqual([]);
+      expect(vi.mocked(sha256FileStreaming).mock.calls.filter(([file]) => file.startsWith(sealPrefix))).toEqual([]);
+      expect(hot.artifactDigestHex).toBe(sealed.artifactDigestHex);
+      expect(hot.warnings).toEqual(["DRAFT_WARN: Draft advisory", "engine-warn"]);
+      await expect(access(outDir)).rejects.toMatchObject({ code: "ENOENT" });
+      await cache.dispose();
+      expect(await (await fetch(hot.baseUrl)).text()).toContain("baseline-v1");
+    } finally {
+      await cache.dispose();
+      ledger.close();
+    }
+  });
+
+  it("keeps a cached preview until a live lease acknowledges the buffered replacement", async () => {
+    const { store, ledger, engine, baseSourceRev } = await setupFixture();
+    const manager = new DraftPreviewManager();
+    managers.push(manager);
+    const cache = new CompilationReceiptCache();
+    const params = {
+      projectId: "proj-draft", projectSessionId: "sess-ack", baseRevision: null, baseSourceRev, store, engine,
+      profile: { defaultSeed: 77, defaultSceneId: "garden-glade" }, frameAncestorsOrigin: "pressmake://workbench",
+      compilationCache: cache,
+    };
+    try {
+      const active = await manager.buildAndStartDraftPreview(params);
+      if (active.superseded) throw new Error("Expected a working preview");
+      const pending = { ...params, deferActivation: true };
+      const abort = new AbortController();
+      const cancelled = await manager.buildAndStartDraftPreview({ ...pending, signal: abort.signal });
+      if (cancelled.superseded) throw new Error("Expected a buffered candidate");
+      abort.abort();
+      expect(await manager.settleCandidate(params.projectSessionId, cancelled.draftGeneration, true)).toBe(false);
+      await expect(fetch(cancelled.baseUrl)).rejects.toThrow();
+      expect(manager.getActiveDraft()?.baseUrl).toBe(active.baseUrl);
+
+      let eligible = true;
+      const expired = await manager.buildAndStartDraftPreview({ ...pending, canPublish: () => eligible });
+      if (expired.superseded) throw new Error("Expected a buffered candidate");
+      eligible = false;
+      expect(await manager.settleCandidate(params.projectSessionId, expired.draftGeneration, true)).toBe(false);
+      await expect(fetch(expired.baseUrl)).rejects.toThrow();
+      expect((await fetch(active.baseUrl)).status).toBe(200);
+
+      const ready = await manager.buildAndStartDraftPreview(pending);
+      if (ready.superseded) throw new Error("Expected a buffered candidate");
+      expect(cache.getStats().combinedCacheHits).toBe(3);
+      await cache.dispose();
+      expect((await fetch(active.baseUrl)).status).toBe(200);
+      expect(await manager.settleCandidate(params.projectSessionId, ready.draftGeneration, true, ready.artifactDigestHex)).toBe(true);
+      expect(await (await fetch(ready.baseUrl)).text()).toContain("baseline-v1");
+      await expect(fetch(active.baseUrl)).rejects.toThrow();
+    } finally {
+      await cache.dispose();
+      ledger.close();
+    }
+  });
 
   it("builds and serves isolated edits drafts without mutating live workspace, CAS, or SQLite ledger", async () => {
     const { workspaceDir, store, ledger, engine, baseSourceRev } = await setupFixture();
@@ -393,7 +511,8 @@ describe("DraftPreviewManager", () => {
     const stageSource = vi.spyOn(LocalCasStore.prototype, "createIsolatedStagingFromSourceRev")
       .mockImplementation(async function (this: LocalCasStore, sourceRev, opts) {
         const staged = await original.call(this, sourceRev, opts);
-        const gate = gates.shift()!;
+        const gate = gates.shift();
+        if (!gate) return staged;
         if (opts?.signal) gate.signal = opts.signal;
         gate.started.resolve();
         await gate.release.promise;
