@@ -1,3 +1,4 @@
+import type { CoastResources } from "./resources";
 import * as T from "three/webgpu";
 import * as DSL from "three/tsl";
 const N = DSL as Record<string, any>;
@@ -6,23 +7,26 @@ const { texture, vec2, vec3, uniform } = N;
 const advection = uniform(new T.Vector2());
 let shadow: T.DataTexture | undefined;
 let noise: T.DataTexture | undefined;
-async function periodic(file: string, side: number, filter: T.MagnificationTextureFilter) {
-  const response = await fetch("./assets/" + file);
+async function periodic(file: string, side: number, resources: CoastResources) {
+  const response = await fetch("./assets/" + file, { signal: resources.signal });
   if (!response.ok) throw Error(file);
   const data = new Uint8Array(await response.arrayBuffer());
+  resources.signal.throwIfAborted();
   if (data.length !== side * side) throw Error("Invalid field " + file);
   const t = new T.DataTexture(data, side, side, T.RedFormat);
   t.wrapS = t.wrapT = T.RepeatWrapping;
-  t.minFilter = t.magFilter = filter;
+  t.minFilter = t.magFilter = T.NearestFilter;
   t.needsUpdate = true;
   t.name = file;
-  return t;
+  return resources.own(t);
 }
-export async function prepareSky() {
-  [shadow, noise] = await Promise.all([
-    periodic("transmittance.bin", 1024, T.NearestFilter),
-    periodic("blue-noise.bin", 128, T.NearestFilter),
+export async function prepareSky(resources: CoastResources) {
+  const fields = await Promise.all([
+    periodic("transmittance.bin", 1024, resources),
+    periodic("blue-noise.bin", 128, resources),
   ]);
+  resources.signal.throwIfAborted();
+  [shadow, noise] = fields;
 }
 export function cloudLight(pos: any) {
   if (!shadow) return N.float(1);
@@ -44,8 +48,6 @@ export function updateDeck(t: number) {
   advection.value.set(t * -0.00146, t * 0.00038);
 }
 export function clearDeck() {
-  shadow?.dispose();
-  noise?.dispose();
   shadow = noise = undefined;
 }
 

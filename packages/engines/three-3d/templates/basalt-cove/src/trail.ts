@@ -258,7 +258,10 @@ export function course(world: T.Scene, h: Terrain, maps: Record<string, T.Textur
       runLength.value = rope.scale.y = d.hitch.distanceTo(end);
     }
   }
-  return { step, pose, reset, anchors };
+  function inheritTracks(previous: { tracks: Ribbon[] }) {
+    tracks.forEach((track, i) => track.inherit(previous.tracks[i]));
+  }
+  return { step, pose, reset, anchors, tracks, inheritTracks };
 }
 
 // Each wheel owns a continuous centreline with shared cross-sections. The first
@@ -314,6 +317,12 @@ class Ribbon {
     const marks = new T.Mesh(this.geometry, m);
     marks.frustumCulled = false;
     scene.add(marks);
+  }
+  inherit(previous: Ribbon) {
+    this.samples = previous.samples.slice();
+    this.interrupted = previous.interrupted;
+    this.missed = previous.missed;
+    this.changed = true;
   }
   reset() {
     this.samples.length = 0;

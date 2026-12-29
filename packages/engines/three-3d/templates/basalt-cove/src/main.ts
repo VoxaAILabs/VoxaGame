@@ -11,7 +11,9 @@ import * as T from "three/webgpu";
 import { Spindrift, Sound } from "./effects";
 import { compactCoast, softwareRasterizer } from "./compact";
 import { lab } from "./coast";
-import { Drive, clamp, dt } from "./physics";
+import { CoastResources } from "./resources";
+import { canUpgrade, precompile } from "./upgrade";
+import { bindFacies, Drive, clamp, dt } from "./physics";
 import { Ocean, clock } from "./sea";
 import { createVoxaPlayRuntime, type PlayDeclarations } from "@pressmake/game-sdk/voxa-play";
 import declarations from "./voxa-play.json";
@@ -90,36 +92,53 @@ async function boot() {
   const compact = assets.has("assets/drive-delta.u8z") &&
     (software || override === "1" || (override !== "0" && (remote || embedded)));
   renderer.shadowMap.enabled = !compact;
-  const detail = compact ? undefined : await lab(renderer, gpu, assets);
-  const { world, maps, terrainY, hull, profile, pose, key, anchors, waymarks } = detail ?? await compactCoast();
-  const trail = course(world, terrainY, maps, anchors);
-  let race = new Run();
-  const pool = detail?.pool;
-  const ocean = detail ? new Ocean(detail.pool, detail.sky, maps) : undefined;
-  if (ocean && detail) {
-    inlandWater(ocean, detail.bed, detail.sky, maps);
-    lacquer(ocean, world, detail.sky);
+  async function buildCoast(resources: CoastResources, lowDetail: boolean, profile?: Drive["profile"]) {
+    const detail = lowDetail ? undefined : await lab(renderer, gpu, assets, resources, profile);
+    const coast = detail ?? await compactCoast(resources);
+    const { world, maps, terrainY, anchors } = coast;
+    const trail = course(world, terrainY, maps, anchors);
+    let ocean: Ocean | undefined, sprayFX: Spindrift | undefined;
+    if (detail) {
+      await resources.checkpoint();
+      ocean = await Ocean.create(detail.pool, detail.sky, resources);
+      resources.track(ocean.scene);
+      resources.own(ocean.bottom);
+      resources.own(ocean.mirror);
+      if (ocean.cinema) resources.own(ocean.cinema);
+      await resources.checkpoint();
+      inlandWater(ocean, detail.bed, detail.sky, maps);
+      lacquer(ocean, world, detail.sky);
+      sprayFX = new Spindrift(ocean, detail.pool, detail.sky, maps);
+    }
+    return { ...coast, resources, trail, detail, pool: detail?.pool, ocean, sprayFX };
   }
-  const sprayFX = ocean && detail ? new Spindrift(ocean, detail.pool, detail.sky, maps) : undefined;
+  let active = await buildCoast(new CoastResources(false), compact);
+  bindFacies(active.facies);
+  let pending: CoastResources | undefined;
+  let race = new Run();
   const audio = new Sound();
 
   const camera = new T.PerspectiveCamera(48, 1, 0.16, 5400);
   camera.layers.enable(1);
   const canvas = renderer.domElement as HTMLCanvasElement;
-  const probe = registerSceneProbe({
-    renderer,
-    scene: world,
-    camera,
-    sunLight: key,
-    look: "standard-pbr",
-    getHeroObject: () => world.getObjectByName("Chassis"),
-    getLighting: () => ({
-      backend: gpu ? "webgpu" : "webgl2",
-      iblSource: world.environment?.name || (compact ? "none" : "wasteland_clouds_puresky"),
-      bloomEnabled: false,
-      shadowMapSize: compact ? 0 : key.shadow.mapSize.x,
-    }),
-  });
+  function registerProbe() {
+    const { world, key, detail } = active;
+    return registerSceneProbe({
+      renderer,
+      scene: world,
+      camera,
+      sunLight: key,
+      look: "standard-pbr",
+      getHeroObject: () => world.getObjectByName("Chassis"),
+      getLighting: () => ({
+        backend: gpu ? "webgpu" : "webgl2",
+        iblSource: world.environment?.name || "none",
+        bloomEnabled: false,
+        shadowMapSize: detail ? key.shadow.mapSize.x : 0,
+      }),
+    });
+  }
+  let probe = registerProbe();
   root.replaceChildren(canvas);
   root.dataset.backend = gpu ? "webgpu" : "webgl2";
   const hud = document.createElement("section");
@@ -184,7 +203,7 @@ async function boot() {
   let playing = false,
     tick = 0,
     seed = Number(params.get("seed") ?? 42),
-    d = new Drive(terrainY, hull, profile),
+    d = new Drive(active.terrainY, active.hull, active.profile),
     demo = false,
     time = 0,
     mode = 0,
@@ -235,7 +254,7 @@ async function boot() {
     camera.updateProjectionMatrix();
     renderer.setPixelRatio(density);
     renderer.setSize(w, h);
-    ocean?.resize(w * density, h * density);
+    active.ocean?.resize(w * density, h * density);
   }
   resize();
   const on = (target: EventTarget, type: string, fn: (e: any) => void) =>
@@ -252,7 +271,7 @@ async function boot() {
     }
   }
   function reset(next = seed, auto = true) {
-    ocean?.cinema?.dof();
+    active.ocean?.cinema?.dof();
     seed = next;
     tick = time = accum = 0;
     last = performance.now();
@@ -261,11 +280,11 @@ async function boot() {
     playing = false;
     id("go").hidden = false;
     hud.classList.remove("drive");
-    d = new Drive(terrainY, hull, profile);
+    d = new Drive(active.terrainY, active.hull, active.profile);
     rebase();
     race = new Run();
-    trail.reset();
-    pool?.reset();
+    active.trail.reset();
+    active.pool?.reset();
     snap = true;
     pan.setScalar(0);
     angle = 0.43;
@@ -274,7 +293,7 @@ async function boot() {
 
     mode = 0;
     spray.length = 0;
-    sprayFX?.reset();
+    active.sprayFX?.reset();
 
     audio.reset();
     if (auto) start();
@@ -288,7 +307,7 @@ async function boot() {
     reset();
     demo = true;
     race = new Run(true);
-    d = new Drive(terrainY, hull, profile, 52, -59, Math.PI);
+    d = new Drive(active.terrainY, active.hull, active.profile, 52, -59, Math.PI);
     rebase();
   }
   function drop() {
@@ -453,7 +472,7 @@ async function boot() {
       s = clamp((52 - d.car.p.x) * 0.095 - heading.x * 1.7, -1, 1);
       if (tick > 1600) takeOver();
     }
-    trail.step(d, keys.has("KeyQ") || (demo && tick > 592 && tick < 747));
+    active.trail.step(d, keys.has("KeyQ") || (demo && tick > 592 && tick < 747));
     visuals.before(d);
     d.step(t, s, b, demo ? 1 : tuning.steeringResponse);
     visuals.after(d);
@@ -467,6 +486,7 @@ async function boot() {
   }
   function frame(delta: number) {
     if (disposed) return;
+    const { world, terrainY, pose, waymarks, trail, sprayFX, pool, ocean, detail } = active;
     time += delta;
     if (playing) {
       accum += delta;
@@ -747,26 +767,11 @@ async function boot() {
     events.abort();
     bridge.dispose();
     unregisterSceneProbe(probe);
-    sprayFX?.drops.material.map?.dispose();
-    pool?.dispose();
+    pending?.dispose();
+    active.resources.dispose();
     clearDeck();
+    bindFacies(undefined);
     audio.close();
-    world.environment?.dispose();
-    for (const scene of ocean ? [world, ocean.scene] : [world])
-      scene.traverse((o) => {
-        if (o instanceof T.Mesh) {
-          if (o instanceof T.InstancedMesh) o.dispose();
-          o.geometry.dispose();
-          o.material.dispose();
-        }
-      });
-    key.shadow.dispose();
-    ocean?.cinema?.dispose();
-    ocean?.mirror.dispose();
-    ocean?.bottom.dispose();
-    detail?.arch.dispose();
-    detail?.sky.dispose();
-    for (const a of Object.values(maps)) a.dispose();
     renderer.dispose();
     root.replaceChildren();
     Reflect.deleteProperty(window, "cove");
@@ -831,8 +836,8 @@ async function boot() {
       film: Object.freeze({
         solveTrack,
         dof: (focusM = 1, aperture = 0) => {
-          if (!ocean?.cinema && aperture) throw Error("Film optics require WebGPU");
-          ocean?.cinema?.dof(focusM, aperture);
+          if (!active.ocean?.cinema && aperture) throw Error("Film optics require WebGPU");
+          active.ocean?.cinema?.dof(focusM, aperture);
         },
         read: () => gyro.sample(camera),
         // Smooth swept clearance query for authoring a path before shooting.
@@ -840,11 +845,11 @@ async function boot() {
         clearance: (x: number, z: number, margin = 0.4) => {
           let sum = 0;
           for (const dx of [-0.38, 0, 0.38])
-            for (const dz of [-0.38, 0, 0.38]) sum += Math.exp(7 * Math.max(0, terrainY(x + dx, z + dz)));
+            for (const dz of [-0.38, 0, 0.38]) sum += Math.exp(7 * Math.max(0, active.terrainY(x + dx, z + dz)));
           return margin + Math.log(sum) / 7;
         },
         direct: (fn?: Director, omega?: number, snap?: boolean) => {
-          if (!fn) ocean?.cinema?.dof();
+          if (!fn) active.ocean?.cinema?.dof();
           gyro.set(fn, omega, snap);
         },
         scale: (factor: 1 | 2) => {
@@ -865,20 +870,20 @@ async function boot() {
       get race() {
         return race;
       },
-      trail,
+      get trail() { return active.trail; },
       position: (x: number, z: number, yaw: number) => {
         reset();
-        d = new Drive(terrainY, hull, profile, x, z, yaw);
+        d = new Drive(active.terrainY, active.hull, active.profile, x, z, yaw);
         rebase();
       },
       renderer,
-      pool,
-      world,
-      sprayFX,
+      get pool() { return active.pool; },
+      get world() { return active.world; },
+      get sprayFX() { return active.sprayFX; },
       audio,
-      ocean,
+      get ocean() { return active.ocean; },
       camera,
-      terrainY,
+      get terrainY() { return active.terrainY; },
       frame,
       step,
       run,
@@ -900,6 +905,54 @@ async function boot() {
   ready = true;
   play?.notifyFirstFrame(canvas.clientWidth, canvas.clientHeight, canvas);
   play?.notifyInputReady();
+  async function upgrade() {
+    if (disposed || !canUpgrade() || typeof renderer.compileAsync !== "function") return;
+    const resources = new CoastResources(true);
+    pending = resources;
+    try {
+      const next = await buildCoast(resources, false, active.profile);
+      resources.signal.throwIfAborted();
+      const { detail, ocean } = next;
+      if (!detail || !ocean) throw Error("Incomplete coast");
+      ocean.resize(root.clientWidth * density, root.clientHeight * density);
+      detail.pose(visuals.view);
+      detail.focus(camera);
+      await precompile(renderer, camera, detail, ocean, resources, visuals.view);
+      resources.signal.throwIfAborted();
+
+      // Commit between frames. The solver, interpolator, inputs and camera stay live.
+      ocean.resize(root.clientWidth * density, root.clientHeight * density);
+      const previous = active;
+      next.trail.inheritTracks(previous.trail);
+      next.waymarks.visible = race.active && !race.finish;
+      next.pose(visuals.view, time);
+      next.trail.pose(visuals.view, time);
+      detail.focus(camera);
+      active = next;
+      bindFacies(active.facies);
+      // The baked contact profile and its cage already match the full chassis.
+      for (const body of [d, visuals.previous, visuals.current, visuals.view]) {
+        body.terrainY = active.terrainY;
+        body.hull = active.hull;
+      }
+      renderer.shadowMap.enabled = true;
+      unregisterSceneProbe(probe);
+      probe = registerProbe();
+      previous.resources.dispose();
+    } catch {
+      // Detail is optional. Cancel sibling loads and keep the compact coast playable.
+      if (!disposed && active.resources !== resources) {
+        resources.dispose();
+        clearDeck();
+      }
+    } finally {
+      pending = undefined;
+    }
+  }
+  if (compact && override !== "1" && gpu && !software) {
+    const timer = window.setTimeout(() => void upgrade(), 1500);
+    events.signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
+  }
   function loop(now: number) {
     if (disposed) return;
     if (!paused && !manual && !credits.open) frame(clamp((now - last) / 1000, 0, 0.1));

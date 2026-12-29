@@ -1,8 +1,8 @@
 import { driver } from "./driver";
-import { loadFields } from "./field";
+import { decodeSky, loadFields, surveyGrid } from "./field";
 import { prepareSky, daylight, skyRadiance } from "./weather";
 import { stopSignal } from "./sea";
-import { bindFacies } from "./physics";
+import type { CoastResources } from "./resources";
 import { cobbles, bentGrass } from "./shingle";
 import { seascape } from "./horizon";
 import { route } from "./trail";
@@ -12,7 +12,6 @@ import { bodyProfile, underbody } from "./driveline";
 import * as T from "three/webgpu";
 import * as DSL from "three/tsl";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
-import { EXRLoader } from "three/addons/loaders/EXRLoader.js";
 import { clamp, Drive, Terrain } from "./physics";
 import {
   lampL,
@@ -31,21 +30,30 @@ const V = T.Vector3,
   A = "./assets/",
   N = DSL as Record<string, any>;
 const loader = new GLTFLoader();
-export async function unpack(file: string, packed: boolean) {
-  if (!packed) {
-    const r = await fetch(A + file);
-    if (!r.ok) throw Error(file);
-    return r.arrayBuffer();
-  }
-  const r = await fetch(A + file + ".u8z");
+export async function unpack(file: string, packed: boolean, signal?: AbortSignal) {
+  const r = await fetch(A + file + (packed ? ".u8z" : ""), { signal });
   if (!r.ok || !r.body) throw Error(file);
-  return new Response(r.body.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
+  if (!packed) return r.arrayBuffer();
+  return new Response(r.body.pipeThrough(new DecompressionStream("gzip"), { signal })).arrayBuffer();
 }
-async function load(file: string, packed: boolean) {
-  const model = ["atlas", "headlands", "coastal_cliff_02"].includes(file)
-    ? await loader.parseAsync(await unpack(file + ".glb", packed), A)
-    : await loader.loadAsync(A + file + ".glb");
-  return model.scene;
+async function load(file: string, packed: boolean, resources: CoastResources) {
+  const compressed = packed && ["atlas", "headlands", "coastal_cliff_02"].includes(file);
+  const bytes = await unpack(file + ".glb", compressed, resources.signal);
+  await resources.checkpoint();
+  const { scene } = await loader.parseAsync(bytes, A);
+  resources.track(scene);
+  return scene;
+}
+async function radiance(file: string, resources: CoastResources) {
+  const bytes = await unpack(file, false, resources.signal);
+  await resources.checkpoint();
+  const image = await decodeSky(bytes, resources);
+  resources.signal.throwIfAborted();
+  const t = resources.own(new T.DataTexture(image.data, image.width, image.height, image.format, image.type));
+  t.colorSpace = image.colorSpace;
+  t.minFilter = t.magFilter = T.LinearFilter;
+  t.needsUpdate = true;
+  return t;
 }
 export function random(seed: number) {
   return () => {
@@ -53,29 +61,31 @@ export function random(seed: number) {
     return seed / 4294967296;
   };
 }
-export async function lab(renderer: T.WebGPURenderer, gpu: boolean, assets: Set<string>) {
+export async function lab(
+  renderer: T.WebGPURenderer, gpu: boolean, assets: Set<string>,
+  resources: CoastResources, bakedProfile?: Drive["profile"],
+) {
   // The original uncompressed set can also be used with its own provenance file.
   const packed = assets.has("assets/atlas.glb.u8z");
-  const maps: Record<string, T.Texture> = {},
-    tex = new T.TextureLoader();
+  const { maps, signal, world } = resources;
   const files = ["rock", "shore", "sand"]
     .flatMap((k) => [k, k + "N", k + "P"])
     .filter((k) => k !== "sandN")
     .concat("moor", "moorN", "block", "face", "bedding", "beddingN");
   const [car, block, cliff, sky, ibl, bin, chip, scans, strata, scree, westfjords] = await Promise.all([
-    load("atlas", packed),
-    load("boulder_01", packed),
-    load("coastal_cliff_02", packed),
-    new EXRLoader().loadAsync(A + (gpu && assets.has("assets/sky-8k.exr") ? "sky-8k.exr" : "sky.exr")),
-    new EXRLoader().loadAsync(A + "illumination.exr"),
-    unpack("shelf.bin", packed),
-    load("chip", packed),
-    load("headlands", packed),
-    unpack("faults.bin", packed),
-    fetch(A + "scree.bin").then((r) => r.arrayBuffer()),
-    unpack("westfjords.bin", packed),
-    gpu ? loadFields(maps, packed ? 1280 : 4096) : null,
-    prepareSky(),
+    load("atlas", packed, resources),
+    load("boulder_01", packed, resources),
+    load("coastal_cliff_02", packed, resources),
+    radiance(gpu && assets.has("assets/sky-8k.exr") ? "sky-8k.exr" : "sky.exr", resources),
+    radiance("illumination.exr", resources),
+    unpack("shelf.bin", packed, signal),
+    load("chip", packed, resources),
+    load("headlands", packed, resources),
+    unpack("faults.bin", packed, signal),
+    unpack("scree.bin", false, signal),
+    unpack("westfjords.bin", packed, signal),
+    gpu ? loadFields(resources, packed ? 1280 : 4096) : null,
+    prepareSky(resources),
     Promise.all(
       [...files, "optics", "surf", "lace"].map(async (k) => {
         if (gpu && /^(?:rock|sand|shore|moor)[PN]?$/.test(k)) return;
@@ -84,7 +94,17 @@ export async function lab(renderer: T.WebGPURenderer, gpu: boolean, assets: Set<
           bedding: "cliff_side_diff",
           beddingN: "cliff_side_nor_gl",
         };
-        const t = (maps[k] = await tex.loadAsync(A + (gpu && native[k] ? native[k] + "_4k" : k) + ".jpg"));
+        const file = (gpu && native[k] ? native[k] + "_4k" : k) + ".jpg";
+        const r = await fetch(A + file, { signal });
+        if (!r.ok) throw Error(file);
+        const image = await createImageBitmap(await r.blob(), { colorSpaceConversion: "none" });
+        if (signal.aborted) {
+          image.close();
+          signal.throwIfAborted();
+        }
+        const t = (maps[k] = new T.Texture(image));
+        t.addEventListener("dispose", () => image.close());
+        t.needsUpdate = true;
         t.wrapS = t.wrapT = T.RepeatWrapping;
         t.flipY = false;
         t.anisotropy = /^(surf|lace|optics)$/.test(k) ? 2 : 16;
@@ -93,7 +113,7 @@ export async function lab(renderer: T.WebGPURenderer, gpu: boolean, assets: Set<
       }),
     ),
   ]);
-  const world = new T.Scene();
+  await resources.checkpoint();
   sky.name = "kloppenheim_06_puresky";
   sky.colorSpace = T.LinearSRGBColorSpace;
   sky.wrapS = T.RepeatWrapping;
@@ -134,7 +154,7 @@ export async function lab(renderer: T.WebGPURenderer, gpu: boolean, assets: Set<
         dst[di + 3] = T.DataUtils.toHalfFloat(1);
       }
     }
-    const t = new T.DataTexture(dst, pw, ph, T.RGBAFormat, T.HalfFloatType);
+    const t = resources.own(new T.DataTexture(dst, pw, ph, T.RGBAFormat, T.HalfFloatType));
     t.colorSpace = T.LinearSRGBColorSpace;
     t.wrapS = T.RepeatWrapping;
     t.wrapT = T.ClampToEdgeWrapping;
@@ -171,9 +191,8 @@ export async function lab(renderer: T.WebGPURenderer, gpu: boolean, assets: Set<
     mask = new Uint8Array(bin),
     data = new Float32Array(n * n),
     facies = new Float32Array(4 * n * n);
-  const bed = new T.PlaneGeometry(140, 180, n - 1, n - 1);
-  bed.rotateX(-Math.PI / 2);
   for (let i = 0; i < n * n; i++) {
+    if (i % 65536 === 0) await resources.checkpoint();
     data[i] = raw[i * 2] / 1000;
     // Drainage cuts on the upper shoulders, outside the full wheel corridor.
     const x = (i % n) / sx - 70,
@@ -244,16 +263,15 @@ export async function lab(renderer: T.WebGPURenderer, gpu: boolean, assets: Set<
       const crest = 9.82 - 0.16 * (z - 76) + 0.042 * Math.sin(1.6 * x - 0.63 * z);
       data[i] -= fall * Math.max(0, data[i] - crest);
     }
-    bed.attributes.position.setY(i, data[i]);
     facies[i * 4] = mask[4 * i + 2] / 255;
     facies[i * 4 + 1] = mask[4 * i + 3] / 255;
     facies[i * 4 + 2] = mask[4 * n * n + 2 * i] / 255;
     facies[i * 4 + 3] = mask[4 * n * n + 2 * i + 1] / 255;
   }
+  const bed = await surveyGrid(resources, n, 140, 180, (i) => data[i]);
   bed.setAttribute("facies", new T.BufferAttribute(facies, 4));
   bed.setAttribute("relief", new T.BufferAttribute(new Uint8Array(strata), 4, true));
-  bed.computeVertexNormals();
-  bindFacies(facies);
+  await resources.checkpoint();
 
   const terrainY: Terrain = (x, z) => {
     const i = clamp((x + 70) * sx, 0, n - 1.001),
@@ -282,7 +300,8 @@ export async function lab(renderer: T.WebGPURenderer, gpu: boolean, assets: Set<
     coastWall = scan("coastal_cliff_01");
   const crags = [0, 1, 2].map((i) => scan("Crag" + i));
   const skerries = [0, 1, 2, 3, 4].map((i) => scan("Skerry" + i));
-  const updateLife = seascape(world, maps, sky, westfjords);
+  const updateLife = await seascape(resources, sky, westfjords);
+  await resources.checkpoint();
   for (const g of [archShape, ...crags]) {
     const a = g.attributes.position;
     const u = new T.BufferAttribute(new Float32Array(2 * a.count), 2);
@@ -293,7 +312,7 @@ export async function lab(renderer: T.WebGPURenderer, gpu: boolean, assets: Set<
   const gravelTransforms: T.Matrix4[] = [];
   const blocks: T.Mesh[] = [],
     far: T.Mesh[] = [];
-  function add(
+  async function add(
     geom: T.BufferGeometry,
     x: number,
     y: number,
@@ -418,6 +437,7 @@ export async function lab(renderer: T.WebGPURenderer, gpu: boolean, assets: Set<
         d *= 1.06;
       }
     }
+    await resources.checkpoint();
     const rock = new T.Mesh(geom);
     rock.position.set(x, y, z);
     rock.rotation.set(b, a, c, "YXZ");
@@ -440,6 +460,7 @@ export async function lab(renderer: T.WebGPURenderer, gpu: boolean, assets: Set<
       new V().fromBufferAttribute(verts, i).applyMatrix4(rock.matrixWorld),
     );
     for (let i = 0; i < idx.count; i += 3) {
+      if (i % 98304 === 0 && i) await resources.checkpoint();
       const a = points[idx.getX(i)],
         b = points[idx.getX(i + 1)],
         c = points[idx.getX(i + 2)];
@@ -489,14 +510,14 @@ export async function lab(renderer: T.WebGPURenderer, gpu: boolean, assets: Set<
   ]) {
     const x = localX - 49;
     const y = Math.abs(z) < 5 ? Math.max(1.44, baseAt(x, z) + h * 0.23) : baseAt(x, z) + h * 0.24;
-    add(roche, x, y, z, s, h, d, yaw, -0.12 + 0.24 * rng(), 0.14);
+    await add(roche, x, y, z, s, h, d, yaw, -0.12 + 0.24 * rng(), 0.14);
     for (let i = 0; i < 7; i++) {
       const a = rng() * 6.28,
         k = s * (0.105 + 0.32 * rng()),
         u = x + Math.cos(a) * s * 0.69,
         v = z + Math.sin(a) * d * 0.88;
       if (Math.abs(u + 49) < 4.4) continue;
-      add(
+      await add(
         gravel,
         u,
         Math.min(y, terrainY(u, v)) + k * 0.03,
@@ -510,11 +531,13 @@ export async function lab(renderer: T.WebGPURenderer, gpu: boolean, assets: Set<
       );
     }
   }
-  add(archShape, -49, 0, -1.7, 1, 1, 1, 0, 0, 0, true);
+  await add(archShape, -49, 0, -1.7, 1, 1, 1, 0, 0, 0, true);
+  await resources.checkpoint();
   const vault = far[far.length - 1];
   // Separate the next deterministic scatter field from this outcrop.
   for (let i = 0; i < 6 * 2 + 6 * 7 * 4 + 7 * 4 * 5; i++) rng();
   // Long exposures of the scanned cliff interleave with the edges of the capes.
+  await resources.checkpoint();
   const lines = route.concat([
     [-49, -10],
     [-45, -23],
@@ -547,7 +570,7 @@ export async function lab(renderer: T.WebGPURenderer, gpu: boolean, assets: Set<
     [-28, -7, 0.47, 0.42, 1.54],
   ]) {
     // Bury open-backed cliff scans against the rock mass.
-    add(cliffMesh, x, -2.8, z, w * 0.84, h * 0.9, w * 1.09, yaw, 0.063 * rng(), 0.11 * (rng() - 0.5));
+    await add(cliffMesh, x, -2.8, z, w * 0.84, h * 0.9, w * 1.09, yaw, 0.063 * rng(), 0.11 * (rng() - 0.5));
     for (let i = 0; i < 17; i++) {
       const u = (rng() - 0.5) * w * 39,
         v = (rng() - 0.5) * w * 13;
@@ -556,7 +579,7 @@ export async function lab(renderer: T.WebGPURenderer, gpu: boolean, assets: Set<
       const size = (1.35 + rng() * 4.4) * w;
       if (offset(dx, dz) < size + 4) continue;
       const y = Math.max(-1.32, baseAt(dx, dz) - 0.23 * size);
-      add(
+      await add(
         i % 5 ? gravel : roche,
         dx,
         y,
@@ -602,7 +625,7 @@ export async function lab(renderer: T.WebGPURenderer, gpu: boolean, assets: Set<
     // deterministic RNG state and retaining natural shoreline/talus scree at cliff feet.
     const perchedPimple = y > 3.1 && steep > 0.28 && r < 2.55;
     if (!perchedPimple) {
-      add(
+      await add(
         i % 8 || r < 1.4 ? gravel : roche,
         x,
         foundation - (0.128 + 0.183 * steep) * ht,
@@ -622,7 +645,7 @@ export async function lab(renderer: T.WebGPURenderer, gpu: boolean, assets: Set<
       const sH = rr * (0.61 + rng()),
         sYaw = rng() * 6.28;
       if (perchedPimple || offset(xx, zz) < 3 + rr) continue;
-      add(gravel, xx, baseAt(xx, zz) - rr * 0.18, zz, rr, sH, 0.73 * rr, sYaw, 0.23, 0.16);
+      await add(gravel, xx, baseAt(xx, zz) - rr * 0.18, zz, rr, sH, 0.73 * rr, sYaw, 0.23, 0.16);
     }
   }
   // Eroded toes at the landward ends of the exposures.
@@ -636,7 +659,7 @@ export async function lab(renderer: T.WebGPURenderer, gpu: boolean, assets: Set<
     [60, -20, 2.86, 5.21, 3.84, -0.2],
     [42, -15, 2.24, 4.42, 2.68, 0.81],
   ]) {
-    add(roche, x, baseAt(x, z) - 0.15 * h, z, w, h, d, yaw, 0.08, 0.28);
+    await add(roche, x, baseAt(x, z) - 0.15 * h, z, w, h, d, yaw, 0.08, 0.28);
   }
   // Photogrammetric scarps. Place the open backs into the headlands, fractured
   // faces outwards. Nonuniform height and separate dips follow the coastal faults.
@@ -661,8 +684,8 @@ export async function lab(renderer: T.WebGPURenderer, gpu: boolean, assets: Set<
     [35, 6, -6, 7.3, 10.9, 6, 1.95, -0.13, -0.09],
     [28, 6, -10, 13.3, 10.4, 8.3, 1.91, -0.16, 0.21],
   ]) {
-    add(mountain, x, y - 1.12, z, w, h * 0.927, d, yaw, dip, roll);
-    add(
+    await add(mountain, x, y - 1.12, z, w, h * 0.927, d, yaw, dip, roll);
+    await add(
       crags[Math.abs(Math.trunc(x + z)) % 3],
       x - 0.83,
       y - 0.4,
@@ -688,7 +711,7 @@ export async function lab(renderer: T.WebGPURenderer, gpu: boolean, assets: Set<
     [-40, -1, -5, 7, 7.1, 6, -1.67],
     [31, 2, 25, 9, 10, 8, 2.16],
   ])
-    add(
+    await add(
       crags[Math.abs(Math.trunc(z)) % 3],
       x,
       y - 2.71,
@@ -707,7 +730,7 @@ export async function lab(renderer: T.WebGPURenderer, gpu: boolean, assets: Set<
     [-13, 2, 35, 31, 8, 9, -0.64],
     [27, 1, 19, 31, 9, 10, 1.49],
   ])
-    add(coastWall, x, y - (x === -29 ? 6 : 3.85), z, w, h * 0.78, d, a, -0.06, 0.055);
+    await add(coastWall, x, y - (x === -29 ? 6 : 3.85), z, w, h * 0.78, d, a, -0.06, 0.055);
   // Cover the headland and east wall with interlocking basalt buttresses.
   for (const [ci, x, y, z, w, h, d, yaw, dip, roll] of [
     [0, -14.8, 3.8, 11.4, 15.8, 15.6, 13.0, 0.52, -0.05, 0.07],
@@ -750,7 +773,7 @@ export async function lab(renderer: T.WebGPURenderer, gpu: boolean, assets: Set<
     [1, -30.6, -1.6, -21.4, 9.2, 6.2, 8.6, 0.64, 0.0, 0.0],
     [2, -36.2, -1.6, 4.2, 8.6, 5.8, 7.8, -0.52, 0.0, 0.0],
   ]) {
-    add(crags[ci], x, y, z, w, h, d, yaw, dip, roll);
+    await add(crags[ci], x, y, z, w, h, d, yaw, dip, roll);
   }
   // Closed outcrops, with buried roots. The old open coastal survey sheet
   // bridged ravines on steep faces and left unsupported fragments at the water.
@@ -765,7 +788,7 @@ export async function lab(renderer: T.WebGPURenderer, gpu: boolean, assets: Set<
     [40, 11, 6.7, 3.4, 1.21],
     [34, 47, 7, 3.5, -0.52],
   ]) {
-    add(skerries[3], x, baseAt(x, z) - h * 0.62, z, w, h, w * 0.77, a, 0.09, -0.14);
+    await add(skerries[3], x, baseAt(x, z) - h * 0.62, z, w, h, w * 0.77, a, 0.09, -0.14);
   }
   // Spalls at the springings, clustered where the tide uncovers the footing.
   const spalls = random(7806);
@@ -775,7 +798,7 @@ export async function lab(renderer: T.WebGPURenderer, gpu: boolean, assets: Set<
       const x = -49 + side * (3.22 + 1.62 * spalls() + 0.46 * Math.sin(z * 2.06));
       const r = 0.19 + 0.84 * spalls() ** 1.55;
       if (Math.abs(x + 49) < 2.96 + r * 0.44) continue;
-      add(
+      await add(
         gravel,
         x,
         -0.196 - 0.12 * r + 0.22 * spalls(),
@@ -808,7 +831,7 @@ export async function lab(renderer: T.WebGPURenderer, gpu: boolean, assets: Set<
         y = Math.min(0.04, Math.max(bottom - 0.14 * r, -0.58 + 0.31 * spalls()));
       // Ensure every exposed shoulder has a footing down to the seabed.
       const length = Math.min(r * 1.02, Math.max(r * (0.51 + spalls() * 0.67), y - bottom));
-      add(
+      await add(
         gravel,
         X,
         Math.min(y - length * 0.21, bottom + length * 0.22),
@@ -831,13 +854,13 @@ export async function lab(renderer: T.WebGPURenderer, gpu: boolean, assets: Set<
     [42.2, 48.56, 2.3, 3.18, 0.22],
   ]) {
     const base = baseAt(x, z);
-    add(roche, x, base - 0.12, z, w, w * 0.72, d, dip, dip * 0.71, 0.42);
+    await add(roche, x, base - 0.12, z, w, w * 0.72, d, dip, dip * 0.71, 0.42);
     for (let i = 0; i < 18; i++) {
       const X = x + w * (spalls() - 0.5) * 1.42,
         Z = z + d * (spalls() - 0.5) * 1.79;
       const size = 0.24 + 1.33 * spalls() ** 1.4;
       if (offset(X, Z) < 3.46 + 0.95 * size) continue;
-      add(
+      await add(
         gravel,
         X,
         baseAt(X, Z) - size * 0.11,
@@ -854,6 +877,7 @@ export async function lab(renderer: T.WebGPURenderer, gpu: boolean, assets: Set<
   // Fan-shaped collapses along fissures and the outer shoulders.
   const debris = random(97013);
   for (let i = 0; i < 306; i++) {
+    await resources.checkpoint();
     const seg = 1 + Math.floor(debris() * (route.length - 1)),
       t = debris(),
       [x0, z0] = route[seg - 1],
@@ -872,7 +896,7 @@ export async function lab(renderer: T.WebGPURenderer, gpu: boolean, assets: Set<
       const y = baseAt(X, Z);
       if (y < -1.7 || offset(X, Z) < 3.29 + 1.04 * r) continue;
       const high = r * (0.49 + debris() * 0.95);
-      add(
+      await add(
         gravel,
         X,
         y - high * (0.15 + 0.193 * debris()),
@@ -887,7 +911,9 @@ export async function lab(renderer: T.WebGPURenderer, gpu: boolean, assets: Set<
     }
   }
   // Accessible natural anchor boulders at the edge of each recovery zone.
-  const anchors = [
+  await resources.checkpoint();
+  const anchors: T.Vector3[] = [];
+  for (const [x, z] of [
     [47.3, -30],
     [56.7, -19],
     [47.6, -9],
@@ -903,11 +929,12 @@ export async function lab(renderer: T.WebGPURenderer, gpu: boolean, assets: Set<
     [29, 70],
     [-19, 66],
     [53, 36],
-  ].map(([x, z], i) => {
+  ]) {
+    const i = anchors.length;
     const y = Math.max(-0.21, terrainY(x, z));
-    add(roche, x, y + 0.35, z, 1.04, 1.97, 0.79, i * 2.04, -0.08, 0.19);
-    return new V(x, y + 0.79, z);
-  });
+    await add(roche, x, y + 0.35, z, 1.04, 1.97, 0.79, i * 2.04, -0.08, 0.19);
+    anchors.push(new V(x, y + 0.79, z));
+  }
   // These are welded, closed crags. Their roots extend beneath the complete
   // valley floor, including the low shelves of the south hairpin.
   for (const [i, x, z, w, h, d, yaw] of [
@@ -920,20 +947,20 @@ export async function lab(renderer: T.WebGPURenderer, gpu: boolean, assets: Set<
     [2, -7.6, 16.1, 13.74, 14.18, 10.44, -0.71],
     [0, -25.4, 31.42, 12.47, 14.26, 11.23, 0.25],
   ])
-    add(crags[i], x, -1.83, z, w, h, d, yaw, 0.032, -0.12);
-  add(crags[2], 43.03, 5.63, 24.19, 3.76, 3.77, 3.19, -0.832, 0.006, 0.03);
-  add(crags[0], 43.79, 5.83, 26.27, 3.62, 2.95, 2.44, 0.692, 0.043, -0.019);
+    await add(crags[i], x, -1.83, z, w, h, d, yaw, 0.032, -0.12);
+  await add(crags[2], 43.03, 5.63, 24.19, 3.76, 3.77, 3.19, -0.832, 0.006, 0.03);
+  await add(crags[0], 43.79, 5.83, 26.27, 3.62, 2.95, 2.44, 0.692, 0.043, -0.019);
   // Shield the exposed seam on the west crown with a contiguous ledge.
-  add(crags[0], -6.8, 5.46, 13.27, 10, 8.73, 8, -0.63, -0.05, 0.08);
-  add(crags[2], -9.32, 8.1, 14.11, 8.48, 9.28, 7.19, -0.83, 0.031, -0.129);
-  add(skerries[2], -6.65, 7.56, 14.21, 6.16, 9.98, 5.29, 1.14, 0.08, 0.114);
-  add(skerries[4], 19.8, 7.28, -60.9, 7.33, 3.82, 6.14, -1.14, -0.06, 0.16);
+  await add(crags[0], -6.8, 5.46, 13.27, 10, 8.73, 8, -0.63, -0.05, 0.08);
+  await add(crags[2], -9.32, 8.1, 14.11, 8.48, 9.28, 7.19, -0.83, 0.031, -0.129);
+  await add(skerries[2], -6.65, 7.56, 14.21, 6.16, 9.98, 5.29, 1.14, 0.08, 0.114);
+  await add(skerries[4], 19.8, 7.28, -60.9, 7.33, 3.82, 6.14, -1.14, -0.06, 0.16);
   // Tilted fracture bed at the north spit. Sit the roots below the road shoulder.
-  add(crags[0], 22.6, 0.57, -63.87, 3.66, 2.51, 2.36, -0.63, 0.23, -0.11);
-  add(skerries[3], 21.34, 1.31, -64.46, 2.88, 1.52, 1.93, -0.38, 0.31, -0.21);
-  add(crags[2], -41.72, 2.72, 35.29, 2.15, 2.29, 2.41, 1.87, 0.084, -0.15);
-  add(crags[1], -56.98, 8.09, 60.06, 4.35, 3.92, 3.51, 0.74, -0.12, 0.18);
-  add(crags[1], -43.06, 2.47, 34.38, 2.78, 2.61, 2.56, 0.74, -0.093, 0.24);
+  await add(crags[0], 22.6, 0.57, -63.87, 3.66, 2.51, 2.36, -0.63, 0.23, -0.11);
+  await add(skerries[3], 21.34, 1.31, -64.46, 2.88, 1.52, 1.93, -0.38, 0.31, -0.21);
+  await add(crags[2], -41.72, 2.72, 35.29, 2.15, 2.29, 2.41, 1.87, 0.084, -0.15);
+  await add(crags[1], -56.98, 8.09, 60.06, 4.35, 3.92, 3.51, 0.74, -0.12, 0.18);
+  await add(crags[1], -43.06, 2.47, 34.38, 2.78, 2.61, 2.56, 0.74, -0.093, 0.24);
   // Buried ledges at the breaks of slope. Keep the straight descent open.
   for (const [x, z, w, h, yaw] of [
     [-41.1, 39.6, 5.3, 2.5, 0.78],
@@ -957,8 +984,11 @@ export async function lab(renderer: T.WebGPURenderer, gpu: boolean, assets: Set<
     [-56.7, 43.8, 3.9, 2.45, -0.25],
     [-55.94, 46.6, 2.63, 1.43, 0.62],
   ])
-    add(crags[Math.floor(z) % 3], x, baseAt(x, z) - 0.49 * h, z, w, h, w * 0.71, yaw, 0.13, -0.12);
-  const pool = new Pool(renderer, terrainY, gpu, data, sky, facies, canopy, skyProbe);
+    await add(crags[Math.floor(z) % 3], x, baseAt(x, z) - 0.49 * h, z, w, h, w * 0.71, yaw, 0.13, -0.12);
+  await resources.checkpoint();
+  const pool = resources.own(new Pool(renderer, gpu, sky, skyProbe));
+  await pool.prepare(resources, data, facies, canopy);
+  await resources.checkpoint();
   impactSpray(world, pool, terrainY, maps);
   const rockMat = geology(maps, pool, "block"),
     cliffMat = geology(maps, pool, "cliff");
@@ -1084,9 +1114,11 @@ export async function lab(renderer: T.WebGPURenderer, gpu: boolean, assets: Set<
   world.add(shingle);
   const smooth = cobbles(world, maps);
   let vehicle: Drive | undefined;
+  await resources.checkpoint();
   const grassFocus = bentGrass(world, terrainY, offset, random(3611), baseAt, gpu);
   // Scattered angular chips in the ruts and along their verges, rooted in
   // the same elevation field as the tyres. Leave the grass banks unbuilt.
+  await resources.checkpoint();
   const fragments = new T.InstancedMesh(small, rockMat, 1070);
   const chips = random(1167);
   for (let i = 0; i < fragments.count; i++) {
@@ -1129,6 +1161,7 @@ export async function lab(renderer: T.WebGPURenderer, gpu: boolean, assets: Set<
   const placements = new Float32Array((granules.length / 5) * 16);
   const clusters = new Map<number, { x: number; z: number; indices: number[] }>();
   for (let i = 0; i < granules.length; i += 5) {
+    if (i % 20000 === 0) await resources.checkpoint();
     const gx = granules[i],
       gz = granules[i + 1];
     if (gx > -29 && gx < 7 && gz > 33 && gz < 46.3) continue;
@@ -1260,6 +1293,7 @@ export async function lab(renderer: T.WebGPURenderer, gpu: boolean, assets: Set<
   const blockSize = 100;
   for (let z = 0; z < n - 1; z += blockSize)
     for (let x = 0; x < n - 1; x += blockSize) {
+      await resources.checkpoint();
       const tile = new T.BufferGeometry(),
         index = [];
       for (const name of ["position", "normal", "uv", "facies", "relief"])
@@ -1367,6 +1401,7 @@ export async function lab(renderer: T.WebGPURenderer, gpu: boolean, assets: Set<
     (world.fog as T.FogExp2).density = 0.00112 / (1 + Math.max(0, at.y - 24) * 0.045);
     for (const update of patches) update(at);
   }
+  await resources.checkpoint();
   const stone = new T.Mesh(roche, rockMat);
   stone.scale.set(0.35, 0.391, 0.321);
   stone.castShadow = true;
@@ -1388,18 +1423,23 @@ export async function lab(renderer: T.WebGPURenderer, gpu: boolean, assets: Set<
       copy.material = new T.MeshBasicMaterial({ map: maps.block, color: 0x625f58 });
       bridge.add(copy);
     }
-  const arch = new T.RenderTarget(3072, 1536, {
+  const arch = resources.own(new T.RenderTarget(3072, 1536, {
     samples: 4,
     generateMipmaps: true,
     minFilter: T.LinearMipmapLinearFilter,
-  });
+  }));
   const clear = renderer.getClearAlpha();
-  renderer.setClearAlpha(0);
-  renderer.setRenderTarget(arch);
-  renderer.render(bridge, bridgeCam);
-  renderer.setRenderTarget(null);
-  renderer.setClearAlpha(clear);
-  for (const obj of bridge.children) ((obj as T.Mesh).material as T.Material).dispose();
+  const target = renderer.getRenderTarget();
+  try {
+    renderer.setClearAlpha(0);
+    renderer.setRenderTarget(arch);
+    renderer.render(bridge, bridgeCam);
+  } finally {
+    renderer.setRenderTarget(target);
+    renderer.setClearAlpha(clear);
+    for (const obj of bridge.children) ((obj as T.Mesh).material as T.Material).dispose();
+  }
+  await resources.checkpoint();
   const stopLight = stopSignal,
     reverseLight = N.uniform(0),
     stain = N.uniform(0);
@@ -2058,7 +2098,7 @@ export async function lab(renderer: T.WebGPURenderer, gpu: boolean, assets: Set<
   const vehicleStart = world.children.length;
   world.add(chassis);
   chassis.updateMatrixWorld(true);
-  const profile = bodyProfile(chassis);
+  const profile = bakedProfile ?? bodyProfile(chassis);
   // The axle and rail contact cage belongs to the chassis datum, not to detachable
   // winch equipment. Keep its original order for suspension settling on steep grades.
   // Inverted roof contacts still follow the complete current skin and accessories.
@@ -2286,6 +2326,7 @@ export async function lab(renderer: T.WebGPURenderer, gpu: boolean, assets: Set<
   }
   return {
     bed,
+    facies,
     world,
     maps,
     arch,
