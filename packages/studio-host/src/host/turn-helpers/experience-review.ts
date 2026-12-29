@@ -125,14 +125,19 @@ function validTimeline(view: ExperienceReviewView) {
 
 export function reviewMatchesRequest(ev: PlaytestEvidence, request?: ExperienceReviewRequest, sourceRev?: string) {
   const review = ev.experienceReview;
-  if (!review) return !request?.actionProbes?.length;
+  if (!review) return !request?.actionProbes?.length && !request?.prior;
   if (!request?.intent || !PlaytestEvidenceSchema.safeParse(ev).success) return false;
-  if (review.samples && (!sourceRev || review.sourceRev !== sourceRev)) return false;
+  const validSamples = (rows: NonNullable<typeof review.samples>, probe: typeof ev.experienceProbe) =>
+    !!probe && new Set(rows.map(s => s.viewportId)).size === rows.length &&
+    rows.every(s => s.toTick > s.fromTick && s.pathDigest === sha256Hex(replayPath(probe, s.viewportId)) &&
+      ev.environments.some(e => e.viewportId === s.viewportId && e.viewportWidth === s.width && e.viewportHeight === s.height));
+  if (review.samples && (!sourceRev || review.sourceRev !== sourceRev || !validSamples(review.samples, ev.experienceProbe))) return false;
+  if (request.prior && !review.prior) return false;
   if (review.prior) {
     const prior = request.prior;
     if (!prior || !sourceRev || review.sourceRev !== sourceRev ||
         review.prior.sourceRev !== prior.sourceRev || review.prior.evidenceId !== prior.evidenceId ||
-        review.prior.samples.some(s => s.pathDigest !== sha256Hex(replayPath(prior.probe, s.viewportId)))) return false;
+        !validSamples(review.prior.samples, prior.probe)) return false;
   }
   if (request.alternative && (!sourceRev || review.sourceRev !== sourceRev ||
       review.views.some(v => v.alternative !== request.alternative!.action))) return false;
