@@ -56,11 +56,34 @@
 
 <p align="center"><em>一句话提出物理或光影改动，经过桌面与触控双端自动验收后，在舞台实时微调手感。</em></p>
 
-<p align="center">
-  <img src="./docs/assets/readme/gameplay-showcase.webp" alt="VoxaGame 引擎内实机录制的 3D 游戏画面：《玄武岩海湾》海岸越野与《橘风冲线》黄昏卡丁车漂移竞速" width="100%" />
-</p>
+<table>
+  <tr>
+    <td align="center" width="50%" valign="top">
+      <img src="./docs/assets/readme/demo-basalt-cove.webp" alt="《玄武岩海湾》实机 WebGPU 写实海岸 4x4 越野画面" width="100%" /><br />
+      <strong>玄武岩海湾 · Basalt Cove</strong><br />
+      <sub><code>WebGPU 3D · 写实海岸越野</code></sub>
+    </td>
+    <td align="center" width="50%" valign="top">
+      <img src="./docs/assets/readme/demo-citrus-circuit.webp" alt="《橘风冲线》实机黄昏海岸卡丁车漂移火花与强喷尾焰画面" width="100%" /><br />
+      <strong>橘风冲线 · Citrus Circuit</strong><br />
+      <sub><code>Three.js 3D · 黄昏海岸卡丁车竞速</code></sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%" valign="top">
+      <img src="./docs/assets/readme/demo-breakwater-ops.webp" alt="《断潮行动》3v3 团队竞技海岸战术射击实机对战画面" width="100%" /><br />
+      <strong>断潮行动 · Operation Breakwater</strong><br />
+      <sub><code>Three.js 3D · 3v3 团队竞技战术射击</code></sub>
+    </td>
+    <td align="center" width="50%" valign="top">
+      <img src="./docs/assets/readme/demo-brasswind-skyport.webp" alt="《铜风浮港》蒸汽浮空港翼车滑翔与高架列车实机巡航画面" width="100%" /><br />
+      <strong>铜风浮港 · Brasswind Skyport</strong><br />
+      <sub><code>Three.js 3D · 浮空港翼车、列车与飞艇</code></sub>
+    </td>
+  </tr>
+</table>
 
-<p align="center"><em>100% 实机 WebGL/WebGPU 3D 渲染录制——<strong>《玄武岩海湾》</strong>海岸越野与<strong>《橘风冲线》</strong>黄昏海岸卡丁车竞速。</em></p>
+<p align="center"><em>100% 实机 WebGL / WebGPU 引擎内实时 3D 渲染录制——零预渲染宣传片，所见即可玩。</em></p>
 
 ---
 
@@ -151,21 +174,21 @@
       <sub>深浅双色主题无缝切换，从首页任选旗舰作品改编，附上参考图从零原创，或一键继续最近项目。</sub>
     </td>
     <td width="50%" valign="top">
-      <img src="./docs/assets/readme/feature-3d-zh.jpg" alt="内置 3D 资产管线 + Voxa3D 自动绑骨" width="100%" /><br />
+      <img src="./docs/assets/readme/feature-3d-zh.webp" alt="内置 3D 资产管线与 Voxa3D 自动绑骨工坊，展示 Voxa3D 实机生成的 2K PBR 装甲飞行员 T-Pose 角色" width="100%" /><br />
       <strong>内置 3D 资产管线 + <a href="https://voxa3d.ai/?utm_source=voxagame&amp;utm_medium=readme">Voxa3D</a> 自动绑骨</strong><br />
       <sub>支持通过 <a href="https://voxa3d.ai/?utm_source=voxagame&amp;utm_medium=readme"><strong>Voxa3D</strong></a> 图生 10 万面 PBR 模型、2K 贴图与 Draco 压缩、T-Pose 自动绑骨动画，以及 CC0 ambientCG PBR 与 HDRI。</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="./docs/assets/readme/feature-audio-zh.jpg" alt="AI 音效配乐、VFX 特效与双轨叙事 9-Slice 游戏 UI" width="100%" /><br />
-      <strong>AI 音效配乐 + VFX 特效 + 双轨 9-Slice 游戏 UI</strong><br />
-      <sub>ElevenLabs 音效配乐、离线合成、WebGL 特效工坊与场景内彩绘 9-Slice 界面。</sub>
+      <img src="./docs/assets/readme/feature-tuning-zh.webp" alt="实时手感与物理调参工坊，在《铜风浮港》3D 实时试玩画面旁拖动滑块并配合 AI 协作迭代" width="100%" /><br />
+      <strong>边玩边调实时手感 · AI 协同迭代</strong><br />
+      <sub>在 3D 实时游戏画面旁直接拖动速度、转向、推进力与黄昏光影滑块，配合 AI 对话持续打磨，一键保存已验证版本。</sub>
     </td>
     <td width="50%" valign="top">
-      <img src="./docs/assets/readme/feature-share-zh.jpg" alt="多引擎自动路由与一键手机扫码分享" width="100%" /><br />
-      <strong>多引擎自动路由 + 一键开玩与扫码分享</strong><br />
-      <sub>自动匹配 Three.js 3D / Phaser 2D / Godot 4，一键试玩改编与同局域网手机扫码分享。</sub>
+      <img src="./docs/assets/readme/feature-share-zh.webp" alt="VoxaGame 桌面创作台、局域网扫码卡片与 iPhone 实机竖屏触控 3D 试玩联动" width="100%" /><br />
+      <strong>多引擎自动路由 + 手机扫码秒开真机试玩</strong><br />
+      <sub>自动匹配 Three.js 3D / Phaser 2D / Godot 4，同 Wi-Fi 扫码即刻在手机上体验 60fps 触控竖屏 3D 实玩。</sub>
     </td>
   </tr>
 </table>
@@ -174,13 +197,19 @@
 
 ## 工程架构
 
-<p align="center"><img src="./docs/assets/readme/architecture-zh.jpg" alt="VoxaGame 系统架构 — 本地优先多引擎 AI 游戏创作工作室" width="100%" /></p>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/readme/architecture-zh-dark.webp" />
+    <source media="(prefers-color-scheme: light)" srcset="./docs/assets/readme/architecture-zh-light.webp" />
+    <img src="./docs/assets/readme/architecture-zh-dark.webp" alt="VoxaGame 系统架构 — 本地优先多引擎 AI 游戏创作工作室" width="100%" />
+  </picture>
+</p>
 
 | 模块 | 核心能力 |
 | :--- | :--- |
 | **创意与引擎路由** | 自然语言自动匹配 **Three.js 3D**、**Phaser 2D** 与可选 **Godot 4** 插件，实时渐进呈现可玩版本。 |
-| **3D 资产与绑骨管线** | 内置 5 万/10 万面 GLB 自动优化、2K 贴图、Draco 压缩、**[Voxa3D](https://voxa3d.ai/?utm_source=voxagame&utm_medium=readme)** 自动绑骨动作与 CC0 **ambientCG** PBR/HDRI。 |
-| **音频、VFX 与精绘 UI** | **ElevenLabs** 音效/配乐、**Gemini TTS** 配音、离线波形合成、VFX 实时预览与双轨叙事 **9-Slice** 游戏 UI。 |
+| **3D 资产与绑骨** | 内置 5 万/10 万面 GLB 自动优化、2K 贴图、Draco 压缩、**[Voxa3D](https://voxa3d.ai/?utm_source=voxagame&utm_medium=readme)** 自动绑骨动作与 CC0 **ambientCG** PBR/HDRI。 |
+| **音频特效与 UI** | **ElevenLabs** 音效/配乐、**Gemini TTS** 配音、离线波形合成、VFX 实时预览与双轨叙事 **9-Slice** 游戏 UI。 |
 | **防崩坏自动验收** | 每次 AI 改动均在独立副本构建并通过桌面与模拟手机触控试玩后才升级版本，支持随时对比与一键回滚。 |
 | **本机优先 + 自带 AI** | 项目全留本机，支持 Codex CLI、Claude Code、Antigravity（ACP）、自有密钥、Ollama/LM Studio 与 16 项本地 MCP 工具。 |
 | **多端分享与导出** | 同 Wi-Fi 手机扫码试玩、在线网页发布（Cloudflare / GitHub Pages / S3）、离线单文件 HTML、itch.io ZIP 与小游戏/试玩广告导出。 |
