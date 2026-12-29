@@ -58,6 +58,52 @@ interface TrackFrame {
   readonly curvature: number;
 }
 
+const PROJECTION_TOLERANCE = 1e-8;
+const PROJECTION_LEAF_SIZE = 12;
+
+interface ProjectionNode {
+  readonly minX: number;
+  readonly minZ: number;
+  readonly maxX: number;
+  readonly maxZ: number;
+  readonly first: number;
+  readonly end: number;
+  readonly children?: readonly [ProjectionNode, ProjectionNode];
+}
+
+function buildProjectionTree(frames: readonly TrackFrame[], first: number, end: number): ProjectionNode {
+  if (end - first > PROJECTION_LEAF_SIZE) {
+    const mid = Math.floor((first + end) / 2);
+    const left = buildProjectionTree(frames, first, mid);
+    const right = buildProjectionTree(frames, mid, end);
+    return {
+      first, end, children: [left, right],
+      minX: Math.min(left.minX, right.minX), minZ: Math.min(left.minZ, right.minZ),
+      maxX: Math.max(left.maxX, right.maxX), maxZ: Math.max(left.maxZ, right.maxZ),
+    };
+  }
+  let minX = Infinity, minZ = Infinity, maxX = -Infinity, maxZ = -Infinity;
+  for (let i = first; i < end; i++) {
+    const a = frames[i]!;
+    const b = frames[(i + 1) % frames.length]!;
+    // Bound the actual rounded interpolation at t=0 and t=1. It is monotone
+    // between them, but cancellation can put a + (b - a) outside [a, b].
+    const x = a.x + (b.x - a.x);
+    const z = a.z + (b.z - a.z);
+    minX = Math.min(minX, a.x, b.x, x);
+    maxX = Math.max(maxX, a.x, b.x, x);
+    minZ = Math.min(minZ, a.z, b.z, z);
+    maxZ = Math.max(maxZ, a.z, b.z, z);
+  }
+  return { first, end, minX, minZ, maxX, maxZ };
+}
+
+function boxDistanceSq(node: ProjectionNode, x: number, z: number): number {
+  const dx = x - clamp(x, node.minX, node.maxX);
+  const dz = z - clamp(z, node.minZ, node.maxZ);
+  return dx * dx + dz * dz;
+}
+
 /**
  * Deterministic 3D Catmull-Rom closed or sprint highway spline with elevation hills,
  * banked drift sweepers, fast spatial lookup, and TerrainSampler compatibility.
@@ -67,6 +113,7 @@ export class SplineRoadTrack implements TerrainSampler {
   readonly closed: boolean;
   readonly totalLength: number;
   private readonly frames: readonly TrackFrame[];
+  private projectionTree?: ProjectionNode;
 
   constructor(opts: {
     readonly points: readonly RoadControlPoint[];
@@ -235,6 +282,51 @@ export class SplineRoadTrack implements TerrainSampler {
     };
   }
 
+  private projectXZ(x: number, z: number, segmentCount: number): number | undefined {
+    const root = this.projectionTree ??= buildProjectionTree(this.frames, 0, segmentCount);
+    let seed = root;
+    while (seed.children) {
+      const [left, right] = seed.children;
+      seed = boxDistanceSq(left, x, z) <= boxDistanceSq(right, x, z) ? left : right;
+    }
+
+    let upper = Infinity, bestDistance = Infinity, bestS = 0;
+    const visit = (node: ProjectionNode): boolean => {
+      const lower = boxDistanceSq(node, x, z);
+      if (lower > bestDistance || lower - PROJECTION_TOLERANCE > upper) return true;
+      if (node.children) return visit(node.children[0]) && visit(node.children[1]);
+      for (let i = node.first; i < node.end; i++) {
+        const a = this.frames[i]!;
+        const b = this.frames[(i + 1) % this.frames.length]!;
+        const dx = b.x - a.x;
+        const dz = b.z - a.z;
+        const lengthSq = dx * dx + dz * dz;
+        if (lengthSq < 1e-12) continue;
+        const t = clamp(((x - a.x) * dx + (z - a.z) * dz) / lengthSq, 0, 1);
+        const px = x - (a.x + dx * t);
+        const pz = z - (a.z + dz * t);
+        const distance = px * px + pz * pz;
+        if (distance > upper) {
+          // Tolerance ties are not transitive. Until the first winner at or
+          // below upper, a near miss could depend on a pruned predecessor.
+          if (bestDistance === Infinity && distance - PROJECTION_TOLERANCE <= upper) return false;
+        } else if (distance < bestDistance - PROJECTION_TOLERANCE) {
+          bestDistance = distance;
+          const endS = i + 1 === this.frames.length ? this.totalLength : b.s;
+          bestS = a.s + (endS - a.s) * t;
+        }
+      }
+      return true;
+    };
+
+    // The seed supplies only a bound. Resolve all ties in segment order.
+    visit(seed);
+    if (!Number.isFinite(bestDistance)) return undefined;
+    upper = bestDistance;
+    bestDistance = Infinity;
+    return visit(root) ? bestS : undefined;
+  }
+
   projectPoint(x: number, z: number, hintS?: number, y?: number): RoadSample {
     const segmentCount = this.frames.length - (this.closed ? 0 : 1);
     const hint = hintS !== undefined && Number.isFinite(hintS) ? this.normalizeS(hintS) : undefined;
@@ -262,7 +354,8 @@ export class SplineRoadTrack implements TerrainSampler {
         const bank = a.bank + (b.bank - a.bank) * t;
         const deckY = a.y + (b.y - a.y) * t + Math.sin(bank) * lateral;
         const distance = px * px + pz * pz + (height === undefined ? 0 : (height - deckY) ** 2);
-        if (distance < bestDistance - 1e-8 || (Math.abs(distance - bestDistance) <= 1e-8 && gap < bestArcGap)) {
+        if (distance < bestDistance - PROJECTION_TOLERANCE ||
+            (Math.abs(distance - bestDistance) <= PROJECTION_TOLERANCE && gap < bestArcGap)) {
           bestS = s;
           bestDistance = distance;
           bestArcGap = gap;
@@ -276,7 +369,12 @@ export class SplineRoadTrack implements TerrainSampler {
       const count = last >= first ? last - first + 1 : segmentCount - first + last + 1;
       search(first, count);
     }
-    if (bestDistance > window * window) search(0, segmentCount);
+    if (bestDistance > window * window) {
+      const projected = hint === undefined && height === undefined && segmentCount > PROJECTION_LEAF_SIZE * 2
+        ? this.projectXZ(x, z, segmentCount) : undefined;
+      if (projected === undefined) search(0, segmentCount);
+      else bestS = projected;
+    }
 
     const road = this.sampleAtS(bestS);
     const lateral = (x - road.centerX) * road.rightX + (z - road.centerZ) * road.rightZ;
