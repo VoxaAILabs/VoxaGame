@@ -639,6 +639,26 @@ describe("vfx-lab GPU 3D VFX core & 26 skill presets", () => {
     }
   });
 
+  it.each([true, false])("keeps toneCompress=%s on all three layer types across pool reuse", (toneCompress) => {
+    const manager = createVfxLabManager(new THREE.Scene(), toneCompress ? {} : { toneCompress });
+    try {
+      for (const surfaceMode of ["daylight", "dark"] as const) {
+        const handle = manager.spawn("arcane-comet", { surfaceMode, startTime: 0 });
+        manager.update(0.5);
+        const names = new Set<string>();
+        for (const child of handle.root.children) {
+          const material = (child as THREE.Mesh).material as THREE.ShaderMaterial;
+          expect(material.uniforms.uToneCompress?.value).toBe(Number(toneCompress));
+          names.add(child.name);
+        }
+        expect(names).toEqual(new Set(["VfxLabMesh", "VfxLabRibbon", "VfxLabParticles"]));
+        handle.stop();
+      }
+    } finally {
+      manager.dispose();
+    }
+  });
+
   it("supports daylight high-contrast mode (default) and dark mode with premultiplied dual-blend uniforms and pooled overrides", () => {
     const scene = new THREE.Scene();
     const daylightMgr = createVfxLabManager(scene, {

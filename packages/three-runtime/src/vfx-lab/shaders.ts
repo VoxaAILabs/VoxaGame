@@ -72,6 +72,8 @@ float voroP(vec2 p, float per) {
 `;
 
 export const G_TONE = /* glsl */ `
+uniform sampler2D uRamp;
+uniform float uAdditive;
 uniform float uToneCompress;
 uniform float uDaylight;
 uniform float uContrastBoost;
@@ -95,16 +97,15 @@ vec3 vfxDaylightGrade(vec3 c, float coreMask, float role) {
   float cMin = min(c.r, min(c.g, c.b));
   float sat = (cMax - cMin) / max(cMax, 1e-4);
 
-  // Ink role: achromatic white strokes convert to rich sumi-e obsidian ink on sunlit backgrounds.
+  // Keep monochrome marks neutral on sunlit backgrounds.
   if (role > 1.5 && role < 2.5 && sat < 0.14 && lum > 0.55) {
-    vec3 ink = mix(vec3(0.05, 0.045, 0.09), vec3(0.16, 0.17, 0.25), coreMask);
+    if (uToneCompress > 0.001 && uAdditive > 0.0) return vec3(lum);
+    vec3 ink = vec3(mix(0.045, 0.14, coreMask));
     return mix(c, ink, uDaylight);
   }
 
-  // Comic-outline role: keep bright comic ivory/white core (bold dark ink rim frames it).
   if (role > 2.5 && role < 3.5 && sat < 0.14 && lum > 0.65) {
-    vec3 comic = mix(vec3(0.94, 0.91, 0.82), vec3(1.0, 0.98, 0.92), coreMask);
-    return mix(c, comic, uDaylight);
+    return mix(c, vec3(1.0), uDaylight);
   }
 
   float boost = clamp(uContrastBoost, 0.5, 2.0);
@@ -126,8 +127,8 @@ vec3 vfxDaylightGrade(vec3 c, float coreMask, float role) {
 }
 vec3 vfxDaylightRimColor(vec3 c, float role) {
   // Comic-outline role anchors to crisp obsidian manga ink.
-  if (role > 2.5 && role < 3.5) {
-    return vec3(0.05, 0.045, 0.09);
+  if (role > 1.5 && role < 3.5) {
+    return vec3(0.035);
   }
   float cMax = max(c.r, max(c.g, c.b));
   float cMin = min(c.r, min(c.g, c.b));
@@ -154,11 +155,42 @@ float vfxDualBlendAdditive(float baseAdd, float coreMask, float rimBand, float r
   dayAdd *= (1.0 - rimBand * 0.96);
   return mix(baseAdd, clamp(dayAdd, 0.0, 0.76), uDaylight);
 }
+vec4 vfxComposite(vec3 rgb, float a, float add, float ridge) {
+  if (uToneCompress > 0.001 && uAdditive > 0.0) {
+    float white = min(rgb.r, min(rgb.g, rgb.b));
+    float peak = max(rgb.r, max(rgb.g, rgb.b));
+    if (uDaylightRole > 1.5 && uDaylightRole < 3.5 && peak - white < 0.14) {
+      // Graphic strokes cover previous marks. Leave a white keyline in
+      // black daylight ink, with a broader light body on dark backdrops.
+      float ink = uDaylightRole < 2.5 ? uDaylight : 0.0;
+      float line = smoothstep(0.69 + 0.07 * ink, 0.86, ridge);
+      float body = smoothstep(0.12, 0.62, ridge);
+      float edge = mix(0.24, 0.035, uDaylight);
+      float shade = mix(edge, mix(0.71, 0.11, ink), body);
+      rgb = vec3(white * mix(shade, 1.0, line));
+      add = 0.0;
+    } else if (white > 0.18) {
+      // Recover the layer's mid-stop hue where core whitening erased it.
+      vec3 tint = texture2D(uRamp, vec2(0.36, 0.25)).rgb;
+      tint -= min(tint.r, min(tint.g, tint.b));
+      tint /= max(0.05, max(tint.r, max(tint.g, tint.b)));
+      vec3 hue = mix(tint, (rgb - white) / max(peak - white, 0.001), smoothstep(0.12, 0.5, peak - white));
+      float hot = smoothstep(0.54, 0.95, ridge);
+      float shoulder = smoothstep(0.34, 0.96, white) * (1.0 - hot) * smoothstep(0.0, 0.45, uAdditive);
+      rgb -= (1.0 - hue) * white * shoulder * (0.9 - 0.46 * ridge);
+      rgb = mix(rgb, vec3(1.0), hot * smoothstep(0.5, 0.85, white) * uAdditive);
+      // With ONE / ONE_MINUS_SRC_ALPHA, each layer also passes add * a
+      // of the background. Reduce that contribution as emission rises.
+      float overlap = white + add * mix(0.36, 0.70, uDaylight);
+      add *= 1.0 - smoothstep(0.18, 0.46, white) * smoothstep(0.41, 1.02, overlap);
+    }
+  }
+  return vec4(rgb * a, a * (1.0 - add));
+}
 `;
 
 export const G_SURF = /* glsl */ `
-uniform sampler2D uRamp;
-uniform float uTime, uT, uPer, uPer2, uDistort, uCut, uFill, uSoft, uEdgeBoost, uEdgeW, uCore, uCoreThr, uBands, uIntensity, uAdditive, uAlpha, uSkew, uContrast;
+uniform float uTime, uT, uPer, uPer2, uDistort, uCut, uFill, uSoft, uEdgeBoost, uEdgeW, uCore, uCoreThr, uBands, uIntensity, uAlpha, uSkew, uContrast;
 uniform vec2 uTile, uScroll, uTile2, uScroll2;
 uniform int uNoiseType, uGradMap;
 uniform sampler2D uTex;
@@ -253,7 +285,7 @@ float pattern(vec2 q) {
   if (uNoiseType == 9) return hexGrid(q, uPer);
   return 1.0;
 }
-vec4 stylize(vec2 uv, float mask, float dissolve, float lifeCoord) {
+vec4 stylize(vec2 uv, float mask, float dissolve, float lifeCoord, float ridge) {
   uv.x += uv.y * uSkew;
   vec2 q = uv * uTile - uTime * uScroll;
   if (uDistort > 0.0) {
@@ -303,7 +335,7 @@ vec4 stylize(vec2 uv, float mask, float dissolve, float lifeCoord) {
   float effAdditive = vfxDualBlendAdditive(uAdditive, core, rimBand, uDaylightRole);
   float dayAlpha = clamp(a * mix(1.0, 1.0 + 0.26 * uAdditive + 0.24 * rimAmt, uDaylight), 0.0, 1.0);
   if (uDaylightRole > 3.5) dayAlpha = clamp(a * mix(1.0, 0.82, uDaylight), 0.0, 1.0);
-  return vec4(outCol * dayAlpha, dayAlpha * (1.0 - effAdditive));
+  return vfxComposite(outCol, dayAlpha, effAdditive, ridge * mix(0.77, 1.0, vr));
 }
 `;
 
@@ -399,9 +431,8 @@ void main() {
 `;
 
 export const P_FS = /* glsl */ `
-uniform sampler2D uRamp;
 uniform int uShape;
-uniform float uSoft, uHalo, uDissolve, uCore, uIntensity, uAdditive, uHueVar, uFlicker, uTime, uAlpha, uShade;
+uniform float uSoft, uHalo, uDissolve, uCore, uIntensity, uHueVar, uFlicker, uTime, uAlpha, uShade;
 uniform sampler2D uTex;
 uniform vec2 uFlip;
 uniform float uTexColor, uTexLuma, uFlipFps;
@@ -526,7 +557,12 @@ void main() {
   vec3 outCol = vfxToneMap(col * effInt);
   float effAdditive = vfxDualBlendAdditive(uAdditive, core, rimBand, uDaylightRole);
   float dayAlpha = clamp(a * mix(1.0, 1.0 + 0.25 * uAdditive + 0.22 * rimAmt, uDaylight), 0.0, 1.0);
-  gl_FragColor = vec4(outCol * dayAlpha, dayAlpha * (1.0 - effAdditive));
+  // Offset the glint on round droplets and follow the narrow axis of streaks.
+  float ridge = 1.0 - smoothstep(0.0, 0.85, r);
+  if (uShape == 1) ridge = 1.0 - smoothstep(0.0, 0.73, length(p - vec2(-0.22, 0.22)));
+  if (uShape == 4) ridge = 1.0 - smoothstep(0.0, 0.16, abs(p.y));
+  if (uShape == 15) ridge = smoothstep(0.0, 0.14, -d);
+  gl_FragColor = vfxComposite(outCol, dayAlpha, effAdditive, ridge);
 }
 `;
 
@@ -629,7 +665,13 @@ void main() {
   }
   vec2 uv = vec2(mix(vUv.x, vU, uAnchor) + vStrand * 0.37, vUv.y);
   float dissolve = 1.0 - texture2D(uRamp, vec2(clamp(uT, 0.01, 0.99), 0.75)).g * (1.0 - uTailErode * vUv.x);
-  gl_FragColor = stylize(uv, across * endMask * vSpan, dissolve, vUv.x);
+  float ridge = 1.0 - abs(y * 2.0 - 1.0);
+  if (uDaylightRole > 1.5 && uDaylightRole < 3.5) {
+    // Split the brush into fine, tapered bristles.
+    float bristle = vnP(vec2(vUv.x * 2.0, y * 22.0), 4.0);
+    ridge = clamp(0.78 * ridge + 0.56 * bristle - 0.13, 0.0, 1.0);
+  }
+  gl_FragColor = stylize(uv, across * endMask * vSpan, dissolve, vUv.x, ridge);
 }
 `;
 
@@ -682,6 +724,9 @@ varying vec3 vV;
 ${G_SURF}
 void main() {
   float m = 1.0;
+  // Use radial UVs on rings, triangle-local width on spikes and the
+  // view-facing part of curved Fresnel surfaces on domes and orbs.
+  float ridge = 1.0 - abs(vUv.y * 2.0 - 1.0);
   if (uFadeV0 > 0.0) m *= smoothstep(0.0, uFadeV0, vUv.y);
   if (uFadeV1 > 0.0) m *= smoothstep(0.0, uFadeV1, 1.0 - vUv.y);
   if (uPlaneMask > 0.5) {
@@ -696,16 +741,18 @@ void main() {
     float halfW = max(0.04, 0.5 * (1.0 - clamp(vUv.y, 0.0, 1.0)));
     float edgeDist = clamp(1.0 - abs(su - 0.5) / halfW, 0.0, 1.0);
     m *= smoothstep(0.0, 0.32, edgeDist);
+    ridge = edgeDist;
     if (uFadeV1 <= 0.0) m *= smoothstep(0.0, 0.08, 1.0 - vUv.y);
   }
   if (uFresnel != 0.0) {
     vec3 n = vN / max(length(vN), 1e-6);
     vec3 viewDir = vV / max(length(vV), 1e-6);
     float grazing = clamp(1.0 - abs(dot(n, viewDir)), 0.0, 1.0);
+    ridge = 1.0 - sqrt(grazing) * 0.82;
     float f = uFresPow > 0.0 ? pow(grazing, uFresPow) : 1.0;
     m *= uFresnel > 0.0 ? mix(1.0, f, uFresnel) : mix(1.0, 1.0 - f, -uFresnel);
   }
   float dissolve = 1.0 - texture2D(uRamp, vec2(clamp(uT, 0.01, 0.99), 0.75)).g;
-  gl_FragColor = stylize(vUv, m, dissolve, uT);
+  gl_FragColor = stylize(vUv, m, dissolve, uT, ridge);
 }
 `;

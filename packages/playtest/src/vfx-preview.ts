@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
 import {
   sanitizeVfxRecipe,
+  type VfxPresetId,
   type VfxRecipeBudgetSummary,
   type VfxRecipeDocument,
   type VfxSurfaceMode,
@@ -60,6 +61,7 @@ export interface VfxRecipePreviewResult {
   readonly clippedWhiteRatio: number;
   readonly nonBgPixels: number;
   readonly totalNonBgPixels: number;
+  readonly worstEffectiveFrame: VfxPreviewFrameMetric | null;
   readonly perFrameMetrics: readonly VfxPreviewFrameMetric[];
   readonly consoleErrors: readonly string[];
   readonly glErrors: readonly string[];
@@ -210,7 +212,7 @@ function drainGlErrors(gl) {
   return errs;
 }
 
-function renderSingleRecipeToFrames(recipe, surfaceMode, sampleFractions, frameSize) {
+function renderSingleRecipeToFrames(target, surfaceMode, sampleFractions, frameSize, testOptions) {
   const glCanvas = document.getElementById("gl");
   glCanvas.width = frameSize;
   glCanvas.height = frameSize;
@@ -234,7 +236,7 @@ function renderSingleRecipeToFrames(recipe, surfaceMode, sampleFractions, frameS
   let result;
   let disposedResources;
   try {
-    result = renderRecipeFrames(renderer, track, recipe, surfaceMode, sampleFractions, frameSize);
+    result = renderRecipeFrames(renderer, track, target, surfaceMode, sampleFractions, frameSize, testOptions);
   } finally {
     try {
       for (const resource of resources.reverse()) resource.dispose();
@@ -244,10 +246,11 @@ function renderSingleRecipeToFrames(recipe, surfaceMode, sampleFractions, frameS
       renderer.dispose();
     }
   }
+  result.metrics.glErrors.push(...drainGlErrors(renderer.getContext()));
   return { ...result, metrics: { ...result.metrics, disposedResources } };
 }
 
-function renderRecipeFrames(renderer, track, recipe, surfaceMode, sampleFractions, frameSize) {
+function renderRecipeFrames(renderer, track, target, surfaceMode, sampleFractions, frameSize, testOptions) {
   const gl = renderer.getContext();
   const isWebGL2 = renderer.capabilities.isWebGL2 === true;
   let rendererInfo = "WebGL2";
@@ -294,9 +297,13 @@ function renderRecipeFrames(renderer, track, recipe, surfaceMode, sampleFraction
   const vfx = track(createVfxLabManager(scene, {
     surfaceMode,
     maxActiveInstances: 8,
+    toneCompress: testOptions?.toneCompress,
   }));
-  vfx.registerRecipe(recipe);
-  const handle = vfx.spawn(recipe.id, {
+  // A registry spawn uses the preset's own clock. Inherited recipes can
+  // extend past that duration to include the last particle's lifetime.
+  const direct = testOptions && typeof target === "string";
+  if (!direct) vfx.registerRecipe(target);
+  const handle = vfx.spawn(direct ? target : target.id, {
     position: [0, 0, 0],
     startTime: 0,
     surfaceMode,
@@ -318,6 +325,8 @@ function renderRecipeFrames(renderer, track, recipe, surfaceMode, sampleFraction
     const rgba = readFlippedRgba(gl, frameSize, frameSize);
     let nonBg = 0;
     let clippedWhite = 0;
+    let chromatic = 0;
+    let warm = 0;
     for (let i = 0; i < rgba.length; i += 4) {
       const r = rgba[i];
       const g = rgba[i + 1];
@@ -328,6 +337,10 @@ function renderRecipeFrames(renderer, track, recipe, surfaceMode, sampleFraction
         Math.abs(b - bgRgba[i + 2]);
       if (diff > 24) {
         nonBg += 1;
+        if (testOptions) {
+          if (Math.max(r, g, b) - Math.min(r, g, b) >= 50) chromatic++;
+          if (r > b) warm++;
+        }
         if (r >= 250 && g >= 250 && b >= 250) {
           clippedWhite += 1;
         }
@@ -342,8 +355,10 @@ function renderRecipeFrames(renderer, track, recipe, surfaceMode, sampleFraction
       nonBgPixels: nonBg,
       clippedWhitePixels: clippedWhite,
       clippedWhiteRatio: nonBg > 0 ? Math.round((clippedWhite / nonBg) * 10000) / 10000 : 0,
+      ...(testOptions ? { chromatic, warm } : {}),
     });
 
+    if (testOptions) continue;
     const tileCanvas = document.createElement("canvas");
     tileCanvas.width = frameSize;
     tileCanvas.height = frameSize;
@@ -360,6 +375,7 @@ function renderRecipeFrames(renderer, track, recipe, surfaceMode, sampleFraction
   return {
     frameImages,
     metrics: {
+      duration: handle.duration,
       hasVisibleVfx,
       clippedWhiteRatio,
       nonBgPixels: maxNonBg,
@@ -423,6 +439,9 @@ function drawRecipeRow(ctx, yOffset, recipe, surfaceMode, frameSize, gap, pad, h
     ctx.fillText(label, x + 15, tileY + 23);
   }
 }
+
+window.__pmMeasureVfxForTest = ({ target, surfaceMode, sampleFractions, frameSize, toneCompress }) =>
+  renderSingleRecipeToFrames(target, surfaceMode, sampleFractions, frameSize, { toneCompress }).metrics;
 
 window.__pmRenderVfxPreview = ({ recipe, surfaceMode, sampleFractions, frameSize }) => {
   const { frameImages, metrics } = renderSingleRecipeToFrames(recipe, surfaceMode, sampleFractions, frameSize);
@@ -666,7 +685,7 @@ async function withPreviewPage<T>(
   }
 }
 
-interface RawBrowserPreviewOutput {
+interface PreviewMetrics {
   hasVisibleVfx: boolean;
   clippedWhiteRatio: number;
   nonBgPixels: number;
@@ -676,14 +695,55 @@ interface RawBrowserPreviewOutput {
   disposedResources: number;
   rendererInfo: string;
   isWebGL2: boolean;
+}
+
+interface RawBrowserPreviewOutput extends PreviewMetrics {
   pngDataUrl: string;
 }
 
-function isHealthyVfx(rendered: RawBrowserPreviewOutput, consoleErrors: readonly string[]): boolean {
-  return rendered.isWebGL2 && rendered.hasVisibleVfx &&
+function healthDiagnostics(rendered: PreviewMetrics, consoleErrors: readonly string[]) {
+  let worstEffectiveFrame: VfxPreviewFrameMetric | null = null;
+  for (const frame of rendered.perFrameMetrics) {
+    if (frame.nonBgPixels < MIN_VISIBLE_PIXELS) continue;
+    // Compare counts before rounding ratios for display.
+    if (!worstEffectiveFrame || frame.clippedWhitePixels * worstEffectiveFrame.nonBgPixels >
+        worstEffectiveFrame.clippedWhitePixels * frame.nonBgPixels) {
+      worstEffectiveFrame = frame;
+    }
+  }
+  const ok = rendered.isWebGL2 && rendered.hasVisibleVfx &&
     consoleErrors.length === 0 && rendered.glErrors.length === 0 && rendered.disposedResources === 0 &&
-    rendered.perFrameMetrics.every((frame) =>
-      frame.nonBgPixels < MIN_VISIBLE_PIXELS || frame.clippedWhiteRatio < MAX_CLIPPED_WHITE_RATIO);
+    worstEffectiveFrame !== null && worstEffectiveFrame.clippedWhiteRatio < MAX_CLIPPED_WHITE_RATIO;
+  return { ok, worstEffectiveFrame };
+}
+
+interface TestMeasurement extends PreviewMetrics {
+  duration: number;
+  perFrameMetrics: (VfxPreviewFrameMetric & { chromatic: number; warm: number })[];
+}
+
+/** @internal Metrics-only headless playback for the built-in registry regression suite. */
+export async function measureVfxForTest(
+  surfaceMode: VfxSurfaceMode,
+  cases: readonly {
+    target: VfxPresetId | VfxRecipeDocument;
+    sampleFractions: readonly number[];
+    toneCompress?: boolean;
+  }[],
+) {
+  return withPreviewPage({ headless: true }, async (page, consoleErrors) => {
+    const measurements: TestMeasurement[] = [];
+    for (const item of cases) {
+      const result = await page.evaluate(
+        (payload) => (window as unknown as {
+          __pmMeasureVfxForTest: (p: typeof payload) => TestMeasurement;
+        }).__pmMeasureVfxForTest(payload),
+        { ...item, surfaceMode, frameSize: DEFAULT_FRAME_SIZE },
+      );
+      measurements.push(result);
+    }
+    return measurements.map((item) => ({ ...item, ...healthDiagnostics(item, consoleErrors), consoleErrors }));
+  });
 }
 
 function normalizeFrameSize(input: number | undefined): number {
@@ -741,7 +801,7 @@ export async function renderVfxRecipePreview(
   }
 
   return {
-    ok: isHealthyVfx(raw.rendered, raw.consoleErrors),
+    ...healthDiagnostics(raw.rendered, raw.consoleErrors),
     recipeId: sanitized.recipe.id,
     recipeName: sanitized.recipe.name,
     surfaceMode,
@@ -830,7 +890,7 @@ export async function renderVfxRecipeShowcase(
     const item = raw.rendered.perRecipe[idx]!;
     const itemBuf = decodePngDataUrl(item.pngDataUrl);
     return {
-      ok: isHealthyVfx(item, raw.consoleErrors),
+      ...healthDiagnostics(item, raw.consoleErrors),
       recipeId: entry.recipe.id,
       recipeName: entry.recipe.name,
       surfaceMode,
