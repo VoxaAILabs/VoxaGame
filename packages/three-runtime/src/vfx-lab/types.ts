@@ -5,57 +5,27 @@
  */
 
 import type * as THREE from "three";
+import type {
+  VfxLayerSpec,
+  VfxMangaMode,
+  VfxPaletteId,
+  VfxPaletteInput,
+  VfxPathSpec,
+  VfxPresetId,
+  VfxRecipeBudgetSummary,
+  VfxRecipeDocument,
+  VfxSurfaceMode,
+  VfxVec3Tuple,
+} from "./recipe-core.js";
 
-export const VFX_PRESET_IDS = [
-  "arcane-comet",
-  "crescent-slash",
-  "flame-pillar",
-  "thunder-strike",
-  "mending-aura",
-  "toon-blast",
-  "rift-portal",
-  "spiral-ward",
-  "frost-nova",
-  "nova-beam",
-  "meteor-strike",
-  "petal-storm",
-  "holy-smite",
-  "hex-barrier",
-  "toxic-cloud",
-  "triple-slash",
-  "level-up",
-  "black-hole",
-  "dash-trail",
-  "tidal-geyser",
-  "manga-impact",
-  "speed-rush",
-  "menace-aura",
-  "ink-slash",
-  "fury-mark",
-  "heart-flutter",
-] as const;
-
-export type VfxPresetId = (typeof VFX_PRESET_IDS)[number];
+export type * from "./recipe-core.js";
+export {
+  VFX_RECIPE_PALETTE_IDS as VFX_PALETTE_IDS,
+  VFX_RECIPE_PRESET_IDS as VFX_PRESET_IDS,
+} from "./recipe-core.js";
 
 /** Any built-in preset ID or registered custom recipe ID. */
 export type VfxEffectId = VfxPresetId | (string & {});
-
-export const VFX_PALETTE_IDS = [
-  "blood",
-  "ember",
-  "gold",
-  "toxic",
-  "jade",
-  "frost",
-  "azure",
-  "arcane",
-  "rose",
-  "ash",
-] as const;
-
-export type VfxPaletteId = (typeof VFX_PALETTE_IDS)[number];
-
-export type VfxPaletteInput = VfxPaletteId | readonly string[];
 
 export interface VfxPaletteSpec {
   readonly id: VfxPaletteId;
@@ -64,274 +34,11 @@ export interface VfxPaletteSpec {
   readonly sat: number;
 }
 
-export type VfxVec3Tuple = readonly [number, number, number];
 export type VfxVec2Tuple = readonly [number, number];
 
 export type VfxVec3Like =
   | VfxVec3Tuple
   | { readonly x: number; readonly y: number; readonly z: number };
-
-export interface VfxCurvePoint {
-  readonly t: number;
-  readonly v: number;
-}
-
-export interface VfxGradientStop {
-  t: number;
-  c: string;
-}
-
-export type VfxEaseName =
-  | "linear"
-  | "in"
-  | "out"
-  | "inOut"
-  | "cubicIn"
-  | "cubicOut"
-  | "expoIn"
-  | "expoOut"
-  | "backOut";
-
-export type VfxSurfaceMode = "daylight" | "dark";
-
-export type VfxDaylightRole = "standard" | "core" | "ink" | "comic" | "shell";
-
-export type VfxNoiseType =
-  | "clouds"
-  | "flames"
-  | "cells"
-  | "sigil"
-  | "none"
-  | "streaks"
-  | "waves"
-  | "dots"
-  | "image"
-  | "hex";
-
-export type VfxGradMapMode = "life" | "noise" | "v";
-
-export type VfxSpriteShape =
-  | "glow"
-  | "disc"
-  | "ring"
-  | "star"
-  | "streak"
-  | "smoke"
-  | "flame"
-  | "diamond"
-  | "shard"
-  | "cross"
-  | "crescent"
-  | "square"
-  | "image"
-  | "heart"
-  | "drop"
-  | "vein"
-  | "bang"
-  | "spiral";
-
-export type VfxParticleEmitMode = "stream" | "burst";
-export type VfxParticlePathEmitMode = "follow" | "along";
-export type VfxParticleMotionMode = "free" | "path";
-export type VfxParticleEmitterShape = "point" | "sphere" | "ring" | "box" | "line";
-
-export type VfxRibbonMode = "travel" | "full";
-export type VfxRibbonFace = "camera" | "flat" | "upright";
-
-export type VfxMeshPrimitive =
-  | "ring"
-  | "disc"
-  | "cylinder"
-  | "sphere"
-  | "dome"
-  | "torus"
-  | "plane"
-  | "spikes"
-  | "burst";
-
-export type VfxMeshFacing = "none" | "camera";
-
-export type VfxMangaMode = "focus" | "speed" | "burst" | "tone" | "impact";
-
-export interface VfxPathSpec {
-  readonly id: string;
-  readonly name: string;
-  readonly points: readonly VfxVec3Tuple[];
-  readonly closed?: boolean;
-}
-
-export interface VfxBaseLayerSpec {
-  id: string;
-  name: string;
-  visible: boolean;
-  start: number;
-  dur: number;
-  pos: [number, number, number];
-  pathId: string | null;
-  pathFrom: number;
-  pathTo: number;
-  pathEase: VfxEaseName;
-  additive: number;
-  intensity: number;
-  alpha: number;
-  grad: VfxGradientStop[];
-  alphaCurve: readonly VfxCurvePoint[];
-  sizeCurve: readonly VfxCurvePoint[];
-  visCurve: readonly VfxCurvePoint[];
-  /** Optional semantic hint for daylight high-contrast grading (default: "standard"). */
-  daylightRole?: VfxDaylightRole;
-}
-
-export interface VfxSurfaceLayerProps {
-  noise: VfxNoiseType;
-  tile: [number, number];
-  scroll: [number, number];
-  contrast: number;
-  distort: number;
-  tile2: [number, number];
-  scroll2: [number, number];
-  skew: number;
-  cut: number;
-  fill: number;
-  soft: number;
-  edgeBoost: number;
-  edgeW: number;
-  core: number;
-  coreThr: number;
-  bands: number;
-  gradMap: VfxGradMapMode;
-  texColor: boolean;
-  texLuma: boolean;
-}
-
-export interface VfxParticleLayerSpec extends VfxBaseLayerSpec {
-  readonly type: "particles";
-  count: number;
-  emit: VfxParticleEmitMode;
-  burstSpread: number;
-  loop: boolean;
-  life: [number, number];
-  seed: number;
-  emitMode: VfxParticlePathEmitMode;
-  alignPath: boolean;
-  motion: VfxParticleMotionMode;
-  pathTravel: number;
-  shape: VfxParticleEmitterShape;
-  radius: number;
-  thickness: number;
-  shapeScale: [number, number, number];
-  rot: [number, number, number];
-  speed: [number, number];
-  dir: [number, number, number];
-  spread: number;
-  radial: [number, number];
-  gravity: number;
-  drag: number;
-  orbit: number;
-  converge: number;
-  turbAmp: number;
-  turbFreq: number;
-  turbSpeed: number;
-  size: [number, number];
-  stretch: number;
-  rotRand: number;
-  spin: number;
-  sprite: VfxSpriteShape;
-  soft: number;
-  halo: number;
-  core: number;
-  dissolve: number;
-  shade: number;
-  hueVar: number;
-  flicker: number;
-  flipCols: number;
-  flipRows: number;
-  flipFps: number;
-  texColor: boolean;
-  texLuma: boolean;
-}
-
-export interface VfxRibbonLayerSpec extends VfxBaseLayerSpec, VfxSurfaceLayerProps {
-  readonly type: "ribbon";
-  mode: VfxRibbonMode;
-  travel: number;
-  tailDelay: number;
-  len: number;
-  width: number;
-  face: VfxRibbonFace;
-  strands: number;
-  strandVar: number;
-  helixR: number;
-  helixTurns: number;
-  helixSpin: number;
-  jitAmp: number;
-  jitFreq: number;
-  jitRate: number;
-  pin: number;
-  anchor: boolean;
-  edgePow: number;
-  bias: number;
-  tailErode: number;
-}
-
-export interface VfxMeshLayerSpec extends VfxBaseLayerSpec, VfxSurfaceLayerProps {
-  readonly type: "mesh";
-  prim: VfxMeshPrimitive;
-  inner: number;
-  taper: number;
-  spikes: number;
-  seed: number;
-  size: [number, number, number];
-  rot: [number, number, number];
-  spin: number;
-  facing: VfxMeshFacing;
-  alignPath: boolean;
-  twist: number;
-  wobble: number;
-  wobTile: number;
-  wobSpeed: number;
-  fadeV0: number;
-  fadeV1: number;
-  fresnel: number;
-  fresPow: number;
-  depthWrite?: boolean;
-}
-
-export interface VfxScreenLayerSpec {
-  readonly type: "screen";
-  id: string;
-  name: string;
-  visible: boolean;
-  start: number;
-  dur: number;
-  flashColor: string;
-  flashAmt: number;
-  shakeAmp: number;
-  shakeFreq: number;
-  visCurve: readonly VfxCurvePoint[];
-}
-
-export interface VfxMangaLayerSpec {
-  readonly type: "manga";
-  id: string;
-  name: string;
-  visible: boolean;
-  start: number;
-  dur: number;
-  mode: VfxMangaMode;
-  color: string;
-  color2: string;
-  opacity: number;
-  density: number;
-  visCurve: readonly VfxCurvePoint[];
-}
-
-export type VfxLayerSpec =
-  | VfxParticleLayerSpec
-  | VfxRibbonLayerSpec
-  | VfxMeshLayerSpec
-  | VfxScreenLayerSpec
-  | VfxMangaLayerSpec;
 
 export interface VfxEffectMetadata {
   readonly id: VfxEffectId;
@@ -353,76 +60,6 @@ export interface VfxPresetMetadata extends VfxEffectMetadata {
 
 export interface VfxPresetDefinition extends VfxPresetMetadata, VfxEffectDefinition {
   readonly id: VfxPresetId;
-}
-
-export interface VfxRecipeDocument {
-  readonly schemaVersion: 1;
-  readonly id: string;
-  readonly name: string;
-  readonly description?: string;
-  readonly basePreset?: VfxPresetId;
-  readonly replaceLayers?: boolean;
-  readonly palette?: VfxPaletteInput;
-  readonly scale?: number;
-  readonly durationSec?: number;
-  readonly durationScale?: number;
-  readonly intensityScale?: number;
-  readonly surfaceMode?: VfxSurfaceMode;
-  readonly contrastBoost?: number;
-  readonly darkRim?: number;
-  readonly swatch?: readonly [string, string, string];
-  readonly tags?: readonly string[];
-  readonly paths: readonly VfxPathSpec[];
-  readonly layers: readonly VfxLayerSpec[];
-}
-
-export interface VfxRecipeBudgetSummary {
-  readonly usesBasePreset: boolean;
-  readonly basePresetId: VfxPresetId | null;
-  readonly replaceLayers: boolean;
-  readonly pathCount: number;
-  readonly totalPathPoints: number;
-  readonly layerCount: number;
-  readonly spatialLayerCount: number;
-  readonly particleLayerCount: number;
-  readonly ribbonLayerCount: number;
-  readonly meshLayerCount: number;
-  readonly screenLayerCount: number;
-  readonly mangaLayerCount: number;
-  readonly totalParticles: number;
-  readonly totalRibbonStrands: number;
-  readonly estimatedDrawCalls: number;
-  readonly durationSec: number;
-  readonly effectiveSurfaceMode: VfxSurfaceMode;
-}
-
-export interface VfxRecipeValidationIssue {
-  readonly path: string;
-  readonly code: string;
-  readonly message: string;
-}
-
-export type VfxRecipeValidationResult =
-  | {
-      readonly ok: true;
-      readonly recipe: VfxRecipeDocument;
-      readonly warnings: readonly string[];
-      readonly errors: readonly [];
-      readonly issues: readonly [];
-      readonly budget: VfxRecipeBudgetSummary;
-    }
-  | {
-      readonly ok: false;
-      readonly recipe?: undefined;
-      readonly warnings: readonly string[];
-      readonly errors: readonly string[];
-      readonly issues: readonly VfxRecipeValidationIssue[];
-      readonly budget?: undefined;
-    };
-
-export interface SanitizeVfxRecipeOptions {
-  readonly surfaceMode?: VfxSurfaceMode;
-  readonly overrideId?: string;
 }
 
 export interface VfxRegisteredRecipe extends VfxEffectMetadata {

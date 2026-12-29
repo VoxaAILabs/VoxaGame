@@ -2,6 +2,7 @@ import { cp, mkdir, mkdtemp, readFile, realpath, rm, truncate, writeFile } from 
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   sanitizeVfxRecipe as sanitizeProtocolVfxRecipe,
@@ -482,6 +483,79 @@ describe("@pressmake/engine-three-3d — Flagship 3D scaffold, constrained Three
     }
   });
 
+  it.each([
+    ["recipe-core", "vfx-recipe", ["./vfx-preset-facts.js"]],
+    ["vfx-preset-facts", "vfx-preset-facts", []],
+  ] as const)("stages %s with only local dependencies in JavaScript and declarations", async (name, canonical, imports) => {
+    const runtime = new URL("../../../three-runtime/dist/vfx-lab/", import.meta.url);
+    const protocol = new URL("../../../protocol/dist/", import.meta.url);
+    for (const extension of [".js", ".d.ts"]) {
+      const file = name + extension;
+      const staged = await readFile(new URL(file, runtime), "utf8");
+      const original = await readFile(new URL(canonical + extension, protocol), "utf8");
+      expect(staged).toBe(original.replace(/\/\/# sourceMappingURL=.*$/, `//# sourceMappingURL=${file}.map`));
+      expect(ts.preProcessFile(staged, true, true).importedFiles.map((entry) => entry.fileName)).toEqual(imports);
+      const map = JSON.parse(await readFile(new URL(file + ".map", runtime), "utf8"));
+      expect(map.file).toBe(file);
+      expect(map.sources).toEqual([`../../../protocol/src/${canonical}.ts`]);
+    }
+  });
+
+  it("matches the protocol across 1,950 staged recipe boundary inputs", () => {
+    const edgeValues = [
+      undefined, null, false, "1", Number.NaN, Number.NEGATIVE_INFINITY, Number.POSITIVE_INFINITY,
+      -1, 0, 0.05, 1, 12, 12.5, 400, 401,
+    ];
+    let checked = 0;
+    for (const basePreset of VFX_PRESET_IDS) {
+      for (const type of ["particles", "ribbon", "mesh", "screen", "manga"]) {
+        for (const value of edgeValues) {
+          const input = {
+            schemaVersion: 1, id: "boundary", name: "Boundary", basePreset,
+            scale: value, durationScale: value, intensityScale: value,
+            paths: [{ id: "custom_path", points: [[value, 0, 0], [1, 1, 1]] }],
+            layers: [{
+              type, pathId: "custom_path", start: value, dur: value, count: value, strands: value,
+              intensity: value, core: value, spikes: value, flashAmt: value, density: value,
+            }],
+          };
+          const result = sanitizeRuntimeVfxRecipe(input);
+          expect(result, `${basePreset} ${type} ${String(value)}`).toStrictEqual(sanitizeProtocolVfxRecipe(input));
+          if (!result.ok) throw new Error(result.errors.join("; "));
+          const layer = result.recipe.layers[0]!;
+          const numeric = typeof value === "number" && Number.isFinite(value);
+          if (layer.type === "particles") {
+            expect(layer.count).toBe(numeric ? Math.max(1, Math.min(400, Math.round(value))) : 80);
+          } else if (layer.type === "ribbon") {
+            expect(layer.strands).toBe(numeric ? Math.max(1, Math.min(12, Math.round(value))) : 1);
+          }
+          expect(result.budget.durationSec).toBe(compileVfxRecipe(result.recipe).definition.duration);
+          checked++;
+        }
+      }
+    }
+    expect(checked).toBe(1_950);
+  });
+
+  it("rejects reserved keys, deep nesting, cycles and oversized documents in both packages", () => {
+    const cycle: Record<string, unknown> = {};
+    cycle.self = cycle;
+    const inputs = [
+      [{ ["__proto__"]: true }, "RESERVED_KEY"],
+      [{ constructor: true }, "RESERVED_KEY"],
+      [{ prototype: true }, "RESERVED_KEY"],
+      [Array.from({ length: 25 }).reduce<unknown>((nested) => [nested], 0), "RECIPE_TOO_DEEP"],
+      [cycle, "CYCLIC_RECIPE"],
+      ["x".repeat(512 * 1024), "RECIPE_TOO_LARGE"],
+    ] as const;
+    for (const [extra, code] of inputs) {
+      const input = { schemaVersion: 1, id: "input", name: "Name", basePreset: "nova-beam", extra };
+      const result = sanitizeRuntimeVfxRecipe(input);
+      expect(result).toStrictEqual(sanitizeProtocolVfxRecipe(input));
+      expect(result).toMatchObject({ ok: false, issues: [{ code }] });
+    }
+  });
+
   it("bundles static src/vfx/*.vfx.json imports with vfx.registerRecipe through the sealed esbuild resolver and keeps protocol/runtime sanitizer parity", async () => {
     const engine = new Three3DEngineAdapter();
     const ws = path.join(root, "custom-vfx-json-proj");
@@ -586,6 +660,7 @@ describe("@pressmake/engine-three-3d — Flagship 3D scaffold, constrained Three
         '  const scene = new Scene();',
         '  const vfx = createVfxLabManager(scene, { surfaceMode: "daylight" });',
         '  vfx.registerRecipe(customVfx);',
+        '  const { budget } = vfx.registerRecipe({ schemaVersion: 1, id: "beam", name: "Beam", basePreset: "nova-beam" });',
         '  const has = vfx.hasRecipe("azure-dragon-slash");',
         '  const handle = vfx.spawn("azure-dragon-slash", { position: [0, 0, 0], startTime: 0 });',
         '  vfx.update(0.32);',
@@ -593,7 +668,7 @@ describe("@pressmake/engine-three-3d — Flagship 3D scaffold, constrained Three
         '  const meshCount = handle.root.children.length;',
         '  const unregistered = vfx.unregisterRecipe("azure-dragon-slash");',
         '  vfx.dispose();',
-        '  return { has, active, meshCount, unregistered, remaining: scene.children.length };',
+        '  return { has, active, meshCount, unregistered, remaining: scene.children.length, budget };',
         '}',
       ].join("\n"),
       "utf8",
@@ -620,12 +695,14 @@ describe("@pressmake/engine-three-3d — Flagship 3D scaffold, constrained Three
         meshCount: number;
         unregistered: boolean;
         remaining: number;
+        budget: unknown;
       };
     };
     expect(mod.runCustomVfxCheck()).toEqual({
       has: true,
       active: 1,
       meshCount: 2,
+      budget: expect.objectContaining({ layerCount: 14, estimatedDrawCalls: 13, totalParticles: 780 }),
       unregistered: true,
       remaining: 0,
     });
