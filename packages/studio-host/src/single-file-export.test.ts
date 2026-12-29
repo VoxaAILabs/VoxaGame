@@ -1,21 +1,197 @@
 /// <reference lib="dom" />
 
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { runInNewContext } from "node:vm";
+import { Phaser2DEngineAdapter } from "@pressmake/engine-phaser-2d";
 import { Three3DEngineAdapter } from "@pressmake/engine-three-3d";
 import { resolveChromiumBinary } from "@pressmake/playtest";
 import { normalizeAndHashManifest, sha256Hex } from "@pressmake/protocol/node";
-import { chromium } from "playwright-core";
-import { expect, it } from "vitest";
-import { exportSealedArtifactToSingleHtml, MAX_SINGLE_FILE_HTML_BYTES } from "./single-file-export.js";
+import { chromium, type Browser } from "playwright-core";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { assertNoXhrOrNetworkCalls, resolveMolocoNoXhrHtml } from "./export-targets/moloco.js";
+import {
+  buildSingleFileHtmlFromEntries,
+  exportSealedArtifactToSingleHtml,
+  MAX_SINGLE_FILE_HTML_BYTES,
+} from "./single-file-export.js";
 
 type TestWindow = typeof window & {
   sdkCalls: string[][];
   finishMraidLoading: () => void;
-  PRESSMAKE_PLAYABLE_CTA?: { open(url?: string): boolean };
+  PRESSMAKE_PLAYABLE_CTA?: { mode: string; open(url?: string): boolean };
 };
+
+type PhaserWindow = TestWindow & {
+  __PRESSMAKE__: { getSnapshot(): { tick: number } };
+  probeModule: string;
+  probeData: Promise<unknown>;
+};
+
+const formats = ["standard", "mraid", "moloco"] as const;
+
+it.each(formats)("keeps Windows drive roots and excludes foreign URLs from %s assets", async (format) => {
+  const entries = new Map([
+    ["index.html", Buffer.from("<!doctype html><title>Offline</title>")],
+    ["assets/probe.json", Buffer.from('{"local":true}')],
+  ]);
+  const { html } = format === "moloco"
+    ? resolveMolocoNoXhrHtml(entries)
+    : buildSingleFileHtmlFromEntries(entries, { playableAdMode: format });
+  const shim = /<script data-pm-(?:singlefile|moloco)-shim="1">([\s\S]*?)<\/script>/.exec(html)![1]!;
+  for (const href of ["file:///C:/games/demo/index.html", "about:srcdoc", "blob:https://example.test/id"]) {
+    const nativeFetch = vi.fn(async (_url: string) => new Response(null, { status: 403 }));
+    const context = {
+      window: { location: { href }, fetch: nativeFetch },
+      URL, Response, atob,
+    } as {
+      window: { fetch: (url: string) => Promise<Response> };
+      __pmAssetFetch?: (url: string) => Promise<Response>;
+      __pmSingleFileModuleUrl?: (rel: string) => string;
+    };
+    runInNewContext(shim, context);
+    const readAsset = context.__pmAssetFetch ?? context.window.fetch;
+    const bundle = context.__pmSingleFileModuleUrl!("./assets/main.js");
+    const drive = href.startsWith("file:");
+    expect(bundle).toBe(drive ? "file:///C:/games/demo/assets/main.js" : "pm-singlefile-asset:/assets/main.js");
+    const root = drive ? "file:///C:/" : "pm-singlefile-asset:/";
+    expect(await (await readAsset(root + "assets/probe.json")).json()).toEqual({ local: true });
+    expect(nativeFetch).not.toHaveBeenCalled();
+    const foreignUrls = [
+      "file:///D:/assets/probe.json",
+      "https://outside.test/assets/probe.json",
+      "//outside.test/assets/probe.json",
+    ];
+    for (const url of foreignUrls) {
+      // Standard and MRAID delegate misses to the host. Moloco must never use the network.
+      expect((await readAsset(url)).status).toBe(format === "moloco" ? 404 : 403);
+    }
+    expect(nativeFetch).toHaveBeenCalledTimes(format === "moloco" ? 0 : foreignUrls.length);
+  }
+});
+
+it("rejects absolute external images even when a Moloco asset has the same path", () => {
+  const entries = new Map([
+    ["index.html", Buffer.from('<img src="https://outside.test/assets/probe.png">')],
+    ["assets/probe.png", Buffer.from("local")],
+  ]);
+  expect(() => resolveMolocoNoXhrHtml(entries)).toThrow(/external network reference/i);
+});
+
+describe("Phaser blank single-file exports", () => {
+  const httpsUrl = "https://example.test/games/demo/index.html";
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j7ioAAAAASUVORK5CYII=";
+  let root: string;
+  let browser: Browser;
+
+  beforeAll(async () => {
+    root = await mkdtemp(path.join(os.tmpdir(), "pm-single-file-"));
+    const project = path.join(root, "project");
+    const adapter = new Phaser2DEngineAdapter();
+    await adapter.scaffold(project, "blank", "Single-file embed");
+    await mkdir(path.join(project, "assets"), { recursive: true });
+    await writeFile(path.join(project, "assets/probe.json"), '{"local":true}');
+    await writeFile(path.join(project, "assets/probe.png"), Buffer.from(png, "base64"));
+    await appendFile(path.join(project, "src/style.css"), '\n#game-shell { background-image: url("./probe.png"); }');
+    await appendFile(path.join(project, "src/main.ts"), `
+      Object.assign(window, {
+        probeModule: import.meta.url,
+        probeData: fetch(new URL("./probe.json", import.meta.url)).then(r => r.json()),
+      });
+    `);
+    const { validation, artifact } = await adapter.validateAndBuild(project, path.join(root, "out"), { timeoutMs: 30_000 });
+    expect(validation.ok, JSON.stringify(validation.issues)).toBe(true);
+    if (!artifact) throw new Error("Missing Phaser artifact");
+    await exportSealedArtifactToSingleHtml(artifact, path.join(root, "standard.html"));
+    await exportSealedArtifactToSingleHtml(artifact, path.join(root, "mraid.html"), { playableAdMode: "mraid" });
+    const entries = new Map<string, Buffer>();
+    for (const file of artifact.manifest.files) {
+      entries.set(file.path, await readFile(path.join(artifact.outDir, file.path)));
+    }
+    const { html } = resolveMolocoNoXhrHtml(entries);
+    assertNoXhrOrNetworkCalls(html);
+    await writeFile(path.join(root, "moloco.html"), html);
+    const { executablePath } = await resolveChromiumBinary();
+    browser = await chromium.launch({ headless: true, chromiumSandbox: true, ...(executablePath ? { executablePath } : {}) });
+  }, 30_000);
+
+  afterAll(async () => {
+    await browser?.close();
+    if (root) await rm(root, { recursive: true, force: true });
+  });
+
+  describe.each(formats)("%s", (format) => {
+    it.each(["file", "https", "srcdoc", "blob"])("boots with module-relative and CSS assets in %s", async (container) => {
+      const file = path.join(root, format + ".html");
+      const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+      const errors: string[] = [];
+      const requests: string[] = [];
+      page.on("pageerror", (error) => errors.push(error.message));
+      page.on("request", (request) => {
+        if (/^https?:/.test(request.url())) requests.push(request.url());
+      });
+      try {
+        await page.route(/^https?:/, (route) => {
+          const request = route.request();
+          return container === "https" && request.url() === httpsUrl && request.isNavigationRequest()
+            ? route.fulfill({ path: file, contentType: "text/html" })
+            : route.abort();
+        });
+        let frame = page.mainFrame();
+        let base = "pm-singlefile-asset:/index.html";
+        if (container === "file" || container === "https") {
+          base = container === "file" ? pathToFileURL(file).href : httpsUrl;
+          await page.goto(base);
+        } else {
+          await page.evaluate(({ html, container }) => new Promise<void>((resolve) => {
+            const iframe = document.createElement("iframe");
+            iframe.width = "390";
+            iframe.height = "844";
+            iframe.onload = () => resolve();
+            if (container === "srcdoc") iframe.srcdoc = html;
+            else iframe.src = URL.createObjectURL(new Blob([html], { type: "text/html" }));
+            document.body.appendChild(iframe);
+          }), { html: await readFile(file, "utf8"), container });
+          frame = page.frames()[1]!;
+          expect(frame.url()).toMatch(container === "srcdoc" ? /^about:srcdoc$/ : /^blob:/);
+        }
+        expect(errors).toEqual([]);
+        await frame.locator("#phaser-root canvas").waitFor({ state: "visible" });
+        await frame.waitForFunction(() => (window as PhaserWindow).__PRESSMAKE__.getSnapshot().tick > 0);
+        expect(await frame.locator("#pressmake-playable-cta").isVisible()).toBe(format !== "standard");
+        const result = await frame.evaluate(async () => {
+          const probe = window as PhaserWindow;
+          const css = getComputedStyle(document.querySelector("#game-shell")!).backgroundImage;
+          const src = /^url\("(.+)"\)$/.exec(css)?.[1];
+          if (!src) throw new Error("Missing CSS background image");
+          const image = new Image();
+          image.src = src;
+          await image.decode();
+          return {
+            moduleUrl: probe.probeModule,
+            data: await probe.probeData,
+            ctaMode: probe.PRESSMAKE_PLAYABLE_CTA?.mode,
+            src,
+            width: image.naturalWidth,
+          };
+        });
+        expect(result).toEqual({
+          moduleUrl: new URL("./assets/main.js", base).href,
+          data: { local: true },
+          ctaMode: format === "standard" ? undefined : format,
+          src: `data:image/png;base64,${png}`,
+          width: 1,
+        });
+        expect(errors).toEqual([]);
+        expect(requests).toEqual(container === "https" ? [httpsUrl] : []);
+      } finally {
+        await page.close();
+      }
+    });
+  });
+});
 
 it("routes taps on exported MRAID HTML to ready SDKs and skips mraid.open without an HTTP(S) URL", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "pm-mraid-cta-"));

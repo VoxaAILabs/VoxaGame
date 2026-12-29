@@ -11,6 +11,7 @@ import {
 import { sha256Hex, verifyBuiltArtifactOnDisk } from "@pressmake/protocol/node";
 import { parse, type DefaultTreeAdapterTypes } from "parse5";
 import { writeAtomicExportFile, type ExportDestinationOptions } from "./export-destination.js";
+import { SINGLE_FILE_URL_BASE } from "./single-file-url-base.js";
 
 export const MAX_SINGLE_FILE_HTML_BYTES = 48 * 1024 * 1024;
 export const PLAYABLE_AD_STRICT_GZIP_BYTES = 2 * 1024 * 1024;
@@ -124,9 +125,7 @@ function makeLoaderShim(assetJson: string, sheetsJson: string): string {
   var A=Object.fromEntries(${assetJson});
   var sheets=${sheetsJson};
   var cache=Object.create(null);
-  var baseDir=new URL(".",window.location.href).href;
-  var winDrive=/^file:\/\/\/[A-Za-z]:\//.exec(baseDir);
-  var rootOrigin=winDrive?winDrive[0]:new URL("/",window.location.href).href;
+  ${SINGLE_FILE_URL_BASE}
   function urlText(u){
     return typeof u==="string"?u:u&&typeof u.url==="string"?u.url:u&&typeof u.href==="string"?u.href:"";
   }

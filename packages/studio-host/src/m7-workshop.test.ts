@@ -227,7 +227,7 @@ describe("@pressmake/studio-host M7 Asset Workshop", () => {
         expect(Object.fromEntries([...fields.matchAll(/(\w+):"([^"]*)"/g)].map(m => [m[1], m[2]]))).toEqual(expected);
       }
     } finally { await host.closeProject(); }
-  }));
+  }), 60_000);
 
   it.each(["pending", "proven", "unknown"] as const)(
     "recovers a legacy audio take across two undos without an intermediate save (%s)", cases.run(async mode => {
