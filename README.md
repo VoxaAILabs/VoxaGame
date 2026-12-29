@@ -174,16 +174,16 @@ Play and remix 10 Three.js 3D worlds and 2 Phaser 2D games out of the box in the
       <sub>Jump into any flagship world in Dark or Light mode, attach a reference image, or resume your latest project with one click.</sub>
     </td>
     <td width="50%" valign="top">
-      <img src="./docs/assets/readme/feature-3d-en.webp" alt="Built-in 3D Pipeline &amp; Voxa3D Auto-Rigging Studio showing a zoomed PBR vehicle mesh and T-Pose auto-rigging dock" width="100%" /><br />
+      <img src="./docs/assets/readme/feature-3d-en.webp" alt="Built-in 3D Pipeline &amp; Voxa3D Auto-Rigging Studio showing a genuine Voxa3D 2K PBR Armored Expedition Pilot in T-Pose" width="100%" /><br />
       <strong>Built-in 3D Pipeline &amp; <a href="https://voxa3d.ai/?utm_source=voxagame&amp;utm_medium=readme">Voxa3D</a> Auto-Rigging</strong><br />
       <sub>Image-to-3D 100K PBR meshes, 2K textures &amp; Draco, T-Pose auto-rigging &amp; animation via <a href="https://voxa3d.ai/?utm_source=voxagame&amp;utm_medium=readme"><strong>Voxa3D</strong></a>, plus CC0 ambientCG PBR &amp; HDRI.</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="./docs/assets/readme/feature-audio-en.webp" alt="WebGL VFX Lab, ElevenLabs AI Audio &amp; Dual-Track Painted 9-Slice Game UI" width="100%" /><br />
-      <strong>Live WebGL VFX Lab · AI Audio &amp; BGM · 9-Slice Game UI</strong><br />
-      <sub>Real-time WebGL particle &amp; shader preview, ElevenLabs SFX/music, offline synth, and diegetic painted 9-slice HUDs.</sub>
+      <img src="./docs/assets/readme/feature-tuning-en.webp" alt="Live Feel &amp; Physics Tuning Studio alongside real-time 3D Brasswind Skyport gameplay and Claude Sonnet 4.6 creation stream" width="100%" /><br />
+      <strong>Live Feel &amp; Physics Tuning · AI Co-Creation</strong><br />
+      <sub>Dial speed, handling, thrust, and atmosphere sliders beside live 3D gameplay, iterate with AI, and save verified versions.</sub>
     </td>
     <td width="50%" valign="top">
       <img src="./docs/assets/readme/feature-share-en.webp" alt="Desktop VoxaGame Studio paired with Scan to Play LAN QR and live 60fps mobile-touch 3D gameplay on iPhone" width="100%" /><br />

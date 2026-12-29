@@ -174,16 +174,16 @@
       <sub>深浅双色主题无缝切换，从首页任选旗舰作品改编，附上参考图从零原创，或一键继续最近项目。</sub>
     </td>
     <td width="50%" valign="top">
-      <img src="./docs/assets/readme/feature-3d-zh.webp" alt="内置 3D 资产管线与 Voxa3D 自动绑骨工坊，展示高精 PBR 跑车模型与 T-Pose 自动绑骨入口" width="100%" /><br />
+      <img src="./docs/assets/readme/feature-3d-zh.webp" alt="内置 3D 资产管线与 Voxa3D 自动绑骨工坊，展示 Voxa3D 实机生成的 2K PBR 装甲飞行员 T-Pose 角色" width="100%" /><br />
       <strong>内置 3D 资产管线 + <a href="https://voxa3d.ai/?utm_source=voxagame&amp;utm_medium=readme">Voxa3D</a> 自动绑骨</strong><br />
       <sub>支持通过 <a href="https://voxa3d.ai/?utm_source=voxagame&amp;utm_medium=readme"><strong>Voxa3D</strong></a> 图生 10 万面 PBR 模型、2K 贴图与 Draco 压缩、T-Pose 自动绑骨动画，以及 CC0 ambientCG PBR 与 HDRI。</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="./docs/assets/readme/feature-audio-zh.webp" alt="实时 WebGL 特效工坊、ElevenLabs AI 音频与双轨叙事 9-Slice 游戏 UI" width="100%" /><br />
-      <strong>实时 WebGL 特效工坊 + AI 音效配乐 + 9-Slice 游戏 UI</strong><br />
-      <sub>实时 WebGL 粒子与着色器预览、ElevenLabs 音效配乐、离线波形合成与场景内彩绘 9-Slice 界面。</sub>
+      <img src="./docs/assets/readme/feature-tuning-zh.webp" alt="实时手感与物理调参工坊，在《铜风浮港》3D 实时试玩画面旁拖动滑块并配合 AI 协作迭代" width="100%" /><br />
+      <strong>边玩边调实时手感 · AI 协同迭代</strong><br />
+      <sub>在 3D 实时游戏画面旁直接拖动速度、转向、推进力与黄昏光影滑块，配合 AI 对话持续打磨，一键保存已验证版本。</sub>
     </td>
     <td width="50%" valign="top">
       <img src="./docs/assets/readme/feature-share-zh.webp" alt="VoxaGame 桌面创作台、局域网扫码卡片与 iPhone 实机竖屏触控 3D 试玩联动" width="100%" /><br />

@@ -174,16 +174,16 @@
       <sub>ダーク／ライト両テーマ対応。ホームから好きな 3D ワールドをアレンジしたり、参考画像を添えてオリジナル作品を作ったり、前回の制作をワンクリックで再開できます。</sub>
     </td>
     <td width="50%" valign="top">
-      <img src="./docs/assets/readme/feature-3d-en.webp" alt="内蔵 3D パイプラインと Voxa3D 自動リギング — PBR 車両メッシュと T ポーズ自動リギングドック" width="100%" /><br />
+      <img src="./docs/assets/readme/feature-3d-en.webp" alt="内蔵 3D パイプラインと Voxa3D 自動リギング — Voxa3D で生成した 2K PBR アーマーパイロットの T ポーズモデル" width="100%" /><br />
       <strong>内蔵 3D パイプライン＆<a href="https://voxa3d.ai/?utm_source=voxagame&amp;utm_medium=readme">Voxa3D</a> 自動リギング</strong><br />
       <sub><a href="https://voxa3d.ai/?utm_source=voxagame&amp;utm_medium=readme"><strong>Voxa3D</strong></a> による画像からの 10 万ポリゴン PBR 生成、2K テクスチャ＆Draco 圧縮、T ポーズ自動リギング＆モーション、さらに CC0 ambientCG PBR・HDRI に対応。</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="./docs/assets/readme/feature-audio-en.webp" alt="リアルタイム WebGL VFX ラボ、AI 効果音・BGM、ペイント調 9-Slice ゲーム UI" width="100%" /><br />
-      <strong>WebGL VFX ラボ · AI 効果音・BGM · 9-Slice ゲーム UI</strong><br />
-      <sub>リアルタイム WebGL パーティクル＆シェーダープレビュー、ElevenLabs 音源、オフラインシンセ、ペイント調 9-Slice HUD を搭載。</sub>
+      <img src="./docs/assets/readme/feature-tuning-en.webp" alt="リアルタイム 3D プレイ画面の横で物理・操作感スライダーを調整し、AI と共同制作できるライブチューニングスタジオ" width="100%" /><br />
+      <strong>ライブ操作感・物理チューニング＆AI 共同制作</strong><br />
+      <sub>リアルタイム 3D ゲーム画面の横で速度・ハンドリング・推進力・ライティングを即座に調整し、AI と対話しながら検証済みバージョンをワンクリック保存。</sub>
     </td>
     <td width="50%" valign="top">
       <img src="./docs/assets/readme/feature-share-en.webp" alt="デスクトップスタジオの LAN QR コードと iPhone 縦画面タッチ操作での 60fps 3D 実機プレイ" width="100%" /><br />
