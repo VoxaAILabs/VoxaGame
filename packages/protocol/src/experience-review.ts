@@ -12,20 +12,69 @@ const batch = z.array(ActionProbeSchema).max(ACTION_BATCH_SIZE);
 const viewports = ["desktop", "mobile", "mobile-landscape"] as const;
 const digest = z.string().refine(isValidSha256Hex);
 
-/** Wording, thresholds and other devices do not change the controls on this device. */
-export function replayPath(probe: ExperienceProbe, id: typeof viewports[number]) {
-  return canonicalJson(JSON.parse(JSON.stringify({ steps: probe[id] ?? probe.mobile, settleMs: probe.settleMs ?? 100 })));
+type ReplayStep = ExperienceProbe["desktop"][number];
+type ReplayPoint = Extract<ReplayStep, { type: "tap" }>["at"];
+type Pixel = { x: number; y: number };
+
+export const replayTiming = { keyMs: 90, tapMs: 0, simultaneousMs: 120, intervalMs: 65, settleMs: 100 } as const;
+
+/** Ratios include both edges of the addressable viewport. */
+export function replayPixel(point: Pixel, view: { width: number; height: number }): Pixel {
+  return { x: point.x * (view.width - 1), y: point.y * (view.height - 1) };
 }
 
-/** Mirror the actual dispatch defaults, including the minimum per drag step.
- * A missing optional field and an explicitly undefined field mean the same. */
+function motion(steps = 8, durationMs?: number) {
+  const count = Math.max(1, Math.min(32, Math.round(steps)));
+  const delayMs = durationMs ? Math.max(4, Math.round(durationMs / count)) : 16;
+  return Array.from({ length: count }, (_, i) => ({ fraction: (i + 1) / count, delayMs }));
+}
+
+export function replayPosition(from: Pixel, to: Pixel, fraction: number): Pixel {
+  return { x: from.x + (to.x - from.x) * fraction, y: from.y + (to.y - from.y) * fraction };
+}
+
+// The wire format has named multiTap contacts but no motion field. A pair of
+// explicit pinch--start--end target paths binds all four anchors in the existing
+// plan digest. Ordinary multiTap points always stay still.
+function pinchPath(point: ReplayPoint) {
+  if (!("target" in point)) return;
+  const parts = point.target.split("--");
+  if (parts.length === 3 && parts[0] === "pinch" && parts[1] && parts[2])
+    return { from: { target: parts[1] }, to: { target: parts[2] } };
+}
+
+/** Fixed host interpreters consume only this data. No selectors, code or CDP
+ * commands are accepted from a project. Resolve locations at the actual step. */
+export function gesturePlan(step: ReplayStep, touch: boolean) {
+  if (step.type === "wait") return { kind: "wait", until: step.until } as const;
+  const until = "until" in step ? step.until : undefined;
+  if (step.type === "key" || step.type === "chord") {
+    return { kind: step.type, input: step, until, release: "keyUp",
+      holdMs: step.holdMs ?? (step.type === "key" ? replayTiming.keyMs : replayTiming.simultaneousMs) } as const;
+  }
+  const points = step.type === "multiTap" ? step.points : [step.type === "drag" ? step.from : step.at];
+  const paths = step.type === "multiTap" && points.length === 2 ? points.map(pinchPath) : [];
+  const pinch = !!paths[0] && !!paths[1];
+  const contacts = points.map((from, i) => pinch ? paths[i]! : { from, to: step.type === "drag" ? step.to : from });
+  const segments = step.type === "drag" ? motion(step.steps, step.durationMs) : pinch ? motion() : [];
+  const release = step.type === "drag" && step.cancel ? "touchCancel"
+    : touch || contacts.length > 1 ? "touchEnd" : "mouseReleased";
+  return { kind: "pointer", contacts, segments, pinch, release, until,
+    holdMs: step.holdMs ?? (step.type === "multiTap" ? replayTiming.simultaneousMs : replayTiming.tapMs) } as const;
+}
+
+export type GesturePlan = ReturnType<typeof gesturePlan>;
+
+/** Wording, thresholds and other devices do not change the controls on this device. */
+export function replayPath(probe: ExperienceProbe, id: typeof viewports[number]) {
+  return canonicalJson(JSON.parse(JSON.stringify({ steps: probe[id] ?? probe.mobile, settleMs: probe.settleMs ?? replayTiming.settleMs })));
+}
+
 export function replayStepDuration(step: NonNullable<ActionProbe["desktop"]>[number]) {
-  if (step.type === "wait") return step.until.timeoutMs;
-  const hold = ("until" in step && step.until ? step.until.timeoutMs : undefined) ?? step.holdMs ??
-    (step.type === "key" ? 90 : step.type === "chord" || step.type === "multiTap" ? 120 : 0);
-  if (step.type !== "drag") return hold;
-  const steps = step.steps ?? 8;
-  return hold + steps * (step.durationMs ? Math.max(4, Math.round(step.durationMs / steps)) : 16);
+  const plan = gesturePlan(step, true);
+  if (plan.kind === "wait") return plan.until.timeoutMs;
+  const hold = plan.until?.timeoutMs ?? plan.holdMs;
+  return plan.kind === "pointer" ? plan.segments.reduce((ms, segment) => ms + segment.delayMs, hold) : hold;
 }
 
 /** Estimate scheduled control/wait work only, never a wall-clock deadline.
@@ -38,7 +87,7 @@ export function actionBudget(plans: readonly ActionProbe[]) {
     runs++;
     scheduledMs += 2 * (p.observeMs ?? 900);
     for (const step of steps) {
-      scheduledMs += 2 * (65 + replayStepDuration(step));
+      scheduledMs += 2 * (replayTiming.intervalMs + replayStepDuration(step));
     }
   }
   return { runs, scheduledMs };

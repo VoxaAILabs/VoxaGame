@@ -89,7 +89,9 @@ function compose(input: Parameters<ComposeContext>[0], version?: typeof previous
   // outstanding author leases. The request digest binds the actual prompt.
   const guidance = !sourceOnly && version !== "cloud-v0.3.4" ? [
     current.system.includes(ruleGuidance) || current.context.includes(ruleGuidance) ? "" : ruleGuidance,
-    "Cloud rule diagnostics support key and tap sequences. Expose scalar metrics in getSnapshot().metrics before and after input. Boot and device motion alone cannot verify a gameplay rule.",
+    version || initialCreate !== createHost
+      ? "Cloud rule diagnostics support key and tap sequences. Expose scalar metrics in getSnapshot().metrics before and after input. Boot and device motion alone cannot verify a gameplay rule."
+      : "Cloud checks cover keys, taps, drags, two-finger touch and waits. Track scalar getSnapshot().metrics before and after input. Boot and device motion alone cannot verify a gameplay rule.",
   ].filter(Boolean) : [];
   return {
     ...current, includesBrief: true, system: [current.system, hostPolicy, ...guidance].join("\n\n"),

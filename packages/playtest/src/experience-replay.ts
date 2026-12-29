@@ -8,7 +8,7 @@ import type {
   MobileGestureProbeEvidence,
   ViewportPreset,
 } from "@pressmake/protocol";
-import { canonicalJson, GameSnapshotSchema } from "@pressmake/protocol";
+import { canonicalJson, GameSnapshotSchema, gesturePlan, replayPixel, replayPosition, replayTiming, type GesturePlan } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
 import {
   describeInteractiveSnapshotDiff, isClockMetricKey, isFrameTimingKey, isNonDeterministicAudioAmplitudeKey,
@@ -54,30 +54,174 @@ const inPageGestureZones = `(() => {
     Array.isArray(entry.rectCss) && entry.rectCss.length === 4 && entry.rectCss.every(Number.isFinite)) : [];
 })()`;
 
+type Pixel = { x: number; y: number };
+type Contact = { from: Pixel; to: Pixel };
+
 async function locate(point: Point, view: ViewportPreset, driver: Pick<ReplayDriver, "evaluate">) {
-  if ("x" in point) return { x: point.x * (view.width - 1), y: point.y * (view.height - 1) };
-  const target = await driver.evaluate(
-    "(() => {" +
-      "const id = " + JSON.stringify(point.target) + ";" +
-      'const key = CSS.escape(id);' +
-      'for (const el of document.querySelectorAll(`[data-pm-action="${key}"], [data-pm-gesture-zone="${key}"]`)) {' +
-      "  const r = el.getBoundingClientRect(); const x = r.left + r.width / 2, y = r.top + r.height / 2;" +
-      "  if (r.width && r.height && el.contains(document.elementFromPoint(x,y))) return {x,y}; }" +
-      "const declared = " + inPageGestureZones + ";" +
-      "for (const zone of declared.filter(entry => entry.id === id || entry.actionIds?.includes(id))) {" +
-      "  const [left, top, width, height] = zone.rectCss; const x = left + width / 2, y = top + height / 2;" +
-      "  const hit = document.elementFromPoint(x, y);" +
-      '  if (width >= 44 && height >= 44 && hit?.closest("canvas, [data-pm-gesture-surface], [data-pm-gesture-zone]")) return {x,y};' +
-      "}" +
-      "return null;" +
-    "})()",
-  );
+  if ("x" in point) return replayPixel(point, view);
+  const target = await driver.evaluate(`(() => {
+    const id = ${JSON.stringify(point.target)};
+    const names = ["data-pm-action", "data-pm-gesture-zone", "data-pm-control", "data-voxa-action"];
+    const elements = Array.from(document.querySelectorAll(names.map(name => "[" + name + "]").join(",")))
+      .filter(el => names.some(name => el.getAttribute(name) === id) &&
+        el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }));
+    if (elements.length > 1) return null;
+    const element = elements[0];
+    if (element) {
+      const rect = element.getBoundingClientRect();
+      const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
+      const hit = document.elementFromPoint(x, y);
+      return rect.width && rect.height && element.contains(hit) &&
+        !hit.closest(":disabled,[aria-disabled=true],[inert]") ? { x, y } : null;
+    }
+    const zones = ${inPageGestureZones}.filter(entry => entry.id === id || entry.actionIds?.includes(id));
+    if (zones.length !== 1) return null;
+    const [left, top, width, height] = zones[0].rectCss;
+    const x = left + width / 2, y = top + height / 2;
+    const hit = document.elementFromPoint(x, y);
+    return width >= 44 && height >= 44 && hit?.closest("canvas, [data-pm-gesture-surface], [data-pm-gesture-zone]") &&
+      !hit.closest(":disabled,[aria-disabled=true],[inert]") ? { x, y } : null;
+  })()`);
   if (typeof target !== "object" || !target || !("x" in target) || !("y" in target) ||
       typeof target.x !== "number" || typeof target.y !== "number" ||
       !(target.x >= 0 && target.x < view.width && target.y >= 0 && target.y < view.height)) {
     throw new Error("Cannot reach visible data-pm-action=" + point.target + " on " + view.id);
   }
   return { x: target.x, y: target.y };
+}
+
+type Delivery = { code: string } | {
+  contacts: Contact[]; moving: boolean; release: "touchCancel" | "touchEnd" | "mouseReleased";
+};
+
+// Serialized host code. Retain element identities across the gesture, including
+// implicit touch capture where the pointerup target remains the source element.
+function observeDelivery(token: string, expected: Delivery) {
+  if (!document.hasFocus() || ("code" in expected &&
+      document.activeElement?.matches("input,textarea,select,[contenteditable=true]"))) throw Error("Lost replay focus");
+  const hit = ({ x, y }: Pixel) => {
+    const [el, ...behind] = document.elementsFromPoint(x, y);
+    const controls = "button,[role=button],canvas,[data-pm-action],[data-pm-control],[data-pm-gesture-zone],[data-voxa-action]";
+    if (!el || el.closest(":disabled,[aria-disabled=true],[inert]") ||
+        !el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) ||
+        (!el.closest(controls) && behind.some(other => other.matches(controls)))) throw Error("Blocked replay target");
+    return el;
+  };
+  const contacts = "contacts" in expected ? expected.contacts.map(({ from, to }) =>
+    ({ from, to, source: hit(from), end: hit(to), id: -1, moved: false, released: false })) : [];
+  const near = (e: PointerEvent, p: Pixel) => Math.abs(e.clientX - p.x) <= 1 && Math.abs(e.clientY - p.y) <= 1;
+  const controller = new AbortController();
+  const options = { capture: true, signal: controller.signal };
+  let valid = true, down = false, up = false;
+  window.addEventListener("blur", () => { valid = false; }, options);
+  if ("code" in expected) {
+    window.addEventListener("keydown", e => {
+      if (!e.isTrusted || e.repeat) return;
+      valid &&= !down && e.code === expected.code;
+      down = true;
+    }, options);
+    window.addEventListener("keyup", e => {
+      if (!e.isTrusted) return;
+      valid &&= down && !up && e.code === expected.code;
+      up = true;
+    }, options);
+  } else {
+    const kind = expected.release === "mouseReleased" ? "mouse" : "touch";
+    window.addEventListener("pointerdown", e => {
+      if (!e.isTrusted) return;
+      const contact = contacts.find(c => c.id < 0 && near(e, c.from));
+      if (!contact || e.pointerType !== kind || e.target !== contact.source) valid = false;
+      else contact.id = e.pointerId;
+    }, options);
+    window.addEventListener("pointermove", e => {
+      if (!e.isTrusted) return;
+      const contact = contacts.find(c => c.id === e.pointerId);
+      if (contact && near(e, contact.to)) contact.moved = true;
+    }, options);
+    const finish = (e: PointerEvent) => {
+      if (!e.isTrusted) return;
+      const contact = contacts.find(c => c.id === e.pointerId);
+      const cancel = expected.release === "touchCancel";
+      if (!contact || contact.released || (e.target !== contact.source && e.target !== contact.end) ||
+          (e.type === "pointercancel") !== cancel ||
+          (!cancel && !near(e, contact.to)) || (expected.moving && !contact.moved)) {
+        valid = false;
+        return;
+      }
+      contact.released = document.elementFromPoint(contact.to.x, contact.to.y) === contact.end &&
+        !contact.end.closest(":disabled,[aria-disabled=true],[inert]");
+    };
+    window.addEventListener("pointerup", finish, options);
+    window.addEventListener("pointercancel", finish, options);
+  }
+  Object.defineProperty(window, token, { configurable: true, value: () => {
+    controller.abort();
+    Reflect.deleteProperty(window, token);
+    if (!valid || !document.hasFocus() || !("code" in expected ? up : contacts.every(c => c.released)))
+      throw Error("Missing trusted input or release on the intended target");
+  } });
+}
+
+async function verifyDelivery(driver: ReplayDriver, expected: Delivery, dispatch: () => Promise<void>) {
+  const token = JSON.stringify(crypto.randomUUID());
+  await driver.evaluate(`(${observeDelivery})(${token},${JSON.stringify(expected)})`);
+  const finish = () => driver.evaluate(`window[${token}]()`);
+  try {
+    await dispatch();
+  } catch (error) {
+    await finish().catch(() => {});
+    throw error;
+  }
+  await finish();
+}
+
+async function dispatchPointer(plan: Extract<GesturePlan, { kind: "pointer" }>, view: ViewportPreset, driver: ReplayDriver,
+  trace: InputTraceStep[], start: GameSnapshot) {
+  const contacts: Contact[] = [];
+  for (const { from, to } of plan.contacts) {
+    const origin = await locate(from, view, driver);
+    contacts.push({ from: origin, to: from === to ? origin : await locate(to, view, driver) });
+  }
+  const { release, segments } = plan;
+  if (!view.hasTouch && (release === "touchCancel" || plan.pinch)) throw Error("Touch viewport required");
+  if (contacts.length === 2) {
+    const distance = (edge: keyof Contact) => Math.hypot(contacts[0]![edge].x - contacts[1]![edge].x,
+      contacts[0]![edge].y - contacts[1]![edge].y);
+    if (distance("from") < 2 || (plan.pinch && Math.abs(distance("to") - distance("from")) < 16))
+      throw Error("Indistinguishable contacts or pinch spans");
+  }
+  for (const { from, to } of contacts) {
+    const xy = { tick: start.tick, xRatio: from.x / view.width, yRatio: from.y / view.height };
+    trace.push(segments.length ? { ...xy, action: "pointer_drag", toXRatio: to.x / view.width, toYRatio: to.y / view.height }
+      : { ...xy, action: "pointer_tap" });
+  }
+  const send = (fraction: number) => {
+    const points = contacts.map(({ from, to }, i) => ({ ...replayPosition(from, to, fraction), id: i + 1 }));
+    if (release !== "mouseReleased") return driver.send("Input.dispatchTouchEvent", {
+      type: fraction ? "touchMove" : "touchStart", touchPoints: points,
+    });
+    const { x, y } = points[0]!;
+    return driver.send("Input.dispatchMouseEvent", {
+      type: fraction ? "mouseMoved" : "mousePressed", x, y, button: "left", buttons: 1, clickCount: fraction ? 0 : 1,
+    });
+  };
+  await verifyDelivery(driver, { contacts, moving: !!segments.length, release }, async () => {
+    try {
+      await send(0);
+      for (const { fraction, delayMs } of segments) {
+        driver.signal?.throwIfAborted();
+        await send(fraction);
+        await driver.pause(delayMs);
+      }
+      if (plan.until) await waitForReplayCondition(plan.until, driver, start, start.tick, !!segments.length);
+      else if (plan.holdMs) await driver.pause(plan.holdMs);
+    } finally {
+      if (release === "mouseReleased") await driver.send("Input.dispatchMouseEvent", {
+        type: release, ...contacts[0]!.to, button: "left", buttons: 0, clickCount: 1,
+      });
+      else await driver.send("Input.dispatchTouchEvent", { type: release, touchPoints: [] });
+    }
+  });
 }
 
 export function replayControls(driver: ReplayDriver, view: ViewportPreset, tick = 0, trace?: InputTraceStep[], singleKey = false) {
@@ -121,112 +265,41 @@ export async function replaySequence(
 ): Promise<string> {
   const before = await driver.readSnapshot();
   if (!before || before.phase !== "playing") throw new Error("Representative action requires a playing frame");
-  let atInput: GameSnapshot | null | undefined;
-  for (const [index, input] of sequence.entries()) {
+  let atInput: GameSnapshot | undefined;
+  for (const [index, step] of sequence.entries()) {
+    driver.signal?.throwIfAborted();
     await driver.beforeStep?.(index);
-    const measured = await driver.readSnapshot();
-    const stepStart = measured ?? before;
-    if (stepStart.seed !== before.seed) throw new Error("Replay switched to a different game run");
-    if (input.type !== "wait" && atInput === undefined) atInput = measured;
-    const tick = stepStart.tick;
-    if (input.type === "wait") {
-      await waitForReplayCondition(input.until, driver, before);
-    } else if (input.type === "key" || input.type === "chord") {
-      const { scope, pointAt } = replayControls(driver, view, tick, trace, input.type === "key");
-      try {
-        if (input.type === "chord" && (input.downMs || input.upMs)) {
-          await runTimedInput(scope, input, pointAt, ms => driver.pause(ms), () => {});
-        } else {
-          if (input.type === "chord" && input.at) scope.aim(pointAt(input.at.x, input.at.y));
-          await scope.keys.press(input.type === "key" ? [input.code] : input.codes, scope.signal);
-          if (input.until) await waitForReplayCondition(input.until, driver, stepStart, tick);
-          else await driver.pause(input.holdMs ?? (input.type === "key" ? 90 : 120));
-        }
-      } finally {
-        await scope.finish();
-      }
-    } else if (input.type === "multiTap") {
-      const coords: Array<{ x: number; y: number }> = [];
-      for (const pt of input.points) {
-        coords.push(await locate(pt, view, driver));
-      }
-      for (const pos of coords) {
-        trace.push({
-          tick,
-          action: "pointer_tap",
-          xRatio: Math.max(0, Math.min(1, pos.x / view.width)),
-          yRatio: Math.max(0, Math.min(1, pos.y / view.height)),
-        });
-      }
-      if (view.hasTouch || coords.length > 1) {
-        // Chromium CDP Input.dispatchTouchEvent starts all simultaneous touches in ONE touchStart
-        // and cleanly releases all active fingers with an empty touchPoints array in touchEnd.
-        const touchPoints = coords.map((pt, i) => ({ ...pt, id: i + 1 }));
-        await driver.send("Input.dispatchTouchEvent", {
-          type: "touchStart",
-          touchPoints,
-        });
-        try {
-          if (input.until) await waitForReplayCondition(input.until, driver, stepStart, tick);
-          else await driver.pause(input.holdMs ?? 120);
-        } finally {
-          await driver.send("Input.dispatchTouchEvent", {
-            type: "touchEnd",
-            touchPoints: [],
-          });
-        }
-      } else if (coords.length === 1) {
-        const pos = coords[0]!;
-        await driver.send("Input.dispatchMouseEvent", { type: "mousePressed", ...pos, button: "left", buttons: 1, clickCount: 1 });
-        try {
-          if (input.until) await waitForReplayCondition(input.until, driver, stepStart, tick);
-          else await driver.pause(input.holdMs ?? 120);
-        } finally {
-          await driver.send("Input.dispatchMouseEvent", { type: "mouseReleased", ...pos, button: "left", buttons: 0, clickCount: 1 });
-        }
-      }
+    const plan = gesturePlan(step, view.hasTouch);
+    const stepStart = await driver.readSnapshot();
+    if (!stepStart || stepStart.seed !== before.seed) throw new Error("Replay switched to a different game run");
+    if (plan.kind !== "wait") atInput ??= stepStart;
+    if (plan.kind === "wait") {
+      await waitForReplayCondition(plan.until, driver, before);
+    } else if (plan.kind === "pointer") {
+      await dispatchPointer(plan, view, driver, trace, stepStart);
     } else {
-      const start = await locate(input.type === "drag" ? input.from : input.at, view, driver);
-      const end = input.type === "drag" ? await locate(input.to, view, driver) : start;
-      const xy = { xRatio: start.x / view.width, yRatio: start.y / view.height };
-      trace.push(input.type === "tap" ? { tick, action: "pointer_tap", ...xy }
-        : { tick, action: "pointer_drag", ...xy, toXRatio: end.x / view.width, toYRatio: end.y / view.height });
-      if (view.hasTouch) await driver.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ ...start, id: 1 }] });
-      else await driver.send("Input.dispatchMouseEvent", { type: "mousePressed", ...start, button: "left", buttons: 1, clickCount: 1 });
-      try {
-        if (input.type === "drag") {
-          const steps = Math.max(1, Math.min(32, Math.round(input.steps ?? 8)));
-          const stepDelayMs =
-            input.durationMs !== undefined && input.durationMs > 0
-              ? Math.max(4, Math.round(input.durationMs / steps))
-              : 16;
-          for (let i = 1; i <= steps; i++) {
-            const pos = { x: start.x + (end.x - start.x) * i / steps, y: start.y + (end.y - start.y) * i / steps };
-            if (view.hasTouch) await driver.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ ...pos, id: 1 }] });
-            else await driver.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...pos, button: "left", buttons: 1 });
-            await driver.pause(stepDelayMs);
+      const { input } = plan;
+      const dispatch = async () => {
+        const { scope, pointAt } = replayControls(driver, view, stepStart.tick, trace, input.type === "key");
+        try {
+          if (input.type === "chord" && (input.downMs || input.upMs)) {
+            await runTimedInput(scope, input, pointAt, ms => driver.pause(ms), () => {});
+          } else {
+            if (input.type === "chord" && input.at) scope.aim(pointAt(input.at.x, input.at.y));
+            await scope.keys.press(input.type === "key" ? [input.code] : input.codes, scope.signal);
+            if (plan.until) await waitForReplayCondition(plan.until, driver, stepStart, stepStart.tick);
+            else await driver.pause(plan.holdMs);
           }
-          // A real virtual stick stays deflected until the finger comes up.
-          // Hold the end of the same native gesture, without re-sending events.
-          if (input.until) await waitForReplayCondition(input.until, driver, stepStart, tick, true);
-          else if (input.holdMs) await driver.pause(input.holdMs);
-        } else if (input.holdMs && input.holdMs > 0) {
-          await driver.pause(input.holdMs);
+        } finally {
+          await scope.finish();
         }
-      } finally {
-        if (view.hasTouch) {
-          await driver.send("Input.dispatchTouchEvent", {
-            type: input.type === "drag" && input.cancel ? "touchCancel" : "touchEnd",
-            touchPoints: [],
-          });
-        } else {
-          await driver.send("Input.dispatchMouseEvent", { type: "mouseReleased", ...end, button: "left", buttons: 0, clickCount: 1 });
-        }
-      }
+      };
+      if (input.type === "key") await verifyDelivery(driver, { code: input.code }, dispatch);
+      else await dispatch();
     }
-    await driver.pause(65);
+    await driver.pause(replayTiming.intervalMs);
   }
-  await driver.pause(probe.settleMs ?? 100);
+  await driver.pause(probe.settleMs ?? replayTiming.settleMs);
   let after = await driver.readSnapshot();
   if (probe.metric && before.metrics[probe.metric.name] !== probe.metric.equals) {
     // Rendering and physics progress at different wall-clock rates in an offscreen viewport.
@@ -240,21 +313,29 @@ export async function replaySequence(
   }
   if (!after || after.seed !== before.seed) throw new Error("Missing representative action result in the same run");
   if (atInput) driver.onOutcome?.(atInput, after);
-  if (probe.metric && (!gameplayMetric(probe.metric.name) ||
-      !Object.hasOwn(before.metrics, probe.metric.name) || !Object.hasOwn(after.metrics, probe.metric.name))) {
-    throw new Error("Need a gameplay metric before and after input: " + probe.metric.name);
+  const metric = probe.metric;
+  const preexisting = metric && (before.metrics[metric.name] === metric.equals || atInput?.metrics[metric.name] === metric.equals);
+  const failure = (detail: string) => preexisting ? new Error("No input-driven transition. " + detail)
+    : Object.assign(new Error(detail), { code: "REPLAY_MISMATCH" });
+  if (probe.metric) {
+    const { name, equals } = probe.metric;
+    if (!atInput || !gameplayMetric(name) || ![before, atInput, after].every(state =>
+      Object.hasOwn(state.metrics, name) && typeof state.metrics[name] === typeof equals)) {
+      throw new Error("Need a gameplay metric before and after input: " + name);
+    }
   }
   if (probe.finalState) {
     const { name, equals } = probe.finalState;
-    if (!probe.metric || !gameplayMetric(name)) throw new Error("A gameplay metric is required");
+    if (!probe.metric || !gameplayMetric(name) || !Object.hasOwn(after.metrics, name) ||
+        typeof after.metrics[name] !== typeof equals) throw new Error("A gameplay metric is required");
     if (after.metrics[name] !== equals) {
-      throw new Error(name + " final state " + JSON.stringify(after.metrics[name]) + "; required " + JSON.stringify(equals));
+      throw failure(name + " final state " + JSON.stringify(after.metrics[name]) + "; required " + JSON.stringify(equals));
     }
   }
   if (probe.metric) {
     const { name, equals } = probe.metric;
-    if (before.metrics[name] === equals || after.metrics[name] !== equals) {
-      throw new Error(name + " transitioned " + JSON.stringify(before.metrics[name]) + " → " +
+    if (preexisting || after.metrics[name] !== equals) {
+      throw failure(name + " transitioned " + JSON.stringify(before.metrics[name]) + " → " +
         JSON.stringify(after.metrics[name]) + "; required a transition to " + JSON.stringify(equals));
     }
   }

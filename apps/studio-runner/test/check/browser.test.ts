@@ -65,7 +65,7 @@ function act() {
   if (score && (mode === "limited" || mode === "lost-coin")) denied = true;
   else score++;
 }
-window.__PRESSMAKE__ = {getSnapshot: () => ["limited", "overspend", "lost-coin"].includes(mode)
+window.__PRESSMAKE__ = {getSnapshot: () => ["limited", "overspend", "lost-coin", "idle", "swallowed"].includes(mode)
   ? {tick, score, metrics: {bought: score, denied, coins: 1-score-(denied && mode === "lost-coin" ? 1 : 0)}}
   : {tick, score}};
 function message(type, payload, requestId = "boot") {
@@ -95,6 +95,10 @@ button.onclick = () => {
   running = true;
   draw();
   port.postMessage(message("STARTED", {roundId: "round"}, startId));
+  if (mode === "idle") setTimeout(act, 200);
+  if (mode === "swallowed") {
+    for (const name of ["keyup", "pointerup"]) addEventListener(name, e => e.stopImmediatePropagation(), true);
+  }
   if (mode === "audio" || mode === "hidden-audio") {
     const audio = new AudioContext(), oscillator = audio.createOscillator();
     oscillator.connect(audio.destination);
@@ -106,9 +110,9 @@ button.onclick = () => {
     }
   }
 };
-canvas.onpointerdown = () => { if (mode !== "fake" && mode !== "multi") act(); };
+canvas.onpointerdown = () => { if (mode !== "fake" && mode !== "multi" && mode !== "idle") act(); };
 canvas.ontouchmove = e => { if (mode === "multi" && e.touches.length === 2) score++; };
-addEventListener("keydown", e => { if (e.code === "Space") act(); });
+addEventListener("keydown", e => { if (e.code === "Space" && mode !== "idle") act(); });
 addEventListener("message", e => {
   if (e.source !== parent || e.origin !== parentOrigin || e.data.type !== "READY" || e.data.payload.challenge !== challenge) return;
   port = e.ports[0];
@@ -148,7 +152,7 @@ it.runIf(process.env.VOXA_CHECK_BROWSER_SMOKE === "1")("replays an explicit spen
       finalState: {name: "coins", equals: 0}},
   });
   try {
-    const cases = ["limited", "overspend", "missing-metric"];
+    const cases = ["limited", "overspend", "missing-metric", "idle", "swallowed"];
     if ("finalState" in plan.contrast) cases.push("lost-coin");
     for (const mode of cases) {
       const html = game(mode, declarations);
@@ -165,9 +169,19 @@ it.runIf(process.env.VOXA_CHECK_BROWSER_SMOKE === "1")("replays an explicit spen
         const input = {artifactDigest: identity.artifactDigestHex, policy, deviceProfile: profile,
           challenge: "z".repeat(32), policyVersion: "test", releaseId: template.releaseId, declarations};
         const observation = await observeRule(browser, artifact, input, plan, async () => {});
-        expect(observation).toEqual(mode === "limited" ? {profile, result: "matched"} :
-          mode !== "missing-metric" ? {profile, result: "mismatch", phase: "contrast"} :
+        expect(observation, mode).toEqual(mode === "limited" ? {profile, result: "matched"} :
+          mode === "overspend" || mode === "lost-coin" ? {profile, result: "mismatch", phase: "contrast"} :
           {profile, result: "unverified", phase: "primary"});
+        if (mode === "limited" && policy === "feed_desktop") {
+          for (const controls of [
+            { desktop: [{type: "chord", codes: ["KeyA", "Space"]}] },
+            { concurrent: {heldCode: "KeyA", actionCode: "Space", heldMetric: "held"} },
+          ]) {
+            const unsupported = RulePlanSchema.parse({...plan, primary: {...plan.primary, ...controls}});
+            expect(await observeRule(browser, artifact, input, unsupported, async () => {}))
+              .toEqual({profile, result: "unverified", phase: "primary"});
+          }
+        }
       }
     }
   } finally {
