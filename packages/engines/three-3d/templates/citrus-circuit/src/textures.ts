@@ -1,4 +1,5 @@
 import * as T from 'three'
+import { createProgressiveResourceSlot, type ManagedLifecycleResources } from '@pressmake/game-sdk/voxa-play'
 
 export interface PbrTextureSet {
   map: T.DataTexture
@@ -154,19 +155,122 @@ function buildPbrSet(
   }
 }
 
-export async function loadCoastMaps() {
-  const loader = new T.TextureLoader()
-  const [karst, needles] = await Promise.all([
-    loader.loadAsync('./assets/karst.webp'),
-    loader.loadAsync('./assets/pinea.webp'),
-  ])
-  karst.wrapS = karst.wrapT = T.RepeatWrapping
-  karst.anisotropy = 4
-  karst.colorSpace = needles.colorSpace = T.SRGBColorSpace
-  return { karst, needles }
+export async function fetchDetail(name: string, signal: AbortSignal) {
+  const response = await fetch('./assets/high-detail/' + name, { signal })
+  if (!response.ok) throw new Error(name + ': ' + response.status)
+  return response
 }
 
-export type CoastMaps = Awaited<ReturnType<typeof loadCoastMaps>>
+export async function loadTexture(name: string, signal: AbortSignal, flipY = false) {
+  const blob = await (await fetchDetail(name, signal)).blob()
+  signal.throwIfAborted()
+  // WebGL ignores UNPACK_FLIP_Y_WEBGL for ImageBitmaps. Orient at decode time.
+  const bitmap = await createImageBitmap(blob, {
+    imageOrientation: flipY ? 'flipY' : 'from-image',
+    premultiplyAlpha: 'none',
+    colorSpaceConversion: 'none',
+  })
+  if (signal.aborted) {
+    bitmap.close()
+    signal.throwIfAborted()
+  }
+  const texture = new T.Texture(bitmap)
+  texture.flipY = false
+  texture.needsUpdate = true
+  texture.addEventListener('dispose', () => bitmap.close())
+  return texture
+}
+
+export interface CoastMaps {
+  karst: T.Texture
+  needles: T.Texture
+}
+
+// A tile of warm limestone and an alpha-cut pine fan keep the original
+// triplanar lighting and foliage silhouettes even on a fully offline grid.
+export function fallbackMaps(): CoastMaps {
+  const size = 128
+  const pixels = new Uint8Array(size * size * 4)
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+    const v = y / size + 0.04 * tileNoise(x / size, y / size, 4, 5, 3)
+    const shade = 145 + 72 * tileNoise(x / size, v, 12, 38, 7) + 36 * hash2(x, y, 9)
+    pixels.set([shade, shade * 0.91, shade * 0.81, 255], (y * size + x) * 4)
+  }
+  const canvas = document.createElement('canvas')
+  canvas.width = canvas.height = size
+  const ctx = canvas.getContext('2d')!
+  for (let i = -5; i <= 5; i++) {
+    ctx.save()
+    ctx.translate(64, 118)
+    ctx.rotate(i * 0.18)
+    ctx.fillStyle = i % 2 ? '#a4b647' : '#829942'
+    ctx.fillRect(-1, -96, 2, 96)
+    for (let j = 0; j < 18; j++) {
+      ctx.beginPath()
+      const side = j % 2 ? 1 : -1
+      ctx.ellipse(side * 4, -25 - 4 * j, 2, 13, side * 0.52, 0, Math.PI * 2)
+      ctx.fill()
+    }
+    ctx.restore()
+  }
+  const needles = new T.CanvasTexture(canvas)
+  needles.colorSpace = T.SRGBColorSpace
+  return { karst: makeDataTexture(pixels, size, size, true, 4), needles }
+}
+
+export function bindCoastMaps(scene: T.Scene, maps: CoastMaps, resources: ManagedLifecycleResources) {
+  const rock = new T.Uniform(maps.karst)
+  const bindings = { karst: new Set<T.MeshStandardMaterial>(), needles: new Set<T.MeshStandardMaterial>() }
+  const seen = new Set<T.Material>()
+  // Install before the first render. All compiled variants, including those
+  // built after a context restore, share one replaceable uniform.
+  scene.traverse(node => {
+    if (!(node instanceof T.Mesh)) return
+    const mat = node.material
+    if (!(mat instanceof T.MeshStandardMaterial) || seen.has(mat)) return
+    seen.add(mat)
+    if (mat.map === maps.needles) bindings.needles.add(mat)
+    if (mat.map === maps.karst) bindings.karst.add(mat) // Roadside walls also share the limestone tile.
+    const key = mat.customProgramCacheKey()
+    if (!key.startsWith('citrus-terrain-karst-') && !key.startsWith('citrus-coastal-limestone-')) return
+    const compile = mat.onBeforeCompile
+    mat.onBeforeCompile = (shader, renderer) => {
+      compile.call(mat, shader, renderer)
+      if (shader.uniforms.uKarst) shader.uniforms.uKarst = rock
+      if (shader.uniforms.uRockMap) shader.uniforms.uRockMap = rock
+    }
+  })
+
+  function surface(key: keyof CoastMaps, file: string) {
+    let fallback: T.Texture | null = maps[key]
+    const releaseFallback = resources.addCleanup(() => {
+      fallback?.dispose()
+      fallback = null
+    })
+    const slot = createProgressiveResourceSlot<T.Texture>(resources, {
+      swap(texture, previous) {
+        if (key === 'karst') rock.value = texture
+        for (const mat of bindings[key]) mat.map = texture
+        maps[key] = texture
+        if (!previous) releaseFallback()
+      },
+      release: texture => texture.dispose(),
+    })
+    return {
+      setPaused: slot.setPaused,
+      load: () => slot.request(async signal => {
+        const texture = await loadTexture(file, signal, true)
+        texture.colorSpace = T.SRGBColorSpace
+        if (key === 'karst') {
+          texture.wrapS = texture.wrapT = T.RepeatWrapping
+          texture.anisotropy = 4
+        }
+        return texture
+      }),
+    }
+  }
+  return [surface('karst', 'karst.webp'), surface('needles', 'pinea.webp')]
+}
 
 export function createCitrusTextures(baked: CoastMaps, maxAnisotropy: number): CitrusTextures {
   const aniso = Math.max(1, Math.min(8, maxAnisotropy || 4))
@@ -393,15 +497,14 @@ export function createCitrusTextures(baked: CoastMaps, maxAnisotropy: number): C
     curb,
     masonry,
     dryStone,
-    ...baked,
+    get karst() { return baked.karst },
+    get needles() { return baked.needles },
     stucco,
     terracotta,
     terrain,
     wood,
     foliage,
     dispose() {
-      baked.karst.dispose()
-      baked.needles.dispose()
       for (const s of sets) {
         s.map.dispose()
         s.normalMap.dispose()

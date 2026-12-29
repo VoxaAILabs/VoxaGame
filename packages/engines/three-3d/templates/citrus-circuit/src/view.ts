@@ -1,5 +1,6 @@
-import type { CoastMaps } from './textures'
-import type { Paddock } from './paddock'
+import { createManagedLifecycleResources, createProgressiveResourceSlot } from '@pressmake/game-sdk/voxa-play'
+import { bindCoastMaps, fallbackMaps } from './textures'
+import { createCloth, fallbackPaddock, loadPaddock, type DriverVisual, type Paddock } from './paddock'
 import * as T from 'three'
 import { makeSmokeTexture, trails } from './trails'
 import { sculpt, finishes } from './sculpt'
@@ -375,7 +376,8 @@ function createUpsweptExhaustFlames(parent: T.Group, scale: number, seed: number
   }
 }
 
-function parts(scene: T.Scene, id: number, shadow: T.Texture, smoke: T.Texture, paddock: Paddock) {
+function parts(scene: T.Scene, id: number, shadow: T.Texture, smoke: T.Texture,
+  driver: DriverVisual, scarf: T.Material) {
   const root = new T.Group()
   root.name = ['raccoon', 'rabbit', 'fox', 'shiba'][id]
   const rig = new T.Group()
@@ -409,7 +411,7 @@ function parts(scene: T.Scene, id: number, shadow: T.Texture, smoke: T.Texture, 
       for (let n = 0; n < b.p.length; n += 3) uv.push(b.p[n + 2] * 0.45, b.p[n + 1] * 4.5)
       g.setAttribute('uv', new T.Float32BufferAttribute(uv, 2))
     }
-    const mat = b.name === 'bandanna' ? paddock.cloth : matSolid
+    const mat = b.name === 'bandanna' ? scarf : matSolid
     const m = new T.Mesh(g, mat)
     m.position.set(b.pivot[0], b.pivot[1], b.pivot[2])
     m.name = b.name
@@ -530,9 +532,7 @@ function parts(scene: T.Scene, id: number, shadow: T.Texture, smoke: T.Texture, 
   rig.add(wsRim)
   disposables.push(wsGeo, wsMat, wsRimGeo, wsRimMat)
 
-  const driver = paddock.attach(rig, id)
-  nodes.head = driver.head
-  nodes.tail = driver.tail
+  rig.add(driver.group)
   painters.push(finish => driver.paint.color.fromArray(finish[0]))
 
   // Upswept exhaust flames for every kart (hero roars on boost & glows on fast drift; rivals glow during race!)
@@ -584,6 +584,12 @@ function parts(scene: T.Scene, id: number, shadow: T.Texture, smoke: T.Texture, 
     rig,
     nodes,
     flames,
+    get driver() { return driver },
+    replaceDriver(next: DriverVisual) {
+      rig.remove(driver.group)
+      driver = next
+      rig.add(driver.group)
+    },
     repaint(index: number) {
       for (const apply of painters) apply(finishes[index])
     },
@@ -601,18 +607,16 @@ function parts(scene: T.Scene, id: number, shadow: T.Texture, smoke: T.Texture, 
       const flutter = reduced ? 0 : 1
       rig.position.y = 0.002 + 0.007 * sin(t * 23) * min(1, v * 0.1) * flutter
       driver.helm.rotation.z = -steer * 0.25
-      nodes.head.rotation.set(
+      driver.head.rotation.set(
         -0.03 + 0.032 * sin(t * 3.9) * flutter,
         forceHeroPose ? 0.073 : front ? 0.28 + 0.055 * sin(t * 2.1) * flutter : yaw * 0.29,
         forceHeroPose ? -0.172 : -0.08 * sin(t * 2.2) * Number(front) * flutter + yaw * 0.22,
       )
-      if (nodes.tail) {
-        nodes.tail.rotation.set(
-          0.14 * sin(t * 6) * flutter,
-          -0.08 + 0.16 * cos(t * 4) * flutter,
-          0.06,
-        )
-      }
+      driver.tail.rotation.set(
+        0.14 * sin(t * 6) * flutter,
+        -0.08 + 0.16 * cos(t * 4) * flutter,
+        0.06,
+      )
       if (cloth && rest) {
         nodes.bandanna.rotation.y = forceHeroPose ? -0.042 : front ? 0.21 : -0.12 + yaw * 0.36
         nodes.bandanna.position.set(-0.3, 1.45, 0.18)
@@ -702,12 +706,15 @@ function lerp(a: number, b: number, t: number): number {
   return a + (b - a) * t
 }
 
-export function stage(ctx: any, r: Race, banner: string, paddock: Paddock, coastMaps: CoastMaps) {
+export function stage(ctx: any, r: Race, banner: string) {
   const scene: T.Scene = ctx.scene
   const camera: T.PerspectiveCamera = ctx.camera
   const renderer: T.WebGLRenderer = ctx.renderer
 
+  const details = createManagedLifecycleResources()
+  const coastMaps = fallbackMaps()
   const { updateCoast, setBanner, dispose: disposeCoast } = coast(scene, renderer, banner, coastMaps)
+  const surfaces = bindCoastMaps(scene, coastMaps, details)
   const postFx = installCitrusPostFx(renderer, scene, camera)
 
   // Sculpted ground-contact AO shadow: soft underbelly oval + crisp wide-stance 4-wheel contact footprints
@@ -732,7 +739,9 @@ export function stage(ctx: any, r: Race, banner: string, paddock: Paddock, coast
   })
 
   const smoke = makeSmokeTexture()
-  const karts = [0, 1, 2, 3].map((id) => parts(scene, id, shadow, smoke, paddock))
+  const scarf = createCloth()
+  let fallback: Paddock | null = fallbackPaddock()
+  const karts = fallback.drivers.map((driver, id) => parts(scene, id, shadow, smoke, driver, scarf))
   const hero = karts[0]
   const trackMarks = trails(scene, hero.root, r, smoke)
   ctx.setFocalObject(hero.rig)
@@ -770,6 +779,30 @@ export function stage(ctx: any, r: Race, banner: string, paddock: Paddock, coast
     hero.repaint(index)
     kartPaint = index
   }
+
+  const paddock = createProgressiveResourceSlot<Paddock>(details, {
+    swap({ drivers }) {
+      // All four subtrees are complete and still detached. Sample at commit,
+      // even if the candidate spent a long time staged behind a pause.
+      const previous = karts.map(k => k.driver)
+      for (const [i, driver] of drivers.entries()) {
+        driver.head.rotation.copy(previous[i].head.rotation)
+        driver.helm.rotation.copy(previous[i].helm.rotation)
+        driver.tail.rotation.copy(previous[i].tail.rotation)
+      }
+      // setPaint skips the current index, but this is a fresh enamel material.
+      drivers[0].paint.color.fromArray(finishes[kartPaint][0])
+      try {
+        karts.forEach((kart, i) => kart.replaceDriver(drivers[i]))
+      } catch (error) {
+        karts.forEach((kart, i) => kart.replaceDriver(previous[i]))
+        throw error
+      }
+      fallback?.dispose()
+      fallback = null
+    },
+    release: bundle => bundle.dispose(),
+  })
 
   const aim = new T.Vector3()
   const rightVec = new T.Vector3()
@@ -1051,6 +1084,14 @@ export function stage(ctx: any, r: Race, banner: string, paddock: Paddock, coast
   }
 
   return {
+    loadDetails() {
+      void paddock.request(signal => loadPaddock(signal, scarf))
+      for (const surface of surfaces) void surface.load()
+    },
+    setPaused(paused: boolean) {
+      paddock.setPaused(paused)
+      for (const surface of surfaces) surface.setPaused(paused)
+    },
     paint,
     captureStep,
     resetStep,
@@ -1067,10 +1108,23 @@ export function stage(ctx: any, r: Race, banner: string, paddock: Paddock, coast
       delete win.__CITRUS_DEBUG__
       postFx.dispose()
       disposeCoast()
+      // The directional shadow target is owned by the light, outside
+      // the coast's material and geometry lists.
+      for (const light of scene.children) {
+        if (light instanceof T.DirectionalLight && light.castShadow) light.dispose()
+      }
+      // All smoke, flare and glow sprites share Three's single quad.
+      // trails() owns the smoke materials and textures, but the four
+      // sprites attached directly to the kart own their own materials.
+      const sprites = hero.root.children.filter((child): child is T.Sprite => child instanceof T.Sprite)
+      sprites[0]?.geometry.dispose()
+      for (const sprite of sprites) sprite.material.dispose()
       trackMarks.dispose()
       updateSparks.dispose()
       for (const k of karts) k.dispose()
-      paddock.dispose()
+      details.disposeAll()
+      fallback?.dispose()
+      scarf.dispose()
       smoke.dispose()
       shadow.dispose()
       paper.dispose()
