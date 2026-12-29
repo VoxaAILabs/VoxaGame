@@ -147,7 +147,7 @@ function documentFor(game: Game, fault: Fault, lose: boolean) {
           case "sandbox": trees++; break;
           case "shortcut": over=1; if(fault!=="broken final step" && fault!=="idle auto-win") settle(); break;
         }
-      } else if(fault!=="broken final step" && fault!=="idle auto-win") {
+      } else if(fault!=="broken final step" && (fault!=="idle auto-win" || game.name==="sandbox")) {
         if(game.name==="shortcut") {
           // Walking around the fence is legal too. Jumping need not spend two moves.
           if(over) settle(); else over=1;
@@ -171,7 +171,9 @@ function documentFor(game: Game, fault: Fault, lose: boolean) {
     setInterval(()=>{
       if(phase!=="playing") return;
       tick++;
-      if(fault==="idle auto-win" && tick===(game.name==="boomerang" ? 40 : 14)) settle();
+      // Give the mobile compositor time for the before-input capture. Only
+      // the timer can end this variant, including in the isolated idle run.
+      if(fault==="idle auto-win" && tick===50) settle();
     },16);
     window.__PRESSMAKE__={getSnapshot:()=>({schemaVersion:1,tick,sceneId:"main",seed:42,phase,
       metrics:{streak,column,grain,aboard,tagged,inFlight,piers,trees,over,undos,
@@ -228,10 +230,10 @@ function declaration(game: Game, lose: boolean) {
   const append = controls(game.finish, 0.8);
   const terminal = game.name === "sandbox" ? {
     outcome: "endless", recovery: { id: "undo", action: "Undo planting", expected: "The plot is empty again",
-      metric: { name: "restored", equals: true }, mode: "discrete", observeMs: 120, append },
+      metric: { name: "restored", equals: true }, mode: "discrete", observeMs: 1100, append },
   } : {
     outcome: lose ? "lose" : "win", action: game.name === "shortcut" ? game.action : "Finish " + game.name,
-    expected: lose ? "The order fails" : "Complete the round", metric: { name: game.result, equals: 1 },
+    expected: lose ? "The order fails" : "Complete the round", metric: { name: game.result, equals: 1 }, settleMs: 300,
     ...(game.name === "shortcut" ? {} : { append }),
   };
   return {
@@ -361,6 +363,7 @@ describe.each(games)("$name", game => {
         expect(terminal?.assertion).toBeNull();
         if (fault === "valid") expect(recovery?.status, detail).toBe("observed");
         else expect(recovery?.status, detail).not.toBe("observed");
+        if (fault === "idle auto-win") expect(recovery?.frames.at(-1)?.phase, detail).toBe("cleared");
       } else {
         const end = terminal?.runs[0];
         expect(terminal?.assertion?.passed, detail).toBe(fault === "valid");
