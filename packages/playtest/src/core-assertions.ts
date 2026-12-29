@@ -1666,6 +1666,24 @@ export const IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN = `(() => {
   // Count every submitted scene frame for the audit. Only time consecutive
   // frames in a Host-delimited, capture-free stretch of real gameplay.
   let actionTiming;
+  // First-control replays run on their own page. Reuse the actual draw hooks,
+  // without enabling readback in the normal gate or the timing pass.
+  const meterStamps = new WeakMap();
+  const meterDraw = (context, source) => {
+    const meter = window.__pmFirstControl;
+    if (!meter) return;
+    const stamp = document.timeline?.currentTime ?? performance.now();
+    if (meterStamps.get(context) === stamp) return;
+    try {
+      const entry = resolveSceneProbe();
+      const canvas = context.canvas;
+      if (!canvas || canvas !== selectGameplayCanvas()) return;
+      const bound = entry?.renderer?.domElement === canvas && entry.scene && entry.camera &&
+        (source === "webgpu-submit" || entry.renderer.getContext?.() === context);
+      // A rejected warmup can share a document frame with the first real draw.
+      if (meter.draw(canvas, Boolean(bound))) meterStamps.set(context, stamp);
+    } catch { /* Optional diagnostics must not interrupt a draw. */ }
+  };
   const recordFrame = (context, source, now = performance.now()) => {
     const stamp = document.timeline?.currentTime ?? now;
     let stats = frameStats.get(context);
@@ -1745,7 +1763,8 @@ export const IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN = `(() => {
       const pending = pendingCaptures.get(ctx);
       const timing = actionTiming;
       const needTiming = timing?.running && timing.context === ctx && timing.frame === undefined && !timing.invalid;
-      if (drawn.has(ctx) && !needTiming && (!pending || pending.observed)) return;
+      if (drawn.has(ctx) && !needTiming && (!pending || pending.observed) &&
+          (!window.__pmFirstControl || meterStamps.get(ctx) === document.timeline?.currentTime)) return;
       if ((method === "fillRect" && (!args[2] || !args[3])) ||
           (method === "strokeRect" && !args[2] && !args[3])) return;
       if (ctx.globalCompositeOperation === "source-over" && method !== "putImageData") {
@@ -1765,6 +1784,7 @@ export const IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN = `(() => {
         }
       }
       drawn.add(ctx);
+      meterDraw(ctx, "canvas2d");
       if (pending && !pending.observed) {
         pending.observed = true;
         try { pending.identity = captureIdentity(); } catch {}
@@ -1820,6 +1840,7 @@ export const IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN = `(() => {
         }
         if (!framebuffers.get(gl)) {
           visibleDraws.add(gl);
+          meterDraw(gl, "webgl-default-draw");
           recordFrame(gl, "webgl-default-draw");
           drawSequence.set(gl, (drawSequence.get(gl) ?? 0) + 1);
           const pending = pendingCaptures.get(gl);
@@ -1911,6 +1932,7 @@ export const IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN = `(() => {
       if (!context || configured.get(context)?.queue !== queue) continue;
       const frame = rendering.get(context);
       if (!frame || !recordFrame(context, "webgpu-submit")) continue;
+      meterDraw(context, "webgpu-submit");
       if (!firstDrawMs.has(context)) firstDrawMs.set(context, performance.now() - (contextCreatedAt.get(context) ?? 0));
       const count = (drawSequence.get(context) ?? 0) + 1;
       drawSequence.set(context, count);

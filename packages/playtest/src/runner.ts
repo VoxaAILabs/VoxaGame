@@ -10,7 +10,12 @@ import {
   summarizeFrameCadence, summarizeRepresentativeCadence,
 } from "./frame-cadence.js";
 import { observeIdlePlayback, readWithin } from "./replay-condition.js";
-import { resolveExperienceProbeSequence, summarizeBehavior, assessExperienceResult, findDeclaredMobileGesture, replayControlDuration, replayExperience, runMobileGestureProbe } from "./experience-replay.js";
+import {
+  correlateSealedResources, installFirstControlMeter, readCompletedResources, summarizeFirstControl,
+  type FirstControlPlan, type MeterSamples,
+} from "./first-control-metering.js";
+export type { FirstControlPlan } from "./first-control-metering.js";
+import { replaySequence, resolveExperienceProbeSequence, summarizeBehavior, assessExperienceResult, findDeclaredMobileGesture, replayControlDuration, replayExperience, runMobileGestureProbe } from "./experience-replay.js";
 import {
   applyRepresentativeAudioFallback,
   collectViewportQuality,
@@ -192,6 +197,15 @@ export {
   type NonBlankCanvasAssessment,
 } from "./smoke-helpers.js";
 
+type MeterWindow = typeof window & { __pmFirstControl: { ready(): boolean; finished(): boolean } };
+type MeterReport = {
+  host: { navigationStart: number; domContentLoadedMs: number; bootReadyMs: number; readyMs: number; readMs: number };
+  page: ReturnType<typeof summarizeFirstControl>;
+  assets: ReturnType<typeof correlateSealedResources>;
+};
+type FirstControlSummaries = Partial<Record<ViewportPreset["id"], { timing: MeterReport | null; visual: MeterReport | null }>>;
+type InstrumentedEvidence = PlaytestEvidence & { firstControlSummaries?: FirstControlSummaries };
+
 export interface PlaytestRunParams {
   experienceReviewRequest?: import("@pressmake/protocol").ExperienceReviewRequest;
   artifact: BuiltArtifact;
@@ -202,6 +216,8 @@ export interface PlaytestRunParams {
   /** Optional base directory (e.g. project `.pressmake`) to store portable relative POSIX evidence paths. */
   evidenceBaseDir?: string;
   measureFrameCadence?: boolean;
+  /** Opt-in, in-memory diagnostics for full playtests. Each viewport has its own native controls. */
+  firstControl?: Partial<Record<ViewportPreset["id"], FirstControlPlan>>;
   /** When true, runs fast single-viewport sandboxed Chromium smoke verification for authorized fast_tweak turns. */
   fastSmoke?: boolean;
   signal?: AbortSignal;
@@ -228,13 +244,13 @@ export class PlaywrightPlaytestRunner {
     return result;
   }
 
-  async run(params: PlaytestRunParams): Promise<PlaytestEvidence> {
+  async run(params: PlaytestRunParams): Promise<InstrumentedEvidence> {
     const result = await this.execute(params, "playtest");
     if ("environment" in result) throw new Error("Expected playtest evidence");
     return result;
   }
 
-  private async execute(params: PlaytestRunParams, mode: "boot" | "playtest"): Promise<PlaytestEvidence | BootObservation> {
+  private async execute(params: PlaytestRunParams, mode: "boot" | "playtest"): Promise<InstrumentedEvidence | BootObservation> {
     const startMs = Date.now();
     const evidenceId = `ev-${randomUUID()}`;
 
@@ -343,6 +359,7 @@ export class PlaywrightPlaytestRunner {
       const qualityRuns: ViewportQuality[] = [];
       const reviewSources: ReviewSource[] = [];
       const behaviorSummaries: BehaviorSummary[] = [];
+      const firstControlSummaries: FirstControlSummaries = {};
       const assertions: AssertionResult[] = [];
       const terminalEvidence: TerminalOutcomeRunEvidence[] = [];
       const wheelRotationEvidence: WheelRotationEvidence[] = [];
@@ -389,6 +406,10 @@ export class PlaywrightPlaytestRunner {
         )) {
           const frameCadence = await this.measureViewportCadence(params, browser, vp, server.baseUrl, softwareWebgl);
           if (frameCadence) vpResult.env.frameCadence = frameCadence;
+        }
+        const plan = params.firstControl?.[vp.id];
+        if (plan && vpResult.hookDetected) {
+          firstControlSummaries[vp.id] = await this.measureFirstControl(params, browser, vp, server.baseUrl, plan, softwareWebgl);
         }
         environments.push(vpResult.env);
         if (params.experienceReviewRequest && vpResult.reviewSource) reviewSources.push(vpResult.reviewSource);
@@ -545,7 +566,7 @@ export class PlaywrightPlaytestRunner {
 
       // Keep diagnostics outside the persisted verification contract.
       const result = behaviorSummaries.length ? { ...finalEvidence, behaviorSummaries } : finalEvidence;
-      return result;
+      return Object.keys(firstControlSummaries).length ? { ...result, firstControlSummaries } : result;
     } finally {
       params.signal?.removeEventListener("abort", onAbort);
       await browser?.close().catch(() => {});
@@ -939,6 +960,80 @@ export class PlaywrightPlaytestRunner {
     return finalEvidence;
   }
 
+  // Each pass owns a fresh context. Keep the timing page free of screenshot,
+  // pixel readback, audio review, stepping and other inspection round trips.
+  private async measureFirstControl(
+    params: PlaytestRunParams, browser: Browser, viewport: ViewportPreset, baseUrl: string,
+    plan: FirstControlPlan, softwareWebgl: boolean,
+  ) {
+    const allowedOrigin = new URL(baseUrl).origin;
+    const timeout = softwareWebgl ? Math.max(45_000, params.profile.bootTimeoutMs) : params.profile.bootTimeoutMs;
+    const pass = async (active: boolean, visual: boolean) => {
+      params.signal?.throwIfAborted();
+      const consoleErrors: string[] = [], pageErrors: string[] = [];
+      const context = await this.createHardenedContext({ browser, viewport, allowedOrigin, consoleErrors, softwareWebgl });
+      try {
+        const page = await this.openObservedPage({
+          context, viewport, allowedOrigin, profile: params.profile, artifact: params.artifact,
+          consoleErrors, waivedConsoleErrors: [], pageErrors,
+          firstControl: { metric: plan.metric, seed: params.seed, sceneId: params.startSceneId,
+            phaser: params.artifact.manifest.engineId === "phaser-2d", visual },
+        });
+        const start = performance.now();
+        const elapsed = () => Number((performance.now() - start).toFixed(2));
+        await page.goto(`${baseUrl}/?seed=${params.seed}&scene=${encodeURIComponent(params.startSceneId)}`,
+          { waitUntil: "domcontentloaded", timeout });
+        const domContentLoadedMs = elapsed();
+        await waitForPlaytestBootReady(page, true, timeout);
+        const bootReadyMs = elapsed();
+        await page.evaluate("window.__pmFirstControl.boot()");
+        const before = await readSnapshotSafe(page);
+        if (!before.ok || before.snapshot.phase !== "playing") await triggerRealStart(context, page, viewport, []);
+        await page.waitForFunction(() => (window as MeterWindow).__pmFirstControl.ready(), null, { timeout });
+        const readyMs = elapsed();
+        if (active) {
+          const cdp = await context.newCDPSession(page);
+          try {
+            await replaySequence({ action: "First control", expected: "State change", settleMs: 0 },
+              plan.second ? [plan.first, plan.second] : [plan.first], viewport, {
+                signal: params.signal,
+                beforeStep: () => page.evaluate<void>("window.__pmFirstControl.arm()"),
+                send: (method, args) => cdp.send(method, args),
+                evaluate: script => page.evaluate(script),
+                readSnapshot: async () => { const r = await readSnapshotSafe(page); return r.ok ? r.snapshot : null; },
+                pause: ms => page.waitForTimeout(ms),
+              }, []);
+          } finally {
+            await cdp.detach().catch(() => {});
+          }
+        }
+        await page.waitForFunction(() => (window as MeterWindow).__pmFirstControl.finished(), null, { timeout: 5000 });
+        const samples = await page.evaluate<MeterSamples>("window.__pmFirstControl.read()");
+        const host = { navigationStart: 0, domContentLoadedMs, bootReadyMs, readyMs, readMs: elapsed() };
+        if (pageErrors.length || consoleErrors.length) samples.invalid = true;
+        const assets = active && !visual
+          ? correlateSealedResources(params.artifact.manifest, await page.evaluate(readCompletedResources), plan)
+          : [];
+        return { samples, host, assets };
+      } finally {
+        await context.close().catch(() => {});
+      }
+    };
+    const pair = async (visual: boolean) => {
+      const idle = await pass(false, visual);
+      const repeat = visual ? await pass(false, true) : undefined;
+      const { samples, host, assets } = await pass(true, visual);
+      return { host, assets, page: summarizeFirstControl(plan.metric, samples, idle.samples, repeat?.samples) };
+    };
+    const attempt = async (visual: boolean) => {
+      try { return await pair(visual); }
+      catch { params.signal?.throwIfAborted(); return null; }
+    };
+    const timing = await attempt(false);
+    const visual = timing?.page.postInput.firstVerifiedStateChangeMs != null ? await attempt(true) : null;
+    return { timing, visual };
+  }
+
   private async measureViewportCadence(
     params: PlaytestRunParams, browser: Browser, viewport: ViewportPreset, baseUrl: string, softwareWebgl?: boolean,
   ) {
@@ -1036,6 +1131,7 @@ export class PlaywrightPlaytestRunner {
   }
 
   private async openObservedPage(params: {
+    firstControl?: Parameters<typeof installFirstControlMeter>[0];
     reviewAudio?: import("@pressmake/protocol").ExperienceReviewRequest["audio"];
     context: BrowserContext;
     viewport: ViewportPreset;
@@ -1056,6 +1152,7 @@ export class PlaywrightPlaytestRunner {
     await page.addInitScript(INSTALL_CONTROL_TRACE);
     // An optional WebGL requirement does not identify the renderer chosen at boot.
     await page.addInitScript(IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN);
+    if (params.firstControl) await page.addInitScript(installFirstControlMeter, params.firstControl);
     const pushMissingAsset = (formatted: string) => {
       const tagged = `[${vp.id}] ${formatted}`;
       const target = params.missingAssets ?? params.consoleErrors;

@@ -244,3 +244,20 @@ export function measurePlayingAnimationFrames(durationMs: number): Promise<numbe
     frame = requestAnimationFrame(sample);
   });
 }
+
+/** Consecutive main-surface submissions in the first two seconds after delivery.
+ * Require a sample across the far edge so a truncated run cannot look smooth.
+ * Include the interval crossing that edge to retain a late stall. */
+export function summarizePostInputDraws(stamps: readonly number[], deliveredMs: number) {
+  if (!Number.isFinite(deliveredMs) || deliveredMs < 0 || stamps.length > 2400 ||
+      stamps.some((t, i) => !Number.isFinite(t) || t < 0 || (i > 0 && t <= stamps[i - 1]!))) return null;
+  const first = stamps.findIndex(t => t >= deliveredMs);
+  const end = stamps.findIndex(t => t >= deliveredMs + 2000);
+  if (first < 0 || end <= first) return null;
+  const summary = summarizeFrameCadence(stamps.slice(first, end + 1));
+  return summary ? {
+    windowMs: 2000, intervals: summary.intervals,
+    firstDrawAfterInputMs: Number((stamps[first]! - deliveredMs).toFixed(2)),
+    p95Ms: summary.p95FrameIntervalMs, maxIntervalMs: summary.worstFrameIntervalMs,
+  } : null;
+}
