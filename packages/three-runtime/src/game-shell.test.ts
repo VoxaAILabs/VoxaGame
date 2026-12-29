@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  createAsyncThreeGameShell,
   createThreeGameShell,
   getActiveSceneProbe,
   markStageSelectable,
@@ -204,6 +205,72 @@ describe("createThreeGameShell", () => {
 });
 
 describe("Raycaster depth-sorted stage picking (userData.pressmakeSelectable / userData.pm)", () => {
+  it.each([true, false])("tracks the live canvas through two losses and offset resizes (selfManagedWorld=%s)", async selfManagedWorld => {
+    const attached = new Set<HTMLCanvasElement>();
+    const container = {
+      clientWidth: 480, clientHeight: 270,
+      appendChild(canvas: HTMLCanvasElement) { attached.add(canvas); },
+    };
+    let recovered!: () => void;
+    const shell = await createAsyncThreeGameShell({
+      container: container as unknown as HTMLElement,
+      requestedBackend: "webgl2", selfManagedWorld, autoResize: false,
+      cameraPosition: [0, 0, 5], sky: false, environmentLighting: false, tier: "low-capability",
+      onBackendRecovered: () => recovered(),
+      backendOptions: {
+        canvasFactory: () => {
+          const canvas = Object.assign(new EventTarget(), {
+            getContext: () => ({}),
+            remove: () => attached.delete(canvas),
+            getBoundingClientRect: () => {
+              if (!attached.has(canvas)) throw new Error("Measured a detached canvas");
+              return { left: 128, top: 64, width: container.clientWidth, height: container.clientHeight };
+            },
+          }) as unknown as HTMLCanvasElement;
+          return canvas;
+        },
+        createWebGlRenderer: ({ canvas }) => createMockWebGL2Renderer({ domElement: canvas }).renderer,
+      },
+    });
+    const target = markStageSelectable(new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.5, 0.5)));
+    shell.scene.add(target);
+    try {
+      for (const width of [480, 400, 380]) {
+        if (width !== 480) {
+          const previous = shell.renderer;
+          const ready = new Promise<void>(resolve => { recovered = resolve; });
+          previous.domElement.dispatchEvent(new Event("webglcontextlost", { cancelable: true }));
+          expect(shell.domElement).toBeUndefined();
+          expect(shell.pickAtClient(container.clientWidth / 2, 135)).toBeNull();
+          await ready;
+          expect(previous.dispose).toHaveBeenCalledTimes(1);
+          expect(shell.renderer).not.toBe(previous);
+          container.clientWidth = width;
+          shell.resize();
+          vi.mocked(previous.render).mockClear();
+          shell.world.render();
+          expect(previous.render).not.toHaveBeenCalled();
+          expect(shell.renderer.render).toHaveBeenCalledWith(shell.scene, shell.camera);
+        }
+        expect(attached.size).toBe(1);
+        expect(attached.has(shell.domElement!)).toBe(true);
+        expect(shell.renderer.domElement).toBe(shell.domElement);
+        expect(shell.camera.aspect).toBeCloseTo(width / 270);
+        expect(shell.pickAtNormalized(0.5, 0.5)?.object).toBe(target);
+        expect(shell.pickAtClient(128 + width / 2, 199)?.object).toBe(target);
+        expect(shell.pickAtClient(width / 2, 135)).toBeNull();
+        expect(shell.probe?.renderer).toBe(shell.renderer);
+        vi.mocked(shell.renderer.render).mockClear();
+        shell.render();
+        expect(shell.renderer.render).toHaveBeenCalledWith(shell.scene, shell.camera);
+      }
+    } finally {
+      shell.dispose();
+    }
+    expect(attached.size).toBe(0);
+    expect(getActiveSceneProbe()).toBeNull();
+  });
+
   it("resolves metadata from userData.pressmakeSelectable and userData.pm, honoring opt-out flags", () => {
     const group = new THREE.Group();
     group.name = "HeroGroup";

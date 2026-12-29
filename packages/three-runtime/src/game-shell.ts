@@ -275,7 +275,7 @@ export function createStagePicker(
   config: {
     readonly roleTags?: WeakMap<THREE.Object3D, string>;
     readonly getViewportElement?: () => Element | null | undefined;
-    readonly getViewportSize?: () => { width: number; height: number };
+    readonly getViewportSize?: () => { width: number; height: number } | undefined;
   } = {},
 ): StagePicker {
   const raycaster = new THREE.Raycaster();
@@ -345,8 +345,10 @@ export function createStagePicker(
   const pickAllAtClient = (clientX: number, clientY: number, opts?: StagePickOptions): StagePickHit[] => {
     if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return [];
     const el = config.getViewportElement?.();
+    if (el?.isConnected === false) return [];
     const rect = el && typeof el.getBoundingClientRect === "function" ? el.getBoundingClientRect() : null;
-    if (rect && rect.width > 0 && rect.height > 0) {
+    if (rect) {
+      if (rect.width <= 0 || rect.height <= 0) return [];
       return pickAllAtNormalized((clientX - rect.left) / rect.width, (clientY - rect.top) / rect.height, opts);
     }
     const size = config.getViewportSize?.();
@@ -453,7 +455,7 @@ type SelfManagedWorld = Pick<WorldPresentationHandle,
 
 /** No presentation resources, scene edits or ownership of author objects. */
 function observeWorld(
-  renderer: THREE.WebGLRenderer,
+  getRenderer: () => THREE.WebGLRenderer,
   scene: THREE.Scene,
   camera: THREE.PerspectiveCamera,
   opts: WorldPresentationOptions,
@@ -469,17 +471,17 @@ function observeWorld(
     if (next) roleTags.set(next, "hero");
   };
   const detach = opts.registerProbe === false ? null : attachPressMakeSceneProbe({
-    scene, camera, renderer, roleTags, getHeroObject: opts.getHeroObject ?? (() => subject),
+    scene, camera, renderer: getRenderer(), roleTags, getHeroObject: opts.getHeroObject ?? (() => subject),
     auditOriginalGeometry: opts.auditOriginalGeometry ?? false,
   });
-  const tier = detectRenderCapabilityTier(renderer, opts);
+  const tier = detectRenderCapabilityTier(getRenderer(), opts);
   return {
     ready: Promise.resolve(), environment: null, sunLight: null, sky: null, post: null, roleTags, setHeroObject,
     update(params) {
       if (params?.heroObject !== undefined) setHeroObject(params.heroObject);
     },
     render() {
-      if (!disposed) renderer.render(scene, camera);
+      if (!disposed) getRenderer().render(scene, camera);
     },
     resize(width, height, dpr) {
       if (disposed) return;
@@ -488,6 +490,7 @@ function observeWorld(
         camera.updateProjectionMatrix();
       }
       if (opts.manageOutputSize !== false) {
+        const renderer = getRenderer();
         const ratio = dpr ?? renderer.getPixelRatio?.() ?? 1;
         applyRendererResolution(renderer, resolveResolutionBudget({
           cssWidth: width, cssHeight: height, devicePixelRatio: ratio,
@@ -502,7 +505,7 @@ function observeWorld(
         tier, postProcessActive: false, bloomEnabled: false, bloomStrength: 0, renderScale: 1,
         reducedMotion, actionIntensity: 0, avgFrameTimeMs: 0, fallbackReason: null, adaptiveQuality: "disabled",
         pixelDiorama: null, iblLoaded: Boolean(scene.environment), iblSource: scene.environment ? "external" : "none",
-        shadowsEnabled: Boolean(renderer.shadowMap?.enabled), shadowMapSize: 0, shadowExtent: 0, texelWorldSize: 0,
+        shadowsEnabled: Boolean(getRenderer().shadowMap?.enabled), shadowMapSize: 0, shadowExtent: 0, texelWorldSize: 0,
         skyActive: false, probeRegistered: !disposed && !!detach, lastSnappedTarget: [0, 0, 0],
       };
     },
@@ -614,7 +617,12 @@ function createShell(
 
   const worldOpts = extractWorldOptions(options);
   const backend = asyncOutput?.backend;
+  // A native WebGL presentation pipeline belongs to its initial context. The
+  // self-managed world and the WebGPU adapter already follow the live backend.
+  const getRenderer = () => asyncOutput ? asyncOutput.backend.webglRenderer ?? asyncOutput.adapter : renderer;
+  const getCanvas = () => backend ? backend.canvas ?? undefined : renderer.domElement;
   const backendOwnsOutput = backend && (options.selfManagedWorld || renderer === asyncOutput?.adapter);
+  const bypassPresentation = () => backend && !backendOwnsOutput && renderer !== backend.renderer;
   const worldOptions = {
     ...worldOpts,
     ...(backendOwnsOutput ? { manageOutputSize: false } : {}),
@@ -623,7 +631,7 @@ function createShell(
     dpr: currentDpr,
   };
   const world = options.selfManagedWorld
-    ? observeWorld(renderer, scene, camera, worldOptions, ownsCamera)
+    ? observeWorld(getRenderer, scene, camera, worldOptions, ownsCamera)
     : withScenePixelBudget(renderer,
         backendOwnsOutput || worldOpts.look === "pixel-diorama-3d" ? undefined : options.maxScenePixels,
         () => createWorldPresentation(renderer, scene, camera, worldOptions));
@@ -648,11 +656,15 @@ function createShell(
     world.setHeroObject(options.heroObject);
   }
   const probe = worldOpts.registerProbe === false ? null : getActiveSceneProbe();
+  if (asyncOutput && probe?.scene === scene && probe.renderer === getRenderer()) {
+    // Registration copies the entry. Keep its identity and position in the probe stack.
+    Object.defineProperty(probe, "renderer", { get: getRenderer });
+  }
 
   const picker = createStagePicker(scene, camera, {
     roleTags: world.roleTags,
-    getViewportElement: () => (renderer.domElement as unknown as Element | undefined) ?? options.container ?? null,
-    getViewportSize: () => ({ width: currentWidth, height: currentHeight }),
+    getViewportElement: backend ? getCanvas : () => getCanvas() ?? options.container,
+    getViewportSize: () => backend && !backend.canvas ? undefined : { width: currentWidth, height: currentHeight },
   });
 
   let disposed = false;
@@ -766,12 +778,9 @@ function createShell(
     // Always remember the raw viewport for recreation, including observer
     // resizes. Only the active owner writes the drawing buffer.
     backend?.resize(currentWidth, currentHeight, currentDpr);
-    if (backend && renderer !== asyncOutput?.adapter && renderer !== backend.renderer) {
-      // The original WebGL pipeline belongs to the lost context.
-      if (ownsCamera || !options.selfManagedWorld) {
-        camera.aspect = currentWidth / currentHeight;
-        camera.updateProjectionMatrix();
-      }
+    if (bypassPresentation()) {
+      camera.aspect = currentWidth / currentHeight;
+      camera.updateProjectionMatrix();
       return;
     }
     world.resize(currentWidth, currentHeight, currentDpr);
@@ -789,16 +798,18 @@ function createShell(
     }
   }
 
+  const renderWorld = (dt?: number, unclampedFrameTimeMs?: number): void => {
+    if (disposed) return;
+    if (bypassPresentation()) getRenderer().render(scene, camera);
+    else world.render(dt, unclampedFrameTimeMs);
+  };
+
   const render = (dt?: number, params?: WorldPresentationUpdateParams): void => {
     if (disposed) return;
     if (params || dt !== undefined) {
       world.update({ ...(params ?? {}), ...(dt !== undefined ? { dt } : {}) });
     }
-    if (asyncOutput && renderer !== asyncOutput.adapter && renderer !== backend?.renderer) {
-      asyncOutput.adapter.render(scene, camera);
-    } else {
-      world.render(dt);
-    }
+    renderWorld(dt);
   };
 
   const stop = (): void => {
@@ -924,12 +935,12 @@ function createShell(
   };
 
   return {
-    renderer,
+    get renderer() { return getRenderer(); },
     scene,
     camera,
-    world,
+    world: asyncOutput ? { ...world, render: renderWorld, resize } : world,
     probe,
-    domElement: renderer.domElement,
+    get domElement() { return getCanvas(); },
     setHeroObject: (hero) => world.setHeroObject(hero),
     setFocalObject,
     getOccluders,
@@ -1133,7 +1144,7 @@ export async function createAsyncThreeGameShell(
   let recoveryGen = 0;
   let webgpuRunner: WebGpuFrameRunnerHandle | null = null;
   let shellDisposed = false;
-  let shellRef: ThreeGameShellHandle | null = null;
+  let presentationRenderer: THREE.WebGLRenderer | undefined;
 
   const rebuildWebGpuRunnerIfNeeded = async (
     handle: RendererBackendHandle,
@@ -1174,9 +1185,9 @@ export async function createAsyncThreeGameShell(
     ...(maxScenePixels !== undefined ? { maxScenePixels } : {}),
     resolveWebGlResolution(renderer, input) {
       if (options.selfManagedWorld) return resolveResolutionBudget(input);
-      if (renderer === shellRef?.renderer) return null; // The live world owns the pipeline.
+      if (renderer === presentationRenderer) return null; // The original world owns this buffer.
       if (pixelGrid) return resolveResolutionBudget(input);
-      const plan = resolveCinemaOutput(renderer, input, webGlTier, shellRef !== null);
+      const plan = resolveCinemaOutput(renderer, input, webGlTier, presentationRenderer !== undefined);
       webGlTier = plan.tier;
       return plan.resolution;
     },
@@ -1222,7 +1233,8 @@ export async function createAsyncThreeGameShell(
   await rebuildWebGpuRunnerIfNeeded(backendHandle, scene, camera);
 
   const adapter = createNonWebGlRendererAdapter(backendHandle, () => webgpuRunner, !!options.selfManagedWorld);
-  const rendererForShell = backendHandle.webglRenderer ?? adapter;
+  // Self-managed worlds have no renderer-bound pipeline to retain after a loss.
+  presentationRenderer = options.selfManagedWorld ? adapter : backendHandle.webglRenderer ?? adapter;
 
   const {
     requestedBackend: _reqBackend,
@@ -1245,7 +1257,7 @@ export async function createAsyncThreeGameShell(
         syncShellOpts.lookSpec?.presetId !== "pixel-diorama-3d"),
     // CelSky uses GLSL ShaderMaterial which is incompatible with WebGPURenderer; disable default CelSky on WebGPU.
     ...(backendHandle.isWebGpu && syncShellOpts.sky === undefined ? { sky: false } : {}),
-    renderer: rendererForShell,
+    renderer: presentationRenderer,
     scene,
     camera,
     width: initialWidth,
@@ -1256,7 +1268,6 @@ export async function createAsyncThreeGameShell(
     manageOutputSize,
     disposeRenderer: false,
   }, !options.camera, { backend: backendHandle, adapter });
-  shellRef = baseShell;
 
   const recoverBackend = async (
     nextRequestedBackend?: RequestedRendererBackend,
@@ -1303,7 +1314,7 @@ export async function createAsyncThreeGameShell(
     webgpuRunner = null;
     // NodeMaterial disposal releases cached pipeline references on the live renderer.
     try {
-      shellRef?.dispose();
+      baseShell.dispose();
     } finally {
       backendHandle.dispose();
     }
@@ -1312,10 +1323,10 @@ export async function createAsyncThreeGameShell(
   return {
     ...baseShell,
     get renderer() {
-      return backendHandle.webglRenderer ?? adapter;
+      return baseShell.renderer;
     },
     get domElement() {
-      return backendHandle.canvas ?? baseShell.domElement;
+      return baseShell.domElement;
     },
     backendHandle,
     get activeBackend() {
@@ -1330,7 +1341,7 @@ export async function createAsyncThreeGameShell(
       const base = baseShell.getTelemetry();
       const gpu = webgpuRunner?.getMetrics();
       if (!gpu) {
-        if (backendHandle.webglRenderer === baseShell.renderer || options.selfManagedWorld) return base;
+        if (backendHandle.webglRenderer === presentationRenderer || options.selfManagedWorld) return base;
         const resolution = backendHandle.resolution;
         return {
           ...base, backend: backendHandle.activeBackend, postProcessActive: false,
