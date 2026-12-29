@@ -1772,6 +1772,13 @@ describe("Lane R6-B: Original 2D/3D second-sentence real declaration E2E (Built 
       expect(harness.stats.syncWriteCount).toBeLessThanOrEqual(1);
 
       // Advance in-game score BEFORE editing so we prove continuous gameplay across all edits
+      const startPhaserRound = async () => {
+        if (params.engine !== "phaser-2d") return;
+        expect((await harness.readGameSnap()).phase).toBe("menu");
+        await harness.getStageFrame().evaluate(() => window.focus());
+        await harness.page.keyboard.press("Enter");
+        expect(await harness.readGameSnap()).toMatchObject({ phase: "playing", metrics: { score: 0 } });
+      };
       const frame = harness.getStageFrame();
       await frame.evaluate(() => {
         window.focus();
@@ -1781,6 +1788,7 @@ describe("Lane R6-B: Original 2D/3D second-sentence real declaration E2E (Built 
           canvas.focus();
         }
       });
+      await startPhaserRound();
       await harness.page.keyboard.press("Space");
       await waitForStationaryPointTargets(frame);
       const timingGate = await readStageTimingGate(frame);
@@ -2162,6 +2170,7 @@ describe("Lane R6-B: Original 2D/3D second-sentence real declaration E2E (Built 
         (window as unknown as { __PM_WORKBENCH_TEST__: WorkbenchTestApi }).__PM_WORKBENCH_TEST__.syncFromHost(),
       );
       await harness.mountActiveProjectPreview();
+      await startPhaserRound();
 
       // 18. Object moved between click & submit -> screenBounds drift rejected, 0 writes
       await harness.pointClickEntity(params.heroEntityId);
@@ -2211,6 +2220,7 @@ describe("Lane R6-B: Original 2D/3D second-sentence real declaration E2E (Built 
       await harness.mountActiveProjectPreview({ isDraft: true, candidateId: "cand-r6b" });
       recordNeg("candidate_draft_preview", await harness.submitComposerExpectNoLocalWrite("让主角跑快一点"));
       await harness.mountActiveProjectPreview();
+      await startPhaserRound();
 
       // 22. Same-key declaration policy downgrade (color -> next_restart) -> rejected, 0 writes
       await harness.pointClickEntity(params.heroEntityId);
