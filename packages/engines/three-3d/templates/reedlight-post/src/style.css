@@ -22,7 +22,7 @@ button.primary { border: 0; border-radius: 11px; color: #2d463d; background: lin
 button.primary:active { transform: translateY(2px); box-shadow: 0 2px 0 #a86d4c; }
 button.primary:disabled { opacity: .67; cursor: progress; }
 .welcome { position: absolute; top: 49%; left: clamp(22px,5.8vw,104px); max-width: min(360px, 42vw); transform: translateY(-42%); }
-.welcome h1 { margin: 0; font: 760 clamp(40px,5.65vw,101px)/1.06 "Songti SC", "Noto Serif CJK SC", serif; letter-spacing: .02em; text-shadow: 0 4px 15px #153c3d6b; white-space: nowrap; }
+.welcome h1 { width: max-content; margin: 0; font: 760 clamp(40px,5.65vw,101px)/1.06 "Songti SC", "Noto Serif CJK SC", serif; letter-spacing: .02em; text-shadow: 0 4px 15px #153c3d6b; white-space: nowrap; }
 .subtitle { margin-top: 9px; font: 520 clamp(18px,2.2vw,34px)/1.12 "Songti SC", "Noto Serif CJK SC", Georgia, serif; letter-spacing: .12em; color: #efcc94; }
 .welcome p { margin: clamp(13px,3.1vh,30px) 0 22px; font-size: clamp(12px,1.6vw,16px); max-width: 306px; line-height: 1.62; color: var(--mist); }
 .welcome button span:last-child { padding-left: 12px; }
@@ -123,3 +123,53 @@ html[lang="en"] .welcome p { max-width: 345px; }
 
 /* Keep fractional HUD edges on a stable layer across iframe visibility changes. */
 .touch-pad { will-change: transform; }
+
+/* Leave the river visible through the centre of the frame. */
+.menu-shade { background: linear-gradient(90deg, #0c3033e8, #0f343797 30%, transparent 61%); }
+.welcome .subtitle { color: #ffdb98; }
+.welcome p { color: #fff7dc; text-shadow: 0 1px 4px #0d3339; }
+button.primary { border-radius: 24px; padding-inline: 24px; }
+.dash, .actions button, .keys, .toast:not(:empty) {
+  background: #123a39ee;
+  border-color: #f8d89870;
+  box-shadow: 0 3px 12px #09222230;
+}
+.dash { gap: 12px; padding: 10px 14px; }
+.goal strong { font-size: 15px; }
+#direction { color: #ffe2a6; font-size: 13px; }
+.parcels { display: grid; grid-template-columns: repeat(4, 12px); gap: 4px; }
+.parcels i { width: 12px; height: 9px; border-radius: 2px; transform: none; position: relative; overflow: hidden; }
+.parcels i::before { content: ""; position: absolute; width: 7px; height: 7px; left: 1px; top: -5px; border: solid #c69560; border-width: 0 1px 1px 0; transform: rotate(45deg); }
+.parcels i.filled { background: #ffe4a9; }
+.keys { font-size: 13px; padding: 8px 13px; }
+.toast { max-width: 88vw; white-space: normal; width: max-content; text-align: center; line-height: 1.4; }
+[data-phase="cleared"] .end { align-items: end; padding-bottom: max(env(safe-area-inset-bottom), 4vh); background: linear-gradient(transparent 56%,#102e3399); }
+[data-phase="cleared"] .panel { background: #103637f2; font-size: 14px; padding: 15px 24px; text-align: center; }
+[data-phase="cleared"] .panel h2 { font-size: clamp(20px,3.9vw,25px); }
+[data-phase="cleared"] .panel p { margin: 6px 0 12px; }
+[data-phase="cleared"] .actions, [data-phase="cleared"] .keys { display: none; }
+
+@media (max-aspect-ratio: 4/5) {
+  .menu-shade { background: linear-gradient(0deg,#0a3036f7,#164044cc 28%,transparent 51%); }
+  .welcome, html[lang="en"] .welcome { width: 86vw; max-width: calc(100vw - env(safe-area-inset-left) - env(safe-area-inset-right) - 42px); bottom: max(5.6vh,calc(env(safe-area-inset-bottom) + 18px)); }
+  .welcome p { font-size: clamp(13px,1.86vh,16px); line-height: 1.52; margin: 10px 0 17px; }
+}
+@media (max-width: 620px) {
+  .dash { left: max(10px,env(safe-area-inset-left)); padding: 8px 10px; gap: 8px; }
+  .actions { right: max(10px,env(safe-area-inset-right)); display: grid; grid-template-columns: 44px 44px; }
+  #glow { grid-column: span 2; grid-row: 2; }
+  .goal strong { font-size: 13px; }
+  #direction { font-size: 11px; }
+  #clock { font-size: 12px; padding-left: 7px; }
+  .parcels { display: none; }
+}
+@media (any-pointer: coarse), (max-width: 680px) {
+  .toast { bottom: calc(env(safe-area-inset-bottom) + clamp(142px, 36vmin + 38px, 194px)); }
+}
+@media (max-height: 460px) and (min-aspect-ratio: 4/5) {
+  .welcome { top: 47%; transform: translateY(-50%); }
+  .welcome h1, html[lang="en"] .welcome h1 { font-size: 5vw; }
+  .welcome p { margin: 10px 0; font-size: 12px; line-height: 1.35; }
+  .toast { bottom: 12px; max-width: 39vw; }
+  .toast:not(:empty) ~ .keys { display: none; }
+}

@@ -1,53 +1,53 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="pressmake-orientation" content="landscape" />
-  <title>苇灯邮航</title>
+  <title>Reedlight Post</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="./assets/style.css">
 </head>
 <body>
   <main id="game-shell" data-phase="menu">
-    <div id="three-root" aria-label="苇灯邮航游戏画面"></div>
+    <div id="three-root" aria-label="Reedlight Post game canvas"></div>
     <div class="menu-shade" aria-hidden="true"></div>
     <section class="welcome" id="welcome" aria-labelledby="title">
-      <h1 id="title">苇灯邮航</h1>
-      <div class="subtitle" id="subtitle">河湾水豚邮递</div>
-      <p id="welcome-note">沿河湾接上八只水豚，再到上游邮站靠泊。浅滩绕行，转弯前松桨能稳住堆叠。</p>
-      <button class="primary" id="btn-start" data-voxa-start type="button" disabled><span id="btn-start-label">开始邮航</span> <span aria-hidden="true">↗</span></button>
+      <h1 id="title">Reedlight Post</h1>
+      <div class="subtitle" id="subtitle">Riverbend Capybara Ferry</div>
+      <p id="welcome-note">Pick up eight capybaras, then dock at the upstream post. Ease off before turns to keep your passengers steady.</p>
+      <button class="primary" id="btn-start" data-voxa-start type="button" disabled><span id="btn-start-label">Set Sail</span> <span aria-hidden="true">↗</span></button>
     </section>
     <div class="game-ui" id="playing-ui" hidden>
       <header class="dash">
         <div class="goal">
           <div class="parcels" id="passenger-icons" aria-hidden="true"></div>
-          <div><strong id="count">0 / 8 水豚</strong><div id="direction">暖沙汀</div>
-            <div id="balance" class="balance" role="meter" aria-label="堆叠晃动程度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i></i></div></div>
+          <div><strong id="count">0 / 8 Capybaras</strong><div id="direction">Warm Sandbar</div>
+            <div id="balance" class="balance" role="meter" aria-label="Stack sway meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i></i></div></div>
         </div>
         <time id="clock" datetime="PT0S">0:00.0</time>
       </header>
       <div class="actions">
-        <button id="glow" data-voxa-action="glow" type="button" aria-label="水底焦散" aria-pressed="true">焦散</button>
-        <button id="pause" type="button" aria-label="暂停">Ⅱ</button>
-        <button id="restart" data-pm-action="restart" type="button" aria-label="重开邮航">↻</button>
+        <button id="glow" data-voxa-action="glow" type="button" aria-label="Water caustics" aria-pressed="true">Caustics</button>
+        <button id="pause" type="button" aria-label="Pause">Ⅱ</button>
+        <button id="restart" data-pm-action="restart" type="button" aria-label="Restart voyage">↻</button>
       </div>
       <div class="toast" id="toast" role="status"></div>
-      <p class="keys" id="keys-hint">↑／空格　划桨 <span>← →　转向</span> ↓　倒划</p>
+      <p class="keys" id="keys-hint">↑ / Space Paddle <span>← → Steer</span> ↓ Reverse</p>
       <div class="touch-pad" id="touch-pad">
-        <div class="paddles" id="touch-paddles" role="group" aria-label="前进和后退">
-          <button id="touch-forward" data-voxa-action="forward" data-pm-action="move-forward" data-move="gas" type="button">前进</button>
-          <button id="touch-reverse" data-move="reverse" type="button">后退</button>
+        <div class="paddles" id="touch-paddles" role="group" aria-label="Forward and reverse">
+          <button id="touch-forward" data-voxa-action="forward" data-pm-action="move-forward" data-move="gas" type="button">Paddle</button>
+          <button id="touch-reverse" data-move="reverse" type="button">Back</button>
         </div>
-        <div class="rudder" id="touch-rudder" role="group" aria-label="转向">
-          <button id="touch-left" data-move="left" type="button">左转</button>
-          <button id="touch-right" data-voxa-action="right" data-move="right" type="button">右转</button>
+        <div class="rudder" id="touch-rudder" role="group" aria-label="Steer">
+          <button id="touch-left" data-move="left" type="button">Left</button>
+          <button id="touch-right" data-voxa-action="right" data-move="right" type="button">Right</button>
         </div>
       </div>
     </div>
     <section id="end" class="end" hidden>
-      <div class="panel"><h2 id="end-title">水豚到站</h2><p id="end-desc"></p>
-      <button class="primary" id="continue" type="button">再跑一趟</button></div>
+      <div class="panel"><h2 id="end-title">All aboard</h2><p id="end-desc"></p>
+      <button class="primary" id="continue" type="button">Sail Again</button></div>
     </section>
   </main>
   <script type="module" src="./assets/main.js"></script>

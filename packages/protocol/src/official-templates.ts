@@ -33,7 +33,7 @@ export const OFFICIAL_WEB_TEMPLATES = Object.freeze([
   {
     templateId: "reedlight-post",
     featuredRank: 5,
-    templateVersion: "wave-c2-v2",
+    templateVersion: "wave-c2-v3",
     title: "Reedlight Post",
     engine: "three-3d",
     description: "Pilot a river skiff and deliver passengers through the reeds.",

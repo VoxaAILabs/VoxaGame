@@ -6,9 +6,9 @@ import {
 } from "@pressmake/three-runtime/live-art-recipe";
 import type { BoundArtRecipe } from "@pressmake/three-runtime/look-spec-adapter";
 import { buildSkiff } from "./boat.ts";
-import { createCapys, type LoadRider } from "./capy.ts";
+import { createCapys, type LoadRider, type RiderMaps } from "./capy.ts";
 import { buildRiver } from "./scenery.ts";
-import type { Pose, Run, Tuning } from "./state.ts";
+import { STEP, type Run, type Tuning } from "./state.ts";
 import { PIER, SHORE, WATER_LEVEL, inWater } from "./river.ts";
 import { traceFenceLines } from "./fences.ts";
 import { RIDER_STOPS, type RiderMode } from "./stack.ts";
@@ -25,7 +25,7 @@ export interface ObjectRef {
 }
 
 interface View {
-  render(run: Run, pose: Pose, dt: number, tuning: Tuning): void;
+  render(run: Run, dt: number, tuning: Tuning): void;
   reset(): void;
   setLocale(locale: Locale): void;
   objects(run: Run): ObjectRef[];
@@ -139,7 +139,8 @@ function canvasFallback(stage: HTMLElement, canvas: HTMLCanvasElement): View {
     getArtRecipeDescriptor:(sceneId)=>fallbackArt.getDescriptor(sceneId),
     applyObjectPatch:(objectId,patch,meta)=>fallbackArt.applyObjectPatch(objectId,patch,meta),
     dispose(){window.removeEventListener("resize",resize);fallbackArt.dispose();},
-    render(run,pose,dt) {
+    render(run,dt) {
+      const pose=run;
       seconds+=dt;
       const w=canvas.width,h=canvas.height;
       const unit=Math.min(w/23,h/18);
@@ -212,7 +213,7 @@ function environment(renderer: T.WebGLRenderer): T.WebGLRenderTarget {
   return radiance;
 }
 
-export function createView(stage: HTMLElement, loadRider: LoadRider): View {
+export function createView(stage: HTMLElement, loadRider: LoadRider, maps?: RiderMaps): View {
   const canvas=document.createElement("canvas");
   const context=canvas.getContext("webgl2",{ alpha:false, antialias:false, powerPreference:"high-performance" });
   if(!context) return canvasFallback(stage,document.createElement("canvas"));
@@ -220,10 +221,10 @@ export function createView(stage: HTMLElement, loadRider: LoadRider): View {
   if(!softwareRasterizer && !context.getExtension("EXT_color_buffer_float")) return canvasFallback(stage,document.createElement("canvas"));
   const renderer=new T.WebGLRenderer({canvas,context,alpha:false,antialias:false,powerPreference:"high-performance"});
   renderer.toneMapping=T.ACESFilmicToneMapping;
-  renderer.toneMappingExposure=1.035;
+  renderer.toneMappingExposure=1.065;
   renderer.shadowMap.enabled=!softwareRasterizer;
   renderer.shadowMap.type=T.PCFSoftShadowMap;
-  canvas.setAttribute("aria-label","\u82c7\u706f\u90ae\u822a\u4e09\u7ef4\u6c34\u9762");
+  canvas.setAttribute("aria-label",getReedlightCopy("en").canvasAria);
   stage.append(canvas);
 
   const scene=new T.Scene(), bed=new T.Scene();
@@ -231,12 +232,45 @@ export function createView(stage: HTMLElement, loadRider: LoadRider): View {
   const reflection=softwareRasterizer ? null : environment(renderer);
   if (reflection) {
     scene.environment=reflection.texture;
-    scene.environmentIntensity=.57;
+    scene.environmentIntensity=.455;
   }
   const water=softwareRasterizer ? new SoftwareRiverSurface(renderer,scene) : new RiverSurface(renderer,bed,scene);
   const skiff=buildSkiff(scene,scenery.timber,scenery.rail);
-  const capys=createCapys(scene,skiff.deck,skiff.pilot,softwareRasterizer,loadRider);
+  const capys=createCapys(scene,skiff,softwareRasterizer,loadRider,maps);
   const splashes=spray(scene,water);
+  const flecks = new T.InstancedMesh(new T.PlaneGeometry(0.081, 0.128), new T.MeshBasicMaterial({ side: T.DoubleSide }), 58);
+  const fleck = new T.Object3D();
+  flecks.frustumCulled = false;
+  flecks.visible = false;
+  const colours = ["#ffd586", "#fff1b5", "#ff7256", "#70ead1"].map((hex) => new T.Color(hex));
+  for (let i = 0; i < flecks.count; i++) flecks.setColorAt(i, colours[i % colours.length]!);
+  scene.add(flecks);
+  let celebration = -1;
+  function celebrate(run: Run, seconds: number) {
+    if (run.phase !== "cleared") {
+      flecks.visible = false;
+      celebration = -1;
+      return;
+    }
+    if (celebration < 0) celebration = seconds;
+    const t = seconds - celebration;
+    flecks.visible = t < 2.25;
+    if (!flecks.visible) return;
+    for (let i = 0; i < flecks.count; i++) {
+      const theta = i * 2.39996,
+        radius = 0.35 + t * (1.3 + Math.cos(i * 1.79));
+      fleck.position.set(
+        PIER.x + Math.sin(theta) * radius,
+        0.98 + (3.6 + Math.sin(i) * 1.75) * t - 2.71 * t * t,
+        PIER.z + 1.36 + Math.cos(theta) * radius,
+      );
+      fleck.rotation.set(theta + t * 4.91, theta + t * 2.53, theta);
+      fleck.scale.setScalar(fleck.position.y > 0.25 ? 1 : 0);
+      fleck.updateMatrix();
+      flecks.setMatrixAt(i, fleck.matrix);
+    }
+    flecks.instanceMatrix.needsUpdate = true;
+  }
   const liveArt=bindSceneLiveArtRecipe({
     scene,
     extraScenes: softwareRasterizer ? [] : [bed],
@@ -245,10 +279,10 @@ export function createView(stage: HTMLElement, loadRider: LoadRider): View {
     onApply: (recipe) => water.setArtRecipePalette(recipe),
   });
   const camera=new T.PerspectiveCamera(38,1,.15,100);
-  const position=new T.Vector3(), aim=new T.Vector3(), next=new T.Vector3(), look=new T.Vector3();
+  const aim=new T.Vector3();
   const world=new T.Vector3(), projected=new T.Vector3();
-  let seconds=0,sinceIdle=0,sinceBow=0,fresh=true,previousPhase="";
-  let currentLocale: Locale = "zh-CN";
+  let seconds=0,sinceIdle=0,sinceBow=0;
+  let currentLocale: Locale = "en";
   const previousModes: Array<RiderMode | undefined> = [];
 
   function resize() {
@@ -260,7 +294,7 @@ export function createView(stage: HTMLElement, loadRider: LoadRider): View {
     renderer.setPixelRatio(dpr);
     renderer.setSize(width,height,false);
     if (water instanceof RiverSurface) water.resize(width,height,dpr);
-    fresh=true;
+
   }
   window.addEventListener("resize",resize);
   resize();
@@ -281,7 +315,7 @@ export function createView(stage: HTMLElement, loadRider: LoadRider): View {
     canvas,
     renderer:"webgl2",
     ready:capys.ready,
-    reset(){ seconds=0; sinceIdle=0; sinceBow=0; water.reset(); scenery.reset(); skiff.reset(); splashes.reset(); capys.reset(); previousModes.length=0; fresh=true; },
+    reset(){ celebration=-1; seconds=0; sinceIdle=0; sinceBow=0; water.reset(); scenery.reset(); skiff.reset(); splashes.reset(); previousModes.length=0;  },
     setLocale(locale: Locale) {
       currentLocale = locale;
       const copy = getReedlightCopy(locale);
@@ -294,13 +328,20 @@ export function createView(stage: HTMLElement, loadRider: LoadRider): View {
       splashes.dispose();
       water.dispose();
       reflection?.dispose();
-      scene.traverse((obj) => {
-        const mesh = obj as T.Mesh;
-        if (mesh.geometry) mesh.geometry.dispose();
-        if (mesh.material) {
-          for (const m of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) m.dispose();
-        }
-      });
+      const textures = new Set<T.Texture>();
+      for (const layer of [scene, bed])
+        layer.traverse((obj) => {
+          const mesh = obj as T.Mesh;
+          if (mesh instanceof T.InstancedMesh) mesh.dispose();
+          if (mesh.geometry) mesh.geometry.dispose();
+          if (mesh.material) {
+            for (const m of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
+              for (const value of Object.values(m)) if (value instanceof T.Texture) textures.add(value);
+              m.dispose();
+            }
+          }
+        });
+      textures.forEach((t) => t.dispose());
       renderer.dispose();
     },
     getArtRecipeDescriptor(sceneId) {
@@ -321,34 +362,36 @@ export function createView(stage: HTMLElement, loadRider: LoadRider): View {
       });
       return refs;
     },
-    render(run,pose,dt,tuning) {
-      const paused=run.phase==="paused";
-      const motion=paused ? 0 : dt;
-      seconds+=motion;
-      const portrait=camera.aspect<.77;
-      const menu=run.phase==="menu";
-      const passengers=run.pile.order.length;
-      const upperDeck=Math.max(0,passengers-4);
-      if(menu) {
-        next.set(pose.x+(portrait?3.1:5.6),portrait?11.65:8.25,pose.z+(portrait?7.1:6.1));
-        look.set(pose.x-(portrait?.17:1.6),.23,pose.z-(portrait?.77:1.36));
+    render(run,dt,tuning) {
+      const pose = run;
+      const menu = run.phase === "menu";
+      const nextTime = menu || run.phase === "cleared" ? seconds + dt : run.tick * STEP;
+      const motion = Math.min(0.09, Math.max(0, nextTime - seconds));
+      seconds = nextTime;
+      const portrait = camera.aspect < 0.77;
+      const passengers = pose.load;
+      if (menu) {
+        camera.position.set(pose.x + (portrait ? 1.8 : 3.33), portrait ? 4.95 : 2.87, pose.z + (portrait ? 6.75 : 4.11));
+        aim.set(pose.x - (portrait ? 0 : 1.27), portrait ? -0.09 : 0.61, pose.z + (portrait ? 0.65 : 0.67));
       } else {
-        next.set(pose.x+(portrait?1.6:3.55),(portrait?13.25:9.0)+passengers*.175+upperDeck*.12,
-          pose.z+(portrait?10.15:8.2)+upperDeck*.29);
-        look.set(pose.x-Math.sin(pose.yaw)*pose.speed*.15,.27+passengers*.135,
-          pose.z-1.40-Math.cos(pose.yaw)*pose.speed*.16);
+        const rise = passengers * (portrait ? 0.145 : 0.155);
+        camera.position.set(
+          pose.x + (portrait ? 1.32 : 3.69),
+          (portrait ? 10.52 : 5.47) + rise,
+          pose.z + (portrait ? 9.93 : 6.94) + rise,
+        );
+        aim.set(
+          pose.x - Math.sin(pose.yaw) * pose.speed * 0.145,
+          0.41 + passengers * 0.139,
+          pose.z - 0.95 - Math.cos(pose.yaw) * pose.speed * 0.16,
+        );
       }
-      const follow=fresh||previousPhase!==run.phase ? 1 : 1-Math.exp(-5.75*dt);
-      position.lerp(next,follow);
-      aim.lerp(look,follow);
-      camera.position.copy(position);
       camera.lookAt(aim);
       camera.updateMatrixWorld(true);
-      previousPhase=run.phase;
-      fresh=false;
-      scenery.update(seconds,run.pile,tuning.glow,pose,motion);
-      skiff.animate(pose,seconds,motion,menu);
-      capys.update(run,seconds,motion);
+      scenery.update(seconds, run.pile, tuning.glow, pose, motion);
+      skiff.animate(pose, seconds, motion);
+      capys.update(run, seconds);
+      celebrate(run, seconds);
       run.pile.riders.forEach((rider,index)=>{
         const prior=previousModes[index];
         if(prior==="falling"&&rider.mode==="swimming") {
@@ -356,15 +399,20 @@ export function createView(stage: HTMLElement, loadRider: LoadRider): View {
           world.set(rider.x,WATER_LEVEL,rider.z);
           splashes.emit(world,pose.yaw,index%2 ? -1 : 1,1.17,7);
         }
-        if(prior==="hopping"&&rider.mode==="stacked") water.disturb(pose.x,pose.z,.24,.43);
+        if(prior==="hopping"&&rider.mode==="stacked") {
+          world.set(.49*(index%2?1:-1),0,.91);
+          skiff.deck.localToWorld(world);
+          water.disturb(world.x,world.z,.36,.49,true);
+          splashes.emit(world,pose.yaw,index%2?1:-1,.87,6);
+        }
         previousModes[index]=rider.mode;
       });
       for(const oar of skiff.oars) {
-        const wet=oar.world.y<WATER_LEVEL+.042;
+        const wet=oar.world.y<WATER_LEVEL+.012;
         if(wet&&!oar.wasWet&&run.phase==="playing") {
           const power=Math.min(1,Math.abs(pose.speed)/4.7+Math.abs(pose.turn)*.30);
           water.disturb(oar.world.x,oar.world.z,.23+power*.13,.25,true);
-          if(Math.abs(pose.speed)>.8) splashes.emit(oar.world,pose.yaw,oar.side,.63+power*.46,5);
+          if(Math.abs(pose.pull)+Math.abs(pose.helm)>.1) splashes.emit(oar.world,pose.yaw,oar.side,.63+power*.46,5);
         }
         oar.wasWet=wet;
       }

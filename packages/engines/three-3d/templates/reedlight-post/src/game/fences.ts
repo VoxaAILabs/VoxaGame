@@ -25,7 +25,7 @@ export function buildFences(scene: T.Scene): void {
   };
 
   parts.forEach(({a,b},i) => {
-    const base = -.26;
+    const base = -3.65;
     const thick = .08;
     const clearance = railHeight+.055;
     place(posts,i,a.x,(clearance+base)/2,a.z,thick,clearance-base);

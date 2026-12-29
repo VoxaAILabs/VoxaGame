@@ -2,6 +2,7 @@ import * as T from "three";
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
 import { bottomAt, clamp, lerp, randomStream, smooth, type Pose } from "./state.ts";
 import { BANK_MESH_RADIUS, PIER, SHORE, SUN_OFFSET, WATER_CENTER, WATER_LEVEL, bankContour, bankElevation, bankShape, inWater } from "./river.ts";
+import { orchard } from "./orchard.ts";
 import { buildFences } from "./fences.ts";
 import { addRiverbedDetails } from "./riverbed-details.ts";
 import { RIDER_STOPS, type Pile } from "./stack.ts";
@@ -108,8 +109,8 @@ function illuminatedBed(uniforms:Uniforms,color:string,kind:"detail"|"sand"|"fis
 }
 
 function light(scene: T.Scene, shadows: boolean, intensity = shadows ? 2.65 : 1.48): T.DirectionalLight {
-  scene.add(new T.HemisphereLight("#e5f5ff", "#629080", 1.65));
-  const sun = new T.DirectionalLight("#ffe4b0", intensity);
+  scene.add(new T.HemisphereLight("#fff2db", "#bb8364", 1.19));
+  const sun = new T.DirectionalLight("#ffe1a0", intensity);
   sun.position.set(...SUN_OFFSET);
   sun.castShadow = shadows;
   if (shadows) {
@@ -203,7 +204,7 @@ function pose(x: number, y: number, z: number, yaw: number, sx: number, sy: numb
 }
 
 function cobbleGeometry(): T.BufferGeometry {
-  const g = new T.SphereGeometry(1, 24, 15);
+  const g = new T.SphereGeometry(1, 20, 12);
   const p = g.getAttribute("position");
   for (let i = 0; i < p.count; i++) {
     const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
@@ -231,7 +232,9 @@ function softShadeTexture(): T.CanvasTexture {
   return texture;
 }
 
-function stones(land: T.Scene, bed: T.Scene | null, uniforms: Uniforms, rng: () => number): void {
+type Footprint = {x:number; z:number; radius:number};
+function stones(land: T.Scene, bed: T.Scene | null, uniforms: Uniforms, rng: () => number) {
+  const outcrops:Footprint[]=[];
   const g = cobbleGeometry();
   const palettes = ["#8b9a83", "#e1ccab", "#c6ad96", "#a5c1a6", "#7f9492", "#b19480"].map((c) => new T.Color(c));
   if (bed) {
@@ -251,21 +254,39 @@ function stones(land: T.Scene, bed: T.Scene | null, uniforms: Uniforms, rng: () 
     }
     bed.add(under,contact);
   }
-  const dry = new T.InstancedMesh(g, new T.MeshStandardMaterial({ color: "#ece3ce", roughness: .86 }), SHORE.length*6);
+  const dryStone = g.clone(),
+    positions = dryStone.getAttribute("position");
+  const shade = new T.BufferAttribute(new Float32Array(positions.count * 3), 3);
+  for (let i = 0; i < positions.count; i++) {
+    const y = positions.getY(i),
+      x = positions.getX(i),
+      z = positions.getZ(i);
+    const band = 0.061 * Math.sin(y * 21 + x * 7 + z * 5);
+    const tint = 0.48 + smooth(-0.49, 0.61, y + band) * 0.58;
+    shade.setXYZ(i, tint, tint * 0.96, tint * 0.9);
+  }
+  dryStone.setAttribute("color", shade);
+  const dry = new T.InstancedMesh(
+    dryStone,
+    new T.MeshStandardMaterial({ color: "#fff6dd", vertexColors: true, roughness: 0.86 }),
+    SHORE.length * 11,
+  );
   for (let i = 0; i < dry.count; i++) {
     const island = SHORE[i % SHORE.length]!;
     const a = rng()*Math.PI*2, radius = lerp(.78,1.10,rng());
     const x = island.x + Math.cos(a)*island.rx*radius, z = island.z + Math.sin(a)*island.rz*radius;
     const scale = .29 + rng() ** 2 * .71;
+    outcrops.push({x,z,radius:scale*.97});
     dry.setMatrixAt(i, pose(x, Math.max(-.16, island.height*(1-bankShape(x,z,island)**2.5))+.03, z, a, scale, scale*.59, scale*.79));
     dry.setColorAt(i, palettes[(i+1) % palettes.length]!);
   }
   dry.castShadow = true;
   dry.receiveShadow = true;
   land.add(dry);
+  return outcrops;
 }
 
-function weatheredBank(scene: T.Scene, rng: () => number): void {
+function weatheredBank(scene: T.Scene, rng: () => number, rocks: Footprint[]): void {
   const stone = cobbleGeometry();
   const v = stone.getAttribute("position");
   const colors: number[] = [];
@@ -293,6 +314,7 @@ function weatheredBank(scene: T.Scene, rng: () => number): void {
     const x=island.x+Math.cos(angle)*island.rx*rim,z=island.z+Math.sin(angle)*island.rz*rim;
     const height=island.height*(1-bankShape(x,z,island)**2.5);
     const chunk=(group===1 ? .91 : .46)+rng()*.27;
+    rocks.push({x,z,radius:chunk*1.11});
     formations.setMatrixAt(i,pose(x,height+.096,z,angle+.85,chunk*1.24,chunk*.73,chunk));
   }
   formations.castShadow = true;
@@ -303,9 +325,9 @@ function weatheredBank(scene: T.Scene, rng: () => number): void {
 function blade(): T.BufferGeometry {
   const pos: number[] = [], faces: number[] = [];
   for (let i = 0; i <= 6; i++) {
-    const t = i / 6, side = .077 * Math.sin((.17 + .83*t) * Math.PI);
+    const t = i / 6, side = .044 * Math.sin((.17 + .83*t) * Math.PI);
     const lean = .29 * t ** 1.62;
-    pos.push(lean - side, t, .08 * t * t, lean + side, t, -.08 * t * t);
+    pos.push(lean - side, t, side*.59, lean + side, t, -side*.59);
     if (i > 0) { const v = i * 2; faces.push(v-2,v-1,v,v,v-1,v+1); }
   }
   const g = new T.BufferGeometry();
@@ -315,36 +337,88 @@ function blade(): T.BufferGeometry {
   return g;
 }
 
-function shorelineGrowth(scene: T.Scene, rng: () => number, uniforms: Uniforms): void {
-  const shades = ["#778e4e","#a6a85e","#caaa64","#4b8060","#87a459","#d4bd70"].map((c)=>new T.Color(c));
-  const reeds = new T.MeshStandardMaterial({ color: "#f5e6c5", roughness: .78, side: T.DoubleSide });
+function shorelineGrowth(scene: T.Scene, rng: () => number, uniforms: Uniforms, rocks:Footprint[]): void {
+  const covered = (x:number,z:number) => rocks.some(r=>(x-r.x)**2+(z-r.z)**2 < r.radius**2);
+  const shades = ["#778e4e", "#a6a85e", "#caaa64", "#4b8060", "#87a459", "#d4bd70"].map((c) => new T.Color(c));
+  const reeds = new T.MeshStandardMaterial({ color: "#f5e6c5", roughness: 0.78, side: T.DoubleSide });
   reeds.onBeforeCompile = (shader) => {
     shader.uniforms.uBreeze = uniforms.time;
-    shader.vertexShader = shader.vertexShader.replace("#include <common>","#include <common>\nuniform float uBreeze;");
-    shader.vertexShader = shader.vertexShader.replace("#include <begin_vertex>", `#include <begin_vertex>
+    shader.vertexShader = shader.vertexShader.replace("#include <common>", "#include <common>\nuniform float uBreeze;");
+    shader.vertexShader = shader.vertexShader.replace(
+      "#include <begin_vertex>",
+      `#include <begin_vertex>
       #ifdef USE_INSTANCING
       transformed.x+=pow(max(0.,position.y),1.6)*sin(uBreeze*2.1+instanceMatrix[3].x*.71+instanceMatrix[3].z*.3)*.12;
       #endif
-    `);
+    `,
+    );
   };
-  const grass = new T.InstancedMesh(blade(), reeds, SHORE.length*150);
-  const needles = new T.CapsuleGeometry(.052, .23, 3, 7);
-  const flower = new T.InstancedMesh(needles, new T.MeshStandardMaterial({ color: "#bb714c", roughness: .85 }), SHORE.length*14);
+  const grass = new T.InstancedMesh(blade(), reeds, SHORE.length * 326);
+  const needles = new T.CapsuleGeometry(0.035, 0.235, 3, 7);
+  const flower = new T.InstancedMesh(
+    needles,
+    new T.MeshStandardMaterial({ color: "#bb714c", roughness: 0.85 }),
+    SHORE.length * 14,
+  );
+  const stems = new T.InstancedMesh(
+    new T.CylinderGeometry(0.011, 0.018, 1, 6),
+    new T.MeshStandardMaterial({ color: "#728039" }),
+    flower.count,
+  );
   for (let i = 0; i < grass.count; i++) {
     const island = SHORE[i % SHORE.length]!;
     const patch = Math.floor(i / 12) * 2.39996;
-    const a = patch + (rng()-.5) * .46, radius = lerp(.72,1.05,rng());
-    const x = island.x + Math.cos(a)*island.rx*radius, z = island.z + Math.sin(a)*island.rz*radius;
-    const y = Math.max(-.13, island.height*(1-bankShape(x,z,island)**2.5))-.01;
-    const length = .19+rng() ** 2 * 1.1;
-    grass.setMatrixAt(i,pose(x,y,z,a+rng()*2,lerp(.41,1.27,rng()),length,1));
-    grass.setColorAt(i,shades[Math.floor(rng()*shades.length)]!);
+    const a = patch + (rng() - 0.5) * 0.46,
+      radius = lerp(0.72, 1.05, rng());
+    const x = island.x + Math.cos(a) * island.rx * radius,
+      z = island.z + Math.sin(a) * island.rz * radius;
+    const ground=bankElevation(x,z,island,bankShape(x,z,island),bottomAt(x,z)-.11);
+    const y = covered(x,z) ? -3 : ground-.05;
+    const length = 0.26 + rng() ** 2 * 0.93;
+    grass.setMatrixAt(i, pose(x, y, z, a + rng() * 2, lerp(0.41, 1.27, rng()), length, 1));
+    grass.setColorAt(i, shades[Math.floor(rng() * shades.length)]!);
     if (i < flower.count) {
-      flower.setMatrixAt(i,pose(x+ .13*Math.cos(a),y+.81*length,z+.13*Math.sin(a),a,.8,length*.48,.85));
+      stems.setMatrixAt(i, pose(x, y + length * 0.48, z, a, 1, length * 1.16, 1));
+      flower.setMatrixAt(i, pose(x, y + length * 1.13, z, a, 0.92, 0.73, 0.92));
     }
   }
   grass.castShadow = true;
-  scene.add(grass, flower);
+  scene.add(grass, stems, flower);
+  const petals = new T.InstancedMesh(
+    new T.SphereGeometry(1, 7, 5),
+    new T.MeshStandardMaterial({ roughness: 0.74 }),
+    SHORE.length * 27 * 6,
+  );
+  const stalks = new T.InstancedMesh(new T.CylinderGeometry(0.009, 0.014, 1, 5), stems.material, petals.count / 6);
+  for (let i = 0; i < stalks.count; i++) {
+    const island = SHORE[i % SHORE.length]!;
+    const a = Math.floor(i / (SHORE.length * 5)) * 2.4 + 0.28 * rng();
+    const radius = 0.45 + 0.36 * rng();
+    const x = island.x + Math.cos(a) * island.rx * radius,
+      z = island.z + Math.sin(a) * island.rz * radius;
+    const y = covered(x,z) ? -3 : bankElevation(x,z,island,bankShape(x,z,island),bottomAt(x,z)-.11)-.051;
+    const length = 0.27 + 0.21 * rng();
+    stalks.setMatrixAt(i, pose(x, y + length / 2, z, a, 1, length, 1));
+    stalks.setColorAt(i, new T.Color("#659334"));
+    for (let j = 0; j < 6; j++) {
+      const theta = j * Math.PI * 0.4;
+      const r = j === 5 ? 0 : 0.052;
+      petals.setMatrixAt(
+        i * 6 + j,
+        pose(
+          x + Math.sin(theta) * r,
+          y + length + (j === 5 ? 0.018 : 0),
+          z + Math.cos(theta) * r,
+          theta,
+          0.031,
+          0.021,
+          j === 5 ? 0.032 : 0.049,
+        ),
+      );
+      petals.setColorAt(i * 6 + j, new T.Color(j === 5 ? "#ff9e29" : i % 3 === 0 ? "#ff7086" : "#fff7df"));
+    }
+  }
+  scene.add(petals, stalks);
 }
 
 function bankShrubs(scene: T.Scene, rng: () => number): void {
@@ -373,10 +447,10 @@ function bankShrubs(scene: T.Scene, rng: () => number): void {
     color: "#f5f6d5", roughness: .69, clearcoat: .19, vertexColors:true, side:T.DoubleSide,
   }), SHORE.length * 9 * 12);
   const blooms = new T.InstancedMesh(new T.SphereGeometry(1,14,9), new T.MeshStandardMaterial({
-    color: "#ffba86", roughness: .72, emissive: "#d78055", emissiveIntensity: .055,
+    color: "#fff2d1", roughness: .72, emissive: "#d78055", emissiveIntensity: .055,
   }), SHORE.length * 9 * 3);
   const accents = ["#4e896e", "#447057", "#9ba65d", "#749766", "#b5ab69"].map((hex) => new T.Color(hex));
-  const flowers = ["#ce7f87", "#ffcaa5", "#e4b561"].map((hex) => new T.Color(hex));
+  const flowers = ["#fa6080", "#fff1de", "#ffbd27"].map((hex) => new T.Color(hex));
   let leafIndex = 0, flowerIndex = 0;
   SHORE.forEach((island, n) => {
     for (let cluster = 0; cluster < 9; cluster++) {
@@ -389,15 +463,15 @@ function bankShrubs(scene: T.Scene, rng: () => number): void {
       for (let part = 0; part < 12; part++) {
         const a = part * 2.399963 + angle;
         const spread = .16 + .38 * rng();
-        const y = ground + height * (1.39 - spread);
+        const y = ground - .027 + height * .12;
         const scale = .11 + .19 * rng();
-        leaves.setMatrixAt(leafIndex, pose(x + Math.cos(a)*spread*.57,y,z + Math.sin(a)*spread*.56,a,
+        leaves.setMatrixAt(leafIndex, pose(x + Math.cos(a)*spread*.15,y,z + Math.sin(a)*spread*.15,a,
           scale, scale * (.5 + rng()*.64), scale * lerp(.70,1.26,rng())));
         leaves.setColorAt(leafIndex, accents[(part + cluster + n) % accents.length]!);
         leafIndex++;
         if (part % 4 === 0) {
           const size = .038 + rng()*.044;
-          blooms.setMatrixAt(flowerIndex, pose(x + Math.cos(a)*spread,y+scale*.54,z + Math.sin(a)*spread,a,
+          blooms.setMatrixAt(flowerIndex, pose(x + Math.cos(a)*spread*.14,y+scale*.32,z + Math.sin(a)*spread*.14,a,
             size, size*.53, size*1.13));
           blooms.setColorAt(flowerIndex, flowers[(cluster+n) % flowers.length]!);
           flowerIndex++;
@@ -481,33 +555,88 @@ export function wood(dark: boolean): T.MeshStandardMaterial {
 
 function makeBerth(scene: T.Scene, timber: T.Material, rail: T.Material): { paintSign: (text: string, english?: boolean) => void } {
   const berth = new T.Group();
-  berth.position.set(PIER.x,.36,PIER.z);
-  const roof = new T.MeshStandardMaterial({ color: "#507f74", roughness: .64 });
-  const paper = new T.MeshStandardMaterial({ color: "#f5d998", emissive: "#f7a944", emissiveIntensity: .78, roughness: .58 });
-  const plankDepth=PIER.length/11;
-  for (let n=0;n<11;n++) rounded(berth,timber,[PIER.width,.19,plankDepth-.01],[0,0,(n-5)*plankDepth],.036);
-  for (const x of [-1.40,1.40]) {
-    rounded(berth,rail,[.145,.20,3.61],[x,-.11,0],.033);
-    for (const z of [-1.35,1.40]) rounded(berth,rail,[.23,1.55,.23],[x,.37,z],.031);
-    rounded(berth,paper,[.174,.265,.175],[x,1.26,1.39],.024);
-    rounded(berth,roof,[.28,.075,.28],[x,1.43,1.39],.035);
+  berth.position.set(PIER.x, 0.36, PIER.z);
+  const roof = new T.MeshStandardMaterial({ color: "#216962", roughness: 0.64 });
+  const paper = new T.MeshStandardMaterial({
+    color: "#f5d998",
+    emissive: "#f7a944",
+    emissiveIntensity: 0.78,
+    roughness: 0.58,
+  });
+  const plankDepth = PIER.length / 11;
+  for (let n = 0; n < 11; n++)
+    rounded(berth, timber, [PIER.width, 0.19, plankDepth - 0.01], [0, 0, (n - 5) * plankDepth], 0.036);
+  for (const x of [-1.4, 1.4]) {
+    rounded(berth, rail, [0.145, 0.2, 3.61], [x, -0.11, 0], 0.033);
+    for (const z of [-1.35, 1.4]) rounded(berth, rail, [0.23, 1.55, 0.23], [x, 0.37, z], 0.031);
+    rounded(berth, paper, [0.174, 0.265, 0.175], [x, 1.26, 1.39], 0.024);
+    rounded(berth, roof, [0.28, 0.075, 0.28], [x, 1.43, 1.39], 0.035);
   }
-  rounded(berth,rail,[1.70,.065,.22],[0,1.55,-1.36],.026);
+  // Join the sign to the crossbeam and cap both rows of shelter columns.
+  for (const x of [-1.4, 1.4]) {
+    for (const z of [-1.35, 0.32]) {
+      rounded(berth, rail, [0.172, 2.22, 0.172], [x, 1.02, z], 0.031);
+      rounded(berth, timber, [0.248, 0.084, 0.248], [x, 1.88, z], 0.018);
+    }
+    rounded(berth, rail, [0.18, 0.17, 2.32], [x, 2.06, -0.52], 0.028);
+    for (const j of [0, 1, 2]) {
+      const loop = new T.Mesh(new T.TorusGeometry(0.157, 0.024, 6, 18), timber);
+      loop.rotation.x = Math.PI / 2;
+      loop.position.set(x, 0.62 + j * 0.047, 1.4);
+      berth.add(loop);
+    }
+    const lampX = x * 0.81;
+    rounded(berth, rail, [0.035, 0.29, 0.035], [lampX, 1.81, 0.35], 0.012);
+    rounded(berth, paper, [0.252, 0.37, 0.252], [lampX, 1.49, 0.35], 0.095);
+    for (const h of [1.29, 1.69]) rounded(berth, rail, [0.29, 0.068, 0.29], [lampX, h, 0.35], 0.025);
+    for (const z of [-1.45, 0.35])
+      rounded(berth, timber, [1.92, 0.137, 0.143], [x * 0.64, 2.427, z], 0.031).rotation.z = -Math.sign(x) * 0.35;
+    for (let tile = 0; tile < 9; tile++) {
+      const leaf = rounded(berth, roof, [2.04, 0.107, 0.329], [x * 0.672, 2.507, -1.85 + tile * 0.318], 0.049);
+      leaf.rotation.z = -Math.sign(x) * 0.35;
+    }
+    rounded(berth, timber, [0.148, 0.133, 2.91], [x * 1.34, 2.13, -0.58], 0.024);
+  }
+  rounded(berth, rail, [3.17, 0.18, 0.185], [0, 2.016, 0.334], 0.021);
+  rounded(berth, roof, [0.282, 0.182, 2.985], [0, 2.847, -0.604], 0.063);
+  for (const x of [-0.688, 0.688]) rounded(berth, rail, [0.055, 0.351, 0.055], [x, 1.827, 0.623], 0.013);
+  rounded(berth, rail, [1.869, 0.68, 0.13], [0, 1.636, 0.637], 0.037);
+  const red = new T.MeshStandardMaterial({ color: "#bd3824", roughness: 0.54 });
+  rounded(berth, rail, [0.119, 0.683, 0.124], [0.785, 0.39, 1.16], 0.028);
+  rounded(berth, red, [0.53, 0.49, 0.577], [0.785, 0.924, 1.16], 0.12);
+  rounded(berth, rail, [0.361, 0.067, 0.046], [0.785, 0.985, 1.45], 0.017);
+  rounded(berth, paper, [0.207, 0.105, 0.032], [0.785, 0.847, 1.452], 0.012);
+  rounded(berth, red, [0.045, 0.387, 0.045], [0.527, 1.169, 1.132], 0.013);
+  rounded(berth, red, [0.214, 0.15, 0.048], [0.446, 1.32, 1.132], 0.018);
+  for (let j = 0; j < 3; j++) {
+    rounded(berth, timber, [0.49, 0.321, 0.53], [-0.79, 0.265 + j * 0.321, -0.237 + j * 0.05], 0.052);
+    rounded(berth, rail, [0.073, 0.343, 0.546], [-0.79, 0.265 + j * 0.321, -0.237 + j * 0.05], 0.026);
+  }
+  for (const x of [-1.04, 1.04]) {
+    const brace = rounded(berth, timber, [0.134, 0.92, 0.115], [x, 1.729, 0.342], 0.021);
+    brace.rotation.z = Math.sign(x) * 0.81;
+  }
   const sign = document.createElement("canvas");
-  sign.width=448; sign.height=150;
-  const ctx=sign.getContext("2d")!;
-  const tex=new T.CanvasTexture(sign); tex.colorSpace=T.SRGBColorSpace;
+  sign.width = 448;
+  sign.height = 150;
+  const ctx = sign.getContext("2d")!;
+  const tex = new T.CanvasTexture(sign);
+  tex.colorSpace = T.SRGBColorSpace;
   const paintSign = (text: string, english = false) => {
-    ctx.fillStyle="#335f5a"; ctx.fillRect(0,0,448,150);
-    ctx.strokeStyle="#eabfa2"; ctx.lineWidth=4; ctx.strokeRect(11,11,426,128);
-    ctx.fillStyle="#ffedcc"; ctx.textAlign="center";
-    ctx.font=english ? '700 36px Georgia, serif' : '700 58px serif';
-    ctx.fillText(text,224,english ? 86 : 89);
-    tex.needsUpdate=true;
+    ctx.fillStyle = "#335f5a";
+    ctx.fillRect(0, 0, 448, 150);
+    ctx.strokeStyle = "#eabfa2";
+    ctx.lineWidth = 4;
+    ctx.strokeRect(11, 11, 426, 128);
+    ctx.fillStyle = "#ffedcc";
+    ctx.textAlign = "center";
+    ctx.font = english ? "700 36px Georgia, serif" : "700 58px serif";
+    ctx.fillText(text, 224, english ? 86 : 89);
+    tex.needsUpdate = true;
   };
   paintSign("苇灯邮站", false);
-  const board=new T.Mesh(new T.PlaneGeometry(1.60,.54),new T.MeshBasicMaterial({map:tex,side:T.DoubleSide}));
-  board.position.set(0,1.40,-1.22);
+  const board = new T.Mesh(new T.PlaneGeometry(1.78, 0.59), new T.MeshBasicMaterial({ map: tex, side: T.DoubleSide }));
+  board.position.set(0, 1.636, 0.705);
   berth.add(board);
   scene.add(berth);
   return { paintSign };
@@ -650,8 +779,10 @@ function fishSchool(bed:T.Scene,rng:()=>number,uniforms:Uniforms) {
 export function buildRiver(scene: T.Scene, bed: T.Scene | null) {
   const uniforms = { time: { value: 0 }, glow: { value: 1 } };
   const rng = randomStream(1208);
-  scene.background = new T.Color("#538d87");
-  const sun=light(scene,bed !== null,2.65);
+  scene.background = new T.Color("#acddd9");
+  scene.fog=new T.Fog("#daece0",14,59);
+  const sun=light(scene,bed !== null,3.05);
+  const grove=orchard(scene,uniforms.time);
   const wetBanks=bed ? illuminatedBed(uniforms,"#ffffff","sand") : null;
   if (bed && wetBanks) {
     bed.background = new T.Color("#4a7890");
@@ -669,9 +800,9 @@ export function buildRiver(scene: T.Scene, bed: T.Scene | null) {
     }
   }
   buildFences(scene);
-  stones(scene,bed,uniforms,rng);
-  weatheredBank(scene,rng);
-  shorelineGrowth(scene,rng,uniforms);
+  const rocks=stones(scene,bed,uniforms,rng);
+  weatheredBank(scene,rng,rocks);
+  shorelineGrowth(scene,rng,uniforms,rocks);
   bankShrubs(scene,rng);
   if (bed) {
     underwaterGarden(bed,rng,uniforms);
@@ -697,11 +828,16 @@ export function buildRiver(scene: T.Scene, bed: T.Scene | null) {
     reset() { fish?.reset(); },
     update(seconds:number,pile:Pile,glow:number,boat:Pose,dt:number) {
       uniforms.time.value=seconds;
+      grove(boat);
       uniforms.glow.value=glow;
       const x=Math.round(boat.x*2)/2,z=Math.round(boat.z*2)/2;
       sun.target.position.set(x,0,z);
       sun.position.set(x+SUN_OFFSET[0],SUN_OFFSET[1],z+SUN_OFFSET[2]);
       markers.forEach(({ group, torus },index)=>{
+        const rider=pile.riders[index]!;
+        const folding=rider.mode==="hopping"?smooth(0,.135,rider.age):rider.mode==="waiting"?0:1;
+        group.visible=folding<1;
+        group.scale.setScalar(1-folding*.99);
         torus.visible=pile.riders[index]!.mode==="waiting";
         group.position.y=.115+Math.sin(seconds*2.64+index*1.12)*.027;
         group.rotation.set(Math.sin(seconds*1.6+index)*.022,index*.72 + Math.sin(seconds*.49+index)*.09,Math.cos(seconds*1.37+index)*.025);

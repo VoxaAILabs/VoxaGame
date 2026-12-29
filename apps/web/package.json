@@ -20,6 +20,8 @@
     "three": "0.180.0"
   },
   "devDependencies": {
+    "@gltf-transform/core": "^4.5.1",
+    "@gltf-transform/extensions": "^4.5.1",
     "@types/three": "0.180.0",
     "vitest": "^3.2.4",
     "vite": "7.3.8"

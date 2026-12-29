@@ -2,7 +2,7 @@ export interface Point { x: number; z: number; }
 
 export const WATER_LIMITS = { minX: -28, maxX: 28, minZ: -42, maxZ: 21 };
 export const WATER_LEVEL = .058;
-export const SUN_OFFSET = [-9,18,-8] as const;
+export const SUN_OFFSET = [-11,15,-7] as const;
 export const BANK_MESH_RADIUS = 1.24;
 export const WATER_CENTER = {
   x: (WATER_LIMITS.minX + WATER_LIMITS.maxX) / 2,
