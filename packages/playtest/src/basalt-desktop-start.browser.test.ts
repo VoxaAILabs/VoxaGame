@@ -10,6 +10,8 @@ import { startSealedArtifactServer, type SealedArtifactServer } from "./server.j
 const parent = "http://127.0.0.1:30118";
 const atlas = "/assets/atlas.glb.u8z";
 const template = fileURLToPath(new URL("../../engines/three-3d/templates/basalt-cove/", import.meta.url));
+// Allow for software rendering on CI without changing the measured WebGPU limits.
+const testTimeout = 120_000;
 let out: string;
 let server: SealedArtifactServer;
 let browser: Browser;
@@ -91,7 +93,9 @@ async function open(width: number, query = "pm_bridge=1") {
   const loaded = page.waitForEvent("framenavigated", f => f.url() === url);
   await page.locator("iframe").evaluate((el, src) => { (el as HTMLIFrameElement).src = src; }, url);
   const frame = await loaded;
-  await frame.waitForFunction(() => (window as unknown as Game).__PRESSMAKE__?.isReady(), null, { timeout: 20_000 });
+  await frame.waitForFunction(() => (window as unknown as Game).__PRESSMAKE__?.isReady(), null, {
+    timeout: hardware ? 20_000 : 90_000,
+  });
   await page.locator("iframe").focus();
   return frame;
 }
@@ -166,7 +170,7 @@ for (const width of [1280, 960]) {
     expect(audit).toMatchObject({ reset: false, released: true });
     expect(audit.swapTick).toBeGreaterThan(moving.tick);
     expect((await snapshot(frame)).tick).toBeGreaterThan(audit.swapTick);
-  }, 45_000);
+  }, testTimeout);
 }
 
 it("keeps forced compact mode on the menu without scheduling HD", async () => {
@@ -174,7 +178,7 @@ it("keeps forced compact mode on the menu without scheduling HD", async () => {
   await page.waitForTimeout(2100);
   expect(await snapshot(frame)).toMatchObject({ phase: "menu", tick: 0, hd: false });
   expect(requests).not.toContain(atlas);
-}, 30_000);
+}, testTimeout);
 
 for (const mode of ["unbridged visual review", "compact=0", "Save-Data", "missing async pipelines"]) {
   it(`waits for HD before readiness with ${mode}`, async ctx => {
@@ -189,10 +193,10 @@ for (const mode of ["unbridged visual review", "compact=0", "Save-Data", "missin
     const frame = await open(960, query);
     expect(await snapshot(frame)).toMatchObject({ phase: "menu", tick: 0, hd: true });
     expect(requests).not.toContain("/assets/atlas-lod.glb.u8z");
-  }, 35_000);
+  }, testTimeout);
 }
 
-it.for([1280, 960])("aborts the HD download and releases the device on close at %ipx", { timeout: 35_000 }, async (width, ctx) => {
+it.for([1280, 960])("aborts the HD download and releases the device on close at %ipx", { timeout: testTimeout }, async (width, ctx) => {
   if (!hardware) ctx.skip();
   await page.addInitScript(path => {
     const original = window.fetch;
@@ -218,7 +222,7 @@ it.for([1280, 960])("aborts the HD download and releases the device on close at 
   await page.waitForTimeout(250);
 });
 
-it.for([1280, 960])("keeps driving on the compact coast after an HD 404 at %ipx", { timeout: 35_000 }, async (width, ctx) => {
+it.for([1280, 960])("keeps driving on the compact coast after an HD 404 at %ipx", { timeout: testTimeout }, async (width, ctx) => {
   if (!hardware) ctx.skip();
   missingAtlas = true;
   await page.route("**" + atlas, route => route.fulfill({ status: 404 }));
