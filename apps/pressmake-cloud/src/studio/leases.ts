@@ -131,7 +131,7 @@ export async function creatorEdits(ctx: StudioContext, j: StudioJob, rootJobId: 
   if (j.baseRevision <= 1) return [];
   const rows = await sql(ctx, `SELECT r.revision,r.parent_revision,r.job_id,j.payload_digest,
       m.body,m.dedupe_key,m.meta_json
-    FROM studio_revisions r JOIN studio_jobs j USING(project_id,job_id)
+    FROM studio_revisions r CROSS JOIN studio_jobs j USING(project_id,job_id)
     LEFT JOIN studio_messages m ON m.project_id=r.project_id AND m.job_id=r.job_id AND m.kind='user'
       AND m.created_at<=r.created_at
     WHERE r.project_id=? AND j.user_id=? AND r.revision BETWEEN 2 AND ?
