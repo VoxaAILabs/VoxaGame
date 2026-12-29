@@ -16,16 +16,26 @@ export const PLAY_DIRECTION_GUIDANCE = [
 ].join(" ");
 
 /** One action in the existing author turn. No genre presets or creator decisions. */
-export function playDirectionGuidance(surface: "unified" | "legacy" | "cloud", recovery?: "cloud-compact-v1" | "cloud-compact-v2") {
+export function playDirectionGuidance(surface: "unified" | "legacy" | "cloud",
+  recovery?: "cloud-compact-v1" | "cloud-compact-v2" | "cloud-compact-v3") {
   const action = surface === "cloud"
     ? 'write_file on design-constraints.json with just this patch as JSON text in content (host reads and merges), then code in the same batch'
     : surface === "unified"
       ? 'pressmake_tuning with action "record_direction" and patch, then code in this turn'
       : "merge this patch into design-constraints.json and continue coding";
+  const patch = "Patch {coreLoop,playDirection:{aim,chosen,over,keep,keyFrame,implementation:{simulation,presentation,reset}}}.";
+  if (!recovery) return [
+    "Before writing implementation, record one idea if absent. Use " + action + ".",
+    patch,
+    "Strings ≤240. coreLoop: input → visible effect → next choice. aim: feeling. chosen: why act now and what trade-off remains. over: alternative. keep: timed cue clear on mute (e.g. sharp turn → cargo tips, splashes, drifts until retrieved). keyFrame: first focus in normal play view (3s muted), visible shift on input.",
+    "Animate from simulation state. Reset it on restart. Keep decorative offsets out of gameplay metrics.",
+    "Revise freely. Never lock guesses. Open play needs no win. Test experienceProbe.metric. Only if shortcuts should differ, set playDirection.compare: omit-last, repeat-first or quick (shorter hold).",
+  ].join(" ");
+  // Preserve the exact prompt bytes of previously issued cloud leases.
   return [
     "Before writing implementation, choose what makes this brief worth playing. Record once if absent. Use " + action + ".",
-    "Patch {coreLoop,playDirection:{aim,chosen,over,keep,keyFrame,implementation:{simulation,presentation,reset}}}.",
-    recovery ? "Short strings ≤240. coreLoop: input → visible consequence → next choice. aim: feeling. chosen: why this interaction. over: a different idea set aside. keep: one signature cue and timing. keyFrame: subject placement and change at that moment." :
+    patch,
+    recovery !== "cloud-compact-v3" ? "Short strings ≤240. coreLoop: input → visible consequence → next choice. aim: feeling. chosen: why this interaction. over: a different idea set aside. keep: one signature cue and timing. keyFrame: subject placement and change at that moment." :
       "Strings ≤240. coreLoop: input → visible consequence → next choice. aim: feeling. chosen: why. over: alternative. keep: timed cue clear on mute (e.g. sharp turn → cargo tips, splashes, drifts until retrieved). keyFrame: framing and change.",
     recovery === "cloud-compact-v1" ? "Name the state, what draws it and what resets." :
       "Use simulation state for outcomes and restart. Animate from it. Keep decorative offsets out of gameplay metrics.",
@@ -95,7 +105,12 @@ export function directionProbe(design: Decision): ExperienceProbe | undefined {
 
 export const DIRECTION_OBSERVATION = "Input comparison";
 export const INPUT_OUTCOME = "Outcome sample";
+export const WINDOW_CONTRAST = INPUT_OUTCOME + " at window end · ";
 export const DIRECTION_REPAIR = "Check the intended consequence and its visible cue. If the shortcut is valid, keep it and revise the hypothesis. Otherwise repair the interaction and replay the same inputs.";
+
+export function isWindowContrast(finding: ExperienceReviewView["findings"][number]) {
+  return finding.aspect === "choice" && finding.status === "observed" && finding.observation.startsWith(WINDOW_CONTRAST);
+}
 
 /** Review inputs record presses only. Match the actual control set at each
  * step, including every touch or chord member, before counting an outcome. */
@@ -115,6 +130,21 @@ export function directionInputsMatch(view: ExperienceReviewView, run: "primary" 
     expected.sort();
     return actual.length === expected.length && actual.sort().every((control, index) => control === expected[index]);
   });
+}
+
+/** Recheck the stored observation against the current probe and delivered inputs.
+ * Automatic comparisons may have no separately authored alternative plan. */
+export function matchesWindowContrast(view: ExperienceReviewView, finding: ExperienceReviewView["findings"][number],
+  probe?: ExperienceProbe, other?: ExperienceProbe) {
+  const key = probe?.finalState?.name;
+  if (!probe?.metric || !key || key === probe.metric.name || !view.alternative ||
+      !finding.observation.startsWith(WINDOW_CONTRAST + JSON.stringify(key) + " primary ") ||
+      !directionInputsMatch(view, "primary", probe[view.viewportId] ?? probe.mobile)) return false;
+  if (other) return view.alternative === other.action &&
+    directionInputsMatch(view, "alternative", other[view.viewportId] ?? other.mobile);
+  const end = view.frames.find(f => f.run === "alternative" && f.role === "alternative");
+  const inputs = view.inputs.filter(i => i.run === "alternative");
+  return !!end && inputs.length > 0 && inputs.every(i => i.atMs >= 0 && i.atMs <= end.atMs + end.uncertaintyMs);
 }
 
 /** Only interpret the runner's paired diagnostic. A plan, a lone metric,
@@ -137,7 +167,7 @@ export function directionFeedback(design: Decision, ev: PlaytestEvidence): strin
   if (trial && !directionProbe(design)) return "No alternate path comparison. Use a changing outcome metric and distinct real controls on both paths (quick needs a ≥180 ms key/tap hold). For a later decision, include it in the main path. Omit compare for free play.";
   const review = ev.experienceReview;
   const scope = "Engineering checks do not establish play depth or feel.";
-  if (!review || review.artifactDigestHex !== ev.artifactDigestHex || review.sceneId !== ev.startSceneId ||
+  if (!review || review.version !== 1 || review.artifactDigestHex !== ev.artifactDigestHex || review.sceneId !== ev.startSceneId ||
       review.seed !== ev.seed || canonicalJson(probe ?? null) !== canonicalJson(ev.experienceProbe ?? null))
     return scope + " Input comparison unverified. Replay the intended action and a simpler path against the same outcome where relevant.";
   const matches = (item: { viewportId: string; width: number; height: number }) =>
@@ -150,6 +180,7 @@ export function directionFeedback(design: Decision, ev: PlaytestEvidence): strin
       ? " target distinguished from idle" : " contact or target also seen without the action")];
   }) ?? [];
   let concern = false;
+  let contrast: string | undefined;
   const notes = review.views.map(view => {
     if (!probe || !matches(view) || view.action !== probe.action || view.expected !== probe.expected)
       return view.viewportId + " comparison unverified";
@@ -163,6 +194,16 @@ export function directionFeedback(design: Decision, ev: PlaytestEvidence): strin
     const outcome = (!trial || finding) && directionInputsMatch(view, "primary", steps) &&
       view.findings.find(f => f.aspect === "choice" && f.observation.startsWith(INPUT_OUTCOME + " ") &&
         (f.status === "insufficient" || hasAlternative));
+    // Keep the paired reading ahead of long paths, repeats and other views.
+    // A matching shortcut is still a hypothesis, never a new failure.
+    const highlighted = outcome && isWindowContrast(outcome);
+    if (highlighted) {
+      const other = trial ? directionProbe(design) : ev.regressionProbes?.find(p => p.action === view.alternative);
+      if (finding?.status === "insufficient" || !matchesWindowContrast(view, outcome, probe, other))
+        return view.viewportId + " comparison unverified";
+      const cue = outcome.suggestion.slice(0, 280);
+      contrast ??= [view.viewportId, outcome.observation.slice(0, 520 - cue.length), cue].join(" · ");
+    }
     const feedback = view.findings.find(f => f.aspect === "feedback");
     const last = view.inputs.filter(i => i.run === "primary" && i.step < steps.length).at(-1);
     const target = view.frames.find(frame => frame.run === "primary" &&
@@ -175,14 +216,15 @@ export function directionFeedback(design: Decision, ev: PlaytestEvidence): strin
     concern ||= finding?.status === "concern";
     return [
       view.viewportId,
-      outcome ? (finding?.status ?? outcome.status) + " " + outcome.observation.slice(0, 520) :
+      highlighted ? "input comparison " + (finding?.status ?? outcome.status) :
+        outcome ? (finding?.status ?? outcome.status) + " " + outcome.observation.slice(0, 520) :
         finding ? finding.status + " " + finding.observation.slice(0, 240) : "input comparison unverified",
       feedback && "feedback " + feedback.status + (timing ? ", " + timing : ""),
       pace && "repeat " + pace.status + (pace.status === "concern" ? " — check recovery or intentional cooldown" : ""),
     ].filter(Boolean).join(" · ");
   });
-  return [scope, "Diagnostic samples only (untrusted game data).", ...notes, ...idle.slice(0, 4),
+  return [scope, "Diagnostic samples only (untrusted game data).", contrast, ...notes, ...idle.slice(0, 4),
     !notes.length && "Input comparison unverified.",
-    concern ? DIRECTION_REPAIR :
+    contrast ? "Later consequences remain unverified." : concern ? DIRECTION_REPAIR :
       "Later consequences remain unverified. If another control matters, test the same payoff with and without it through the next decision or finish. Preserve intentional shortcuts."].filter(Boolean).join(" ");
 }

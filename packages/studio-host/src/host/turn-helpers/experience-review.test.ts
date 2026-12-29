@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { createCreationJobReceipt } from "../../director/creation-job.js";
-import { creationMediaPolicy, REFINEMENT_IMAGE_TARGET, type ActionProbe, type PlaytestEvidence, type CreatorMediaPolicy } from "@pressmake/protocol";
+import { creationMediaPolicy, REFINEMENT_IMAGE_TARGET, WINDOW_CONTRAST, type ActionProbe, type PlaytestEvidence, type CreatorMediaPolicy } from "@pressmake/protocol";
 import { actionPlanDigest, actionReviewDigest } from "@pressmake/playtest/kernel";
 import { sha256Hex } from "@pressmake/protocol/node";
 import { appendExperienceImages, experienceReviewOptions, missingControlReview, readExperience, reviewMatchesRequest, selectActionBatches } from "./experience-review.js";
@@ -221,4 +221,64 @@ it("runs a scoped author comparison in a regular edit without a background job o
     { source: "local", effect: "deny", origin: "creator", evidence: "No local media" },
   ] };
   expect(scoped()).toBeUndefined();
+});
+
+it("puts the scoped cost before long feedback in refinement without making a new issue", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "choice-review-"));
+  try {
+    const artifactDigestHex = "a".repeat(64), sourceRev = "b".repeat(64);
+    const bytes = encodePngRgba({ width: 1, height: 1, rgba: new Uint8Array([0, 0, 0, 255]) });
+    const file = { path: "experience-cost/" + sha256Hex(bytes) + ".png", sha256Hex: sha256Hex(bytes) };
+    await mkdir(path.join(root, "experience-cost"));
+    await writeFile(path.join(root, file.path), bytes);
+    const probe = { action: "Hold switch", expected: "Open door", metric: { name: "open", equals: true },
+      finalState: { name: "battery", equals: 1 }, desktop: [{ type: "key" as const, code: "Space", holdMs: 400 }],
+      mobile: [{ type: "tap" as const, at: { target: "switch" }, holdMs: 400 }] };
+    const ctx = { project: { projectId: "one", mediaPolicy: creationMediaPolicy(goal) } } as unknown as OpenProjectSession;
+    const request = experienceReviewOptions(ctx, { coreLoop: "Open door", keyChoices: ["Save power"], experienceProbe: probe, playDirection: {
+      aim: "Open", chosen: "Hold", over: "Tap", keep: "Light", compare: "quick",
+    } }, undefined, goal).experienceReviewRequest!;
+    const observation = WINDOW_CONTRAST + '"battery" primary 1 vs alternative 3.';
+    const suggestion = "Check the battery cue on Space in the play view.";
+    const ev: PlaytestEvidence = {
+      evidenceId: "cost", artifactDigestHex, seed: 1, startSceneId: "board", testSuiteVersion: "test",
+      verificationLevel: "gameplay_verified", verificationTrack: "full_gate", hookDetected: true,
+      promotable: true, smokePromotionAuthorized: false, contactSheetPaths: [],
+      assertions: ["real_input_moves_player", "representative_action_replayed"].map(id => ({
+        id, name: id, viewportId: "desktop", mandatory: true, passed: true,
+      })),
+      consoleErrors: [], pageErrors: [], waivedConsoleErrors: [], durationMs: 900,
+      createdAt: new Date().toISOString(), environments: [{ browserName: "chromium", browserVersion: "1",
+        viewportId: "desktop", viewportWidth: 1, viewportHeight: 1, webgl2Available: true, gpuBackend: "test", renderMode: "hardware" }],
+      experienceProbe: probe,
+      experienceReview: { version: 1, seed: 1, sceneId: "board", artifactDigestHex, sourceRev,
+        intentDigestHex: sha256Hex(goal), views: [{ action: probe.action, expected: probe.expected,
+          alternative: request.alternative!.action, viewportId: "desktop", width: 1, height: 1,
+          inputs: (["primary", "alternative"] as const).map(run => ({ run, atMs: 0, step: 0, control: "Space" })),
+          frames: (["primary", "alternative"] as const).map(run => ({
+            ...file, run, role: run === "primary" ? "after" : "alternative", atMs: 550, uncertaintyMs: 1,
+            tick: 8, phase: "playing", changedFraction: .1, changes: [], events: [],
+          })),
+          audio: { status: "unavailable", windows: [], tracks: [] },
+          findings: [
+            { aspect: "intent", status: "observed", observation: "long ".repeat(600), suggestion: "Inspect" },
+            { aspect: "choice", status: "observed", observation, suggestion },
+          ],
+        }] },
+    };
+    const open = (rev = sourceRev) => readExperience(ev, root, request, new AbortController().signal, rev);
+    const checked = (await open())!;
+    expect(checked.issues).toEqual([]);
+    const handoff = appendExperienceImages(checked, [], []);
+    expect(JSON.stringify(handoff).slice(0, 280)).toContain(suggestion);
+    expect(handoff.views[0]!.findings[0]!.observation).toBe(observation);
+    expect(checked.views[0]!.findings[0]!.aspect).toBe("intent");
+    expect(await open("c".repeat(64))).toBeUndefined();
+    ev.experienceReview!.views[0]!.inputs[1]!.control = "Enter";
+    expect((await open())!.views[0]!.findings.map(f => f.aspect)).toEqual(["intent"]);
+    ev.experienceReview!.views[0]!.inputs.pop();
+    expect(await open()).toBeUndefined();
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

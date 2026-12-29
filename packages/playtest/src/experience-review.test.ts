@@ -2,7 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { directionProbe, type ExperienceProbe, type GameSnapshot } from "@pressmake/protocol";
+import { directionProbe, isWindowContrast, type ExperienceProbe, type GameSnapshot } from "@pressmake/protocol";
 import type { Browser } from "playwright-core";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { chromium, resolveChromiumBinary } from "./browser.js";
@@ -28,7 +28,7 @@ async function inspect(probe: ExperienceProbe, options: {
   saved?: ExperienceProbe;
   automatic?: boolean; regression?: ExperienceProbe; needPair?: boolean;
   touch?: boolean; shortcutWorks?: boolean; required?: boolean; missingState?: boolean; delayMs?: number;
-  closeAfterMs?: number; missingDuring?: boolean;
+  closeAfterMs?: number; missingDuring?: boolean; abortAfterPair?: boolean; wrongViewport?: boolean;
 } = {}) {
   const touch = !!options.touch;
   const viewport: ReviewSource["viewport"] = { id: touch ? "mobile" : "desktop", width: 320, height: 240, hasTouch: touch, isMobile: touch };
@@ -36,11 +36,12 @@ async function inspect(probe: ExperienceProbe, options: {
   const alternative = directionProbe({ playDirection, experienceProbe: probe })!;
   if (options.required) alternative.metric = probe.metric;
   const pauses: number[][] = [];
+  const controller = new AbortController();
   const source: ReviewSource = {
     viewport, bootTimeoutMs: 5000,
     url: "data:text/html," + encodeURIComponent(`<meta name="viewport" content="width=device-width,initial-scale=1">
       <style>*{touch-action:none}</style><body><script>
-      let down, tick=0, latched=false, contacts=0, presses=0;
+      let down, tick=0, latched=false, contacts=0, presses=0, battery=4;
       requestAnimationFrame(function advance(){ tick++; requestAnimationFrame(advance) });
       onkeydown=onpointerdown=e=>{ if(e.isTrusted) { down=performance.now(); presses++ } };
       onkeyup=onpointerup=e=>{
@@ -50,7 +51,7 @@ async function inspect(probe: ExperienceProbe, options: {
         down=undefined;
         if(held) contacts++;
         if(held || ${!!options.shortcutWorks}) setTimeout(()=>{
-          latched=true; document.body.style.background="orange";
+          latched=true; battery=held?1:3; document.body.style.background="orange";
           if (${!!options.closeAfterMs}) setTimeout(()=>{
             latched=false; document.body.style.background="navy";
           }, ${options.closeAfterMs ?? 0});
@@ -59,7 +60,8 @@ async function inspect(probe: ExperienceProbe, options: {
         else if(${!!options.missingDuring}) { latched=undefined; setTimeout(()=>latched=false,250); }
       };
       window.snapshot=()=>({schemaVersion:1,seed:17,sceneId:"switch",phase:"playing",tick,
-        metrics:{contacts,engaged:contacts>0,...(latched===undefined?{}:{latched})},recentEvents:[],objects:[]});
+        metrics:{contacts,engaged:contacts>0,...(latched===undefined?{}:{latched}),
+          ...(${probe.finalState?.name === "battery"}?{battery}:{})},recentEvents:[],objects:[]});
       window.__PRESSMAKE__={getSnapshot:window.snapshot};
     </script>`),
     async open(mode) {
@@ -77,7 +79,11 @@ async function inspect(probe: ExperienceProbe, options: {
         readSnapshot: () => page.evaluate<GameSnapshot>("window.snapshot()"),
         sendCdp: (method, args) => cdp.send(method as "Page.captureScreenshot", args),
         // Keep the full requested delay without a browser round trip for each wait.
-        pause: ms => { delays.push(ms); return delay(ms); }, close: () => page.close(),
+        pause: ms => { delays.push(ms); return delay(ms); },
+        close: async () => {
+          await page.close();
+          if (options.abortAfterPair && pauses.length === 2) controller.abort();
+        },
         clickPoint: async () => {}, tapPoint: async () => {},
         capturePngBytes: async () => undefined, pageErrors, consoleErrors: [], waivedConsoleErrors: [],
       };
@@ -86,8 +92,9 @@ async function inspect(probe: ExperienceProbe, options: {
   try {
     const review = await collectExperienceReview({
       artifact: { artifactDigestHex: "a".repeat(64), builtFromSourceRev: "b".repeat(64) },
-      seed: 17, startSceneId: "switch", evidenceOutputDir: root,
-      profile: { engineId: "phaser-2d", viewports: [viewport], mandatoryAssertions: [], experienceProbe: probe,
+      seed: 17, startSceneId: "switch", evidenceOutputDir: root, signal: controller.signal,
+      profile: { engineId: "phaser-2d", viewports: [options.wrongViewport ? { ...viewport, width: 321 } : viewport],
+        mandatoryAssertions: [], experienceProbe: probe,
         ...(options.regression ? { regressionProbes: [options.regression] } : {}),
         bootTimeoutMs: 5000, requiresWebGL: false, requiresPressMakeHook: true, defaultSceneId: "switch", defaultSeed: 17 },
       experienceReviewRequest: { audio: "unavailable", ...(options.automatic ? {} : { alternative }),
@@ -123,6 +130,37 @@ it("reuses the short regression, preserves its own frame and samples the primary
   expect(view.frames.find(f => f.role === "alternative")?.changes.some(c => c.name === "latched")).toBe(false);
   expect(view.findings.find(f => f.aspect === "choice")?.observation)
     .toMatch(/Space only .*ms held.*Same reported outcome for "latched" true vs true/);
+});
+
+const batteryProbe = { ...primary, finalState: { name: "battery", equals: 1 } };
+
+it("reads both costs after regression padding without replaying or replacing the early frame", async () => {
+  const regression: ExperienceProbe = { ...primary, metric: undefined, desktop: [{ ...key, holdMs: 55 }] };
+  const { view, runs, comparison } = await inspect(batteryProbe, {
+    automatic: true, regression, shortcutWorks: true, delayMs: 380,
+  });
+  expect(runs).toBe(2);
+  expect(view.frames.find(f => f.role === "alternative")?.changes.some(c => c.name === "battery")).toBe(false);
+  expect(view.findings.find(isWindowContrast)?.observation).toContain('"battery" primary 1 vs alternative 3');
+  expect(comparison.status).not.toBe("concern");
+  expect(regression.finalState).toBeUndefined();
+});
+
+it("uses the existing touch comparison without assigning the primary postcondition to the shortcut", async () => {
+  const original = structuredClone(batteryProbe);
+  const { view, runs } = await inspect(batteryProbe, { touch: true, shortcutWorks: true });
+  expect(runs).toBe(2);
+  expect(view.findings.find(isWindowContrast)?.observation).toContain('"battery" primary 1 vs alternative 3');
+  expect(batteryProbe).toEqual(original);
+});
+
+it("drops the contrast when the source differs from the requested viewport", async () => {
+  const { view } = await inspect(batteryProbe, { wrongViewport: true, shortcutWorks: true });
+  expect(view.findings.some(isWindowContrast)).toBe(false);
+});
+
+it("propagates cancellation during final session cleanup instead of returning a pair", async () => {
+  await expect(inspect(batteryProbe, { abortAfterPair: true, shortcutWorks: true })).rejects.toMatchObject({ name: "AbortError" });
 });
 
 it("compares an omitted first control against the same outcome and flags a possible shortcut", async () => {

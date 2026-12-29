@@ -1,6 +1,6 @@
 import {
   ACTION_RUN_LIMIT, MAX_VISUAL_REVIEW_BYTES, ExperienceReviewRequestSchema, ExperienceReviewSchema, ExperienceReviewViewSchema, canonicalJson,
-  ReplaySampleSchema, actionInputsMatch, replayPath, type ReplaySample,
+  ReplaySampleSchema, actionInputsMatch, isWindowContrast, replayPath, type ReplaySample,
   type AssertionResult, type ExperienceProbe, type ExperienceReview, type ExperienceReviewRequest,
   type ExperienceReviewView, type GameSnapshot, type PlaytestProfile, type TerminalOutcomeRunEvidence, type ViewportPreset,
 } from "@pressmake/protocol";
@@ -346,6 +346,7 @@ export async function collectExperienceReview(ctx: ReviewContext, sources: Revie
     const horizon = probe.metric && primary?.completed && primary.delivered ? primary.horizonMs : undefined;
     const other = primary && store && alternative &&
       await play(source, ctx, alternative.probe, "alternative", "unavailable", store, horizon).catch(unknown);
+    ctx.signal?.throwIfAborted();
     const view: ExperienceReviewView = {
       viewportId, width, height, action: probe.action, expected: probe.expected,
       ...(alternative ? { alternative: alternative.probe.action } : {}),
@@ -355,6 +356,11 @@ export async function collectExperienceReview(ctx: ReviewContext, sources: Revie
         windows: [], tracks: [] },
       findings: [],
     };
+    // Reuse the aligned end readings, including a padded regression whose
+    // original screenshot and postcondition may precede the common horizon.
+    const includeContrast = ctx.profile.viewports.some(v => v.id === viewportId && v.width === width &&
+      v.height === height && v.hasTouch === source.viewport.hasTouch && v.isMobile === source.viewport.isMobile) &&
+      !views.some(v => v.findings.some(isWindowContrast));
     view.findings = reviewFindings({
       view, probe, sequence: resolveExperienceProbeSequence(probe, source.viewport), request,
       primaryCompleted: primary?.completed === true, otherCompleted: other?.completed === true,
@@ -364,7 +370,7 @@ export async function collectExperienceReview(ctx: ReviewContext, sources: Revie
       omitted: alternative?.omitted === true,
       assertions: assertions.filter(a => a.viewportId === viewportId),
       terminals: terminals.filter(t => t.viewportId === viewportId && t.sceneId === ctx.startSceneId && t.seed === ctx.seed),
-    });
+    }, includeContrast);
     // An inferred keyboard equivalent also needs the normal independent idle
     // comparison. A failed primary is not evidence of a mouse-specific regression.
     const mapped = primary?.mapped && (!primary.completed || !assertions.some(a => a.viewportId === viewportId &&
@@ -433,5 +439,6 @@ export async function collectExperienceReview(ctx: ReviewContext, sources: Revie
       review.actionsDigestHex = actionReviewDigest(review);
     }
   }
+  ctx.signal?.throwIfAborted();
   return ExperienceReviewSchema.safeParse(review).data;
 }
