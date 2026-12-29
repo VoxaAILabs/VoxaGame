@@ -2,7 +2,10 @@ import type { I18nKey, I18nParams, WorkbenchLocale } from "../i18n.js";
 import type { PressMakeDesktopBridge, RevisionEvidenceResponse, StudioProjectSnapshot, TurnRestoreConflict } from "../types.js";
 import { isSafeImageDataUrl } from "../live-growth/types.js";
 import { tr } from "../i18n/runtime-locale.js";
-import { createTurnRedo, readTurnChanges, sameWorkspace, type ReviewedInverse, type TurnChanges, type TurnRestore } from "./turn-changes.js";
+import {
+  createHistorySnapshots, createTurnRedo, readTurnChanges, sameWorkspace,
+  type HistoryGeneration, type ReviewedInverse, type TurnChanges, type TurnChangesBridge, type TurnRestore,
+} from "./turn-changes.js";
 import { revisionCheckLabel, revisionTitle } from "./presentation.js";
 import { describeRestoreConflict, renderChangeList } from "./turn-review.js";
 
@@ -177,7 +180,7 @@ export interface VersionHistoryControllerDeps {
   getSnapshot(): StudioProjectSnapshot | null;
   getMountedRevision(): number | null;
   isDraftPreview?(): boolean;
-  changes?: Pick<PressMakeDesktopBridge, "getRevisionSummary"> & {
+  changes?: TurnChangesBridge & {
     inverse?: {
       preview: NonNullable<PressMakeDesktopBridge["previewTurnRestore"]>;
       apply(reviewed: ReviewedInverse): Promise<void>;
@@ -225,9 +228,9 @@ export function createVersionHistoryController(
   let actionInFlight = false;
   let openedSessionId: string | null = null;
   const redo = createTurnRedo();
+  const history = createHistorySnapshots();
   const local = (zh: string, en: string) => tr(zh, en, deps.getLocale());
-  type Selection = {
-    snap: StudioProjectSnapshot;
+  type Selection = HistoryGeneration & {
     revision: number;
     result?: TurnChanges | null;
     inverse?: ReviewedInverse;
@@ -380,17 +383,21 @@ export function createVersionHistoryController(
 
   function openChanges(revision: number, snap: StudioProjectSnapshot): void {
     const host = deps.changes;
-    if (!host || deps.verBtn.disabled || deps.isProjectSwitching() || !sameWorkspace(snap, deps.getSnapshot())) return;
-    const request: Selection = {
-      snap: { ...snap, project: { ...snap.project }, pointers: { ...snap.pointers }, revisions: snap.revisions.map(r => ({ ...r })) },
-      revision,
-    };
+    const live = deps.getSnapshot();
+    if (!host || deps.verBtn.disabled || deps.isProjectSwitching() || !sameWorkspace(snap, live)) return;
+    const generation = history.ingest(live);
+    if (!generation) return;
+    const request: Selection = { ...generation, revision };
     selection = request;
     openPopover();
     deps.verPopover.focus({ preventScroll: true });
     const current = () => isOpen() && selection === request && !deps.isProjectSwitching() &&
-      sameWorkspace(request.snap, deps.getSnapshot());
-    void readTurnChanges(request.snap, revision, host, current).then(async result => {
+      history.pending(request, deps.getSnapshot());
+    // Older workbench adapters forward only the single-summary method.
+    const desktop: TurnChangesBridge | undefined = typeof window === "undefined" ? undefined : window.pressmakeDesktop;
+    const batch = host.getTurnChangesSummary ?? desktop?.getTurnChangesSummary;
+    const bridge = batch ? { getRevisionSummary: host.getRevisionSummary, getTurnChangesSummary: batch } : host;
+    void readTurnChanges(request.snap, revision, bridge, current).then(async result => {
       if (!result || !current() || !host.inverse || redo.action(request.snap, result)) return result;
       const head = request.snap.revisions.find(r => r.revision === request.snap.pointers.previewRev);
       const reviewingUndo = head?.revision === revision && head.commandId?.startsWith("studio-turn-undo-");
@@ -404,6 +411,7 @@ export function createVersionHistoryController(
         expectedRevision: head.revision, expectedCasVersion: request.snap.pointers.casVersion,
         expectedSourceRev: head.sourceRev, revision, sourceRev: result.tip.sourceRev,
       };
+      if (history.ingest(deps.getSnapshot())?.token !== request.token) return null;
       const plan = await host.inverse.preview(query).catch((): TurnRestoreConflict => ({
         status: "blocked", reason: "snapshot", paths: [],
       }));
@@ -444,7 +452,7 @@ export function createVersionHistoryController(
     getDividerEl()?.classList.remove("hidden");
 
     const changes = review.result;
-    if (!sameWorkspace(review.snap, snap)) {
+    if (history.ingest(snap)?.token !== review.token) {
       sub.textContent = local("版本已变更，请重新选择。", "The version changed. Select it again.");
       return;
     }
@@ -464,7 +472,7 @@ export function createVersionHistoryController(
       deps.verList.prepend(message);
       return;
     }
-    const direction = inverse?.plan.direction ?? redo.action(snap, changes);
+    const direction = inverse?.plan.direction ?? redo.action(review.snap, changes);
     const host = deps.changes;
     if (!direction || !host || !changes.base) {
       sub.textContent = changes.tip.revision !== snap.pointers.previewRev
@@ -494,8 +502,8 @@ export function createVersionHistoryController(
     apply.disabled = !!reason;
     apply.addEventListener("click", () => {
       const current = deps.getSnapshot();
-      if (selection !== review || !sameWorkspace(review.snap, current) || mutationsBlocked(current) ||
-          deps.hasUnsavedDraft() || host.blockedReason() || (!inverse && redo.action(current, changes) !== direction)) {
+      if (selection !== review || !current || history.ingest(current)?.token !== review.token || mutationsBlocked(current) ||
+          deps.hasUnsavedDraft() || host.blockedReason() || (!inverse && redo.action(review.snap, changes) !== direction)) {
         renderPopover();
         return;
       }
@@ -540,7 +548,6 @@ export function createVersionHistoryController(
     }
 
     const activeRev = snap.pointers.previewRev ?? mountedRev;
-    const prevRollbackRev = resolveQuickRollbackTarget(snap, mountedRev);
     const editing = snap.pointers.previewRev === null ? "" : local(`编辑 v${activeRev}`, `Editing v${activeRev}`);
     const playing = mountedRev !== null ? local(`正在试玩 v${mountedRev}`, `Playing v${mountedRev}`)
       : deps.isDraftPreview?.() ? local("试玩草稿", "Playing a draft") : local("尚未试玩已保存版本", "No saved preview active");
@@ -553,6 +560,7 @@ export function createVersionHistoryController(
       return;
     }
 
+    const prevRollbackRev = resolveQuickRollbackTarget(snap, mountedRev);
     const restoreIssue = deps.changes?.blockedReason();
     // 1. Status header
     if (titleEl && subEl) {
@@ -808,6 +816,7 @@ export function createVersionHistoryController(
 
   function closePopover(opts?: { restoreFocus?: boolean }): void {
     selection = null;
+    history.ingest(null);
     const wasOpen = isOpen();
     const focusedInside = wasOpen && deps.verPopover.contains(document.activeElement);
     openedSessionId = null;

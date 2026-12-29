@@ -2474,6 +2474,20 @@ export function registerDesktopIpc(params: {
     return params.worker.call("getRevisionSummary", { ...req, projectSessionId });
   });
 
+  const turnChangesRequest = GetRevisionSummaryRequestSchema.pick({
+    projectId: true, projectSessionId: true, revision: true,
+  }).required().extend({
+    workspaceDir: z.string().min(1),
+    casVersion: z.number().int().nonnegative(),
+    workerEpoch: z.number().int().positive(),
+    previewRev: z.number().int().positive().nullable(),
+    expectedLineage: z.array(z.string()).min(1),
+  });
+  handle(IPC_CHANNELS.getTurnChangesSummary, async (_ev, rawReq) => {
+    const req = turnChangesRequest.parse(rawReq);
+    return withActiveSession(req, () => params.worker.call("getTurnChangesSummary", req));
+  });
+
   handle(IPC_CHANNELS.exportRevisionZip, async (_ev, rawReq) => {
     const req = ExportRevisionZipRequestSchema.parse(rawReq);
     const projectSessionId = currentSessionFor(req);
