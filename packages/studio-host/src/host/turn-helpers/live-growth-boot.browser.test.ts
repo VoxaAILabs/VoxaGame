@@ -7,7 +7,7 @@ import type { Browser } from "playwright-core";
 import {
   PlaywrightPlaytestRunner, chromium, chromiumPlatformArgs, resolveChromiumBinary, resolveRunnerWebglPolicy,
 } from "@pressmake/playtest";
-import type { BootObservation, CodingRunRequest, RuntimeEvent, SessionSnapshot } from "@pressmake/protocol";
+import type { CodingRunRequest, RuntimeEvent, SessionSnapshot } from "@pressmake/protocol";
 import { StudioHost, type SequencedStudioEvent } from "../../host.js";
 
 function gameSource(main: string, three: boolean) {
@@ -26,18 +26,25 @@ function gameSource(main: string, three: boolean) {
       ctx.scene.rotation.y = actionCount * 0.65;`);
 }
 
-it.each(["three-3d", "phaser-2d"] as const)("only retains working %s drafts across broken writes", async engineId => {
+for (const engineId of ["three-3d", "phaser-2d"] as const) {
+  // Windows SwiftShader runs a full control replay, four cold boot probes and six playable mounts.
+  const windowsThree = process.platform === "win32" && engineId === "three-3d";
+  it(`only retains working ${engineId} drafts across broken writes`,
+    () => exerciseDrafts(engineId, windowsThree), windowsThree ? 240_000 : 120_000);
+}
+
+async function exerciseDrafts(engineId: "three-3d" | "phaser-2d", windowsThree: boolean) {
   const three = engineId === "three-3d";
   const targetDir = await mkdtemp(path.join(os.tmpdir(), "pm-preview-boot-"));
   const runner = new PlaywrightPlaytestRunner({ headless: true });
   const replay = vi.spyOn(runner, "run");
-  const observations: BootObservation[] = [];
-  const sample = runner.probeBoot.bind(runner);
-  const probe = vi.spyOn(runner, "probeBoot").mockImplementation(async params => {
-    const observed = await sample(params);
-    observations.push(observed);
-    return observed;
-  });
+  const probe = vi.spyOn(runner, "probeBoot");
+  // Assert the exact probe promise, including a rejection caught by the watcher.
+  const lastBoot = () => {
+    const result = probe.mock.results.at(-1);
+    if (result?.type !== "return") throw new Error("Boot probe did not return a promise");
+    return result.value;
+  };
   const snapshot: SessionSnapshot = {
     formatVersion: 1, adapterKind: "mock", provider: "mock", modelId: "test", headerJson: "{}",
     entriesJson: "[]", activeLeafId: null, savedAt: new Date().toISOString(),
@@ -88,15 +95,20 @@ it.each(["three-3d", "phaser-2d"] as const)("only retains working %s drafts acro
       turnToken: "preview-boot", prompt: "Build a spinning game", maxAiRepairRounds: 0 });
     const write = await Promise.race([ready, turn.then(result => { throw new Error(JSON.stringify(result)); })]);
     const updates = () => events.filter(event => event.type === "live_preview_updated");
-    const outcome = async (text: string) => {
+    const outcome = async (text: string, timeout = 60_000) => {
+      const start = performance.now();
       const index = events.length;
       await write(text);
-      return vi.waitUntil(() => events.slice(index).find(event => event.type === "live_preview_updated" ||
+      const result = await vi.waitUntil(() => events.slice(index).find(event => event.type === "live_preview_updated" ||
         (event.type === "live_preview_building" && event.probeState === "editing_in_progress")),
-        { timeout: 60_000 });
+        { timeout });
+      if (windowsThree) {
+        console.info(`Draft ${compiles.mock.calls.length} produced ${result.type} in ${Math.round(performance.now() - start)} ms`);
+      }
+      return result;
     };
     const good = game + '\ndocument.title = "Good";';
-    const first = await outcome(good);
+    const first = await outcome(good, windowsThree ? 120_000 : 60_000);
     if (first.type !== "live_preview_updated") throw new Error("No first candidate");
     const { executablePath } = await resolveChromiumBinary();
     const { renderingArgs } = resolveRunnerWebglPolicy({ engineId, requiresWebGL: three });
@@ -131,6 +143,8 @@ it.each(["three-3d", "phaser-2d"] as const)("only retains working %s drafts acro
       await page.keyboard.press("Space");
       await vi.waitFor(async () => expect((await state())?.metrics[metric]).toBe(1),
         { timeout: 5000 });
+      // Unload the running WebGL scene before the next probe competes for software rendering.
+      if (three) await page.goto("about:blank");
       expect(errors).toEqual([]);
     }
     const rejected = async (source: string) => {
@@ -154,7 +168,7 @@ it.each(["three-3d", "phaser-2d"] as const)("only retains working %s drafts acro
     expect(probe).toHaveBeenCalledTimes(firstBoots);
     await rejected('if (typeof window === "object") throw new Error("LIVE_CRASH");\n' + game);
     expect(probe).toHaveBeenCalledTimes(firstBoots + 1);
-    const crash = observations.at(-1)!;
+    const crash = await lastBoot();
     expect(crash.pageErrors.join(" ")).toContain("LIVE_CRASH");
     expect(crash).toMatchObject({ hookDetected: false, rendered: false });
 
@@ -170,11 +184,11 @@ it.each(["three-3d", "phaser-2d"] as const)("only retains working %s drafts acro
       pen.fillRect(100, 100, 100, 100);
     `);
     expect(probe).toHaveBeenCalledTimes(firstBoots + 2);
-    expect(observations.at(-1)?.hookDetected).toBe(false);
+    expect((await lastBoot()).hookDetected).toBe(false);
 
     await rejected(game + '\nnew Image().src = "./missing.png";');
     expect(probe).toHaveBeenCalledTimes(firstBoots + 3);
-    expect(observations.at(-1)?.missingAssets.join(" ")).toContain("missing.png");
+    expect((await lastBoot()).missingAssets.join(" ")).toContain("missing.png");
 
     // A burst of edits should launch only one browser, on the final bytes.
     const fixed = game + '\ndocument.title = "Fixed";';
@@ -186,7 +200,7 @@ it.each(["three-3d", "phaser-2d"] as const)("only retains working %s drafts acro
     expect(await mount()).toBe(last.candidateId);
     await play();
     expect(probe).toHaveBeenCalledTimes(firstBoots + 4);
-    expect(observations.at(-1)).toMatchObject({ artifactDigestHex: last.artifactDigestHex, rendered: true });
+    expect(await lastBoot()).toMatchObject({ artifactDigestHex: last.artifactDigestHex, rendered: true });
     expect(compiles).toHaveBeenCalledTimes(6);
 
     // A source-only change compiles to the same artifact. Wait for disposal
@@ -218,4 +232,4 @@ it.each(["three-3d", "phaser-2d"] as const)("only retains working %s drafts acro
     await rm(targetDir, { recursive: true, force: true });
     for (const [, work] of compiles.mock.calls) expect(existsSync(path.dirname(work))).toBe(false);
   }
-}, 120_000);
+}
