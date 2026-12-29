@@ -326,6 +326,8 @@ export interface RuntimeInitContext {
 
 export interface RuntimeStepContext {
   readonly tick: number;
+  /** Indexed like actionsAtTick. Echo a consumed action's token in payload.inputCorrelation. */
+  readonly inputCorrelations?: readonly (RuntimeInputCorrelation | undefined)[];
   readonly elapsedSec: number;
   readonly fixedDt: number;
   readonly rng: () => number;
@@ -391,11 +393,16 @@ export interface RuntimeFeelDiagnostics {
   readonly capabilityMode: RuntimeCapabilityMode;
   readonly verificationCoverage: "controlled_deterministic" | "conservative_opaque_unknown";
   readonly verificationPolicy: RuntimeVerificationPolicy;
+  /** Older, unmarked records measured input to any next simulation event. */
   readonly inputToEventLatencyTicks: {
+    readonly correlated?: true;
     readonly samples: number;
-    readonly mean: number;
-    readonly max: number;
+    /** Unset when empty, including for consumers expecting number | undefined. */
+    readonly mean?: number;
+    readonly max?: number;
   };
+  /** Non-causal bus activity, retained for comparison with legacy records. */
+  readonly inputToNextSimulationEventLatencyTicks?: RuntimeLatencySummary;
   readonly mispressCount: number;
   readonly bufferedInputHits: number;
   readonly pendingRestartEdits: number;
@@ -477,7 +484,8 @@ export interface RuntimeReplayResult {
 export interface FeelReplayComparison {
   readonly baselineTick: number;
   readonly variantTick: number;
-  readonly latencyMeanDelta: number;
+  /** Unknown unless both replays observed explicitly correlated responses. */
+  readonly latencyMeanDelta: number | null;
   readonly mispressDelta: number;
   readonly bufferedHitDelta: number;
   readonly metricDeltas: Record<string, Record<string, number>>;
@@ -715,6 +723,28 @@ export class SemanticInputController {
 
 export type RuntimeEffectsListener = (event: RuntimeSimulationEvent) => void;
 
+export interface RuntimeInputCorrelation {
+  readonly action: string;
+  readonly inputTick: number;
+  /** Unique even for repeated actions in one tick. Never recycled on restore. */
+  readonly sequence: number;
+}
+
+export interface RuntimeLatencySummary {
+  readonly samples: number;
+  readonly mean: number | null;
+  readonly max: number | null;
+}
+
+function latencySummary(samples: number, sum: number, max: number): RuntimeLatencySummary {
+  return samples > 0
+    ? { samples, mean: Number((sum / samples).toFixed(4)), max }
+    : { samples: 0, mean: null, max: null };
+}
+
+const FEEDBACK_WINDOW_TICKS = 120;
+const MAX_PENDING_INPUTS = 512;
+
 export class RuntimeEffectsBus {
   private readonly listeners = new Set<RuntimeEffectsListener>();
   private readonly history: RuntimeSimulationEvent[] = [];
@@ -722,10 +752,16 @@ export class RuntimeEffectsBus {
   private totalEmitted = 0;
   private readonly maxHistory: number;
 
+  // Only the legacy activity counters are stored in v1 checkpoints.
   private pendingInputTick: number | null = null;
   private latencySamples = 0;
   private latencySum = 0;
   private latencyMax = 0;
+  private readonly pendingInputs = new Map<number, RuntimeInputCorrelation>();
+  private inputSequence = 0;
+  private feedbackSamples = 0;
+  private feedbackSum = 0;
+  private feedbackMax = 0;
   private mispressCount = 0;
 
   constructor(maxHistory = 256) {
@@ -739,10 +775,47 @@ export class RuntimeEffectsBus {
     };
   }
 
-  noteInputActivity(tick: number): void {
+  noteInputActivity(tick: number): void;
+  noteInputActivity(tick: number, action: string): RuntimeInputCorrelation;
+  noteInputActivity(tick: number, action?: string): RuntimeInputCorrelation | void {
     if (this.pendingInputTick === null) {
       this.pendingInputTick = tick;
     }
+    if (action === undefined) return;
+    this.expireInputs(tick);
+    const token = Object.freeze({ action, inputTick: tick, sequence: this.inputSequence++ });
+    this.pendingInputs.set(token.sequence, token);
+    if (this.pendingInputs.size > MAX_PENDING_INPUTS) {
+      this.pendingInputs.delete(this.pendingInputs.keys().next().value!);
+    }
+    return token;
+  }
+
+  private expireInputs(tick: number): void {
+    for (const [sequence, input] of this.pendingInputs) {
+      if (tick - input.inputTick <= FEEDBACK_WINDOW_TICKS) break;
+      this.pendingInputs.delete(sequence);
+    }
+  }
+
+  private recordFeedback(event: RuntimeSimulationEvent): void {
+    this.expireInputs(event.tick);
+    const token = event.payload?.inputCorrelation as Partial<RuntimeInputCorrelation> | undefined;
+    if (typeof token?.sequence !== "number") return;
+    const input = this.pendingInputs.get(token.sequence);
+    if (!input || input.inputTick !== token.inputTick || input.action !== token.action) return;
+    const delta = event.tick - input.inputTick;
+    if (delta < 0 || delta > FEEDBACK_WINDOW_TICKS) return;
+    this.pendingInputs.delete(input.sequence);
+    this.feedbackSamples++;
+    this.feedbackSum += delta;
+    this.feedbackMax = Math.max(this.feedbackMax, delta);
+  }
+
+  private clearFeedback(): void {
+    this.pendingInputs.clear();
+    this.pendingInputTick = null;
+    this.feedbackSamples = this.feedbackSum = this.feedbackMax = 0;
   }
 
   recordMispress(): void {
@@ -758,6 +831,7 @@ export class RuntimeEffectsBus {
       return;
     }
     this.totalEmitted += 1;
+    this.recordFeedback(event);
     this.eventCounts.set(event.kind, (this.eventCounts.get(event.kind) ?? 0) + 1);
     this.history.push(event);
     if (this.history.length > this.maxHistory) {
@@ -787,12 +861,14 @@ export class RuntimeEffectsBus {
     return out;
   }
 
-  getLatencySummary(): { readonly samples: number; readonly mean: number; readonly max: number } {
-    return {
-      samples: this.latencySamples,
-      mean: this.latencySamples > 0 ? Number((this.latencySum / this.latencySamples).toFixed(4)) : 0,
-      max: this.latencyMax,
-    };
+  /** First explicitly correlated simulation response per input, since reset or restore. */
+  getLatencySummary(): RuntimeLatencySummary {
+    return latencySummary(this.feedbackSamples, this.feedbackSum, this.feedbackMax);
+  }
+
+  /** Legacy input to any next simulation event, including unrelated NPC activity. */
+  getNextSimulationEventLatencySummary(): RuntimeLatencySummary {
+    return latencySummary(this.latencySamples, this.latencySum, this.latencyMax);
   }
 
   getMispressCount(): number {
@@ -823,14 +899,14 @@ export class RuntimeEffectsBus {
     this.latencySum = state.latencySum;
     this.latencyMax = state.latencyMax;
     this.mispressCount = state.mispressCount;
-    this.pendingInputTick = state.pendingInputTick;
+    this.clearFeedback();
   }
 
   reset(): void {
     this.history.length = 0;
     this.eventCounts.clear();
     this.totalEmitted = 0;
-    this.pendingInputTick = null;
+    this.clearFeedback();
     this.latencySamples = 0;
     this.latencySum = 0;
     this.latencyMax = 0;
@@ -2078,11 +2154,10 @@ export class RuntimeSession {
     this.elapsedSec = Number((this.elapsedSec + dt).toFixed(6));
 
     const normalizedActions = this.input.ingestTickActions(this.tick, actionsAtTick);
-    if (normalizedActions.some((a) => a.pressed || Math.abs(a.value) > 0)) {
-      this.effects.noteInputActivity(this.tick);
-    }
-
-    const stepCtx = { ...this.createStepContext(), fixedDt: dt };
+    const inputCorrelations = normalizedActions.map((a) =>
+      a.pressed || Math.abs(a.value) > 0 ? this.effects.noteInputActivity(this.tick, a.actionId) : undefined,
+    );
+    const stepCtx = { ...this.createStepContext(), fixedDt: dt, inputCorrelations: Object.freeze(inputCorrelations) };
     const tickEvents: RuntimeSimulationEvent[] = [];
 
     for (const modId of this.moduleOrder) {
@@ -2540,13 +2615,19 @@ export class RuntimeSession {
       pendingRestartEdits += map.size;
     }
 
+    const feedback = this.effects.getLatencySummary();
     return {
       tick: this.tick,
       elapsedSec: this.elapsedSec,
       capabilityMode: policy.capabilityMode,
       verificationCoverage: policy.verificationCoverage,
       verificationPolicy: policy,
-      inputToEventLatencyTicks: this.effects.getLatencySummary(),
+      inputToEventLatencyTicks: {
+        correlated: true,
+        samples: feedback.samples,
+        ...(feedback.mean !== null && feedback.max !== null ? { mean: feedback.mean, max: feedback.max } : {}),
+      },
+      inputToNextSimulationEventLatencyTicks: this.effects.getNextSimulationEventLatencySummary(),
       mispressCount: this.effects.getMispressCount(),
       bufferedInputHits: this.input.getBufferedInputHits(),
       pendingRestartEdits,
@@ -2600,15 +2681,13 @@ export function compareFeelReplays(
       (variant.diagnostics.eventCounts[kind] ?? 0) - (baseline.diagnostics.eventCounts[kind] ?? 0);
   }
 
+  const b = baseline.diagnostics.inputToEventLatencyTicks;
+  const v = variant.diagnostics.inputToEventLatencyTicks;
   return {
     baselineTick: baseline.finalTick,
     variantTick: variant.finalTick,
-    latencyMeanDelta: Number(
-      (
-        variant.diagnostics.inputToEventLatencyTicks.mean -
-        baseline.diagnostics.inputToEventLatencyTicks.mean
-      ).toFixed(4),
-    ),
+    latencyMeanDelta: b.correlated && v.correlated && b.samples > 0 && v.samples > 0 &&
+        b.mean != null && v.mean != null ? Number((v.mean - b.mean).toFixed(4)) : null,
     mispressDelta: variant.diagnostics.mispressCount - baseline.diagnostics.mispressCount,
     bufferedHitDelta:
       variant.diagnostics.bufferedInputHits - baseline.diagnostics.bufferedInputHits,

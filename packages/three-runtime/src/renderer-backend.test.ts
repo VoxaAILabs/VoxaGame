@@ -774,7 +774,11 @@ describe("renderer-backend & render-webgpu", () => {
     pp.setReducedMotion(true);
     expect(bloomStrength.value).toBeLessThan(0.34);
     pp.setQualityTier("low");
-    expect(bloomStrength.value).toBe(0);
+    expect(pp.requestedTier).toBe("low");
+    expect(pp.effectiveTier).toBe("high");
+    await vi.waitFor(() => expect(pp.effectiveTier).toBe("low"));
+    expect(pp.bloomEnabled).toBe(false);
+    expect(pp.bloomStrength).toBe(0);
 
     let fakeNow = 100;
     const runner = await createWebGpuFrameRunner(gpuRenderer, scene, camera, {

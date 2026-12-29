@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import type { NodeFrame } from "three/webgpu";
 import {
   applyRendererResolution, readRendererResolution, type RendererBackendHandle, type WebGpuRendererLike,
 } from "./renderer-backend.js";
@@ -56,6 +57,8 @@ export interface WebGpuTslModuleLike {
   readonly pass?: (scene: THREE.Scene, camera: THREE.Camera) => {
     getTextureNode?(name?: string): unknown;
     setMRT?(mrtNode: unknown): void;
+    updateBefore?(frame: NodeFrame): void;
+    dispose?(): void;
   };
   readonly reflector?: (params?: Record<string, unknown>) => {
     readonly target?: THREE.Object3D;
@@ -123,9 +126,17 @@ export interface WebGpuPostProcessingOptions {
   readonly loadSsr?: () => Promise<{ readonly ssr: (...args: unknown[]) => unknown }>;
 }
 
-export interface WebGpuPostProcessingHandle {
-  readonly active: boolean;
+interface WebGpuQualityStatus {
+  /** Compatibility view of the live tier, or the request if no graph is active. */
   readonly qualityTier: WebGpuQualityTier;
+  readonly requestedTier: WebGpuQualityTier;
+  readonly effectiveTier: WebGpuQualityTier | null;
+  /** A failed request keeps its previous graph. Request the tier again to retry. */
+  readonly qualityError: string | null;
+}
+
+export interface WebGpuPostProcessingHandle extends WebGpuQualityStatus {
+  readonly active: boolean;
   readonly toneMapping: WebGpuToneMappingMode;
   readonly bloomEnabled: boolean;
   readonly bloomStrength: number;
@@ -149,13 +160,12 @@ export interface WebGpuFrameRunnerOptions extends WebGpuPostProcessingOptions {
   readonly nowMs?: () => number;
 }
 
-export interface WebGpuFrameMetrics {
+export interface WebGpuFrameMetrics extends WebGpuQualityStatus {
   readonly resolution: ResolutionBudget | null;
   readonly firstFrameMs: number | null;
   readonly submittedFrames: number;
   readonly lastFrameMs: number;
   readonly avgFrameMs: number;
-  readonly qualityTier: WebGpuQualityTier;
   readonly postProcessingActive: boolean;
 }
 
@@ -377,205 +387,247 @@ export async function createWebGpuReflectorNode(
   }
 }
 
-/**
- * Configures linear HDR ACES/AgX tone mapping + TSL `PostProcessing` (controlled Bloom & optional SSR)
- * with `reducedMotion` and `high / medium / low` quality tiers.
- */
+type Disposable = { dispose?(): void };
+type BloomPass = Disposable & {
+  strength: { value: number };
+  // Three r180 BloomNode.dispose releases targets but omits its lazily created materials.
+  _highPassFilterMaterial?: Disposable;
+  _compositeMaterial?: Disposable;
+  _separableBlurMaterials?: Disposable[];
+};
+
+interface PostGraph {
+  tier: WebGpuQualityTier;
+  readonly post: WebGpuPostProcessingInstanceLike;
+  readonly bloom: BloomPass | null;
+  readonly ssr: boolean;
+  dispose(): void;
+}
+
+function disposeResource(resource: Disposable | null | undefined): void {
+  try { resource?.dispose?.(); } catch { /* Continue releasing the other graph resources. */ }
+}
+
+// Three r180 separates render contexts by attachment count but omits MRT from
+// the material shader key. Scope a distinct key to this synchronous scene pass
+// so single-output draws cannot reuse a three-output shader (or vice versa).
+function isolateSsrShaders(pass: { updateBefore?(frame: NodeFrame): void }, mrt: unknown): void {
+  const update = pass.updateBefore;
+  if (!update || THREE.REVISION !== "180") return;
+  pass.updateBefore = function (frame) {
+    const { renderer } = frame;
+    if (!renderer?._nodes) return update.call(this, frame);
+    const nodes = renderer._nodes;
+    const ownKey = Object.hasOwn(nodes, "getCacheKey");
+    const original = nodes.getCacheKey;
+    nodes.getCacheKey = function (scene, lights) {
+      const key = original.call(this, scene, lights);
+      return renderer.getMRT() === mrt ? -key - 1 : key;
+    };
+    try {
+      return update.call(this, frame);
+    } finally {
+      if (ownKey) nodes.getCacheKey = original;
+      else Reflect.deleteProperty(nodes, "getCacheKey");
+    }
+  };
+}
+
+async function loadGraphModules(options: WebGpuPostProcessingOptions, bloom: boolean, ssr: boolean) {
+  // Keep both imports under Promise.all even if a custom loader throws synchronously.
+  async function loadBloom() {
+    return options.loadBloom ? options.loadBloom() : import("three/addons/tsl/display/BloomNode.js");
+  }
+  async function loadSsr() {
+    return options.loadSsr ? options.loadSsr() : import("three/addons/tsl/display/SSRNode.js");
+  }
+  const [gpu, tsl, bloomModule, ssrModule] = await Promise.all([
+    options.webgpuModule ?? loadThreeWebGpuNodeModule(),
+    options.tslModule ?? loadThreeTslModule(),
+    bloom ? loadBloom() : null,
+    ssr ? loadSsr() : null,
+  ]);
+  if (bloom && !bloomModule?.bloom) throw new Error("WebGPU Bloom is unavailable");
+  if (ssr && !ssrModule?.ssr) throw new Error("WebGPU SSR is unavailable");
+  return { gpu, tsl, bloomModule, ssrModule };
+}
+
+/** Cold starts and structural switches use the same output dependencies and ownership. */
+function buildPostGraph(
+  renderer: WebGpuRendererLike, scene: THREE.Scene, camera: THREE.Camera,
+  options: WebGpuPostProcessingOptions, tier: WebGpuQualityTier, strength: number,
+  { gpu, tsl, bloomModule, ssrModule }: Awaited<ReturnType<typeof loadGraphModules>>,
+): PostGraph {
+  if (!gpu.PostProcessing || !tsl.pass) throw new Error("WebGPU post processing is unavailable");
+  const post = new gpu.PostProcessing(renderer);
+  let scenePass: ReturnType<typeof tsl.pass> | undefined;
+  let reflection: (Disposable & { a?: unknown }) | undefined;
+  let bloom: BloomPass | null = null;
+  function dispose(): void {
+    disposeResource(post);
+    disposeResource(bloom?._highPassFilterMaterial);
+    disposeResource(bloom?._compositeMaterial);
+    bloom?._separableBlurMaterials?.forEach(disposeResource);
+    disposeResource(bloom);
+    disposeResource(reflection);
+    disposeResource(scenePass);
+  }
+
+  try {
+    scenePass = tsl.pass(scene, camera);
+    let color: unknown = scenePass.getTextureNode?.("output") ?? scenePass;
+    if (ssrModule) {
+      if (!tsl.mrt || !tsl.output || !tsl.normalView || !tsl.metalness || !tsl.mix || !scenePass.setMRT) {
+        throw new Error("WebGPU SSR requires MRT support");
+      }
+      const mrt = tsl.mrt({ output: tsl.output, normal: tsl.normalView, metalness: tsl.metalness });
+      if (!mrt) throw new Error("Unable to create WebGPU MRT");
+      scenePass.setMRT(mrt);
+      isolateSsrShaders(scenePass, mrt);
+      const depth = scenePass.getTextureNode?.("depth");
+      const normal = scenePass.getTextureNode?.("normal");
+      const metal = scenePass.getTextureNode?.("metalness");
+      if (!depth || !normal || !metal) throw new Error("Missing WebGPU SSR textures");
+      // r180 takes optional roughness before the camera.
+      const ssr = ssrModule.ssr as (...args: unknown[]) => typeof reflection;
+      reflection = ssr(color, depth, normal, metal, null, camera);
+      if (!reflection?.a) throw new Error("Invalid WebGPU SSR pass");
+      color = tsl.mix(color, reflection, reflection.a);
+      if (!color) throw new Error("Unable to compose WebGPU SSR");
+    }
+    if (bloomModule) {
+      const createBloom = bloomModule.bloom as (...args: unknown[]) => BloomPass;
+      bloom = createBloom(color, strength, options.bloomRadius ?? 0.42, options.bloomThreshold ?? 1.12);
+      if (!bloom?.strength) throw new Error("Missing WebGPU Bloom strength uniform");
+      bloom.strength.value = strength;
+      const node = color as { add?(other: unknown): unknown };
+      color = node.add?.(bloom) ?? tsl.add?.(color, bloom);
+      if (!color) throw new Error("Unable to compose WebGPU Bloom");
+    }
+    post.outputNode = color;
+    return { post, tier, bloom, ssr: Boolean(reflection), dispose };
+  } catch (error) {
+    dispose();
+    throw error;
+  }
+}
+
+/** Linear HDR ACES/AgX tone mapping with tier-dependent Bloom and optional SSR. */
 export async function createWebGpuPostProcessing(
   renderer: WebGpuRendererLike,
   scene: THREE.Scene,
   camera: THREE.Camera,
   options: WebGpuPostProcessingOptions = {},
 ): Promise<WebGpuPostProcessingHandle> {
-  let qualityTier: WebGpuQualityTier = options.qualityTier ?? "high";
-  let reducedMotion = Boolean(options.reducedMotion);
-  const toneMapping: WebGpuToneMappingMode = options.toneMapping ?? "aces";
-  const baseExposure =
-    typeof options.exposure === "number" && Number.isFinite(options.exposure) && options.exposure > 0
-      ? options.exposure
-      : 1.0;
-
+  const toneMapping = options.toneMapping ?? "aces";
   renderer.outputColorSpace = THREE.SRGBColorSpace;
-  renderer.toneMapping =
-    toneMapping === "agx" ? THREE.AgXToneMapping : THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = baseExposure;
+  renderer.toneMapping = toneMapping === "agx" ? THREE.AgXToneMapping : THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = options.exposure && Number.isFinite(options.exposure) && options.exposure > 0
+    ? options.exposure : 1;
 
-  const baseBloomRequested = options.bloom ?? true;
-  const baseBloomStrength = options.bloomStrength ?? 0.21;
-  const bloomRadius = options.bloomRadius ?? 0.42;
-  const bloomThreshold = options.bloomThreshold ?? 1.12;
-  let postInstance: WebGpuPostProcessingInstanceLike | null = null;
-  let bloomNodeRef: { strength?: { value: number } } | null = null;
-  let active = false;
-  let bloomEnabled = false;
-  let ssrEnabled = false;
+  let requestedTier = options.qualityTier ?? "high";
+  let reducedMotion = Boolean(options.reducedMotion);
+  let qualityError: string | null = null;
+  let current: PostGraph | null = null;
+  let ready: PostGraph | null = null;
+  let generation = 0;
+  let rendering = 0;
   let disposed = false;
 
-  const computeEffectiveBloomStrength = (): number => {
-    if (!baseBloomRequested) return 0;
-    const tierScale = QUALITY_BLOOM_MULTIPLIER[qualityTier];
-    const motionScale = reducedMotion ? 0.55 : 1.0;
-    return Number((baseBloomStrength * tierScale * motionScale).toFixed(4));
-  };
+  const strength = (tier: WebGpuQualityTier): number => options.bloom === false ? 0 :
+    Number(((options.bloomStrength ?? 0.21) * QUALITY_BLOOM_MULTIPLIER[tier] * (reducedMotion ? 0.55 : 1)).toFixed(4));
+  const needsSsr = (tier: WebGpuQualityTier): boolean => Boolean(options.enableSsr && tier === "high");
 
-  try {
-    const webgpuMod = options.webgpuModule ?? (await loadThreeWebGpuNodeModule());
-    const tslMod = options.tslModule ?? (await loadThreeTslModule());
-    if (typeof webgpuMod.PostProcessing === "function" && typeof tslMod.pass === "function") {
-      const pp = new webgpuMod.PostProcessing(renderer);
-      const scenePass = tslMod.pass(scene, camera);
-      let reflectedColor: unknown;
-
-      if (
-        options.enableSsr &&
-        qualityTier === "high" &&
-        typeof tslMod.mrt === "function" &&
-        tslMod.output &&
-        tslMod.normalView &&
-        tslMod.metalness &&
-        typeof scenePass.setMRT === "function"
-      ) {
-        try {
-          scenePass.setMRT(
-            tslMod.mrt({
-              output: tslMod.output,
-              normal: tslMod.normalView,
-              metalness: tslMod.metalness,
-            }),
-          );
-          const ssrMod = await (
-            options.loadSsr ??
-            (() =>
-              import("three/addons/tsl/display/SSRNode.js") as unknown as Promise<{
-                readonly ssr: (...args: unknown[]) => unknown;
-              }>)
-          )();
-          if (typeof ssrMod.ssr === "function") {
-            const colorTex = scenePass.getTextureNode?.("output");
-            const depthTex = scenePass.getTextureNode?.("depth");
-            const normalTex = scenePass.getTextureNode?.("normal");
-            const metalTex = scenePass.getTextureNode?.("metalness");
-            if (colorTex && depthTex && normalTex) {
-              // r180 added optional roughness before the camera. Keep the existing three MRT outputs.
-              const reflection = ssrMod.ssr(colorTex, depthTex, normalTex, metalTex ?? null, null, camera) as
-                { rgb?: unknown; a?: unknown } | undefined;
-              // Constructing SSRNode alone does not schedule its render pass.
-              if (reflection?.rgb && reflection.a && tslMod.mix) {
-                reflectedColor = tslMod.mix(colorTex, reflection, reflection.a);
-              }
-            }
-          }
-        } catch {
-          ssrEnabled = false;
-        }
-      }
-
-      const sceneColor = reflectedColor ?? scenePass.getTextureNode?.("output") ?? scenePass;
-      let outputNode: unknown = sceneColor;
-
-      const strength = computeEffectiveBloomStrength();
-      if (strength > 0) {
-        try {
-          const bloomMod = await (
-            options.loadBloom ??
-            (() =>
-              import("three/addons/tsl/display/BloomNode.js") as unknown as Promise<{
-                readonly bloom: (...args: unknown[]) => unknown;
-              }>)
-          )();
-          if (typeof bloomMod.bloom === "function") {
-            const bloomPass = bloomMod.bloom(sceneColor, strength, bloomRadius, bloomThreshold) as {
-              strength?: { value: number };
-            };
-            bloomNodeRef = bloomPass;
-            const addFn = (sceneColor as { add?: (other: unknown) => unknown })?.add;
-            outputNode = typeof addFn === "function" ? addFn.call(sceneColor, bloomPass) : bloomPass;
-            bloomEnabled = true;
-          }
-        } catch {
-          bloomEnabled = false;
-        }
-      }
-
-      pp.outputNode = outputNode;
-      ssrEnabled = Boolean(reflectedColor);
-      postInstance = pp;
-      active = true;
-    }
-  } catch {
-    active = false;
-    postInstance = null;
+  // An async frame can still be using the previous pass targets when imports finish.
+  function settle(): void {
+    if (rendering > 0 || (!disposed && !ready)) return;
+    const previous = current;
+    current = ready;
+    ready = null;
+    previous?.dispose();
   }
 
-  const syncBloomUniform = (): void => {
-    const nextStrength = computeEffectiveBloomStrength();
-    bloomEnabled = active && bloomNodeRef !== null && nextStrength > 0;
-    if (bloomNodeRef?.strength && typeof bloomNodeRef.strength === "object") {
-      bloomNodeRef.strength.value = nextStrength;
+  async function prepare(tier: WebGpuQualityTier, version: number): Promise<void> {
+    try {
+      const modules = await loadGraphModules(options, strength(tier) > 0, needsSsr(tier));
+      if (version !== generation) return;
+      const graph = buildPostGraph(renderer, scene, camera, options, tier, strength(tier), modules);
+      if (version !== generation) {
+        graph.dispose();
+        return;
+      }
+      ready = graph;
+      settle();
+    } catch (error) {
+      if (version === generation) qualityError = error instanceof Error ? error.message : String(error);
     }
-  };
+  }
 
+  function request(tier: WebGpuQualityTier): void {
+    requestedTier = tier;
+    qualityError = null;
+    generation++;
+    ready?.dispose();
+    ready = null;
+    if (current && current.ssr === needsSsr(tier) && Boolean(current.bloom) === (strength(tier) > 0)) {
+      current.tier = tier;
+      if (current.bloom) current.bloom.strength.value = strength(tier);
+      return;
+    }
+    void prepare(tier, generation);
+  }
+
+  await prepare(requestedTier, generation);
   return {
-    get active() {
-      return active && !disposed;
-    },
-    get qualityTier() {
-      return qualityTier;
-    },
+    get active() { return Boolean(current) && !disposed; },
+    get qualityTier() { return current?.tier ?? requestedTier; },
+    get requestedTier() { return requestedTier; },
+    get effectiveTier() { return disposed ? null : current?.tier ?? null; },
+    get qualityError() { return qualityError; },
     toneMapping,
-    get bloomEnabled() {
-      return bloomEnabled && !disposed;
+    get bloomEnabled() { return Boolean(current?.bloom) && !disposed; },
+    get bloomStrength() { return disposed ? 0 : current?.bloom?.strength.value ?? 0; },
+    get ssrEnabled() { return Boolean(current?.ssr) && !disposed; },
+    get reducedMotion() { return reducedMotion; },
+    setQualityTier(tier): void {
+      if (disposed || (tier === requestedTier && qualityError === null)) return;
+      request(tier);
     },
-    get bloomStrength() {
-      return bloomEnabled && !disposed ? (bloomNodeRef?.strength?.value ?? computeEffectiveBloomStrength()) : 0;
+    setReducedMotion(reduced): void {
+      if (disposed || reduced === reducedMotion) return;
+      const hadBloom = strength(requestedTier) > 0;
+      reducedMotion = reduced;
+      if (current?.bloom) current.bloom.strength.value = strength(current.tier);
+      if (ready?.bloom) ready.bloom.strength.value = strength(ready.tier);
+      if (hadBloom !== (strength(requestedTier) > 0)) request(requestedTier);
     },
-    get ssrEnabled() {
-      return ssrEnabled && !disposed;
-    },
-    get reducedMotion() {
-      return reducedMotion;
-    },
-    setQualityTier(nextTier: WebGpuQualityTier): void {
-      if (disposed) return;
-      qualityTier = nextTier;
-      syncBloomUniform();
-    },
-    setReducedMotion(nextReduced: boolean): void {
-      if (disposed) return;
-      reducedMotion = Boolean(nextReduced);
-      syncBloomUniform();
-    },
-    setExposure(nextExposure: number): void {
-      if (disposed || !Number.isFinite(nextExposure) || nextExposure <= 0) return;
-      renderer.toneMappingExposure = nextExposure;
+    setExposure(exposure): void {
+      if (!disposed && Number.isFinite(exposure) && exposure > 0) renderer.toneMappingExposure = exposure;
     },
     async render(): Promise<void> {
       if (disposed) return;
-      if (postInstance && active) {
-        if (typeof postInstance.renderAsync === "function") {
-          await postInstance.renderAsync();
+      rendering++;
+      try {
+        if (current) {
+          if (current.post.renderAsync) await current.post.renderAsync();
+          else current.post.render();
+        } else if (renderer.renderAsync) {
+          await renderer.renderAsync(scene, camera);
         } else {
-          postInstance.render();
+          await renderer.render(scene, camera);
         }
-        return;
-      }
-      if (typeof renderer.renderAsync === "function") {
-        await renderer.renderAsync(scene, camera);
-      } else {
-        await Promise.resolve(renderer.render(scene, camera));
+      } finally {
+        rendering--;
+        settle();
       }
     },
     dispose(): void {
       if (disposed) return;
       disposed = true;
-      try {
-        postInstance?.dispose?.();
-      } catch {
-        // Ignore disposal errors
-      }
-      postInstance = null;
-      bloomNodeRef = null;
-      active = false;
+      generation++;
+      ready?.dispose();
+      ready = null;
+      settle();
     },
   };
 }
@@ -611,7 +663,10 @@ export async function createWebGpuFrameRunner(
     submittedFrames,
     lastFrameMs,
     avgFrameMs: submittedFrames > 0 ? Number((totalFrameMs / submittedFrames).toFixed(3)) : 0,
-    qualityTier,
+    qualityTier: postProcessing?.qualityTier ?? qualityTier,
+    requestedTier: postProcessing?.requestedTier ?? qualityTier,
+    effectiveTier: postProcessing ? postProcessing.effectiveTier : qualityTier,
+    qualityError: postProcessing?.qualityError ?? null,
     postProcessingActive: Boolean(postProcessing?.active),
   });
 
@@ -621,13 +676,14 @@ export async function createWebGpuFrameRunner(
     async renderFrame(): Promise<WebGpuFrameMetrics> {
       if (disposed) return getMetrics();
       const t0 = nowMilliseconds(options.nowMs);
-      if (postProcessing && postProcessing.active) {
+      if (postProcessing) {
         await postProcessing.render();
       } else if (typeof renderer.renderAsync === "function") {
         await renderer.renderAsync(scene, camera);
       } else {
         await Promise.resolve(renderer.render(scene, camera));
       }
+      if (disposed) return getMetrics();
       const elapsed = Math.max(0, Number((nowMilliseconds(options.nowMs) - t0).toFixed(3)));
       if (firstFrameMs === null) {
         firstFrameMs = elapsed;
