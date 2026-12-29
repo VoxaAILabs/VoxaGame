@@ -11,10 +11,38 @@ import {
   type PlayManifest,
   type PlayObservationBatch,
 } from "@pressmake/cloud-contract";
-import type { PlayFeedCard, PlayFeedClient, PlayFeedFetchParams, PlayLikeResult } from "./types.js";
+import type { PlayClock, PlayFeedCard, PlayFeedClient, PlayFeedFetchParams, PlayLikeResult } from "./types.js";
 
 // Matches the server slate ceiling (512 max candidates / 64 scanned per request).
 export const MAX_EMPTY_FEED_CURSOR_HOPS = 8;
+
+export const FEED_TIMEOUT_MS = 7_000;
+
+// One deadline spans every cursor hop. Race cancellation as well as forwarding
+// the signal so that a stalled body reader cannot hold navigation open.
+export async function boundedFeedRequest(
+  client: PlayFeedClient,
+  params: PlayFeedFetchParams,
+  clock: PlayClock,
+  deadline: number,
+): Promise<PlayFeedPage> {
+  const request = new AbortController();
+  const abort = () => request.abort();
+  const remaining = deadline - clock.now();
+  if (params.signal.aborted || remaining <= 0) throw new Error("Feed request cancelled");
+  params.signal.addEventListener("abort", abort, { once: true });
+  const timer = clock.setTimeout(abort, remaining);
+  try {
+    return await Promise.race([
+      new Promise<never>((_, reject) => request.signal.addEventListener("abort",
+        () => reject(new Error("Feed request cancelled")), { once: true })),
+      client.fetchFeed({ ...params, signal: request.signal }),
+    ]);
+  } finally {
+    clock.clearTimeout(timer);
+    params.signal.removeEventListener("abort", abort);
+  }
+}
 
 export class PlayFeedHttpError extends Error {
   readonly status: number;
@@ -224,6 +252,7 @@ export function createHttpPlayFeedClient(
       const url = new URL(`${WEB_STUDIO_ROUTES.playApi}/feed`, origins.portalOrigin);
       url.searchParams.set("profile", params.profile);
       url.searchParams.set("v", "2");
+      if (params.refreshReleaseId) url.searchParams.set("refreshReleaseId", params.refreshReleaseId);
       if (params.cursor) {
         url.searchParams.set("cursor", params.cursor);
       }
@@ -315,21 +344,8 @@ export function createHttpPlayFeedClient(
       return { liked, likeCount: 0 };
     },
 
-    async prewarmPoster(url: string, signal: AbortSignal): Promise<void> {
-      const target = new URL(url, origins.portalOrigin);
-      if (target.origin !== origins.portalOrigin) {
-        return;
-      }
-      const response = await fetchFn(target.toString(), {
-        method: "GET",
-        credentials: "same-origin",
-        signal,
-      });
-      if (response.ok) {
-        await response.arrayBuffer();
-      }
-    },
-
+    // Browser poster requests belong to the virtualized image nodes. A
+    // second fetch here would read the same cover again without decoding it.
     async prewarmRuntime(url: string, maxBytes: number, signal: AbortSignal): Promise<number> {
       if (maxBytes <= 0) return 0;
       const target = new URL(url, origins.portalOrigin);

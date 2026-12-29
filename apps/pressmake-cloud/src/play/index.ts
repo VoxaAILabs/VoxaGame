@@ -7,7 +7,7 @@ import { jsonFail, jsonOk } from "../http-utils.js";
 import { feed } from "./feed.js";
 import { trialEvent } from "./poster.js";
 import { observations } from "./observations.js";
-import { presentation, mount, MOUNT_RELAY, shell } from "./portal.js";
+import { presentation, mount, MOUNT_RELAY, RELAY_VERSION, shell } from "./portal.js";
 import { runtime } from "./runtime.js";
 
 export { refreshPlayCatalog } from "./catalog.js";
@@ -23,7 +23,8 @@ export const handlePlayApi = async (ctx: PlayRequest) => {
   }
   if (request.method === "GET" && route === "/mount.js") {
     return new Response(MOUNT_RELAY, { headers: {
-      "content-type": "text/javascript; charset=utf-8", "cache-control": "no-store",
+      "content-type": "text/javascript; charset=utf-8",
+      "cache-control": url.search === "?v=" + RELAY_VERSION ? "public, max-age=31536000, immutable" : "no-store",
       "x-content-type-options": "nosniff", "cross-origin-resource-policy": "same-origin",
     } });
   }

@@ -1,5 +1,5 @@
 import {
-  CLOUD_LIMITS, PlayDeviceProfileSchema, PlayFeedPageSchema, buildHostOnlyCookieHeader,
+  CLOUD_LIMITS, isValidReleaseId, PlayDeviceProfileSchema, PlayFeedPageSchema, buildHostOnlyCookieHeader,
   type PlayFeedPage,
 } from "@pressmake/cloud-contract";
 import { PlayIdSchema } from "@pressmake/protocol/play";
@@ -12,7 +12,7 @@ import {
 import { candidateKey, eligible, intact, loadSlate, orderSlateForRecycle, revision, type Candidate } from "./catalog.js";
 
 const FILTERS = ["featured", "width", "height", "touchPoints", "graphics", "features"];
-const PARAMS = new Set(["v", "profile", "cursor", "limit", "sessionId", "batchId", "includeSeen", "afterProject", ...FILTERS]);
+const PARAMS = new Set(["refreshReleaseId", "v", "profile", "cursor", "limit", "sessionId", "batchId", "includeSeen", "afterProject", ...FILTERS]);
 const ID_LIST = /^[A-Za-z0-9_-]+(?:,[A-Za-z0-9_-]+)*$/;
 const MAX_SCANNED = 64;
 const CHUNK_SIZE = 8;
@@ -66,6 +66,11 @@ export async function feed(ctx: PlayRequest, shell = false): Promise<FeedResult 
   }
   const requested = PlayDeviceProfileSchema.safeParse(shell ? resolveProfile(ctx) : query.get("profile"));
   if (!requested.success || !validateQuery(query)) return jsonFail("INVALID_REQUEST", "Invalid play filters");
+  const refresh = query.get("refreshReleaseId");
+  if (refresh !== null && (shell || !isValidReleaseId(refresh) || query.get("includeSeen") !== "1" ||
+      query.has("cursor") || query.has("afterProject") || query.has("batchId"))) {
+    return jsonFail("INVALID_REQUEST", "Invalid play refresh");
+  }
   const viewer = await audience(ctx, undefined, shell);
   if (!viewer) return jsonFail("FORBIDDEN", "Invalid play session");
   const deviceProfile = requested.data;
@@ -97,7 +102,9 @@ export async function feed(ctx: PlayRequest, shell = false): Promise<FeedResult 
 
   const { batchId } = slate;
   const scanPass = async (useIncludeSeen: boolean, passStartPos: number, filterHash: string) => {
-    const ids = useIncludeSeen
+    // Refresh exactly one existing slate member. Reuse the same eligibility,
+    // device, file integrity, revision and ticket checks as a recycled page.
+    const ids = refresh ? slate.ids.filter(id => id === refresh) : useIncludeSeen
       ? await orderSlateForRecycle(ctx, slate.ids, afterProject)
       : slate.ids;
     const candidatePrefix = useIncludeSeen

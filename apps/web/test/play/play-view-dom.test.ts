@@ -68,6 +68,7 @@ class FakeElement extends FakeEventTarget {
   src = "";
   alt = "";
   decoding = "";
+  readonly decode = vi.fn(async () => {});
   tabIndex = 0;
   clientHeight = 800;
   private _textContent = "";
@@ -265,6 +266,180 @@ describe("DOM virtualization, external control rail separation, and openPlay rou
     teardownPreviousSession(root);
   });
 
+  it("decodes the next poster now, warms silently at 375 ms and yields bandwidth to Play", async () => {
+    vi.useFakeTimers();
+    const { root } = createFakeDom();
+    root.dataset.anonymous = "1";
+    const cards = [0, 1, 2].map(i => makeFixtureCard(i));
+    const client = new FakePlayFeedClient({
+      pages: [{ batchId: "warm", catalogRevision: 1, nextCursor: null, cards }],
+      holdPrewarmUntilAbort: true,
+    });
+    const mountFactory = new FakePlayMountFactory(new FakePlayClock());
+    try {
+      await openPlay(root, new URL("https://play.bigsmart.cc/play"), {
+        client, mountFactory, storage: createMemoryStorageAdapter(),
+      });
+      const nextImage = root.findOne(e => e.src.includes(cards[1]!.releaseId))!;
+      expect(nextImage.decode).toHaveBeenCalledTimes(1);
+      const band = root.findOne(e => e.className === "voxa-play-band")!;
+      const play = root.findOne(e => e.dataset.action === "play")!;
+      expect(band.hidden).toBe(true);
+      await vi.advanceTimersByTimeAsync(374);
+      expect(mountFactory.createdMounts).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(1);
+      const warm = mountFactory.latestMount!;
+      expect(warm.config).toMatchObject({ muted: true, inputOwner: false });
+      expect(warm.receivedFromHost).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(249);
+      expect(band.hidden).toBe(true);
+      await vi.advanceTimersByTimeAsync(1);
+      expect([band.hidden, band.dataset.active, play.disabled]).toEqual([false, "false", false]);
+      expect(client.fetchedManifests.at(-1)!.aborted()).toBe(false);
+      play.click();
+      expect([band.hidden, band.dataset.active, play.textContent]).toEqual([false, "true", "Opening"]);
+      expect(client.fetchedManifests.at(-1)!.aborted()).toBe(true);
+      warm.completeBoot();
+      expect(warm.receivedFromHost.filter(m => m.type === "START")).toHaveLength(1);
+      expect(band.hidden).toBe(true);
+      root.findOne(e => e.dataset.action === "next")!.click();
+      expect(root.findOne(e => e.dataset.active === "true" && e.className === "voxa-play-card")!.contains(nextImage)).toBe(true);
+    } finally {
+      teardownPreviousSession(root);
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a warm game in browse even if it claims to start and tears it down on hide", async () => {
+    vi.useFakeTimers();
+    const { root, doc } = createFakeDom();
+    root.dataset.anonymous = "1";
+    const client = new FakePlayFeedClient({
+      pages: [{ batchId: "silent", catalogRevision: 1, nextCursor: null, cards: [makeFixtureCard(0)] }],
+    });
+    const mountFactory = new FakePlayMountFactory(new FakePlayClock(), {autoHandshake:true, autoReveal:true});
+    try {
+      await openPlay(root, new URL("https://play.bigsmart.cc/play"), {
+        client, mountFactory, storage: createMemoryStorageAdapter(),
+      });
+      await vi.advanceTimersByTimeAsync(400);
+      const warm = mountFactory.latestMount!;
+      warm.emitToHost("STARTED", {roundId:"early"});
+      warm.emitToHost("RESUMED", {});
+      warm.emitToHost("REPLAYED", {roundId:"early"});
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(warm.receivedFromHost.some(m => m.type === "START" ||
+        (m.type === "SET_MUTED" && !m.payload.muted))).toBe(false);
+      expect(warm.revealHistory).toEqual([{ visible: true, interactive: false }]);
+      expect(root.findOne(e => e.className === "voxa-play-shell")!.dataset.mode).toBe("browse");
+      Object.assign(doc, {visibilityState:"hidden"});
+      doc.dispatchEvent("visibilitychange");
+      expect(warm.closed).toBe(true);
+      await flushMicrotasks();
+      expect(client.postedObservations.flatMap(b => b.observations).every(o => o.activeMs === 0)).toBe(true);
+    } finally {
+      teardownPreviousSession(root);
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["saveData", "2g", "slow-2g", "hidden", "trial", "interrupted", "failures", "swipe", "next"])(
+    "gates anonymous background boot on %s", async gate => {
+      vi.useFakeTimers();
+      const { root, win, doc } = createFakeDom();
+      root.dataset.anonymous = "1";
+      const connection = win.navigator.connection;
+      if (gate === "saveData") connection.saveData = true;
+      if (gate.endsWith("2g")) connection.effectiveType = gate;
+      if (gate === "hidden") Object.assign(doc, { visibilityState:"hidden" });
+      const {entry, ...first} = makeFixtureCard(0);
+      const trial = { ...first, kind:"ugc_poster_click" as const, author:"Creator",
+        remix:{allowed:false, editableSnapshot:false} };
+      const second = { ...makeFixtureCard(1), kind:"signed_autoplay" as const };
+      const client = new FakePlayFeedClient({pages:[{
+        version:2, batchId:"gates", catalogRevision:1, nextCursor:null,
+        cards:[gate === "trial" ? trial : {...makeFixtureCard(0),kind:"signed_autoplay"}, second],
+      }]});
+      const mountFactory = new FakePlayMountFactory(new FakePlayClock());
+      const storage = createMemoryStorageAdapter();
+      if (gate === "interrupted") storage.setItem("voxa:play:unfinished", first.releaseId);
+      if (gate === "failures") storage.setItem("voxa:play:failures", "3");
+      try {
+        await openPlay(root, new URL("https://play.bigsmart.cc/play"), {client, mountFactory, storage});
+        const next = root.findOne(e => e.dataset.action === "next")!;
+        expect(next.disabled).toBe(false);
+        if (gate === "swipe") {
+          root.findOne(e => e.className === "voxa-play-viewport")!.dispatchEvent("pointerdown",
+            {pointerId:1, clientY:640, timeStamp:100});
+          win.dispatchEvent("pointerup", {pointerId:1, clientY:80, timeStamp:215});
+        } else if (gate === "next") next.click();
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(mountFactory.createdMounts.map(m => m.identity.releaseId))
+          .toEqual(["swipe", "next"].includes(gate) ? [second.releaseId] : []);
+        if (gate === "trial") {
+          expect(root.findOne(e => e.className === "voxa-play-rail")!.hidden).toBe(false);
+          expect(root.findOne(e => e.dataset.action === "replay")!.hidden).toBe(true);
+          next.click();
+          expect(root.findOne(e => e.className === "voxa-play-title")!.textContent).toBe(second.title);
+        }
+      } finally {
+        teardownPreviousSession(root);
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each(["initial", "tail", "recycle"])("bounds hanging %s requests and exposes recovery", async kind => {
+    const { root, win, doc } = createFakeDom();
+    const clock = new FakePlayClock();
+    const cursor = kind === "tail" ? await makeSignedCursor("hang") : null;
+    const cards = [makeFixtureCard(0), makeFixtureCard(1)];
+    const page = {batchId:"hang", catalogRevision:1, nextCursor:cursor, cards};
+    const requests: AbortSignal[] = [];
+    const client = new FakePlayFeedClient({pages:[], onFetchFeed:({signal}) => {
+      requests.push(signal);
+      return new Promise(() => {});
+    }});
+    const controller = new PlayFeedController({client, clock, mountFactory:new FakePlayMountFactory(clock)});
+    const view = mountPlayFeedView({root, win, doc, controller});
+    try {
+      const initial = controller.start({anonymous:true, ...(kind === "initial" ? {} : {page})});
+      const recovery = root.findOne(e => e.className === "voxa-play-paging")!;
+      if (kind !== "initial") {
+        await initial;
+        await controller.swipeNext();
+        void controller.swipeNext();
+        expect(recovery.hidden).toBe(false);
+        expect(recovery.textContent).toContain("Finding the next game");
+        await controller.swipePrev();
+        expect(requests[0]!.aborted).toBe(true);
+        expect(recovery.hidden).toBe(true);
+        await controller.swipeNext();
+        void controller.swipeNext();
+      }
+      await clock.advanceAndFlush(6999);
+      expect(requests.at(-1)!.aborted).toBe(false);
+      await clock.advanceAndFlush(1);
+      await flushMicrotasks(20);
+      expect(requests.at(-1)!.aborted).toBe(true);
+      if (kind === "initial") {
+        expect(await initial).toBe(false);
+        expect(root.findOne(e => e.className === "voxa-play-sheet")!.textContent).toContain("Feed unavailable");
+      } else {
+        expect(recovery.textContent).toContain("Could not load the next game");
+        expect(controller.getState().currentIndex).toBe(1);
+        recovery.findOne(e => e.textContent === "Retry")!.click();
+        expect(requests.at(-1)!.aborted).toBe(false);
+        recovery.findOne(e => e.textContent === "Keep current")!.click();
+        expect(requests.at(-1)!.aborted).toBe(true);
+        expect(recovery.hidden).toBe(true);
+      }
+    } finally {
+      view.destroy();
+      controller.destroy();
+    }
+  });
+
   it("keeps early taps swipeable, cancels a pending launch mid-drag and retries only the chosen generation", async () => {
     vi.useFakeTimers();
     const { root, doc, win } = createFakeDom();
@@ -279,7 +454,7 @@ describe("DOM virtualization, external control rail separation, and openPlay rou
       await controller.start();
       const play = root.findOne(el => el.dataset.action === "play")!;
       const status = root.findOne(el => el.className === "voxa-play-status-pill")!;
-      const next = root.findOne(el => el.tagName === "BUTTON" && el.textContent === "Next" && !el.dataset.action)!;
+      const next = root.findOne(el => el.dataset.action === "next")!;
       const first = mounts.latestMount!;
       vi.advanceTimersByTime(16000);
       expect([play.textContent, status.textContent]).toEqual(["Play", ""]);
@@ -289,7 +464,7 @@ describe("DOM virtualization, external control rail separation, and openPlay rou
       expect(controller.getState().navigationLocked).toBe(false);
       expect(first.receivedFromHost).toHaveLength(0);
       vi.advanceTimersByTime(999);
-      expect(play.textContent).toBe("Play");
+      expect(play.textContent).toBe("Opening");
       vi.advanceTimersByTime(1);
       expect([play.textContent, status.textContent]).toEqual(["Opening", ""]);
       vi.advanceTimersByTime(3000);
@@ -298,13 +473,20 @@ describe("DOM virtualization, external control rail separation, and openPlay rou
       first.completeBoot();
       expect(controller.getState().navigationLocked).toBe(false);
       await controller.endDrag(-350, -700, 740);
+      await clock.advanceAndFlush(175);
       expect(first.receivedFromHost.some(m => m.type === "START")).toBe(false);
       expect([play.textContent, status.textContent]).toEqual(["Play", ""]);
       vi.advanceTimersByTime(16000);
-      expect(next.hidden).toBe(true);
+      expect(next.hidden).toBe(false);
       const second = mounts.latestMount!;
       play.click();
-      vi.advanceTimersByTime(15000);
+      vi.advanceTimersByTime(10000);
+      const keepWaiting = root.findOne(el => el.textContent === "Keep waiting")!;
+      expect(keepWaiting.hidden).toBe(false);
+      keepWaiting.click();
+      expect(play.textContent).toBe("Opening");
+      expect(mounts.latestMount).toBe(second);
+      vi.advanceTimersByTime(10000);
       expect([play.textContent, status.textContent, next.hidden]).toEqual(["Retry", "", false]);
       expect(controller.getState().activeError).toBeNull();
       expect(second.closed).toBe(false);
@@ -322,7 +504,7 @@ describe("DOM virtualization, external control rail separation, and openPlay rou
       expect(retry.receivedFromHost.filter(m => m.type === "START")).toHaveLength(1);
       expect(controller.getState().navigationLocked).toBe(true);
       vi.advanceTimersByTime(16000);
-      expect(next.hidden).toBe(true);
+      expect(next.hidden).toBe(false);
     } finally {
       view.destroy();
       controller.destroy();
@@ -353,7 +535,7 @@ describe("DOM virtualization, external control rail separation, and openPlay rou
       expect(root.findOne(el => el.className === "voxa-play-status-pill")!.textContent).toBe("");
       vi.advanceTimersByTime(11000);
       expect(play.textContent).toBe("Retry");
-      expect(root.findOne(el => el.tagName === "BUTTON" && el.textContent === "Next" && !el.dataset.action)!.hidden).toBe(true);
+      expect(root.findOne(el => el.dataset.action === "next")!.disabled).toBe(true);
       mounts.latestMount!.emitToHost("CONTEXT_LOST", { recoverable: true });
       expect(controller.getState().opening).toBe(false);
       expect(root.findOne(el => el.className === "voxa-play-sheet")!.hidden).toBe(false);
@@ -388,6 +570,7 @@ describe("DOM virtualization, external control rail separation, and openPlay rou
     expect(first.closed).toBe(true);
     expect(controller.getState().iframeRevealed).toBe(true);
     win.dispatchEvent("keydown", { key: "ArrowDown" });
+    await clock.advanceAndFlush(175);
     await flushMicrotasks(30);
     expect(controller.getState().currentIndex).toBe(1);
     expect(controller.getState().iframeRevealed).toBe(true);
@@ -511,6 +694,7 @@ describe("DOM virtualization, external control rail separation, and openPlay rou
     expect(sound.getAttribute("d")).not.toBe(mutedPath);
     expect(muteBtn.getAttribute("aria-pressed")).toBe("true");
     nextBtn.click();
+    await clock.advanceAndFlush(175);
     await flushMicrotasks(12);
     expect(controller.getState().currentIndex).toBe(1);
     expect(shell.dataset.navigationLocked).toBe("false");
@@ -535,6 +719,7 @@ describe("DOM virtualization, external control rail separation, and openPlay rou
     // Swipe across 12 cards and assert virtualized DOM never exceeds 4 poster nodes!
     for (let i = 0; i < 10; i += 1) {
       await controller.swipeNext("external_rail");
+      await clock.advanceAndFlush(175);
       await flushMicrotasks();
       expect(track.children.length).toBeLessThanOrEqual(4);
       expect(mountFactory.liveMounts.size).toBe(1);
@@ -629,7 +814,7 @@ describe("DOM virtualization, external control rail separation, and openPlay rou
     teardownPreviousSession(root);
   });
 
-  it("keeps an anonymous first page inert until the visitor explicitly plays", async () => {
+  it("opens an anonymous first page immediately when Play beats the dwell timer", async () => {
     const { root } = createFakeDom();
     root.dataset.anonymous = "1";
     const clock = new FakePlayClock();
@@ -746,6 +931,7 @@ describe("DOM virtualization, external control rail separation, and openPlay rou
     await flushMicrotasks(8);
     expect(controller.getState().activeCard?.projectIdentity).toBe("proj_1");
     await controller.swipeNext("external_rail");
+    await clock.advanceAndFlush(175);
     await flushMicrotasks(8);
     expect(controller.getState().activeCard?.projectIdentity).toBe("proj_2");
     expect(nextBtn.disabled).toBe(false);
@@ -754,6 +940,7 @@ describe("DOM virtualization, external control rail separation, and openPlay rou
     await clock.advanceAndFlush(150);
     nextBtn.click();
     await flushMicrotasks(20);
+    await clock.advanceAndFlush(175);
     expect(controller.getState().status).toBe("ready");
     expect(controller.getState().currentIndex).toBe(0);
     expect(controller.getState().activeCard?.projectIdentity).toBe("proj_0");
@@ -777,7 +964,7 @@ describe("DOM virtualization, external control rail separation, and openPlay rou
     expect(controller.getState().activeCard?.projectIdentity).toBe("proj_1");
     expect(mountFactory.liveMounts.size).toBe(1);
 
-    // 4. Anonymous /play inert poster also auto-recycles when unseen pool is exhausted instead of falling into empty state.
+    // 4. Anonymous /play poster also auto-recycles when unseen pool is exhausted instead of falling into empty state.
     const anonDom = createFakeDom();
     anonDom.root.dataset.anonymous = "1";
     const anonClient = new FakePlayFeedClient({
@@ -967,6 +1154,7 @@ describe("DOM virtualization, external control rail separation, and openPlay rou
 
     // Next attempt hits 400 expired cursor -> clears stale cursor, recovers via fresh start, and advances to card #9!
     expect(await expController.swipeNext("external_rail")).toBe(true);
+    await clock.advanceAndFlush(175);
     await flushMicrotasks(12);
     expect(expController.getState().currentIndex).toBe(8);
     expect(expController.getState().activeCard?.releaseId).toBe(cards9[8]!.releaseId);
@@ -974,7 +1162,7 @@ describe("DOM virtualization, external control rail separation, and openPlay rou
     expController.destroy();
   });
 
-  it("rotates past current project on unseen refreshFeed, preserves monotonic seq across passes/reloads, and keeps anonymous multi-page inert", async () => {
+  it("rotates past current project on unseen refreshFeed, preserves monotonic seq across passes/reloads, and keeps anonymous multi-page resolution mount-free", async () => {
     const clock = new FakePlayClock();
     const storage = createMemoryStorageAdapter();
     const cards2 = [makeFixtureCard(0), makeFixtureCard(1)];
@@ -1017,6 +1205,7 @@ describe("DOM virtualization, external control rail separation, and openPlay rou
 
     // Swipe to proj_0 on pass 2 and actively play for 5s -> MUST emit seq=2, activeMs=5000 (not reset to seq=1)!
     await controller.swipeNext("external_rail");
+    await clock.advanceAndFlush(175);
     await flushMicrotasks(10);
     expect(controller.getState().activeCard?.projectIdentity).toBe("proj_0");
     controller.enterPlay();
@@ -1106,6 +1295,7 @@ describe("DOM virtualization, external control rail separation, and openPlay rou
     await raceController.start();
     await flushMicrotasks(8);
     await raceController.swipeNext("external_rail");
+    await clock.advanceAndFlush(175);
     await flushMicrotasks(8);
     expect(raceController.getState().activeCard?.projectIdentity).toBe("proj_1");
 
@@ -1226,6 +1416,7 @@ describe("DOM virtualization, external control rail separation, and openPlay rou
       for (let i = 0; i < 7; i += 1) {
         await tailController.swipeNext("external_rail");
       }
+      await clock.advanceAndFlush(175);
       tailController.updateNetworkHealth({ hidden: false });
       expect(tailController.getState().activeCard?.projectIdentity).toBe("proj_7");
 

@@ -37,6 +37,7 @@ describe("Single-active mount invariant, generation state machine, and forced te
     expect(mountFactory.liveMounts.size).toBe(0);
 
     await controller.swipeNext("external_rail");
+    await clock.advanceAndFlush(175);
     expect(mountFactory.latestMount?.identity.releaseId).toBe(cards[1]!.releaseId);
     expect(storage.getItem("voxa:play:failures")).toBe("3");
     expect(storage.getItem("voxa:play:unfinished")).toBe(cards[1]!.releaseId);
@@ -63,8 +64,10 @@ describe("Single-active mount invariant, generation state machine, and forced te
     await controller.start();
     expect(controller.getState().activeError?.code).toBe("BOOT_INTERRUPTED");
     await controller.swipeNext("programmatic");
+    await clock.advanceAndFlush(175);
     expect(mountFactory.createdMounts).toHaveLength(0);
     await controller.swipeNext("gesture");
+    await clock.advanceAndFlush(175);
     expect(client.fetchFeedCalls.at(-1)?.includeSeen).toBe(true);
     expect(mountFactory.createdMounts).toHaveLength(1);
     expect(mountFactory.latestMount?.identity.releaseId).toBe(cards[0]!.releaseId);
@@ -155,6 +158,7 @@ describe("Single-active mount invariant, generation state machine, and forced te
       expect(mountFactory.liveMounts.size).toBeLessThanOrEqual(1);
     }
     await flushMicrotasks(20);
+    await clock.advanceAndFlush(175);
 
     const state = controller.getState();
     const diagnostics = controller.getDiagnostics();
@@ -223,6 +227,7 @@ describe("Single-active mount invariant, generation state machine, and forced te
     // Crossing snap threshold commits swipe and boots card 1 with bumped generation.
     controller.beginDrag(0);
     await controller.endDrag(-300, -700, 800);
+    await clock.advanceAndFlush(175);
     await flushMicrotasks();
     expect(controller.getState().currentIndex).toBe(1);
     expect(controller.getState().activeMount?.generation).toBe(2);
@@ -259,6 +264,7 @@ describe("Single-active mount invariant, generation state machine, and forced te
 
     // Swipe to B (gen 2)
     await controller.swipeNext("gesture");
+    await clock.advanceAndFlush(175);
     const mountB = mountFactory.latestMount!;
     expect(mountB.identity.releaseId).toBe(failureFixtures.lateCallback.visits[1]);
     expect(mountB.identity.generation).toBe(2);
@@ -266,6 +272,7 @@ describe("Single-active mount invariant, generation state machine, and forced te
 
     // Swipe back to A (gen 3)
     await controller.swipePrev("gesture");
+    await clock.advanceAndFlush(175);
     const mountA2 = mountFactory.latestMount!;
     expect(mountA2.identity.releaseId).toBe(failureFixtures.lateCallback.visits[2]);
     expect(mountA2.identity.generation).toBe(3);
@@ -321,10 +328,12 @@ describe("Single-active mount invariant, generation state machine, and forced te
     });
 
     const pendingSwipeB = controller.swipeNext("gesture");
+    await clock.advanceAndFlush(175);
     await flushMicrotasks();
     // Swipe back to A before B's createMount finishes
     mountFactory.setReleaseBehavior(cards[0]!.releaseId, { autoHandshake: true, autoReveal: true });
     await controller.swipePrev("gesture");
+    await clock.advanceAndFlush(175);
     await flushMicrotasks();
 
     // Now resolve the stale B mount creation
@@ -417,6 +426,7 @@ describe("Single-active mount invariant, generation state machine, and forced te
 
     // Advance to Card 2, then swipe back: Card 2 emits audible on TEARDOWN -> immediate destroy BEFORE 300ms deadline!
     await controller.swipeNext("external_rail");
+    await clock.advanceAndFlush(175);
     await flushMicrotasks();
     const mount2 = mountFactory.latestMount!;
     expect(mount2.identity.releaseId).toBe(cards[2]!.releaseId);
@@ -472,6 +482,7 @@ describe("Single-active mount invariant, generation state machine, and forced te
 
     // Card 1 never sends FIRST_FRAME / INPUT_READY -> hits bootTimeoutMs and offers Retry / Next Game
     await controller.swipeNext("gesture");
+    await clock.advanceAndFlush(175);
     const mount1 = mountFactory.latestMount!;
     expect(controller.getState().iframeRevealed).toBe(false);
 
@@ -484,6 +495,114 @@ describe("Single-active mount invariant, generation state machine, and forced te
     expect(controller.getState().activeError?.code).toBe("BOOT_TIMEOUT");
     expect(controller.getState().activeError?.recoverable).toBe(true);
 
+    controller.destroy();
+  });
+
+  it("destroys pre-handshake frames immediately and boots only the fifth settled target", async () => {
+    const clock = new FakePlayClock();
+    const cards = Array.from({length:6}, (_, i) => makeFixtureCard(i));
+    const client = new FakePlayFeedClient({pages:[{batchId:"rapid",catalogRevision:1,nextCursor:null,cards}]});
+    const mountFactory = new FakePlayMountFactory(clock);
+    const controller = new PlayFeedController({clock, client, mountFactory});
+    await controller.start();
+    const skipped = mountFactory.latestMount!;
+    const before = clock.now();
+    for (let i = 1; i <= 5; i++) {
+      const nav = controller.swipeNext("external_rail");
+      expect(controller.getState().activeCard?.releaseId).toBe(cards[i]!.releaseId);
+      expect(skipped.destroyedAtMs).toBe(before);
+      expect(skipped.receivedFromHost).toEqual([]);
+      await nav;
+      await clock.advanceAndFlush(140);
+      expect(mountFactory.liveMounts.size).toBe(0);
+    }
+    await clock.advanceAndFlush(35);
+    expect(mountFactory.createdMounts.map(m => m.identity.releaseId)).toEqual([cards[0]!.releaseId, cards[5]!.releaseId]);
+    expect(mountFactory.maxConcurrentLiveMounts).toBe(1);
+    controller.destroy();
+  });
+
+  it.each(["play","blur","hidden","cancel","swipe"])("binds a single mid-teardown Play to the target through %s", async action => {
+    const clock = new FakePlayClock();
+    const cards = [0,1,2].map(i => makeFixtureCard(i));
+    const client = new FakePlayFeedClient({pages:[{batchId:"intent",catalogRevision:1,nextCursor:null,cards}]});
+    const mountFactory = new FakePlayMountFactory(clock,{ignoreTeardown:true});
+    const controller = new PlayFeedController({clock,client,mountFactory});
+    await controller.start();
+    const previous = mountFactory.latestMount!;
+    const before = clock.now();
+    previous.completeBoot();
+    await controller.swipeNext();
+    expect(previous.closed).toBe(false);
+    expect(previous.revealHistory.at(-1)).toEqual({visible:false,interactive:false});
+    expect(controller.getState().phase).toBe("tearing_down");
+    expect(await controller.requestReplay()).toBe(false);
+    expect(controller.enterPlay()).toBe(true);
+    expect(controller.enterPlay()).toBe(true);
+    expect(controller.getState().opening).toBe(true);
+    expect(mountFactory.createdMounts).toHaveLength(1);
+    if (action === "blur") controller.handleWindowBlur();
+    if (action === "hidden") controller.handleVisibilityChange(true);
+    if (action === "cancel") controller.cancelOpening();
+    if (action === "swipe") await controller.swipeNext();
+    previous.emitToHost("DISPOSED", {});
+    await flushMicrotasks();
+    if (action === "play") {
+      expect(clock.now()).toBe(before);
+      expect(mountFactory.createdMounts).toHaveLength(2);
+    }
+    await clock.advanceAndFlush(200);
+    expect(previous.closed).toBe(true);
+    if (action === "cancel") expect(mountFactory.liveMounts.size).toBe(0);
+    else {
+      const current = mountFactory.latestMount!;
+      expect(current.identity.releaseId).toBe(cards[action==="swipe"?2:1]!.releaseId);
+      current.completeBoot();
+      expect(current.receivedFromHost.filter(m => m.type === "START")).toHaveLength(action === "play" ? 1 : 0);
+    }
+    expect(controller.getState().opening).toBe(false);
+    expect(mountFactory.maxConcurrentLiveMounts).toBe(1);
+    controller.destroy();
+  });
+
+  it.each(["success","ineligible","rejected","superseded"])("refreshes the same eligible release only once on outer failure (%s)", async result => {
+    const clock = new FakePlayClock();
+    const first = makeFixtureCard(0);
+    const fresh = makeFixtureCard(0,{candidateId:"renewed",ticket:"fresh_"+ "a".repeat(30)});
+    const page = {batchId:"initial",catalogRevision:1,nextCursor:null,cards:[first,makeFixtureCard(1)]};
+    const client = new FakePlayFeedClient({pages:[],onFetchFeed:params=>{
+      expect(params.refreshReleaseId).toBe(first.releaseId);
+      expect(params.includeSeen).toBe(true);
+      return {...page,batchId:"renewal",cards:result==="ineligible"?[]:[fresh]};
+    }});
+    const mountFactory = new FakePlayMountFactory(clock);
+    const controller = new PlayFeedController({clock,client,mountFactory});
+    await controller.start({page});
+    controller.enterPlay();
+    const unavailable = {code:"MOUNT_UNAVAILABLE",recoverable:false,cause:"resource_error" as const};
+    mountFactory.latestMount!.emitTransportError(unavailable);
+    if (result === "superseded") await controller.swipeNext();
+    await flushMicrotasks(20);
+    if (result === "ineligible" || result === "superseded") {
+      expect(mountFactory.createdMounts).toHaveLength(1);
+      if (result === "ineligible") expect(controller.getState().activeError?.recoverable).toBe(false);
+      else expect(controller.getState().activeCard?.releaseId).toBe(page.cards[1]!.releaseId);
+    } else {
+      const retry = mountFactory.latestMount!;
+      expect(retry.mountUrl).toContain("batchId=renewal");
+      expect(retry.mountUrl).toContain("ticket="+fresh.ticket);
+      if (result === "success") {
+        retry.completeBoot();
+        expect(retry.receivedFromHost.filter(m=>m.type==="START")).toHaveLength(1);
+      } else {
+        retry.emitTransportError(unavailable);
+        await controller.retryCurrentCard();
+        expect(controller.getState().activeError?.recoverable).toBe(false);
+        expect(mountFactory.liveMounts.size).toBe(0);
+      }
+    }
+    expect(client.fetchFeedCalls).toHaveLength(1);
+    expect(mountFactory.maxConcurrentLiveMounts).toBe(1);
     controller.destroy();
   });
 });

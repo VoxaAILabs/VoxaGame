@@ -11,6 +11,8 @@ import {
 } from "@pressmake/cloud-contract";
 import type { PlayDeclarations, VoxaPlayMessageType } from "@pressmake/protocol/play";
 import {
+  boundedFeedRequest,
+  FEED_TIMEOUT_MS,
   MAX_EMPTY_FEED_CURSOR_HOPS,
   fetchNonEmptyFeedPage,
   presentationQuery,
@@ -27,7 +29,7 @@ import {
   saveRemixReturnAnchor,
   type PlayRecoveryPlan,
 } from "./persistence.js";
-import { PlayPrefetchManager, type PrefetchManagerStats } from "./prefetch-manager.js";
+import { getPrefetchDisabledReason, PlayPrefetchManager, type PrefetchManagerStats } from "./prefetch-manager.js";
 import {
   createPlayChallenge,
   createPlayId,
@@ -60,7 +62,9 @@ import {
   type PlayVirtualizedSlot,
 } from "./types.js";
 
-export const DEFAULT_TEARDOWN_TIMEOUT_MS = 400;
+export const DEFAULT_TEARDOWN_TIMEOUT_MS = 180;
+const SETTLE_MS = 175;
+const ANONYMOUS_DWELL_MS = 375;
 // One cold start includes fetching the scene and compiling its first frame.
 export const DEFAULT_BOOT_TIMEOUT_MS = 60_000;
 export const DEFAULT_MAX_RETRIES_PER_RELEASE = 2;
@@ -68,6 +72,7 @@ export const DEFAULT_MAX_RETRIES_PER_RELEASE = 2;
 const SNAP_DISTANCE_RATIO = 0.22;
 const SNAP_VELOCITY_PX_PER_SEC = 480;
 
+type FeedRequest = { readonly signal: AbortSignal; readonly deadline: number };
 type StateListener = (state: PlayFeedControllerState) => void;
 
 export interface PlayControllerDiagnostics {
@@ -141,7 +146,13 @@ export class PlayFeedController {
   private firstFrameReceived = false;
   private inputReadyReceived = false;
   private iframeRevealed = false;
-  private pendingPlay: { mount: PlayReleaseMountIdentity; mode: "instant" | "title" } | null = null;
+  private dwellTimer: unknown = null;
+  private anonymousPoster = false;
+  private silentWarm = false;
+  private settleNow: (() => void) | null = null;
+  private ticketRefresh: AbortController | null = null;
+  private readonly refreshedCards = new WeakSet<PlayFeedCard>();
+  private pendingPlay: { card: PlayFeedCard; navigation: number; mode: "instant" | "title" } | null = null;
   private pendingReplayConfirmation = false;
 
   private audioPreferredUnmuted: boolean;
@@ -165,7 +176,8 @@ export class PlayFeedController {
   private shareFeedback: string | null = null;
   private shareFeedbackTimer: unknown = null;
   private lastRemixIntent: PlayRemixIntent | null = null;
-  private feedFetchAbort: AbortController | null = null;
+  private feedFetchAbort = new AbortController();
+  private nextPageStatus: PlayFeedControllerState["nextPageStatus"] = "idle";
   private destroyed = false;
 
   constructor(options: PlayFeedControllerOptions) {
@@ -274,6 +286,7 @@ export class PlayFeedController {
       hasMore: this.hasMore,
       canRecycle: this.canRecycle,
       loadingNextPage: this.loadingNextPage,
+      nextPageStatus: this.nextPageStatus,
       swipeDirection: this.swipeDirection,
       dragOffsetPx: this.dragOffsetPx,
       isDragging: this.isDragging,
@@ -287,7 +300,8 @@ export class PlayFeedController {
       firstFrameReceived: this.firstFrameReceived,
       inputReadyReceived: this.inputReadyReceived,
       iframeRevealed: this.iframeRevealed,
-      opening: this.pendingPlay !== null && this.pendingPlay.mount === this.activeIdentity,
+      silentWarm: this.silentWarm,
+      opening: this.pendingPlay !== null && this.pendingPlay.card === activeCard && this.pendingPlay.navigation === this.navigationEpoch,
       audioPreferredUnmuted: this.audioPreferredUnmuted,
       audioState: this.audioState,
       showAudioUnlockPill: this.showAudioUnlockPill,
@@ -328,6 +342,7 @@ export class PlayFeedController {
 
   async start(
     params: {
+      readonly anonymous?: boolean;
       readonly resumeFromStorage?: boolean;
       readonly page?: PlayFeedPage;
       readonly targetReleaseId?: string;
@@ -338,6 +353,8 @@ export class PlayFeedController {
     } = {},
   ): Promise<boolean> {
     if (this.destroyed) return false;
+    this.anonymousPoster = !!params.anonymous;
+    const request = this.beginFeedRequest();
     this.status = "loading";
     this.feedErrorMessage = null;
     this.includeSeen = Boolean(params.includeSeen);
@@ -366,7 +383,7 @@ export class PlayFeedController {
         pageHint && !mismatched && !storedCheckpoint ? PlayFeedPageSchema.parse(pageHint) : undefined;
       const resolved = await fetchNonEmptyFeedPage({
         fetchPage: (cursor, includeSeen, afterProject) =>
-          this.fetchFeedPage(cursor, cursor === initialCursor ? desiredReleaseId : undefined, includeSeen, afterProject),
+          this.fetchFeedPage(request, cursor, cursor === initialCursor ? desiredReleaseId : undefined, includeSeen, afterProject),
         ...(parsedHint ? { initialPage: parsedHint } : {}),
         startCursor: initialCursor,
         includeSeen: this.includeSeen,
@@ -374,7 +391,7 @@ export class PlayFeedController {
         allowRecycleFallback: true,
         onCursorReset: () => clearRecoveryCheckpoint(this.checkpoints),
       });
-      if (this.destroyed || epoch !== this.profileEpoch) return false;
+      if (this.destroyed || epoch !== this.profileEpoch || request.signal.aborted) return false;
 
       this.includeSeen = resolved.includeSeen;
       this.recycleAfterProject = resolved.includeSeen ? resolved.afterProject : null;
@@ -414,20 +431,67 @@ export class PlayFeedController {
 
       this.currentIndex = targetIdx;
       this.status = "ready";
-      this.emit();
+      if (this.anonymousPoster) {
+        this.emit();
+        if (!params.userRefresh && this.canWarmPoster()) {
+          this.dwellTimer = this.clock.setTimeout(() => {
+            this.dwellTimer = null;
+            if (!this.canWarmPoster()) return;
+            this.silentWarm = true;
+            void this.activateCardAt(this.currentIndex, "boot");
+          }, ANONYMOUS_DWELL_MS);
+        }
+        return true;
+      }
       await this.activateCardAt(targetIdx, "boot", {
         userRequested: params.userRefresh === true,
         playOnReady: params.playCandidateId === this.cards[targetIdx]!.candidateId,
       });
       return true;
     } catch (err) {
-      if (this.destroyed || epoch !== this.profileEpoch) return false;
+      if (this.destroyed || epoch !== this.profileEpoch || request.signal.aborted) return false;
       this.status = "error";
       this.feedErrorMessage =
         err instanceof Error ? err.message : "Unable to load play feed right now.";
       this.emit();
       return false;
     }
+  }
+
+  private canWarmPoster(): boolean {
+    const card = this.cards[this.currentIndex];
+    return this.anonymousPoster && !this.destroyed && !!card && card.kind !== "ugc_poster_click" &&
+      this.windowFocused && !this.isDragging && !this.activeError && !this.interrupted &&
+      this.consecutiveFailures === 0 && !getPrefetchDisabledReason(false, this.networkHealth);
+  }
+
+  private clearDwell(): void {
+    if (this.dwellTimer !== null) this.clock.clearTimeout(this.dwellTimer);
+    this.dwellTimer = null;
+  }
+
+  private cancelScheduledBoot(): void {
+    this.clearDwell();
+    this.settleNow?.();
+    this.ticketRefresh?.abort();
+    this.ticketRefresh = null;
+    this.silentWarm = false;
+    this.pendingPlay = null;
+  }
+
+  cancelOpening(): void {
+    if (!this.pendingPlay && !this.silentWarm) return;
+    this.generation++;
+    this.navigationEpoch++;
+    this.cancelScheduledBoot();
+    this.clearBootTimer();
+    this.hardDisposeActiveHandle("user_exit");
+    this.options.storage?.removeItem(this.pendingKey);
+    this.telemetry.leaveCard();
+    this.iframeRevealed = this.firstFrameReceived = this.inputReadyReceived = false;
+    this.phase = "idle";
+    this.prefetch.abortAll();
+    this.emit();
   }
 
   async recoverFromContentProcessTermination(
@@ -467,6 +531,9 @@ export class PlayFeedController {
     const checkpoint = stored ?? fallbackCheckpoint;
     if (!checkpoint) return null;
 
+    this.cancelScheduledBoot();
+    this.abortPagination();
+    const request = this.beginFeedRequest();
     const plan = createRecoveryPlanFromCheckpoint(checkpoint, cause);
     this.navigationEpoch += 1;
     this.generation = Math.max(this.generation, plan.previousGeneration);
@@ -485,14 +552,14 @@ export class PlayFeedController {
     try {
       const resolved = await fetchNonEmptyFeedPage({
         fetchPage: (cursor, includeSeen, afterProject) =>
-          this.fetchFeedPage(cursor, plan.releaseId, includeSeen, afterProject),
+          this.fetchFeedPage(request, cursor, plan.releaseId, includeSeen, afterProject),
         startCursor: plan.cursor,
         includeSeen: this.includeSeen,
         afterProject: this.includeSeen ? this.recycleAfterProject : null,
         allowRecycleFallback: true,
         onCursorReset: () => clearRecoveryCheckpoint(this.checkpoints),
       });
-      if (epoch !== this.profileEpoch || this.destroyed) return null;
+      if (epoch !== this.profileEpoch || this.destroyed || request.signal.aborted) return null;
       this.includeSeen = resolved.includeSeen;
       this.recycleAfterProject = resolved.includeSeen ? resolved.afterProject : null;
       this.lastRequestCursor = resolved.lastRequestCursor;
@@ -514,7 +581,7 @@ export class PlayFeedController {
       await this.activateCardAt(this.currentIndex, cause, { restoredGeneration: plan.restoredGeneration });
       return plan;
     } catch {
-      if (epoch !== this.profileEpoch || this.destroyed) return null;
+      if (epoch !== this.profileEpoch || this.destroyed || request.signal.aborted) return null;
       this.status = "error";
       this.feedErrorMessage = "Recovered session could not reload the feed.";
       this.emit();
@@ -595,38 +662,43 @@ export class PlayFeedController {
     if (this.mode === "play" && source !== "external_rail" && source !== "programmatic") {
       return false;
     }
-    // Revoke the tap before waiting for a cursor page or a recycled pass.
+    if (this.nextPageStatus === "loading" || this.status !== "ready") return false;
+    this.clearDwell();
     this.cancelPendingPlay();
     const startProfileEpoch = this.profileEpoch;
     const startNavEpoch = this.navigationEpoch;
-    const startGeneration = this.generation;
     const startMode = this.mode;
     const startProject = this.cards[this.currentIndex]?.projectIdentity ?? null;
     const isStaleAdvance = () =>
       this.destroyed ||
       this.profileEpoch !== startProfileEpoch ||
       this.navigationEpoch !== startNavEpoch ||
-      this.generation !== startGeneration ||
       this.cards[this.currentIndex]?.projectIdentity !== startProject ||
       (startMode !== "play" && this.mode === "play");
 
     if (this.currentIndex >= this.cards.length - 1) {
+      const deadline = this.clock.now() + FEED_TIMEOUT_MS;
+      if (this.mode === "play") this.exitPlay();
+      this.nextPageStatus = "loading";
+      this.emit();
       if (this.pendingNextPagePromise) {
         await this.pendingNextPagePromise;
       } else if (this.hasMore && !this.loadingNextPage) {
         await this.fetchNextPage();
       }
-      if (isStaleAdvance()) return false;
+      if (isStaleAdvance() || this.nextPageStatus !== "loading") return false;
       if (this.currentIndex >= this.cards.length - 1) {
         if (!this.hasMore && !this.loadingNextPage && this.canRecycle && this.cards.length > 0) {
           return this.fetchRecycledPass(source, {
+            deadline,
             startProfileEpoch,
             startNavEpoch,
-            startGeneration,
             startMode,
             startProject,
           });
         }
+        this.nextPageStatus = "idle";
+        this.emit();
         return false;
       }
     }
@@ -653,7 +725,10 @@ export class PlayFeedController {
       return false;
     }
 
-    this.cancelPendingPlay();
+    if (targetIndex < this.currentIndex) this.abortPagination();
+    this.nextPageStatus = "idle";
+    this.anonymousPoster = false;
+    this.cancelScheduledBoot();
     this.navigationEpoch += 1;
     this.swipeDirection = targetIndex >= this.currentIndex ? 1 : -1;
     this.isDragging = false;
@@ -680,7 +755,8 @@ export class PlayFeedController {
 
   private startPendingPlay(): void {
     const pending = this.pendingPlay;
-    if (pending && pending.mount === this.activeIdentity && this.iframeRevealed && !this.isDragging) {
+    if (pending && pending.card === this.cards[this.currentIndex] &&
+        pending.navigation === this.navigationEpoch && this.iframeRevealed && !this.isDragging) {
       this.enterPlay(pending.mode);
     }
   }
@@ -688,17 +764,20 @@ export class PlayFeedController {
   enterPlay(requestedMode: "title" | "instant" = "title"): boolean {
     if (this.destroyed) return false;
     const card = this.cards[this.currentIndex];
-    if (!card || !this.activeIdentity || !this.activeSession) return false;
-    if (
-      this.phase === "error" ||
-      this.phase === "context_lost" ||
-      this.phase === "tearing_down"
-    ) {
-      return false;
+    if (!card || card.kind === "ugc_poster_click" || this.networkHealth.hidden ||
+        this.status !== "ready" || this.activeError || this.mode === "play") return false;
+    this.anonymousPoster = false;
+    this.silentWarm = false;
+    this.clearDwell();
+    if (this.loadingNextPage || this.nextPageStatus !== "idle") this.keepCurrent();
+    if (this.phase === "idle" && !this.activeIdentity && !this.settleNow && !this.pendingPlay) {
+      void this.activateCardAt(this.currentIndex, "boot", { userRequested: true, playOnReady: true });
+      return true;
     }
-
     if (!this.iframeRevealed || this.isDragging) {
-      this.pendingPlay ??= { mount: this.activeIdentity, mode: requestedMode };
+      this.pendingPlay ??= { card, navigation: this.navigationEpoch, mode: requestedMode };
+      this.settleNow?.();
+      this.refreshPrefetchWindow();
       this.emit();
       return true;
     }
@@ -706,6 +785,7 @@ export class PlayFeedController {
     this.pendingPlay = null;
     this.navigationEpoch += 1;
     this.telemetry.markFirstInput(card);
+    this.persistCheckpoint();
     this.mode = "play";
     this.isDragging = false;
     this.dragOffsetPx = 0;
@@ -753,6 +833,8 @@ export class PlayFeedController {
 
   exitPlay(): void {
     if (this.destroyed) return;
+    this.abortPagination();
+    if (this.pendingPlay) return this.cancelOpening();
     this.telemetry.stopActivePlay();
     this.muteEnforced = true;
     this.sendToActiveMount("SET_MUTED", { muted: true });
@@ -773,16 +855,14 @@ export class PlayFeedController {
     const card = this.cards[this.currentIndex];
     if (!card || !this.activeMountHandle || !this.activeSession) return false;
     if (this.phase !== "paused" && this.phase !== "revealed") return false;
+    if (this.nextPageStatus !== "idle") this.keepCurrent();
+    if (this.phase === "revealed") return this.enterPlay();
 
     this.navigationEpoch += 1;
     this.telemetry.markFirstInput(card);
     this.mode = "play";
     this.refreshPrefetchWindow();
     this.activeMountHandle.setRevealState(this.iframeRevealed, true);
-
-    if (this.phase === "revealed") {
-      return this.enterPlay();
-    }
 
     this.sendToActiveMount("RESUME", {});
     if (this.audioPreferredUnmuted) {
@@ -797,7 +877,8 @@ export class PlayFeedController {
   }
 
   async requestReplay(): Promise<boolean> {
-    if (this.destroyed) return false;
+    if (this.destroyed || !this.iframeRevealed || this.nextPageStatus === "loading" || this.networkHealth.hidden) return false;
+    this.anonymousPoster = this.silentWarm = false;
     const card = this.cards[this.currentIndex];
     if (!card || card.kind === "ugc_poster_click") return false;
 
@@ -830,8 +911,9 @@ export class PlayFeedController {
     if (this.destroyed) return;
     const card = this.cards[this.currentIndex];
     if (!card) return;
+    if (this.ticketRefresh || this.activeError?.recoverable === false) return;
     this.activeError = null;
-    await this.activateCardAt(this.currentIndex, "user_exit", { playOnReady: this.pendingPlay !== null });
+    await this.activateCardAt(this.currentIndex, "user_exit", { userRequested: true, playOnReady: this.pendingPlay !== null });
   }
 
   toggleMute(): void {
@@ -847,7 +929,7 @@ export class PlayFeedController {
       this.muteEnforced = true;
       this.showAudioUnlockPill = false;
       this.sendToActiveMount("SET_MUTED", { muted: true });
-    } else if (!this.networkHealth.hidden && this.windowFocused) {
+    } else if (!this.networkHealth.hidden && this.windowFocused && !this.silentWarm) {
       this.muteEnforced = false;
       this.sendToActiveMount("SET_MUTED", { muted: false });
     }
@@ -856,7 +938,7 @@ export class PlayFeedController {
   }
 
   requestAudioUnlock(): void {
-    if (this.destroyed || this.networkHealth.hidden) return;
+    if (this.destroyed || this.networkHealth.hidden || this.silentWarm) return;
     this.audioPreferredUnmuted = true;
     saveAudioPreference(this.options.storage, true);
     this.muteEnforced = false;
@@ -925,6 +1007,9 @@ export class PlayFeedController {
     const card = this.cards[this.currentIndex];
     if (!card || !card.remix.allowed) return null;
 
+    this.abortPagination();
+    this.clearDwell();
+    if (this.pendingPlay || this.silentWarm) this.cancelOpening();
     // Pause current run cleanly and revoke input/audio before navigating to /create.
     this.telemetry.stopActivePlay();
     this.muteEnforced = true;
@@ -982,11 +1067,13 @@ export class PlayFeedController {
   async updateDeviceProfile(profile: PlayDeviceProfile): Promise<void> {
     if (this.destroyed || this.deviceProfile === profile) return;
     const epoch = ++this.profileEpoch;
+    const anonymous = this.anonymousPoster;
     this.navigationEpoch += 1;
     this.generation += 1;
     this.initialPage = undefined;
     this.clearBootTimer();
-    this.feedFetchAbort?.abort();
+    this.abortPagination();
+    this.cancelScheduledBoot();
     this.prefetch.destroy();
     this.telemetry.stopActivePlay();
     this.telemetry.sealPendingBatches(this.batchId);
@@ -1018,7 +1105,7 @@ export class PlayFeedController {
     this.telemetry.setForegroundState(this.windowFocused && !this.networkHealth.hidden);
     this.emit();
     await teardown;
-    if (!this.destroyed && this.profileEpoch === epoch) await this.start();
+    if (!this.destroyed && this.profileEpoch === epoch) await this.start({ anonymous });
   }
 
   updateNetworkHealth(patch: Partial<PlayNetworkHealth>): void {
@@ -1026,6 +1113,7 @@ export class PlayFeedController {
       ...this.networkHealth,
       ...patch,
     };
+    if (this.silentWarm && !this.canWarmPoster()) this.cancelOpening();
     this.refreshPrefetchWindow();
     this.emit();
   }
@@ -1037,6 +1125,8 @@ export class PlayFeedController {
       hidden,
     };
     if (hidden) {
+      this.clearDwell();
+      if (this.silentWarm) this.cancelOpening();
       this.pendingPlay = null;
       this.telemetry.setForegroundState(false);
       this.muteEnforced = true;
@@ -1059,6 +1149,8 @@ export class PlayFeedController {
 
   handleWindowBlur(): void {
     if (this.destroyed) return;
+    this.clearDwell();
+    if (this.silentWarm) this.cancelOpening();
     this.pendingPlay = null;
     this.windowFocused = false;
     this.telemetry.setForegroundState(false);
@@ -1081,6 +1173,9 @@ export class PlayFeedController {
 
   handlePageHide(): void {
     if (this.destroyed) return;
+    this.clearDwell();
+    this.abortPagination();
+    if (this.silentWarm) this.cancelOpening();
     this.pendingPlay = null;
     this.networkHealth = { ...this.networkHealth, hidden: true };
     this.telemetry.setForegroundState(false);
@@ -1112,6 +1207,25 @@ export class PlayFeedController {
     return this.telemetry.flush(this.batchId, { keepalive });
   }
 
+  private beginFeedRequest(deadline = this.clock.now() + FEED_TIMEOUT_MS) {
+    this.feedFetchAbort.abort();
+    this.feedFetchAbort = new AbortController();
+    return { signal: this.feedFetchAbort.signal, deadline };
+  }
+
+  private abortPagination(): void {
+    this.feedFetchAbort.abort();
+    this.loadingNextPage = false;
+    this.pendingNextPagePromise = null;
+    this.nextPageStatus = "idle";
+  }
+
+  keepCurrent(): void {
+    if (this.nextPageStatus === "loading") this.navigationEpoch++;
+    this.abortPagination();
+    this.emit();
+  }
+
   async fetchNextPage(): Promise<boolean> {
     if (this.destroyed || !this.hasMore) return false;
     if (this.pendingNextPagePromise) return this.pendingNextPagePromise;
@@ -1129,6 +1243,7 @@ export class PlayFeedController {
   private async runFetchNextPage(): Promise<boolean> {
     if (this.destroyed || this.loadingNextPage || !this.hasMore) return false;
     const epoch = this.profileEpoch;
+    const request = this.beginFeedRequest();
     this.loadingNextPage = true;
     this.emit();
     try {
@@ -1146,7 +1261,7 @@ export class PlayFeedController {
         hops += 1;
         const resolved = await fetchNonEmptyFeedPage({
           fetchPage: (cursor, includeSeen, afterProject) =>
-            this.fetchFeedPage(cursor, undefined, includeSeen, afterProject),
+            this.fetchFeedPage(request, cursor, undefined, includeSeen, afterProject),
           startCursor: cursorBefore,
           includeSeen: this.includeSeen,
           afterProject: this.includeSeen ? this.recycleAfterProject : null,
@@ -1154,7 +1269,7 @@ export class PlayFeedController {
           expectedBatchId: this.batchId,
           onCursorReset: () => clearRecoveryCheckpoint(this.checkpoints),
         });
-        if (this.destroyed || epoch !== this.profileEpoch) return false;
+        if (this.destroyed || epoch !== this.profileEpoch || request.signal.aborted) return false;
         this.lastRequestCursor = resolved.lastRequestCursor;
         if (resolved.restartedFromFresh && resolved.page.batchId !== this.batchId) {
           this.telemetry.sealPendingBatches(this.batchId);
@@ -1175,7 +1290,8 @@ export class PlayFeedController {
       this.emit();
       return totalAdded > 0;
     } catch {
-      if (epoch !== this.profileEpoch || this.destroyed) return false;
+      if (epoch !== this.profileEpoch || this.destroyed || request.signal.aborted) return false;
+      if (this.nextPageStatus === "loading") this.nextPageStatus = "error";
       this.loadingNextPage = false;
       this.emit();
       return false;
@@ -1186,8 +1302,10 @@ export class PlayFeedController {
     if (this.destroyed) return false;
     const previousProject = this.cards[this.currentIndex]?.projectIdentity;
     this.navigationEpoch += 1;
+    this.generation++;
     this.clearBootTimer();
-    this.feedFetchAbort?.abort();
+    this.abortPagination();
+    this.cancelScheduledBoot();
     this.prefetch.abortAll();
     this.telemetry.leaveCard();
     this.telemetry.sealPendingBatches(this.batchId);
@@ -1214,6 +1332,7 @@ export class PlayFeedController {
     return this.start({
       resumeFromStorage: false,
       userRefresh: true,
+      anonymous: this.anonymousPoster,
       ...(previousProject ? { afterProject: previousProject } : {}),
     });
   }
@@ -1228,8 +1347,8 @@ export class PlayFeedController {
       this.clock.clearTimeout(this.shareFeedbackTimer);
       this.shareFeedbackTimer = null;
     }
-    this.feedFetchAbort?.abort();
-    this.feedFetchAbort = null;
+    this.abortPagination();
+    this.cancelScheduledBoot();
     this.activeMountAbort?.abort();
     this.activeMountAbort = null;
     this.forceFinishPendingTeardown?.("destroy");
@@ -1256,7 +1375,9 @@ export class PlayFeedController {
         ? Math.max(this.generation + 1, options.restoredGeneration)
         : this.generation + 1;
     const myGeneration = this.generation;
-    const myMountId = createPlayId("mount");
+    const boot = () => this.bootCard(card, myGeneration, !!options.userRequested);
+    this.settleNow?.();
+    this.phase = "idle";
 
     this.mode = "browse";
     this.muteEnforced = true;
@@ -1285,8 +1406,33 @@ export class PlayFeedController {
     // 2. If a prior teardown is still in its grace window, force-finish it immediately
     //    so rapid swipes never accumulate pending teardowns or overlap live documents.
     this.forceFinishPendingTeardown?.("swipe_commit");
-    await this.teardownActiveMount(cause);
-    if (this.destroyed || this.generation !== myGeneration) return;
+    const teardown = this.teardownActiveMount(cause);
+    this.pendingPlay = options.playOnReady ? { card, navigation: this.navigationEpoch, mode: "title" } : null;
+    this.options.storage?.removeItem(this.pendingKey);
+    this.prefetch.abortAll();
+
+    // Publish the new poster immediately. Only the next live document waits
+    // for both disposal and the end of a burst of navigation.
+    if (cause === "swipe_commit" && card.kind !== "ugc_poster_click") {
+      const settled = new Promise<void>(resolve => {
+        const timer = this.clock.setTimeout(() => this.settleNow?.(), SETTLE_MS);
+        this.settleNow = () => {
+          this.clock.clearTimeout(timer);
+          this.settleNow = null;
+          resolve();
+        };
+      });
+      this.emit();
+      void Promise.all([teardown, settled]).then(() => boot());
+      return;
+    }
+    this.emit();
+    await teardown;
+    return boot();
+  }
+
+  private async bootCard(card: PlayFeedCard, myGeneration: number, userRequested: boolean) {
+    if (this.destroyed || this.generation !== myGeneration || this.cards[this.currentIndex] !== card) return;
     if (this.activeMountAbort) {
       this.activeMountAbort.abort();
       this.activeMountAbort = null;
@@ -1311,7 +1457,7 @@ export class PlayFeedController {
     // refreshing the feed can try one mount. Only a fully revealed game clears the guard.
     const paused = this.interrupted || this.consecutiveFailures >= 3;
     this.interrupted = false;
-    if (paused && !options.userRequested) {
+    if (paused && !userRequested && !this.pendingPlay) {
       this.phase = "error";
       this.activeError = {code: "BOOT_INTERRUPTED", message: "Game launch paused.", cause: "load_timeout",
         retryCount: this.consecutiveFailures, recoverable: this.consecutiveFailures < 3};
@@ -1323,7 +1469,7 @@ export class PlayFeedController {
     const identity: PlayReleaseMountIdentity = {
       releaseId: card.releaseId,
       artifactDigest: card.artifactDigest,
-      mountId: myMountId,
+      mountId: createPlayId("mount"),
       generation: myGeneration,
     };
     const challenge = createPlayChallenge();
@@ -1331,7 +1477,6 @@ export class PlayFeedController {
     const session = new PlayEnvelopeSession(identity, challenge);
 
     this.activeIdentity = identity;
-    if (options.playOnReady) this.pendingPlay = { mount: identity, mode: "title" };
     this.activeSession = session;
     this.phase = "booting";
 
@@ -1393,17 +1538,60 @@ export class PlayFeedController {
         this.rejectedStaleCallbacks += 1;
         return;
       }
+      if (err.code === "MOUNT_UNAVAILABLE") {
+        void this.refreshTicket(card);
+        return;
+      }
       this.handleTransportFault(identity, err.code, err.recoverable, err.cause);
     });
 
     this.emit();
   }
 
+  private async refreshTicket(card: PlayFeedCard) {
+    const pending = this.pendingPlay;
+    this.clearBootTimer();
+    this.hardDisposeActiveHandle("resource_error");
+    this.options.storage?.removeItem(this.pendingKey);
+    const unavailable = () => this.enterCardError("MOUNT_UNAVAILABLE", "Game unavailable.", false, "resource_error");
+    if (this.refreshedCards.has(card)) return unavailable();
+    this.refreshedCards.add(card);
+    const request = new AbortController();
+    this.ticketRefresh = request;
+    this.pendingPlay = pending;
+    this.phase = "booting";
+    this.emit();
+    try {
+      const page = PlayFeedPageSchema.parse(await boundedFeedRequest(this.options.client, {
+        profile: this.deviceProfile, cursor: null, refreshReleaseId: card.releaseId,
+        includeSeen: true, signal: request.signal,
+      }, this.clock, this.clock.now() + FEED_TIMEOUT_MS));
+      if (request.signal.aborted || this.cards[this.currentIndex] !== card) return;
+      const fresh = page.cards.find(item => item.kind !== "ugc_poster_click" &&
+        item.releaseId === card.releaseId && item.projectIdentity === card.projectIdentity &&
+        item.artifactDigest === card.artifactDigest && item.deviceProfile === card.deviceProfile &&
+        item.ticket !== card.ticket);
+      if (!fresh) return unavailable();
+      // Transfer only a still-live intent to the same verified release. Keep
+      // observations bound to the new signed presentation and its own batch.
+      this.refreshedCards.add(fresh);
+      this.cards[this.currentIndex] = fresh;
+      this.batchIdByCandidate.set(fresh.candidateId, page.batchId);
+      this.telemetry.registerQueuedCards([fresh], page.batchId);
+      this.ticketRefresh = null;
+      await this.activateCardAt(this.currentIndex, "boot", {
+        playOnReady: !!this.pendingPlay, userRequested: !!this.pendingPlay,
+      });
+    } catch {
+      if (!request.signal.aborted) unavailable();
+    } finally {
+      if (this.ticketRefresh === request) this.ticketRefresh = null;
+    }
+  }
+
   private async teardownActiveMount(cause: PlayTerminationCause): Promise<void> {
     this.pendingPlay = null;
-    if (this.pendingTeardownPromise) {
-      await this.pendingTeardownPromise;
-    }
+    if (this.pendingTeardownPromise) return this.pendingTeardownPromise;
     const handle = this.activeMountHandle;
     const session = this.activeSession;
     const identity = this.activeIdentity;
@@ -1427,6 +1615,13 @@ export class PlayFeedController {
 
     this.phase = "tearing_down";
     handle.setRevealState(false, false);
+
+    if (!session.isHandshakeCompleted) {
+      handle.hardDestroy(cause);
+      this.liveMountCount = Math.max(0, this.liveMountCount - 1);
+      this.phase = "idle";
+      return;
+    }
 
     const teardownPromise = new Promise<void>((resolve) => {
       let settled = false;
@@ -1484,11 +1679,11 @@ export class PlayFeedController {
         handle.send(session.createOutbound("PAUSE", {}));
       }
       if (!settled) {
-        handle.send(session.createOutbound("TEARDOWN", {}));
+        if (!handle.send(session.createOutbound("TEARDOWN", {}))) finish(cause, true);
       }
     });
 
-    this.pendingTeardownPromise = teardownPromise;
+    if (!handle.closed) this.pendingTeardownPromise = teardownPromise;
     await teardownPromise;
   }
 
@@ -1577,7 +1772,7 @@ export class PlayFeedController {
       }
 
       case "STARTED": {
-        if (this.networkHealth.hidden || !this.windowFocused) {
+        if (this.mode !== "play" || this.networkHealth.hidden || !this.windowFocused) {
           this.muteEnforced = true;
           this.sendToActiveMount("SET_MUTED", { muted: true });
           this.sendToActiveMount("PAUSE", {});
@@ -1616,7 +1811,7 @@ export class PlayFeedController {
       }
 
       case "RESUMED": {
-        if (this.networkHealth.hidden || !this.windowFocused) {
+        if (this.mode !== "play" || this.networkHealth.hidden || !this.windowFocused) {
           this.muteEnforced = true;
           this.sendToActiveMount("SET_MUTED", { muted: true });
           this.sendToActiveMount("PAUSE", {});
@@ -1664,6 +1859,7 @@ export class PlayFeedController {
       }
 
       case "REPLAYED": {
+        if (!this.pendingReplayConfirmation || this.mode !== "play") return;
         this.pendingReplayConfirmation = false;
         this.activeRoundId = envelope.payload.roundId;
         this.telemetry.recordReplayConfirmed(card);
@@ -1679,6 +1875,7 @@ export class PlayFeedController {
       }
 
       case "GAME_OVER": {
+        if (this.mode !== "play") return;
         this.activeRoundId = envelope.payload.roundId;
         this.phase = "game_over";
         this.mode = "browse";
@@ -1762,6 +1959,7 @@ export class PlayFeedController {
     this.telemetry.stopActivePlay();
 
     this.phase = "context_lost";
+    this.silentWarm = false;
     this.activeError = {
       code: "CONTEXT_LOST",
       message: "Graphics context was lost on this device.",
@@ -1814,6 +2012,7 @@ export class PlayFeedController {
     this.phase = cause === "context_lost" ? "context_lost" : "error";
     this.mode = "browse";
     this.iframeRevealed = false;
+    this.silentWarm = false;
     this.activeError = {
       code,
       message,
@@ -1859,9 +2058,9 @@ export class PlayFeedController {
   private async fetchRecycledPass(
     source: PlaySwipeSource,
     guard?: {
+      readonly deadline: number;
       readonly startProfileEpoch: number;
       readonly startNavEpoch: number;
-      readonly startGeneration: number;
       readonly startMode: PlayInteractionMode;
       readonly startProject: string | null;
     },
@@ -1869,7 +2068,6 @@ export class PlayFeedController {
     if (this.destroyed || this.loadingNextPage || !this.canRecycle) return false;
     const epoch = guard?.startProfileEpoch ?? this.profileEpoch;
     const startNavEpoch = guard?.startNavEpoch ?? this.navigationEpoch;
-    const startGeneration = guard?.startGeneration ?? this.generation;
     const startMode = guard?.startMode ?? this.mode;
     const currentProject =
       guard !== undefined ? guard.startProject : (this.cards[this.currentIndex]?.projectIdentity ?? null);
@@ -1877,23 +2075,25 @@ export class PlayFeedController {
       this.destroyed ||
       epoch !== this.profileEpoch ||
       startNavEpoch !== this.navigationEpoch ||
-      startGeneration !== this.generation ||
       this.cards[this.currentIndex]?.projectIdentity !== currentProject ||
       (startMode !== "play" && this.mode === "play");
 
     if (isStaleRecycle()) return false;
 
+    const request = this.beginFeedRequest(guard?.deadline);
     this.loadingNextPage = true;
     this.emit();
     try {
       const resolved = await fetchNonEmptyFeedPage({
         fetchPage: (cursor, includeSeen, afterProject) =>
-          this.fetchFeedPage(cursor, undefined, includeSeen, afterProject),
+          this.fetchFeedPage(request, cursor, undefined, includeSeen, afterProject),
         startCursor: null,
         includeSeen: true,
         afterProject: currentProject,
         allowRecycleFallback: false,
       });
+      if (request.signal.aborted) return false;
+      this.nextPageStatus = "idle";
       if (isStaleRecycle()) {
         if (!this.destroyed && epoch === this.profileEpoch) {
           this.loadingNextPage = false;
@@ -1938,6 +2138,8 @@ export class PlayFeedController {
       }
       this.canRecycle = this.hasMore || this.cards.length >= 2;
       this.loadingNextPage = false;
+      this.cancelScheduledBoot();
+      this.anonymousPoster = false;
       this.navigationEpoch += 1;
       this.swipeDirection = 1;
       this.isDragging = false;
@@ -1950,7 +2152,8 @@ export class PlayFeedController {
       await this.activateCardAt(0, "swipe_commit", { userRequested: source !== "programmatic" });
       return true;
     } catch {
-      if (epoch !== this.profileEpoch || this.destroyed) return false;
+      if (epoch !== this.profileEpoch || this.destroyed || request.signal.aborted) return false;
+      if (this.nextPageStatus === "loading") this.nextPageStatus = "error";
       this.loadingNextPage = false;
       this.emit();
       return false;
@@ -1958,23 +2161,21 @@ export class PlayFeedController {
   }
 
   private async fetchFeedPage(
+    request: FeedRequest,
     cursor: PlayFeedCursor | null,
     resumeReleaseId?: string,
     includeSeen = false,
     afterProject: string | null = null,
   ): Promise<PlayFeedPage> {
-    this.feedFetchAbort?.abort();
-    const controller = new AbortController();
-    this.feedFetchAbort = controller;
-    const rawPage = await this.options.client.fetchFeed({
+    const rawPage = await boundedFeedRequest(this.options.client, {
       profile: this.deviceProfile,
       cursor,
-      signal: controller.signal,
+      signal: request.signal,
       ...(resumeReleaseId !== undefined ? { resumeReleaseId } : {}),
       ...(includeSeen ? { includeSeen: true } : {}),
       ...(includeSeen && afterProject ? { afterProject } : {}),
-    });
-    if (controller.signal.aborted) throw new Error("Superseded play feed");
+    }, this.clock, request.deadline);
+    if (request.signal.aborted) throw new Error("Superseded play feed");
     const page = PlayFeedPageSchema.parse(rawPage);
     if (page.cards.some(card => card.deviceProfile !== this.deviceProfile)) throw new Error("Unexpected play device");
     return page;
@@ -2034,7 +2235,7 @@ export class PlayFeedController {
   }
 
   private refreshPrefetchWindow(): void {
-    const isPlaying = this.mode === "play" || this.phase === "playing";
+    const isPlaying = !!this.pendingPlay || this.mode === "play" || this.phase === "playing";
     this.prefetch.updateWindow({
       ...(this.batchId ? {batchId: this.batchId} : {}),
       cards: this.cards,
@@ -2046,7 +2247,8 @@ export class PlayFeedController {
   }
 
   private maybeTriggerNextPageFetch(): void {
-    const isPlaying = this.mode === "play" || this.phase === "playing";
+    const isPlaying = !!this.pendingPlay || this.mode === "play" || this.phase === "playing";
+    if (this.swipeDirection < 0 || this.nextPageStatus !== "idle") return;
     const shouldFetch = this.prefetch.shouldFetchNextPage({
       cardsLength: this.cards.length,
       currentIndex: this.currentIndex,
@@ -2061,6 +2263,7 @@ export class PlayFeedController {
   }
 
   private persistCheckpoint(): void {
+    if (this.anonymousPoster) return;
     const card = this.cards[this.currentIndex];
     if (!card) return;
     saveRecoveryCheckpoint(this.checkpoints, {

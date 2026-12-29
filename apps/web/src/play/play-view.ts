@@ -1,17 +1,10 @@
-import { readBrowserDeviceProfile, readBrowserNetworkHealth, computeCardFraming } from "./device-profile.js";
+import { readBrowserDeviceProfile, readBrowserNetworkHealth } from "./device-profile.js";
 import type { PlayFeedController } from "./feed-controller.js";
 import type { PlayFeedControllerState, PlayVirtualizedSlot } from "./types.js";
 
 export interface PlayFeedViewHandle {
   readonly shellElement: HTMLElement;
   readonly stageElement: HTMLElement;
-  showPosterIssue(status: "empty" | "error", retry: () => void): void;
-  showPoster(
-    card: PlayVirtualizedSlot["card"],
-    url: string,
-    hasMore: boolean,
-    start: (action: "play" | "next") => void,
-  ): void;
   destroy(): void;
 }
 
@@ -157,9 +150,14 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
   browseRemixButton.dataset.action = "remix";
   browseRemixButton.hidden = true;
 
-  const skipButton = createButton(doc, "voxa-btn voxa-btn-secondary", "Next");
-  skipButton.hidden = true;
-  ctaRow.append(playButton, skipButton, browseRemixButton);
+  const waitButton = createButton(doc, "voxa-btn voxa-btn-secondary", "Keep waiting");
+  const cancelButton = createButton(doc, "voxa-btn voxa-btn-secondary", "Cancel");
+  waitButton.addEventListener("click", () => {
+    watchOpening();
+    render(latestState);
+  });
+  cancelButton.addEventListener("click", () => controller.cancelOpening());
+  ctaRow.append(playButton, waitButton, cancelButton, browseRemixButton);
   const author = doc.createElement("span");
   author.className = "voxa-poster-author";
   author.dir = titleEl.dir = "auto";
@@ -197,7 +195,19 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
   sheetCard.append(sheetTitle, sheetDesc, sheetActions);
   sheet.append(sheetCard);
 
-  viewport.append(stageElement, track, browseOverlay, audioPill, sheet);
+  const band = doc.createElement("div");
+  band.className = "voxa-play-band";
+  band.setAttribute("aria-hidden", "true");
+  const paging = doc.createElement("div");
+  paging.className = "voxa-play-paging";
+  const pageHint = doc.createElement("span");
+  pageHint.setAttribute("aria-live", "polite");
+  const keep = createButton(doc, "voxa-btn", "Keep current");
+  const retry = createButton(doc, "voxa-btn", "Retry");
+  keep.addEventListener("click", () => controller.keepCurrent());
+  retry.addEventListener("click", () => void controller.swipeNext("external_rail"));
+  paging.append(pageHint, keep, retry);
+  viewport.append(stageElement, track, browseOverlay, audioPill, sheet, band, paging);
 
   // External control rail strictly outside viewport bounds
   const rail = doc.createElement("nav");
@@ -247,7 +257,7 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
   >();
 
   let latestState = controller.getState();
-  let lastAnnouncedReleaseId: string | null = null;
+  let lastAnnouncement: string | null = null;
   let lastSheetSignature = "";
 
   const renderVirtualCards = (state: PlayFeedControllerState) => {
@@ -284,7 +294,12 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
       posterImg.className = "voxa-play-poster-img";
       posterImg.alt = slot.card.title;
       posterImg.decoding = "async";
-      if (posterImg !== firstPoster) posterImg.src = slot.posterUrl;
+      if (posterImg !== firstPoster) {
+        posterImg.fetchPriority = slot.isActive || slot.relativeOffset === 1 ? "high" : "low";
+        posterImg.src = slot.posterUrl;
+      }
+      // Decode the same element that will slide into place.
+      void posterImg.decode?.().catch(() => {});
 
       posterLayer.style.backgroundImage = `url("${slot.posterUrl}")`;
       posterLayer.append(posterImg);
@@ -314,7 +329,10 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
     browseRemixButton.setAttribute("aria-label", t("Remix this game in Studio"));
     browseRemixButton.textContent = t("Remix this game");
     audioPill.textContent = t("Tap for sound");
-    skipButton.textContent = t("Next");
+    waitButton.textContent = t("Keep waiting");
+    cancelButton.textContent = t("Cancel");
+    keep.textContent = t("Keep current");
+    retry.textContent = t("Retry");
     for (const [control, name, hint] of [
       [exitBtn, "Exit", "Exit active game"],
       [replayBtn, "Replay", "Replay current game"],
@@ -328,17 +346,15 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
       control.button.setAttribute("aria-label", t(hint));
     }
   };
-  let posterIssue: { status: "empty" | "error"; retry: () => void } | undefined;
   const refresh = () => {
-    if (posterIssue) posterIssue.retry();
-    else void controller.refreshFeed();
+    if (latestState.status === "empty" || latestState.status === "error") void controller.refreshFeed();
   };
   const renderSheet = (state: PlayFeedControllerState, canAdvance: boolean) => {
     let title = "";
     let desc = "";
     const buttons: Array<{ label: string; primary?: boolean; action: () => void }> = [];
 
-    const status = posterIssue?.status ?? state.status;
+    const status = state.status;
     if (status === "error") {
       title = t("Feed unavailable");
       desc = t("Could not load instant play games.");
@@ -380,7 +396,7 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
           label: t("Next Game"),
           primary: !state.activeError?.recoverable,
           action: () => {
-            if (!startCold("next")) void controller.swipeNext("external_rail");
+            void controller.swipeNext("external_rail");
           },
         });
       }
@@ -411,7 +427,7 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
       buttons.push({
         label: t("Next Game"),
         action: () => {
-          if (!startCold("next")) void controller.swipeNext("external_rail");
+          void controller.swipeNext("external_rail");
         },
       });
     } else if (state.phase === "game_over") {
@@ -435,7 +451,7 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
       buttons.push({
         label: t("Next Game"),
         action: () => {
-          if (!startCold("next")) void controller.swipeNext("external_rail");
+          void controller.swipeNext("external_rail");
         },
       });
     }
@@ -466,9 +482,6 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
     );
   };
 
-  let activate: ((action: "play" | "next") => void) | undefined;
-  let poster: PlayVirtualizedSlot | undefined;
-  let posterHasMore = false;
   let observedPoster = "";
   let waitingFor: string | undefined;
   let waitMs = 0;
@@ -478,39 +491,27 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
     timers.forEach(clearTimeout);
     waitingFor = mountId;
     waitMs = 0;
-    timers = mountId ? [1000, 4000, 15000].map(ms => setTimeout(() => {
+    timers = mountId ? [250, 4000, 10000].map(ms => setTimeout(() => {
       waitMs = ms;
       render(latestState);
     }, ms)) : [];
   }
-  function startCold(action: "play" | "next") {
-    if (!activate) return false;
-    const start = activate;
-    activate = undefined;
-    for (const control of [muteBtn, replayBtn, likeBtn, shareBtn]) control.button.hidden = false;
-    start(action);
-    return true;
-  }
   const render = (state: PlayFeedControllerState) => {
-    if (!activate && state.status !== "loading") poster = undefined;
-    if (poster)
-      state = {
-        ...state,
-        status: "ready",
-        activeCard: poster.card,
-        virtualWindow: [poster],
-        hasMore: posterHasMore,
-        canRecycle: posterHasMore,
-      };
     latestState = state;
-    watchOpening(state.opening ? state.activeMount?.mountId : undefined);
+    const warming = !state.iframeRevealed &&
+      ["booting", "handshaking", "waiting_ready"].includes(state.phase);
+    const candidate = state.activeCard?.candidateId;
+    const alreadyWarm = state.opening && waitingFor === "warm:" + candidate && !band.hidden;
+    watchOpening(state.opening ? "open:" + candidate : warming ? "warm:" + candidate : undefined);
+    if (alreadyWarm) waitMs = 250;
+    band.hidden = waitMs < 250 || !(state.opening || warming);
+    band.dataset.active = String(state.opening);
     shell.dataset.navigationLocked = state.navigationLocked ? "true" : "false";
-    shell.dataset.cold = String(!!poster);
     shell.dataset.phase = state.phase;
     shell.dataset.mode = state.mode;
 
     renderVirtualCards(state);
-    if (firstPoster && (state.activeCard || posterIssue || state.status === "error" || state.status === "empty")) {
+    if (firstPoster && (state.activeCard || state.status === "error" || state.status === "empty")) {
       serverCard?.remove();
       firstPoster = null;
       shell.style.visibility = "";
@@ -519,9 +520,10 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
     const card = state.activeCard;
     if (card) {
       titleEl.textContent = card.title;
-      if (card.releaseId !== lastAnnouncedReleaseId) {
-        lastAnnouncedReleaseId = card.releaseId;
-        liveRegion.textContent = t("Now viewing") + " " + card.title;
+      const announcement = (state.opening ? t("Opening") : t("Now viewing")) + " " + card.title;
+      if (announcement !== lastAnnouncement) {
+        lastAnnouncement = announcement;
+        liveRegion.textContent = announcement;
       }
     } else {
       titleEl.textContent = "";
@@ -538,11 +540,18 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
     browseOverlay.hidden = !showBrowseOverlay;
     browseRemixButton.hidden = !state.showRemixControl;
 
-    const hasNext = state.currentIndex < state.cards.length - 1 || (state.cards.length > 1 && state.canRecycle);
-    const slow = waitMs >= 15000;
-    statusPill.textContent = waitMs >= 4000 && !slow && hasNext ? t("Swipe for another") : "";
-    skipButton.hidden = !slow || !hasNext;
-    if (slow) browseRemixButton.hidden = true;
+    const hasNext = state.currentIndex < state.cards.length - 1 || state.hasMore ||
+      (state.cards.length > 1 && state.canRecycle);
+    const slow = state.opening && waitMs >= 10000;
+    const hint = state.opening && waitMs >= 4000 && !slow && hasNext ? t("Swipe for another") : "";
+    if (statusPill.textContent !== hint && card?.kind !== "ugc_poster_click") statusPill.textContent = hint;
+    waitButton.hidden = !slow;
+    cancelButton.hidden = !state.opening;
+    if (state.opening) browseRemixButton.hidden = true;
+    paging.hidden = state.nextPageStatus === "idle";
+    retry.hidden = state.nextPageStatus !== "error";
+    const pageText = paging.hidden ? "" : retry.hidden ? t("Finding the next game") : t("Could not load the next game");
+    if (pageHint.textContent !== pageText) pageHint.textContent = pageText;
     playButton.disabled = state.opening && !slow;
     playButton.setAttribute("aria-busy", String(playButton.disabled));
 
@@ -550,22 +559,25 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
     shell.dataset.experimental = String(experimental);
     author.hidden = !experimental;
     author.textContent = experimental ? card.author : "";
-    rail.hidden = !card || experimental;
+    rail.hidden = !card;
+    for (const control of [muteBtn, replayBtn, likeBtn, shareBtn]) control.button.hidden = experimental;
+    replayBtn.button.disabled = !state.iframeRevealed || state.nextPageStatus === "loading";
+    muteBtn.button.disabled = !state.iframeRevealed || state.silentWarm;
     if (experimental) {
       if (showBrowseOverlay && !doc.hidden && observedPoster !== card.candidateId && doc.defaultView?.fetch) {
         observedPoster = card.candidateId;
         void doc.defaultView.fetch("/api/v1/play/trial-event", {method:"POST",headers:{"content-type":"application/json"},
           body:JSON.stringify({state:"visible",candidateId:card.candidateId,ticket:card.ticket})}).catch(()=>{});
       }
-      statusPill.textContent = t("Experimental");
+      if (statusPill.textContent !== t("Experimental")) statusPill.textContent = t("Experimental");
       playButton.textContent = zh ? PLAY_ZH["Play now"] : "Play";
       playButton.setAttribute("aria-label", playButton.textContent);
       browseRemixButton.hidden = true;
     } else {
-      playButton.textContent = slow ? t("Retry") : waitMs >= 1000 ? t("Opening") : t("Play");
-      playButton.setAttribute("aria-label", waitMs ? playButton.textContent : t("Play this game"));
+      playButton.textContent = slow ? t("Retry") : state.opening ? t("Opening") : t("Play");
+      playButton.setAttribute("aria-label", state.opening ? playButton.textContent : t("Play this game"));
     }
-    audioPill.hidden = !state.showAudioUnlockPill;
+    audioPill.hidden = !state.showAudioUnlockPill || state.silentWarm;
     const canAdvance =
       state.currentIndex < state.cards.length - 1 ||
       state.hasMore ||
@@ -590,8 +602,8 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
     likeBtn.icon.textContent = liked ? "♥" : "♡";
     likeBtn.label.textContent = engagement?.likeCount !== undefined ? String(engagement.likeCount) : t("Like");
 
-    nextBtn.button.disabled = !canAdvance;
-    nextBtn.button.hidden = !skipButton.hidden;
+    nextBtn.button.disabled = !canAdvance || state.nextPageStatus === "loading";
+    nextBtn.button.setAttribute("aria-busy", String(state.nextPageStatus === "loading"));
 
     shareToast.hidden = !state.shareFeedback;
     shareToast.textContent = state.shareFeedback
@@ -602,7 +614,10 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
   // Button handlers
   const onPlayClick = () => {
     if (latestState.opening) {
-      if (waitMs >= 15000) void controller.retryCurrentCard();
+      if (waitMs >= 10000) {
+        watchOpening();
+        void controller.retryCurrentCard();
+      }
       return;
     }
     const card = latestState.activeCard;
@@ -623,7 +638,7 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
       try { form.submit(); } finally { form.remove(); }
       return;
     }
-    if (!startCold("play")) controller.enterPlay();
+    controller.enterPlay();
   };
   const onRemixClick = () => {
     void controller.triggerRemix();
@@ -647,11 +662,10 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
     void controller.shareCurrent();
   };
   const onNextClick = () => {
-    if (!startCold("next")) void controller.swipeNext("external_rail");
+    void controller.swipeNext("external_rail");
   };
 
   playButton.addEventListener("click", onPlayClick);
-  skipButton.addEventListener("click", onNextClick);
   browseRemixButton.addEventListener("click", onRemixClick);
   audioPill.addEventListener("click", onAudioPillClick);
   exitBtn.button.addEventListener("click", onExitClick);
@@ -694,10 +708,6 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
     const deltaY = event.clientY - dragStartY;
     const elapsedMs = Math.max(16, (event.timeStamp || Date.now()) - dragStartTime);
     const velocity = (deltaY / elapsedMs) * 1000;
-    if (activate && event.clientY < dragStartY - 48) {
-      startCold("next");
-      return;
-    }
     const height = viewport.clientHeight || win.innerHeight || 720;
     void controller.endDrag(deltaY, velocity, height);
   };
@@ -715,10 +725,10 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
     if (latestState.navigationLocked) return;
     if (Math.abs(event.deltaY) < 40) return;
     const now = Date.now();
-    if (now - lastWheelSwipeAt < 380) return;
+    if (now - lastWheelSwipeAt < 100) return;
     lastWheelSwipeAt = now;
     if (event.deltaY > 0) {
-      if (!startCold("next")) void controller.swipeNext("wheel");
+      void controller.swipeNext("wheel");
     } else {
       void controller.swipePrev("wheel");
     }
@@ -754,7 +764,7 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
 
     if (event.key === "ArrowDown" || event.key === "PageDown" || event.key === "j") {
       event.preventDefault();
-      if (!startCold("next")) void controller.swipeNext("keyboard");
+      void controller.swipeNext("keyboard");
     } else if (event.key === "ArrowUp" || event.key === "PageUp" || event.key === "k") {
       event.preventDefault();
       void controller.swipePrev("keyboard");
@@ -763,7 +773,7 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
 
   // Document & window lifecycle bindings
   const onVisibilityChange = () => {
-    controller.handleVisibilityChange(doc.visibilityState === "hidden");
+    controller.handleVisibilityChange(doc.visibilityState !== "visible");
   };
   const onPageHide = () => {
     controller.handlePageHide();
@@ -818,7 +828,7 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
   const changeLocale = (event: Event) => {
     zh = (event as CustomEvent).detail === "zh-CN";
     localize();
-    lastAnnouncedReleaseId = "";
+    lastAnnouncement = "";
     render(latestState);
   };
   win.addEventListener("vg-locale", changeLocale);
@@ -827,23 +837,11 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
   return {
     shellElement: shell,
     stageElement,
-    showPosterIssue(status, retry) {
-      posterIssue = { status, retry };
-      render(latestState);
-    },
-    showPoster(card, posterUrl, hasMore, start) {
-      posterHasMore = hasMore;
-      poster = { card, posterUrl, framing: computeCardFraming(null), index: 0, relativeOffset: 0, isActive: true };
-      activate = start;
-      render(latestState);
-      for (const control of [muteBtn, replayBtn, likeBtn, shareBtn]) control.button.hidden = true;
-    },
     destroy() {
       unsubscribe();
       watchOpening();
       win.removeEventListener("vg-locale", changeLocale);
       playButton.removeEventListener("click", onPlayClick);
-      skipButton.removeEventListener("click", onNextClick);
       browseRemixButton.removeEventListener("click", onRemixClick);
       audioPill.removeEventListener("click", onAudioPillClick);
       exitBtn.button.removeEventListener("click", onExitClick);
@@ -914,6 +912,11 @@ export const PLAY_ZH = {
   "Round complete": "本局结束",
   "Ready for another run?": "再来一局吗？",
   Opening: "正在打开",
+  "Keep waiting": "继续等待",
+  Cancel: "取消",
+  "Keep current": "留在本款",
+  "Finding the next game": "正在加载下一款",
+  "Could not load the next game": "未能加载下一款",
   "Swipe for another": "可上滑换一款",
   Sound: "声音",
   Tap: "开启",

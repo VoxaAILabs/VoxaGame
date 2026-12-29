@@ -2,7 +2,6 @@ import "./play.css";
 import {
   isValidReleaseId,
   PlayDeviceProfileSchema,
-  buildPortalCoverUrl,
   type PlayFeedPage,
   normalizeCloudOriginConfig,
   WEB_STUDIO_ROUTES,
@@ -13,7 +12,6 @@ import { browserFilters, browserGraphics, readBrowserDeviceProfile, readBrowserN
 import {
   INITIAL_FEED_SCRIPT_ID,
   createHttpPlayFeedClient,
-  fetchNonEmptyFeedPage,
   readInitialFeedFromDocument,
 } from "./feed-client.js";
 import { PlayFeedController } from "./feed-controller.js";
@@ -186,18 +184,10 @@ export async function openPlay(root: HTMLElement, url: URL, options: OpenPlayOpt
     },
   });
 
-  let inert = false;
   const view = mountPlayFeedView({ root, win, doc, controller, onProfileChange(profile) {
     remember(profile);
     if (fixed || profile === controller.getState().deviceProfile) return;
-    if (inert) {
-      // An anonymous poster remains inert across rotation, even during a fetch.
-      void openPlay(root, url, options);
-      return;
-    }
     filters = measure();
-    firstPage = undefined;
-    firstPageIncludeSeen = false;
     void controller.updateDeviceProfile(profile);
   }});
   stageRef = view.stageElement;
@@ -208,80 +198,18 @@ export async function openPlay(root: HTMLElement, url: URL, options: OpenPlayOpt
     firstPageIncludeSeen = false;
     if (script) clearRecoveryCheckpoint(checkpoint());
   }
-  inert = root.dataset.anonymous === "1" && !loadRecoveryCheckpoint(checkpoint());
-
-  const lifetime = new AbortController();
+  const anonymous = root.dataset.anonymous === "1" && !loadRecoveryCheckpoint(checkpoint());
   activeSessions.set(root, () => {
-    lifetime.abort();
     view.destroy();
     controller.destroy();
   });
 
   const targetReleaseId = url.searchParams.get("releaseId") ?? undefined;
-  const start = (playCandidateId?: string) => {
-    inert = false;
-    return controller.start({
-      ...(firstPage ? {page: firstPage} : {}),
-      ...(firstPageIncludeSeen ? { includeSeen: true } : {}),
-      resumeFromStorage: true,
-      ...(playCandidateId ? { playCandidateId } : {}),
-      ...(targetReleaseId ? { targetReleaseId } : {}),
-    });
-  };
-  // The inert SSR first card may be for another device or an empty cursor window.
-  // Resolve through the unified page scanner, and NEVER mount a live iframe before interaction.
-  if (inert) {
-    // Refresh the poster only. Never start a game as a side effect of retry.
-    const retry = () => {
-      if (!lifetime.signal.aborted) void openPlay(root, url, options);
-    };
-    try {
-      const resolved = await fetchNonEmptyFeedPage({
-        fetchPage: async (cursor, includeSeen, afterProject) => {
-          const fetched = await client.fetchFeed({
-            profile: deviceProfile,
-            cursor,
-            signal: lifetime.signal,
-            ...(includeSeen ? { includeSeen: true } : {}),
-            ...(includeSeen && afterProject ? { afterProject } : {}),
-          });
-          if (fetched.cards.some(card => card.deviceProfile !== deviceProfile)) {
-            throw new Error("Unexpected play device");
-          }
-          return fetched;
-        },
-        ...(firstPage ? { initialPage: firstPage } : {}),
-        startCursor: null,
-        includeSeen: firstPageIncludeSeen,
-        afterProject: null,
-        allowRecycleFallback: true,
-      });
-      if (lifetime.signal.aborted) return 404;
-      firstPage = resolved.page;
-      firstPageIncludeSeen = resolved.includeSeen;
-      if (firstPage.cards.some(card => card.deviceProfile !== deviceProfile)) throw new Error("Unexpected play device");
-      const card = firstPage.cards.find((c) => c.releaseId === targetReleaseId) ?? firstPage.cards[0];
-      if (card) {
-        const hasNextCard = firstPage.cards.indexOf(card) < firstPage.cards.length - 1 || !!firstPage.nextCursor;
-        const canRecycleMore = !firstPageIncludeSeen || firstPage.cards.length >= 2 || !!firstPage.nextCursor;
-        view.showPoster(
-          card,
-          buildPortalCoverUrl(card.releaseId, card.poster, origins),
-          hasNextCard || canRecycleMore,
-          async (action) => {
-            if (!(await start(action === "play" ? card.candidateId : undefined)) || lifetime.signal.aborted) return;
-            if (action === "next") void controller.swipeNext("external_rail");
-          },
-        );
-        return 200;
-      }
-      view.showPosterIssue("empty", retry);
-      return 200;
-    } catch {
-      if (lifetime.signal.aborted) return 404;
-      view.showPosterIssue("error", retry);
-      return 503;
-    }
-  }
-  return (await start()) ? 200 : 503;
+  const started = await controller.start({
+    ...(firstPage ? { page: firstPage } : {}),
+    ...(firstPageIncludeSeen ? { includeSeen: true } : {}),
+    ...(targetReleaseId ? { targetReleaseId } : {}),
+    anonymous,
+  });
+  return started ? 200 : 503;
 }

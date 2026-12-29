@@ -687,7 +687,7 @@ async function certified() {
 }
 
 it("refreshes only integrity permits with paginated R2 listings, rotated keys and disabled legacy checks", async () => {
-  const {root,permitToken} = await certified();
+  const {root,permitToken,releaseId} = await certified();
   const db = h.db.sqlite;
   const proofs = db.prepare("SELECT * FROM official_certifications_v2").all();
   const receipts = db.prepare("SELECT * FROM studio_checks").all();
@@ -710,6 +710,8 @@ it("refreshes only integrity permits with paginated R2 listings, rotated keys an
   h.clock.advanceSeconds(6*3600);
   expect(await cards("desktop_pointer")).toHaveLength(1);
   expect(await cards("touch_portrait")).toHaveLength(0);
+  const share = () => h.fetch(portal + "/g/" + releaseId).then(response => response.text());
+  expect(await share()).toContain('data-src="https://g-' + releaseId);
   expect(db.prepare("SELECT * FROM official_certifications_v2").all()).toEqual(proofs);
   expect(db.prepare("SELECT * FROM studio_checks").all()).toEqual(receipts);
   spy.mockImplementation(async opts=>({...await list(opts),truncated:true,cursor:"same"}));
@@ -721,6 +723,7 @@ it("refreshes only integrity permits with paginated R2 listings, rotated keys an
   expect(await data(api(h,"/supervisor/refreshOfficial",{},permitToken))).toBe(1);
   expect(await cards("desktop_pointer")).toHaveLength(1);
   h.clock.advanceSeconds(31*86400);
+  expect(await share()).not.toContain("data-src=");
   expect(await data(api(h,"/supervisor/refreshOfficial",{},permitToken))).toBe(0);
   expect(await cards("desktop_pointer")).toEqual([]);
 });

@@ -24,10 +24,8 @@ export interface PlayMountInitMessage {
   readonly sandboxOrigin: string;
 }
 
-export interface PlayMountAckMessage {
+export interface PlayMountAckMessage extends PlayReleaseMountIdentity {
   readonly kind: typeof PLAY_MOUNT_ACK_EVENT;
-  readonly mountId: string;
-  readonly generation: number;
   readonly challenge: string;
   readonly status: "ready" | "error";
   readonly code?: string;
@@ -137,6 +135,7 @@ export function isPlayMountAckMessage(value: unknown): value is PlayMountAckMess
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const rec = value as Record<string, unknown>;
   if (rec.kind !== PLAY_MOUNT_ACK_EVENT) return false;
+  if (typeof rec.releaseId !== "string" || typeof rec.artifactDigest !== "string") return false;
   if (typeof rec.mountId !== "string" || typeof rec.generation !== "number") return false;
   if (typeof rec.challenge !== "string") return false;
   return rec.status === "ready" || rec.status === "error";

@@ -443,7 +443,11 @@ it("returns escaped SSR metadata, a detached manifest and one exact same-origin 
   expect(markup.match(/<iframe/g)).toHaveLength(1);
   expect(markup).toContain('sandbox="allow-scripts allow-same-origin"');
   expect(markup).toContain('data-src="' + origin + '/index.html?lang=en"');
-  expect(markup).toContain('src="/api/v1/play/mount.js"');
+  expect(mount.headers.get("cache-control")).toBe("no-store");
+  expect(markup).toContain('src="/api/v1/play/mount.js?v=2"');
+  const relay = await h.fetch(api + "/mount.js?v=2");
+  expect(relay.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+  expect(relay.headers.get("cross-origin-resource-policy")).toBe("same-origin");
   const { ticket, candidateId, projectIdentity, deviceProfile } = first.cards[0]!;
   const zhParams = new URLSearchParams({
     profile: deviceProfile,
@@ -458,7 +462,7 @@ it("returns escaped SSR metadata, a detached manifest and one exact same-origin 
   });
   expect(zhMount.status).toBe(200);
   expect(await zhMount.text()).toContain('data-src="' + origin + '/index.html?lang=zh-CN"');
-  const script = await (await h.fetch(api + "/mount.js")).text();
+  const script = await relay.text();
   const child = { postMessage: vi.fn() };
   const parent = { postMessage: vi.fn() };
   const config = JSON.parse(markup.match(/data-config="([^"]+)"/)![1]!.replaceAll("&quot;", '"'));
@@ -467,9 +471,13 @@ it("returns escaped SSR metadata, a detached manifest and one exact same-origin 
   const listeners = new Map<string, (event: unknown) => void>();
   runInNewContext(script, {
     parent, window: {}, location: { origin: portal }, innerWidth: 390, innerHeight: 844, TextEncoder,
-    document: { getElementById: () => frame },
+    document: { getElementById: () => ({content:{firstElementChild:frame}, replaceWith:vi.fn()}) },
     addEventListener: listeners.set.bind(listeners), removeEventListener: listeners.delete.bind(listeners),
   });
+  expect(parent.postMessage).toHaveBeenCalledWith({
+    kind:"voxa:play:mount-ack", ...config.identity, challenge:config.challenge, status:"ready",
+  }, portal);
+  parent.postMessage.mockClear();
   const message = { ...config.identity, type: "HELLO", requestId: "hello", version: 1, seq: 1,
     payload: { challenge: config.challenge, declarations: JSON.parse(declarations) } };
   const event = { source: child, origin, data: message, ports: [] };
@@ -709,4 +717,61 @@ it("keeps /play SSR and includeSeen=1 cleanly empty when the catalog has zero el
   const recycled = PlayFeedPageSchema.parse((await apiRes.json() as { data: unknown }).data);
   expect(recycled.cards).toEqual([]);
   expect(recycled.nextCursor).toBeNull();
+});
+
+
+it("seeds only verified public shares for both the fixed release and stable project", async () => {
+  const { id } = await seed(h, 1, { project: "direct-play" });
+  for (const path of ["/g/" + id, "/p/direct-play"]) {
+    const html = await (await h.fetch(portal + path)).text();
+    expect(html).toContain('data-src="https://g-' + id);
+    expect(html).toContain("<noscript>");
+    expect(html).toContain('href="?plain=1"');
+    expect(html).toContain('aria-live="polite"');
+    const plain = await (await h.fetch(portal + path + "?plain=1")).text();
+    expect(plain).not.toContain("data-src=");
+    expect(plain).toContain('src="https://g-' + id);
+  }
+  await h.bucket.delete(releaseFileKey(id, "index.html"));
+  expect(await (await h.fetch(portal + "/g/" + id)).text()).not.toContain("data-src=");
+});
+
+it("signals expired presentations without exposing game markup and refreshes only an intact release", async () => {
+  const { id } = await seed(h, 1);
+  await seed(h, 2);
+  const first = await page();
+  const { ticket, candidateId, projectIdentity, deviceProfile, artifactDigest } = first.cards[0]!;
+  const query = new URLSearchParams({ profile: deviceProfile, ticket, candidateId, projectIdentity,
+    artifactDigest, batchId:first.batchId, mountId:"mount1", generation:"4", challenge:"x".repeat(32) });
+  h.clock.advanceSeconds(900);
+  const rejected = await h.fetch(portal + "/play/mount/" + id + "?" + query, {
+    headers: { cookie: "__Host-pm_play=test" },
+  });
+  expect(rejected.status).toBe(503);
+  expect(rejected.headers.get("cache-control")).toBe("no-store");
+  const html = await rejected.text();
+  expect(html).not.toContain(ticket);
+  expect(html).not.toContain("<iframe");
+  const error = html.match(/data-error="([^"]+)"/)![1]!.replaceAll("&quot;", '"');
+  const parent = { postMessage: vi.fn() };
+  runInNewContext(await (await h.fetch(api + "/mount.js?v=2")).text(), {
+    window:{}, parent, location:{origin:portal},
+    document:{currentScript:{dataset:{error}}, getElementById:()=>null},
+  });
+  expect(parent.postMessage).toHaveBeenCalledWith({
+    kind:"voxa:play:mount-ack", mountId:"mount1", generation:4, releaseId:id,
+    artifactDigest, challenge:"x".repeat(32), status:"error", code:"MOUNT_UNAVAILABLE",
+  }, portal);
+  const negotiated = await h.fetch(portal + "/play/mount/" + id + "?" + query + "&relay=2", {
+    headers: { cookie: "__Host-pm_play=test" },
+  });
+  expect(negotiated.status).toBe(200);
+  expect(await negotiated.text()).toEqual(html);
+  const refresh = "&includeSeen=1&refreshReleaseId=" + id;
+  const updated = await page(refresh);
+  expect(updated.cards.map(c => c.releaseId)).toEqual([id]);
+  expect(updated.cards[0]!.ticket).not.toBe(ticket);
+  expect((await resource(portal + "/play/mount/" + id, updated)).status).toBe(200);
+  await h.bucket.delete(releaseFileKey(id, "index.html"));
+  expect((await page(refresh)).cards).toEqual([]);
 });

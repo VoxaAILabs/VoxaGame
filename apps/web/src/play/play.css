@@ -140,7 +140,6 @@
   background: #191b20 center / cover;
   overflow: hidden;
   opacity: 1;
-  transition: opacity 180ms ease;
   pointer-events: none;
 }
 
@@ -152,8 +151,10 @@
   filter: blur(30px) brightness(.72);
 }
 
+/* Fade the game over an opaque poster so the background cannot flash. */
 .voxa-play-poster-layer[data-hidden="true"] {
   opacity: 0;
+  transition: opacity 0s 180ms;
 }
 
 .voxa-play-poster-img {
@@ -170,19 +171,47 @@
     height: min(118vw, 74%);
     mask-image: linear-gradient(transparent, #000 20%, #000 78%, transparent);
   }
+}
 
-  /* Only a cold poster may extend behind a control. Live games keep a separate input area. */
-  .voxa-play-shell[data-cold=true] .voxa-play-rail {
-    position: absolute;
-    right: 18px;
-    bottom: calc(24px + env(safe-area-inset-bottom));
-    padding: 0;
-    min-height: 0;
-  }
-
-  .voxa-play-shell[data-cold=true] .voxa-play-meta-footer {
-    padding-right: 76px;
-  }
+.voxa-play-paging {
+  position: absolute;
+  z-index: 9;
+  top: calc(12px + env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  width: max-content;
+  max-width: calc(100% - 24px);
+  gap: 8px;
+  background: var(--voxa-surface-strong);
+  border-radius: 20px;
+  padding: 8px 12px;
+  font-size: 14px;
+}
+.voxa-play-paging[hidden], .voxa-play-band[hidden] { display: none; }
+.voxa-play-band {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: 28%;
+  height: 3px;
+  border-radius: 3px;
+  z-index: 8;
+  pointer-events: none;
+  background: linear-gradient(90deg, transparent, #fff 32% 68%, transparent);
+  filter: drop-shadow(0 -2px 5px #d6edffbf);
+  animation: voxa-slide 1.2s ease-in-out infinite alternate;
+}
+.voxa-play-band[data-active=false] { opacity: .48; }
+@keyframes voxa-slide {
+  from { transform: translateX(0); }
+  to { transform: translateX(257%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .voxa-play-band { animation: none; left: 36%; }
 }
 
 /* Single disposable live game mount slot */
@@ -202,6 +231,8 @@
   pointer-events: none;
   transition: opacity 180ms ease;
 }
+
+.voxa-play-mount-iframe[data-revealed="false"] { transition: none; }
 
 .voxa-play-mount-iframe[data-revealed="true"] {
   opacity: 1;
@@ -440,7 +471,7 @@
   z-index: 7;
   display: flex;
   align-items: center;
-  justify-content: space-around;
+  justify-content: space-evenly;
   gap: 6px;
   padding: 4px 8px calc(4px + env(safe-area-inset-bottom));
   min-height: var(--voxa-rail-mobile-height);
@@ -493,7 +524,9 @@
 .voxa-rail-btn-next {
   background: rgba(255, 255, 255, 0.1);
   backdrop-filter: blur(18px);
+  margin-left: auto;
 }
+.voxa-rail-btn:disabled { opacity: .5; cursor: default; }
 
 .voxa-rail-btn-next:hover {
   background: rgba(255, 255, 255, 0.18);
@@ -565,7 +598,7 @@
     padding: 0;
     gap: clamp(4px, 1.5vh, 16px);
     overflow-y: auto;
-    justify-content: safe center;
+    justify-content: safe flex-end;
   }
 
   .voxa-rail-btn {
@@ -573,6 +606,8 @@
     min-height: 60px;
     gap: 6px;
   }
+
+  .voxa-rail-btn-next { margin-left: 0; }
 
   .voxa-share-toast {
     bottom: 24px;
@@ -584,15 +619,14 @@
 }
 
 @media(max-width:440px){
-  .voxa-play-rail{gap:2px;padding-inline:4px}
-  .voxa-rail-btn{min-width:44px;padding-inline:4px}
+  .voxa-play-rail{gap:0;padding-inline:4px}
+  .voxa-rail-btn{min-width:0;max-width:calc(100% / 7);flex:1;padding-inline:4px}
 }
 
 /* Reserve the rail when measuring the viewport before the first game loads. */
 .voxa-play-rail[hidden] { visibility: hidden }
 
 /* Experimental cards have no live controls or runtime surface. */
-.voxa-play-shell[data-experimental=true] .voxa-play-rail,
 .voxa-play-shell[data-experimental=true] .voxa-play-mount-slot,
 .voxa-poster-author[hidden] { display: none }
 .voxa-poster-author { font-size: 15px; color: #e1e2e7; overflow-wrap:anywhere }
