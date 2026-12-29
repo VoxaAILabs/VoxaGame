@@ -56,11 +56,34 @@ Open-source, local-first AI studio for creating playable 3D and 2D games.</p>
 
 <p align="center"><em>Describe a physics or lighting change, verify it automatically on desktop and touch, then tune the feel live on stage.</em></p>
 
-<p align="center">
-  <img src="./docs/assets/readme/gameplay-showcase.webp" alt="Real in-engine WebGL/WebGPU gameplay captured live inside VoxaGame: Basalt Cove coastal 4x4 driving and Citrus Circuit golden-hour kart racing" width="100%" />
-</p>
+<table>
+  <tr>
+    <td align="center" width="50%" valign="top">
+      <img src="./docs/assets/readme/demo-basalt-cove.webp" alt="Basalt Cove — real-time WebGPU photoreal coastal 4x4 off-roading captured live in VoxaGame" width="100%" /><br />
+      <strong>Basalt Cove</strong><br />
+      <sub><code>WebGPU 3D · Photoreal Coastal Off-Roading</code></sub>
+    </td>
+    <td align="center" width="50%" valign="top">
+      <img src="./docs/assets/readme/demo-citrus-circuit.webp" alt="Citrus Circuit — golden-hour Amalfi kart drift sparks and Super Boost flames captured live in VoxaGame" width="100%" /><br />
+      <strong>Citrus Circuit</strong><br />
+      <sub><code>Three.js 3D · Golden-Hour Kart Racing</code></sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%" valign="top">
+      <img src="./docs/assets/readme/demo-breakwater-ops.webp" alt="Operation Breakwater — 3v3 Team Battle coastal tactical FPS firefight captured live in VoxaGame" width="100%" /><br />
+      <strong>Operation Breakwater</strong><br />
+      <sub><code>Three.js 3D · 3v3 Team Battle Tactical FPS</code></sub>
+    </td>
+    <td align="center" width="50%" valign="top">
+      <img src="./docs/assets/readme/demo-brasswind-skyport.webp" alt="Brasswind Skyport — steampunk floating skyport wing-bike ramp glide and elevated sky-train captured live in VoxaGame" width="100%" /><br />
+      <strong>Brasswind Skyport</strong><br />
+      <sub><code>Three.js 3D · Floating Skyport — Bike, Train &amp; Skyship</code></sub>
+    </td>
+  </tr>
+</table>
 
-<p align="center"><em>100% real-time in-engine 3D gameplay — <strong>Basalt Cove</strong> coastal off-roading &amp; <strong>Citrus Circuit</strong> golden-hour kart racing captured directly from VoxaGame.</em></p>
+<p align="center"><em>100% real-time in-engine WebGL &amp; WebGPU 3D gameplay captured live from VoxaGame — zero pre-rendered trailers.</em></p>
 
 ---
 
@@ -151,21 +174,21 @@ Play and remix 10 Three.js 3D worlds and 2 Phaser 2D games out of the box in the
       <sub>Jump into any flagship world in Dark or Light mode, attach a reference image, or resume your latest project with one click.</sub>
     </td>
     <td width="50%" valign="top">
-      <img src="./docs/assets/readme/feature-3d-en.jpg" alt="Built-in 3D Pipeline &amp; Voxa3D Auto-Rigging" width="100%" /><br />
+      <img src="./docs/assets/readme/feature-3d-en.webp" alt="Built-in 3D Pipeline &amp; Voxa3D Auto-Rigging Studio showing a zoomed PBR vehicle mesh and T-Pose auto-rigging dock" width="100%" /><br />
       <strong>Built-in 3D Pipeline &amp; <a href="https://voxa3d.ai/?utm_source=voxagame&amp;utm_medium=readme">Voxa3D</a> Auto-Rigging</strong><br />
       <sub>Image-to-3D 100K PBR meshes, 2K textures &amp; Draco, T-Pose auto-rigging &amp; animation via <a href="https://voxa3d.ai/?utm_source=voxagame&amp;utm_medium=readme"><strong>Voxa3D</strong></a>, plus CC0 ambientCG PBR &amp; HDRI.</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="./docs/assets/readme/feature-audio-en.jpg" alt="AI Audio, VFX &amp; Dual-Track Painted 9-Slice UI" width="100%" /><br />
-      <strong>AI Audio &amp; BGM · VFX · Dual-Track 9-Slice Game UI</strong><br />
-      <sub>ElevenLabs SFX/music, offline synth, WebGL VFX lab, and diegetic painted 9-slice HUDs.</sub>
+      <img src="./docs/assets/readme/feature-audio-en.webp" alt="WebGL VFX Lab, ElevenLabs AI Audio &amp; Dual-Track Painted 9-Slice Game UI" width="100%" /><br />
+      <strong>Live WebGL VFX Lab · AI Audio &amp; BGM · 9-Slice Game UI</strong><br />
+      <sub>Real-time WebGL particle &amp; shader preview, ElevenLabs SFX/music, offline synth, and diegetic painted 9-slice HUDs.</sub>
     </td>
     <td width="50%" valign="top">
-      <img src="./docs/assets/readme/feature-share-en.jpg" alt="Multi-Engine Routing &amp; Phone QR Share" width="100%" /><br />
-      <strong>Multi-Engine Routing &amp; One-Click QR Share</strong><br />
-      <sub>Auto-routes Three.js 3D, Phaser 2D, and Godot 4 — instant play, remix, and phone LAN QR sharing.</sub>
+      <img src="./docs/assets/readme/feature-share-en.webp" alt="Desktop VoxaGame Studio paired with Scan to Play LAN QR and live 60fps mobile-touch 3D gameplay on iPhone" width="100%" /><br />
+      <strong>Multi-Engine Routing &amp; Instant Mobile QR Playtest</strong><br />
+      <sub>Auto-routes Three.js 3D, Phaser 2D, and Godot 4 — scan the LAN QR to playtest live touch-portrait 3D builds on your phone in seconds.</sub>
     </td>
   </tr>
 </table>
@@ -174,7 +197,13 @@ Play and remix 10 Three.js 3D worlds and 2 Phaser 2D games out of the box in the
 
 ## Architecture
 
-<p align="center"><img src="./docs/assets/readme/architecture-en.jpg" alt="VoxaGame Architecture — Local-First Multi-Engine AI Game Studio" width="100%" /></p>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/readme/architecture-en-dark.webp" />
+    <source media="(prefers-color-scheme: light)" srcset="./docs/assets/readme/architecture-en-light.webp" />
+    <img src="./docs/assets/readme/architecture-en-dark.webp" alt="VoxaGame Architecture — Local-First Multi-Engine AI Game Studio" width="100%" />
+  </picture>
+</p>
 
 | Layer | Capability |
 | :--- | :--- |

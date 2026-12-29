@@ -56,11 +56,34 @@
 
 <p align="center"><em>物理挙動やライティングの調整を言葉で伝え、デスクトップ＆タッチ両対応の自動検証を経て、ステージ上で手触りをリアルタイムに追い込めます。</em></p>
 
-<p align="center">
-  <img src="./docs/assets/readme/gameplay-showcase.webp" alt="VoxaGame エンジン内で実機録画した 3D ゲームプレイ：Basalt Cove の海岸オフロードと Citrus Circuit の夕暮れカートレース" width="100%" />
-</p>
+<table>
+  <tr>
+    <td align="center" width="50%" valign="top">
+      <img src="./docs/assets/readme/demo-basalt-cove.webp" alt="Basalt Cove — VoxaGame エンジン内で実機キャプチャした WebGPU フォトリアル海岸オフロード" width="100%" /><br />
+      <strong>Basalt Cove</strong><br />
+      <sub><code>WebGPU 3D · フォトリアル海岸オフロード</code></sub>
+    </td>
+    <td align="center" width="50%" valign="top">
+      <img src="./docs/assets/readme/demo-citrus-circuit.webp" alt="Citrus Circuit — ドリフト火花とスーパーブースト炎を実機キャプチャした夕暮れカートレース" width="100%" /><br />
+      <strong>Citrus Circuit</strong><br />
+      <sub><code>Three.js 3D · 夕暮れ海岸カートレース</code></sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%" valign="top">
+      <img src="./docs/assets/readme/demo-breakwater-ops.webp" alt="Operation Breakwater — 3対3 チーム戦・海岸タクティカル FPS の実機プレイ" width="100%" /><br />
+      <strong>Operation Breakwater</strong><br />
+      <sub><code>Three.js 3D · 3対3 チーム戦タクティカル FPS</code></sub>
+    </td>
+    <td align="center" width="50%" valign="top">
+      <img src="./docs/assets/readme/demo-brasswind-skyport.webp" alt="Brasswind Skyport — スチームパンク空中都市のウィングバイク滑空と高架蒸気列車" width="100%" /><br />
+      <strong>Brasswind Skyport</strong><br />
+      <sub><code>Three.js 3D · 空中都市 — バイク・列車＆飛行船</code></sub>
+    </td>
+  </tr>
+</table>
 
-<p align="center"><em>すべてエンジン内のリアルタイム WebGL／WebGPU 3D 描画——<strong>Basalt Cove</strong> の海岸オフロードと <strong>Citrus Circuit</strong> の夕暮れカートレースを実機キャプチャ。</em></p>
+<p align="center"><em>すべてエンジン内のリアルタイム WebGL／WebGPU 3D 描画を実機キャプチャ——プリレンダ映像なし、見たまま遊べます。</em></p>
 
 ---
 
@@ -151,21 +174,21 @@
       <sub>ダーク／ライト両テーマ対応。ホームから好きな 3D ワールドをアレンジしたり、参考画像を添えてオリジナル作品を作ったり、前回の制作をワンクリックで再開できます。</sub>
     </td>
     <td width="50%" valign="top">
-      <img src="./docs/assets/readme/feature-3d-en.jpg" alt="内蔵 3D パイプラインと Voxa3D 自動リギング" width="100%" /><br />
+      <img src="./docs/assets/readme/feature-3d-en.webp" alt="内蔵 3D パイプラインと Voxa3D 自動リギング — PBR 車両メッシュと T ポーズ自動リギングドック" width="100%" /><br />
       <strong>内蔵 3D パイプライン＆<a href="https://voxa3d.ai/?utm_source=voxagame&amp;utm_medium=readme">Voxa3D</a> 自動リギング</strong><br />
       <sub><a href="https://voxa3d.ai/?utm_source=voxagame&amp;utm_medium=readme"><strong>Voxa3D</strong></a> による画像からの 10 万ポリゴン PBR 生成、2K テクスチャ＆Draco 圧縮、T ポーズ自動リギング＆モーション、さらに CC0 ambientCG PBR・HDRI に対応。</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="./docs/assets/readme/feature-audio-en.jpg" alt="AI サウンド・VFX・ペイント調 9-Slice ゲーム UI" width="100%" /><br />
-      <strong>AI 効果音・BGM · VFX · デュアルトラック 9-Slice ゲーム UI</strong><br />
-      <sub>ElevenLabs の効果音・BGM、オフラインシンセ、WebGL VFX ラボ、世界観になじむペイント調 9-Slice HUD を搭載。</sub>
+      <img src="./docs/assets/readme/feature-audio-en.webp" alt="リアルタイム WebGL VFX ラボ、AI 効果音・BGM、ペイント調 9-Slice ゲーム UI" width="100%" /><br />
+      <strong>WebGL VFX ラボ · AI 効果音・BGM · 9-Slice ゲーム UI</strong><br />
+      <sub>リアルタイム WebGL パーティクル＆シェーダープレビュー、ElevenLabs 音源、オフラインシンセ、ペイント調 9-Slice HUD を搭載。</sub>
     </td>
     <td width="50%" valign="top">
-      <img src="./docs/assets/readme/feature-share-en.jpg" alt="マルチエンジン自動ルーティングとスマホ QR 共有" width="100%" /><br />
-      <strong>マルチエンジン自動ルーティング＆ワンクリック QR 共有</strong><br />
-      <sub>Three.js 3D・Phaser 2D・Godot 4 を自動選択。その場でテストプレイ・リミックスし、同一 LAN のスマホへ QR コードで即共有。</sub>
+      <img src="./docs/assets/readme/feature-share-en.webp" alt="デスクトップスタジオの LAN QR コードと iPhone 縦画面タッチ操作での 60fps 3D 実機プレイ" width="100%" /><br />
+      <strong>マルチエンジン自動ルーティング＆スマホ QR 即時テストプレイ</strong><br />
+      <sub>Three.js 3D・Phaser 2D・Godot 4 を自動選択。同一 LAN の QR コードを読み取るだけで、スマホの縦画面タッチ操作ですぐ実機テスト可能。</sub>
     </td>
   </tr>
 </table>
@@ -174,7 +197,13 @@
 
 ## アーキテクチャ
 
-<p align="center"><img src="./docs/assets/readme/architecture-en.jpg" alt="VoxaGame アーキテクチャ — ローカルファースト・マルチエンジン AI ゲームスタジオ" width="100%" /></p>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/readme/architecture-en-dark.webp" />
+    <source media="(prefers-color-scheme: light)" srcset="./docs/assets/readme/architecture-en-light.webp" />
+    <img src="./docs/assets/readme/architecture-en-dark.webp" alt="VoxaGame アーキテクチャ — ローカルファースト・マルチエンジン AI ゲームスタジオ" width="100%" />
+  </picture>
+</p>
 
 | レイヤー | 主な機能 |
 | :--- | :--- |
