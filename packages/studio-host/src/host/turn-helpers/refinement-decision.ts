@@ -6,6 +6,7 @@ import {
   type RuntimeEnvironmentInfo,
   type StageExecutionReceipt,
   type TargetedRefinementStopReason,
+  type VisualCriticPairwiseResult,
   type VisualCriticVerdict,
 } from "@pressmake/protocol";
 import {
@@ -813,6 +814,21 @@ export function decideOnPairwiseComparisonFailure(
     nextHistory,
     outcome,
     reason: input.reason,
+  };
+}
+
+/** The action read (including any native detail) has veto power only. Keep the
+ * normal-distance vote and its original margin as the sole source of a win.
+ * Gameplay and independent visual sign-off are still required below. */
+export function resolveActionComparison(
+  primary: VisualCriticPairwiseResult,
+  action: VisualCriticPairwiseResult,
+): VisualCriticPairwiseResult {
+  if (primary.winner !== "B" || !(primary.scoreDelta > 0)) return primary;
+  if (action.winner === "A") return action;
+  return {
+    ...primary,
+    rationale: (primary.rationale.slice(0, 320) + " / " + action.rationale).slice(0, 600),
   };
 }
 

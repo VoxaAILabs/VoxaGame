@@ -3,6 +3,7 @@ export {
   VISUAL_CRITIC_DIMENSIONS, VISUAL_CRITIC_RUBRIC_SYSTEM_PROMPT, VISUAL_CRITIC_PAIRWISE_SYSTEM_PROMPT,
 } from "@pressmake/core/authoring";
 import { independentRead } from "./independent-read.js";
+import { resolveActionComparison } from "../host/turn-helpers/refinement-decision.js";
 import { reviewFailure, type ReviewFailure } from "@pressmake/protocol";
 import { createHash, randomBytes } from "node:crypto";
 import { realpath } from "node:fs/promises";
@@ -1534,6 +1535,7 @@ export async function compareCandidatesBlindAB(
     .filter(quote => input.originalPrompt.includes(quote)), maxFrames);
   if (!pairs.length) return main;
   if (!actions.authorized() || input.signal?.aborted) return { ok: false, reason: "Action comparison unavailable" };
+  const hasPatch = pairs.some(pair => pair.scope === "native_patch");
   const images = (side: "a" | "b"): BlindVisualCriticFrame[] => pairs.map(pair => ({
     slotLabel: "", role: "action_burst", mimeType: "image/png", bytes: pair[side],
     byteLength: pair[side].byteLength, base64: pair[side].toString("base64"),
@@ -1542,15 +1544,20 @@ export async function compareCandidatesBlindAB(
   // additional, independently isolated check. No prior scores or labels.
   const detail = await compare({
     ...pairwisePacket,
+    ...(hasPatch ? { systemPrompt: [
+      pairwisePacket.systemPrompt,
+      "Judge the normal-distance full frames first. Frame 2 on each side shows the same region of Frame 1 at 1:1 source pixels.",
+      "Use it to check grounding and contact gaps, clipping or occlusion, broken silhouettes, text and HUD edges, and specular or material seams.",
+      "Respect coherent stylization. A detail advantage alone cannot decide the comparison or offset a regression in full-frame gameplay.",
+    ].join("\n") } : {}),
     leftFrames: relabelPairwiseFrames(images(leftIsA ? "a" : "b"), "Candidate Left"),
     rightFrames: relabelPairwiseFrames(images(leftIsA ? "b" : "a"), "Candidate Right"),
     userPrompt: [input.originalPrompt, "Matched action moments, first all Left images, then all Right in the same order. Compare visible craft, transition clarity, and subject contact visibility independently; do not infer off-camera contact or transition from result_only pairs.",
       JSON.stringify(pairs.map(({ quote, role, viewport, scope }) => ({ quote, role, viewport, ...(scope ? { scope } : {}) })))].join("\n"),
   });
   if (!actions.authorized() || input.signal?.aborted) return { ok: false, reason: "Action comparison unavailable" };
-  if (!detail.ok || detail.pairwise.winner === "A") return detail;
-  return { ok: true, pairwise: { ...main.pairwise,
-    rationale: (main.pairwise.rationale.slice(0, 320) + " / " + detail.pairwise.rationale).slice(0, 600) } };
+  if (!detail.ok) return detail;
+  return { ok: true, pairwise: resolveActionComparison(main.pairwise, detail.pairwise) };
 }
 
 export interface OpenAiCompatibleVisualCriticConfig {
