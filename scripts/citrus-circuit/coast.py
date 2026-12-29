@@ -7,8 +7,8 @@ from random import Random
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
-OUT = Path(__file__).resolve().parents[2] / "packages/engines/three-3d/templates/citrus-circuit/assets"
-OUT.mkdir(exist_ok=True)
+OUT = Path(__file__).resolve().parents[2] / "packages/engines/three-3d/templates/citrus-circuit/assets/high-detail"
+OUT.mkdir(parents=True, exist_ok=True)
 random = Random(1907)
 rand = random.uniform
 

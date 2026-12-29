@@ -14,8 +14,8 @@ import bpy
 import numpy as np
 from mathutils import Vector as V
 
-OUT = Path(__file__).resolve().parents[2] / "packages/engines/three-3d/templates/citrus-circuit/assets"
-OUT.mkdir(exist_ok=True)
+OUT = Path(__file__).resolve().parents[2] / "packages/engines/three-3d/templates/citrus-circuit/assets/high-detail"
+OUT.mkdir(parents=True, exist_ok=True)
 bpy.ops.wm.read_factory_settings(use_empty=True)
 scene = bpy.context.scene
 rng = Random(7450)

@@ -1,7 +1,7 @@
 # Citrus Circuit art build
 
 Run from the repository root. The baked game payload is tracked under
-`packages/engines/three-3d/templates/citrus-circuit/assets/`. The tools below
+`packages/engines/three-3d/templates/citrus-circuit/assets/high-detail/`. The tools below
 are only required to regenerate it. The sources generate all geometry and maps
 from seed data. No reference image or remote service is used by the build.
 

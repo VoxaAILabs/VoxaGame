@@ -1,13 +1,11 @@
-import { mountOriginalThreeGame } from "@pressmake/three-runtime";
-import { createVoxaPlayRuntime, type PlayDeclarations, type VoxaPlayClientRuntime } from "@pressmake/game-sdk/voxa-play";
+import { mountOriginalThreeGame, type MountedOriginalThreeGameHandle } from "@pressmake/three-runtime";
+import { createManagedLifecycleResources, createVoxaPlayRuntime, type PlayDeclarations, type VoxaPlayClientRuntime } from "@pressmake/game-sdk/voxa-play";
 import declarations from "./voxa-play.json";
 import { createStageDirectEditBridge, type StageTuningParamSpec } from "@pressmake/game-sdk";
 import config from "./config.json";
 
 import { getCircuitCopy, resolveInitialLocale, subscribeLocaleChange, type Locale } from './locale'
 import { Race } from './race'
-import { loadCoastMaps } from './textures'
-import { loadPaddock } from './paddock'
 import { stage } from './view'
 import { hud } from './ui'
 import { Motor } from './audio'
@@ -25,7 +23,61 @@ async function boot(root: HTMLElement) {
   const slides=new Map<number,{start:number,dir:number}>()
   const abort=new AbortController()
   const signal=abort.signal
-  let view:ReturnType<typeof stage>
+  const resources = createManagedLifecycleResources()
+  let game: MountedOriginalThreeGameHandle<typeof config.values, true>
+  let view: ReturnType<typeof stage>
+  let play: VoxaPlayClientRuntime | undefined
+  let disposeBridge: (() => void) | undefined
+  let stopped = false
+  let lost = false
+  let pendingStart = false
+  let replaying = false
+  const paused = () => lost || !!play?.paused
+  const cancelled = () => signal.aborted || !!play?.disposed
+
+  function teardown() {
+    if (signal.aborted) return
+    abort.abort()
+    resources.disposeAll()
+    disposeBridge?.()
+    sound.dispose()
+    display.ui.remove()
+    root.inert = false
+  }
+  window.addEventListener('pagehide', event => {
+    if (event.persisted) return
+    play?.dispose()
+    teardown()
+  }, { signal })
+
+  function pause() {
+    clear()
+    if (!game || stopped) return
+    stopped = true
+    root.inert = display.ui.inert = true
+    view.setPaused(true)
+    game.pause()
+    game.shell.stop()
+  }
+  function resume() {
+    if (cancelled() || paused() || !game || !stopped) return
+    stopped = false
+    root.inert = display.ui.inert = false
+    game.resume()
+    view.setPaused(false)
+    game.shell.start(dt => {
+      if (!cancelled() && !paused() && !game.getFrameError()) game.advanceRenderFrame(dt)
+      return false // advanceRenderFrame already presented this frame.
+    })
+  }
+  function contextLost() {
+    lost = true
+    pause()
+  }
+  function contextRestored() {
+    lost = false
+    resume() // Embedded playback also waits for the host's RESUME.
+  }
   function localize(next:Locale){
     copy=getCircuitCopy(next)
     document.documentElement.lang=next
@@ -50,9 +102,42 @@ async function boot(root: HTMLElement) {
       brake:keys.has('ArrowDown')||keys.has('KeyS'),
       drift:keys.has('Space')||buttons.includes('drift')}
   }
-  let play: VoxaPlayClientRuntime | undefined;
+  if (globalThis.location?.hash?.startsWith("#voxaPlay=")) {
+    play = createVoxaPlayRuntime({
+      declarations: declarations as PlayDeclarations,
+      canvas: () => game?.renderer.domElement,
+      audio: {
+        hasAudio: true, initialMuted: true,
+        getAudioContexts: () => [game?.context.audioContext],
+        onMuteChange: muted => game?.setMuted(muted),
+      },
+      hooks: {
+        onStart(mode) {
+          resume()
+          if (mode !== 'instant') return
+          if (game) game.start()
+          else pendingStart = true
+        },
+        onClearInputs() {
+          clear()
+          if (play?.disposed) teardown()
+        },
+        onPause: pause,
+        onResume: resume,
+        onContextLost: contextLost,
+        onContextRestored: contextRestored,
+        onReplay() {
+          resume()
+          if (!game) { pendingStart = true; return }
+          replaying = true
+          try { game.restart() } finally { replaying = false }
+        },
+        onTeardown: teardown,
+      },
+    })
+  }
   let renderAlpha = 1;
-  const game = await Promise.all([loadPaddock(), loadCoastMaps()]).then(([paddock,coastMaps]) => mountOriginalThreeGame({
+  const mount = () => mountOriginalThreeGame({
     container: root,
     get title() { return copy.docTitle },
     get cameraLabel() { return copy.camera },
@@ -61,10 +146,23 @@ async function boot(root: HTMLElement) {
     get replayButtonLabel() { return copy.again },
     requestedBackend: "webgl2", starterAudio:true, simulationHz:60, cleanCoverHudElements:[display.ui],
     selfManagedWorld: true,
-    onBackendRecovered(backend) { root.setAttribute("data-backend", backend.activeBackend); },
+    // Three restores this renderer in place, preserving the post-processing
+    // chain and the SDK's canvas binding through a real context loss.
+    autoRecoverOnLost: false,
     config,
-    onStart() { renderAlpha = 1; view?.resetStep(); play?.notifyStarted(); },
-    onInit(ctx){view=stage(ctx,race,copy.banner,paddock,coastMaps)},
+    onStart() { renderAlpha = 1; view?.resetStep(); if (!replaying) play?.notifyStarted(); },
+    onInit(ctx) {
+      signal.throwIfAborted()
+      const canvas = ctx.renderer.domElement
+      if (play) play.attachCanvas(canvas)
+      else {
+        canvas.addEventListener('webglcontextlost', contextLost, { signal })
+        canvas.addEventListener('webglcontextrestored', contextRestored, { signal })
+      }
+      view = stage(ctx, race, copy.banner)
+      resources.addCleanup(view.dispose)
+      signal.throwIfAborted()
+    },
     onReset(ctx,seed){clear();race.reset(seed);renderAlpha=1;view?.resetStep();display.draw(ctx.phase,ctx.isMuted(),view?.kartPaint)},
     onFixedStep(ctx,dt){
       if(ctx.phase==='playing'&&!race.final){
@@ -91,20 +189,32 @@ async function boot(root: HTMLElement) {
         steering:controls().left||controls().right,rivals:race.cars.length-1},
       objects:view?[{objectId:'player-kart',kind:'vehicle',label:copy.kart,tuningKeys:['jetLength','kartPaint'],object3d:view.hero}]:[]
     }},
-  })).catch((error: unknown) => {
+  })
+  try {
+    game = await mount()
+  } catch (error) {
+    if (cancelled()) return
+    play?.dispose()
+    teardown()
     root.setAttribute("role", "alert");
     root.textContent = error instanceof Error && error.message.startsWith("No supported 3D backend")
       ? copy.unsupported
       : copy.error;
-    throw error;
-  });
-
+    return
+  }
+  // The backend may have finished mounting after pagehide or TEARDOWN.
+  resources.addCleanup(game.dispose)
+  if (cancelled()) return
+  if (play) game.setMuted(play.audio.muted)
+  if (pendingStart) game.start()
+  if (paused()) pause()
   display.bind(copy)
   display.draw(game.phase,game.context.isMuted())
   const raceAgain=()=>{clear();game.restart(undefined,true)}
   display.get('#again').addEventListener('click',raceAgain,{signal})
-  window.addEventListener('pointerdown',()=>sound.connect(game.context),{capture:true,signal})
+  window.addEventListener('pointerdown',()=>{if(!paused())sound.connect(game.context)},{capture:true,signal})
   window.addEventListener('keydown',event=>{
+    if(paused())return
     if(!['Space','ArrowUp','ArrowDown','ArrowRight','ArrowLeft','KeyD','KeyA','KeyS','KeyW','Enter','KeyR'].includes(event.code))return
     if(event.target instanceof Element&&event.target.closest('input,textarea,select,[contenteditable]'))return
     event.preventDefault()
@@ -118,6 +228,7 @@ async function boot(root: HTMLElement) {
   for(let id of ['left','right','drift']){
     const b=display.get('#'+id)
     b.addEventListener('pointerdown',event=>{
+      if(paused())return
       event.preventDefault()
       b.setPointerCapture(event.pointerId);pointers.set(event.pointerId,id);b.classList.add('on')
       if(id==='drift')slides.set(event.pointerId,{start:event.clientX,dir:0})
@@ -174,43 +285,16 @@ async function boot(root: HTMLElement) {
     isReady: () => game.isReady(),
     depthOrder: "lower-first",
   });
-  const disposeBridge = stageBridge.mountPreviewBridge();
-  const teardown = () => {
-    window.removeEventListener("pagehide", onPageHide);
-    abort.abort();display.ui.remove();sound.dispose();view?.dispose()
-    disposeBridge();
-    game.dispose();
-  };
-  const onPageHide = (event: PageTransitionEvent) => {
-    if (event.persisted) return;
-    if (play) play.dispose();
-    else teardown();
-  };
-  window.addEventListener("pagehide", onPageHide);
-  if (globalThis.location?.hash?.startsWith("#voxaPlay=")) {
-    game.setMuted(true);
-    play = createVoxaPlayRuntime({
-      declarations: declarations as PlayDeclarations,
-      canvas: () => game.renderer.domElement,
-      audio: { hasAudio: true, initialMuted: true, onMuteChange: muted => game.setMuted(muted) },
-      hooks: {
-        onStart: mode => { if (mode === "instant") game.start(); },
-        onPause: () => game.pause(),
-        onResume: () => game.resume(),
-        onReplay: () => { game.restart(); },
-        onTeardown: teardown,
-      },
-    });
-    const ready = () => {
-      if (!play || play.disposed || game.getFrameError()) return;
-      if (!game.isReady()) {
-        requestAnimationFrame(ready);
-        return;
-      }
-      const canvas = game.renderer.domElement;
-      play.notifyFirstFrame(canvas.clientWidth, canvas.clientHeight, canvas);
-      play.notifyInputReady();
-    };
-    requestAnimationFrame(ready);
-  }
+  disposeBridge = stageBridge.mountPreviewBridge()
+  // The shell renders synchronously at mount. Let that interactive frame
+  // reach the compositor before starting any optional network requests.
+  resources.requestAnimationFrame(() => {
+    if (cancelled() || !game.isReady() || game.getFrameError()) return
+    const canvas = game.renderer.domElement
+    play?.notifyFirstFrame(canvas.clientWidth, canvas.clientHeight, canvas)
+    play?.notifyInputReady()
+    resources.requestAnimationFrame(() => {
+      if (!cancelled()) view.loadDetails()
+    })
+  })
 }
