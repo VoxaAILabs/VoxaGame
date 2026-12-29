@@ -413,6 +413,8 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
     bridge?: Partial<PressMakeCloudDesktopBridge>;
     locale?: "zh-CN" | "en-US";
     useExternalModeBar?: boolean;
+    onExportZip?: CloudPublishPanelOptions["onExportZip"];
+    onExportSingleHtml?: CloudPublishPanelOptions["onExportSingleHtml"];
     onCaptureCleanCover?: CloudPublishPanelOptions["onCaptureCleanCover"];
     getShipCheckState?: CloudPublishPanelOptions["getShipCheckState"];
     onEnsureShipCheckReadiness?: CloudPublishPanelOptions["onEnsureShipCheckReadiness"];
@@ -494,6 +496,8 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
       onOpenLanShare,
       onOpenExportFallback,
       onCaptureCover,
+      ...(options?.onExportZip ? { onExportZip: options.onExportZip } : {}),
+      ...(options?.onExportSingleHtml ? { onExportSingleHtml: options.onExportSingleHtml } : {}),
       ...(options?.onCaptureCleanCover ? { onCaptureCleanCover: options.onCaptureCleanCover } : {}),
       getShipCheckState: options?.getShipCheckState ?? ((target) => ({
         revKey: `${target.projectSessionId}:${target.revision}`,
@@ -666,6 +670,68 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
       expect(h.container.querySelector('[data-cloud-alert="form-error"]')).toBeNull();
     },
   );
+
+  it("returns blank projects to creation before auth or export in either mode", async () => {
+    const guard = {
+      kind: "blocked", reason: "blank_project", tone: "info", revision: null,
+      title: "Create a playable version first", description: "Describe your game.",
+      action: { id: "return-to-creation", label: "Back to Creation" },
+    } as const;
+    const back = vi.fn(async () => ({ ok: false }));
+    const h = setupHarness({ target: null, useExternalModeBar: true, getStageGuard: () => guard,
+      onStageGuardAction: back, onExportZip: vi.fn(), onExportSingleHtml: vi.fn() });
+    h.panel.syncTargetAndRefresh({ defaultMode: "pressmake-cloud" });
+    expect(h.bridge.cloudGetAuthStatus).not.toHaveBeenCalled();
+    for (const mode of ["pressmake-cloud", "self-host"] as const) {
+      h.panel.setMode(mode);
+      expect(h.container.querySelector('[data-cloud-section="empty"]')?.textContent).toContain(guard.title);
+      expect(h.container.querySelector('[data-cloud-action="export-zip"]')).toBeNull();
+      expect(h.container.querySelector('[data-cloud-action="export-html"]')).toBeNull();
+      expect(h.container.querySelector('[data-cloud-action="open-lan-share"]')).toBeNull();
+      expect(h.modeBar?.children).toHaveLength(0);
+    }
+    h.container.querySelector('[data-cloud-action="return-to-creation"]')!.click();
+    await flushMicrotasks();
+    expect(back).toHaveBeenCalledWith("return-to-creation", guard);
+  });
+
+  it.each([
+    ["preset_demo", "verify-v1"],
+    ["dirty_draft", "save-and-publish"],
+  ] as const)("keeps both local actions available for a preparable %s without a revision", (reason, id) => {
+    const h = setupHarness({
+      target: null,
+      getStageGuard: () => ({
+        kind: "blocked", reason, tone: "warn", title: "Prepare", description: "Prepare first",
+        revision: null, action: { id, label: "Prepare" },
+      }),
+      onStageGuardAction: vi.fn(), onExportZip: vi.fn(), onExportSingleHtml: vi.fn(),
+    });
+    h.panel.setMode("self-host");
+    expect(h.container.querySelector('[data-cloud-action="export-html"]')?.disabled).toBe(false);
+    expect(h.container.querySelector('[data-cloud-action="export-zip"]')?.disabled).toBe(false);
+  });
+
+  it("shows errors beside the failed action and clears them on silent cancellation", async () => {
+    const h = setupHarness({
+      onExportZip: vi.fn().mockRejectedValueOnce(new Error("private path")).mockResolvedValue(undefined),
+      onExportSingleHtml: report => report("Invalid settings", "alert"),
+    });
+    h.panel.setMode("self-host");
+    h.container.querySelector('[data-cloud-action="export-html"]')!.click();
+    await flushMicrotasks();
+    expect(h.container.querySelector('[data-export-feedback="html"]')?.textContent).toBe("Invalid settings");
+    h.container.querySelector('[data-cloud-action="export-zip"]')!.click();
+    await flushMicrotasks();
+    expect(h.container.querySelector('[data-export-feedback="html"]')).toBeNull();
+    const error = h.container.querySelector('[data-export-feedback="zip"]');
+    expect(error?.getAttribute("role")).toBe("alert");
+    expect(error?.textContent).not.toContain("private path");
+    h.container.querySelector('[data-cloud-action="export-zip"]')!.click();
+    await flushMicrotasks();
+    expect(h.container.querySelector('[data-export-feedback="zip"]')).toBeNull();
+    expect(h.showToast).not.toHaveBeenCalled();
+  });
 
   it("switches cleanly between Share Link (default) and Export (with self-host legacy disclosure) and supports LAN quick jump", async () => {
     const onExportSingleHtml = vi.fn();

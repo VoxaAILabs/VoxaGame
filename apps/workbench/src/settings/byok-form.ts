@@ -11,13 +11,24 @@ import {
 } from "../ai-config.js";
 import { resolveByokModelEfforts, sanitizeEffortForModel } from "../model-switcher/effort-catalog.js";
 import type { ByokModelCatalogItem, ByokModelDiscoveryResult } from "../types.js";
-import { tr } from "../i18n/runtime-locale.js";
+import { tr, tt } from "../i18n/runtime-locale.js";
 import { hasConfiguredByokProviderFrom } from "./agent-persistence.js";
 import {
-  getByokKeyGuide,
   type SettingsLocalState,
   type SettingsModalContext,
 } from "./types.js";
+
+const KEY_PAGES: Partial<Record<ByokPresetId, string>> = {
+  openai: "platform.openai.com/api-keys",
+  google: "aistudio.google.com/apikey",
+  anthropic: "console.anthropic.com/settings/keys",
+  deepseek: "platform.deepseek.com/api_keys",
+  openrouter: "openrouter.ai/keys",
+};
+
+export function byokProviderName(preset: { id: ByokPresetId; displayName: string }): string {
+  return preset.id === "custom-openai" ? tt("settings.keyCustom") : preset.displayName;
+}
 
 export function formatContextBadge(tokens?: number): string | null {
   if (!tokens || tokens <= 0) return null;
@@ -73,9 +84,45 @@ export function createByokFormController(
   }
 
   function syncByokFeedbackVisibility(): void {
-    const hasTest = dom.byokTestStatus.textContent?.trim().length ?? 0;
-    const hasWarn = dom.byokModelsWarning.textContent?.trim().length ?? 0;
-    dom.byokFeedbackLine.classList.toggle("hidden", hasTest === 0 && hasWarn === 0);
+    dom.byokFeedbackLine.classList.toggle("hidden", !dom.byokModelsWarning.textContent?.trim());
+  }
+
+  function showKeyFeedback(message: string, error = false): void {
+    dom.byokTestStatus.setAttribute("role", error ? "alert" : "status");
+    dom.byokTestStatus.textContent = message;
+    dom.inpByokSecret.setAttribute("aria-invalid", String(error));
+    if (error) dom.inpByokSecret.focus();
+  }
+
+  function validateKey(requireInput = false): boolean {
+    const pending = dom.inpByokSecret.value.trim();
+    const preset = localState.byokPresets.find(p => p.id === dom.selByokPreset.value);
+    const configured = preset && hasConfiguredByokProviderFrom(
+      settingsState.aiSettings, localState.configuredProviders, preset.providerId,
+    );
+    if (!pending && (requireInput || !configured)) {
+      showKeyFeedback(tt("settings.keyRequired"), true);
+      return false;
+    }
+    if (/\s/.test(pending)) {
+      showKeyFeedback(tt("settings.keyInvalid"), true);
+      return false;
+    }
+    return true;
+  }
+
+  function syncKeyActions(): void {
+    const preset = localState.byokPresets.find(p => p.id === dom.selByokPreset.value);
+    if (!preset) return;
+    const saved = localState.configuredProviders.includes(preset.providerId);
+    const pending = Boolean(dom.inpByokSecret.value.trim());
+    const unreadable = !saved && localState.unreadableSecretProviders?.includes(preset.providerId);
+    dom.byokKeyBadge.textContent = pending ? tt("settings.keyPending")
+      : saved ? tt("settings.keySaved")
+      : unreadable ? formatUnreadableSecretShortStatus() : tt("settings.byokNotSaved");
+    dom.btnByokSaveFetch.textContent = tt(saved ? "settings.keyReplaceAction" : "settings.byokSaveAndFetch");
+    dom.btnByokSaveFetch.classList.toggle("hidden", saved && !pending);
+    callbacks.syncAgentDetailHeader();
   }
 
   function syncByokSelectedSummary(presetId: ByokPresetId): void {
@@ -97,12 +144,9 @@ export function createByokFormController(
       }
       select.value = selectedEffort ?? "";
     }
-    dom.byokSelectedModelName.textContent = found?.name ?? (selectedId || tr("未选择", "None selected"));
-    dom.byokSelectedModelId.textContent =
-      selectedId && found && found.name !== selectedId ? selectedId : selectedId ? "" : "";
-    if (selectedId && (!found || found.name !== selectedId)) {
-      dom.byokSelectedModelId.textContent = selectedId;
-    }
+    const name = found?.name.trim() || selectedId;
+    dom.byokSelectedModelName.textContent = name || tt("settings.byokNotSelected");
+    dom.byokSelectedModelId.textContent = name === selectedId ? "" : selectedId;
   }
 
   function renderByokModelPicker(presetId: ByokPresetId): void {
@@ -116,17 +160,17 @@ export function createByokFormController(
       dom.byokModelsSource.textContent = tr("正在拉取模型…", "Fetching models…");
       dom.byokModelsSource.classList.remove("saved");
     } else if (catalog.source === "live") {
-      dom.byokModelsSource.textContent = tr(`在线同步 · ${catalog.models.length} 个模型`, `Live sync · ${catalog.models.length} models`);
+      dom.byokModelsSource.textContent = tt("settings.liveModels", { count: catalog.models.length });
       dom.byokModelsSource.classList.add("saved");
     } else if (catalog.source === "builtin") {
-      dom.byokModelsSource.textContent = tr(`内置目录 · ${catalog.models.length} 个模型`, `Built-in · ${catalog.models.length} models`);
+      dom.byokModelsSource.textContent = tt("settings.builtinModels", { count: catalog.models.length });
       dom.byokModelsSource.classList.remove("saved");
     } else {
       dom.byokModelsSource.textContent = tr(`预设推荐 · ${catalog.models.length} 个`, `Presets · ${catalog.models.length}`);
       dom.byokModelsSource.classList.remove("saved");
     }
     dom.btnByokRefreshModels.disabled = loading;
-    dom.byokModelsWarning.textContent = catalog.warning ?? "";
+    dom.byokModelsWarning.textContent = catalog.warning ? tt("settings.keyModelsFailed") : "";
     syncByokFeedbackVisibility();
     syncByokSelectedSummary(presetId);
 
@@ -361,14 +405,15 @@ export function createByokFormController(
       card.classList.toggle("selected", preset.id === selectedId);
       const nameEl = document.createElement("span");
       nameEl.className = "byok-provider-name";
-      nameEl.textContent = preset.displayName;
+      nameEl.textContent = byokProviderName(preset);
+      card.setAttribute("aria-pressed", String(preset.id === selectedId));
       const statusEl = document.createElement("span");
       statusEl.className = hasKey ? "byok-provider-status saved" : "byok-provider-status";
       statusEl.textContent = hasKey
-        ? tr("已存 Key", "Key Saved")
+        ? tt("settings.keySaved")
         : isUnreadable
           ? formatUnreadableSecretShortStatus()
-          : tr("未配置", "Not Set");
+          : tt("settings.byokNotSaved");
       card.append(nameEl, statusEl);
       card.addEventListener("click", () => {
         if (dom.selByokPreset.value === preset.id) return;
@@ -415,22 +460,14 @@ export function createByokFormController(
 
     const hasKey = localState.configuredProviders.includes(preset.providerId);
     const isUnreadable = !hasKey && (localState.unreadableSecretProviders ?? []).includes(preset.providerId);
-    dom.byokSecretSectionTitle.textContent = `2. ${preset.displayName} API Key`;
-    dom.byokKeyBadge.textContent = hasKey
-      ? tr("已存 Key（加密）", "Key Saved (Encrypted)")
-      : isUnreadable
-        ? formatUnreadableSecretShortStatus()
-        : tr("未保存", "Not saved");
-    dom.byokKeyBadge.classList.toggle("saved", hasKey);
+    dom.byokSecretSectionTitle.textContent = tt("settings.keyTitle", { provider: byokProviderName(preset) });
     dom.btnByokDeleteKey.classList.toggle("hidden", !hasKey && !isUnreadable);
-    dom.btnByokSaveFetch.classList.toggle("hidden", dom.inpByokSecret.value.trim().length === 0);
-    dom.inpByokSecret.placeholder = hasKey
-      ? tr("已独立加密保存（如需更换，粘贴新 Key 后点右侧保存覆盖）", "Saved encrypted (paste a new key and click Save to replace)")
-      : isUnreadable
-        ? tr(`重新粘贴 ${preset.displayName} API Key 并点右侧保存…`, `Re-enter ${preset.displayName} API key and click Save…`)
-        : tr(`粘贴 ${preset.displayName} API Key，点右侧保存并自动拉取全部模型…`, `Paste ${preset.displayName} API key, then click Save to fetch models…`);
-    dom.byokKeyGuide.textContent = isUnreadable ? formatUnreadableSecretHint() : getByokKeyGuide(preset.id);
-    callbacks.syncAgentDetailHeader();
+    dom.inpByokSecret.placeholder = tt(hasKey ? "settings.keyReplace" : "settings.byokKeyPlaceholder");
+    const url = KEY_PAGES[preset.id];
+    dom.byokKeyGuide.textContent = isUnreadable ? formatUnreadableSecretHint()
+      : url ? tt("settings.keyGuide", { url }) : tt("settings.keyCustomGuide");
+    if (!keepExistingValues) showKeyFeedback("");
+    syncKeyActions();
     callbacks.updateSettingsFooterButton();
     callbacks.updateSettingsNavBadges();
   }
@@ -443,9 +480,12 @@ export function createByokFormController(
     localState.unreadableSecretProviders =
       res.unreadableSecretProviders ??
       (localState.unreadableSecretProviders ?? []).filter((id) => id !== providerId);
-    dom.inpByokSecret.value = "";
-    dom.btnByokSaveFetch.classList.add("hidden");
-    renderByokPresetFields(dom.selByokPreset.value as ByokPresetId, true);
+    if (!res.configuredProviders.includes(providerId)) throw new Error(tt("settings.keySaveFailed"));
+    const selected = localState.byokPresets.find(p => p.id === dom.selByokPreset.value);
+    if (selected?.providerId === providerId && dom.inpByokSecret.value.trim() === pendingSecret) {
+      dom.inpByokSecret.value = "";
+      renderByokPresetFields(selected.id, true);
+    }
     await callbacks.refreshMediaCapabilities();
     callbacks.updateAiFooterChrome();
     return true;
@@ -461,5 +501,8 @@ export function createByokFormController(
     snapshotCurrentByokProfileDraft,
     syncByokFeedbackVisibility,
     syncByokSelectedSummary,
+    showKeyFeedback,
+    syncKeyActions,
+    validateKey,
   };
 }

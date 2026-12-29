@@ -13689,6 +13689,153 @@ button.pm-switch[aria-checked="true"]::after {
   min-width: 0;
 }
 
+/* AI setup shares a quiet surface and a single emphasized action. */
+#ai-settings-modal {
+  --setup-secondary: #b7bbc5;
+  --setup-error: #ffaaa4;
+  --setup-fill: rgb(255 255 255 / 6%);
+  --setup-selected: rgb(255 255 255 / 13%);
+}
+
+[data-theme="light"] #ai-settings-modal {
+  --setup-secondary: #505460;
+  --setup-error: #a52b24;
+  --setup-fill: rgb(15 20 28 / 5%);
+  --setup-selected: rgb(15 20 28 / 11%);
+}
+
+#ai-settings-modal :is(.settings-modal-title-quiet, .settings-detail-back, .settings-section-caption,
+  .settings-row-sub, .settings-autosave-status, .settings-row-chevron) {
+  color: var(--setup-secondary);
+  opacity: 1;
+}
+
+#agent-overview-list .settings-group-card {
+  background: var(--pm-surface);
+  box-shadow: none;
+  border: 0;
+}
+
+#agent-overview-list :is(.settings-connect-btn, .settings-set-default-btn, .settings-default-pill) {
+  color: var(--setup-secondary);
+  background: transparent;
+  border: 0;
+  padding: 0 8px;
+}
+
+#agent-overview-list [data-preferred] :is(.settings-connect-btn, .settings-set-default-btn) {
+  color: var(--pm-bg);
+  background: var(--pm-text);
+  font-weight: 600;
+  padding: 0 12px;
+  height: 32px;
+}
+
+#btn-agent-set-default:disabled {
+  background: transparent;
+  border: 0;
+  color: var(--setup-secondary);
+  opacity: 1;
+}
+
+#btn-agent-set-default[hidden],
+#byok-test-status:empty,
+#byok-selected-model-id:empty {
+  display: none;
+}
+
+#agent-detail-view:has(#ai-panel-byok.active) {
+  gap: 12px;
+}
+
+#ai-panel-byok {
+  gap: 16px;
+}
+
+#ai-panel-byok .settings-section-card {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  padding: 0;
+  gap: 8px;
+}
+
+#ai-panel-byok .settings-section-card + .settings-section-card {
+  border-top: 1px solid var(--pm-line);
+  padding-top: 16px;
+}
+
+#ai-panel-byok .settings-section-title {
+  font-size: 13px;
+  flex-shrink: 0;
+}
+
+#ai-panel-byok :is(.settings-section-hint, .byok-key-guide, .byok-provider-status,
+  .secret-badge, .byok-model-row-id, .byok-model-pill, .byok-selected-label,
+  .byok-selected-id, .byok-thinking-row, .byok-model-empty, .field-label > span, #byok-test-status) {
+  color: var(--setup-secondary);
+  opacity: 1;
+  font-size: 12px;
+  line-height: 16px;
+}
+
+#ai-panel-byok :is(.byok-provider-card, .text-field, .outline-btn) {
+  background: var(--setup-fill);
+  border: 0;
+  box-shadow: none;
+}
+
+#ai-panel-byok .text-field::placeholder {
+  color: var(--setup-secondary);
+  opacity: 1;
+}
+
+#ai-panel-byok .text-field:focus-visible {
+  outline: 2px solid var(--setup-secondary);
+  outline-offset: 1px;
+}
+
+#ai-panel-byok .byok-provider-card {
+  padding: 8px 12px;
+  gap: 2px;
+}
+
+#ai-panel-byok :is(.byok-provider-card:hover, .outline-btn:hover, .byok-model-row:hover) {
+  background: var(--pm-hover);
+}
+
+#ai-panel-byok :is(.byok-provider-card.selected, .byok-model-row.selected) {
+  background: var(--setup-selected);
+}
+
+#ai-panel-byok :is(.secret-badge, .byok-model-list, .byok-selected-bar, .byok-selected-label, .byok-model-pill) {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  border-radius: 0;
+}
+
+#ai-panel-byok .byok-model-list {
+  max-height: 108px;
+  gap: 0;
+  scroll-snap-type: y proximity;
+}
+
+#ai-panel-byok:has(#byok-custom-endpoint-box:not(.hidden)) .byok-model-list {
+  max-height: 72px;
+}
+
+#ai-panel-byok .byok-model-row {
+  border: 0;
+  flex: 0 0 36px;
+  padding: 0 12px;
+  scroll-snap-align: start;
+}
+
+#ai-settings-modal :is(.settings-autosave-status.is-error, #byok-test-status[role="alert"], .byok-models-warning) {
+  color: var(--setup-error);
+}
+
 .settings-autosave-status.is-error {
   color: var(--pm-rose);
 }

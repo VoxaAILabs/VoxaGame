@@ -218,8 +218,8 @@
           <div class="agent-subpanel active" id="ai-panel-byok">
             <section class="settings-section-card">
               <div class="settings-section-head">
-                <span class="settings-section-title" data-i18n="settings.byokStep1">1. 选择模型服务商</span>
-                <span class="settings-section-hint" data-i18n="settings.byokStep1Hint">各服务商 Key 独立保存，也可在「服务商」添加自定义网关</span>
+                <span class="settings-section-title" data-i18n="settings.byokStep1">1. Choose a provider</span>
+                <span class="settings-section-hint" data-i18n="settings.byokStep1Hint">Keys are saved separately.</span>
               </div>
               <div class="byok-provider-grid" id="byok-provider-grid"></div>
               <select id="sel-byok-preset" class="hidden" aria-hidden="true"></select>
@@ -227,23 +227,24 @@
 
             <section class="settings-section-card">
               <div class="settings-section-head">
-                <span class="settings-section-title" id="byok-secret-section-title" data-i18n="settings.byokStep2">2. API Key</span>
-                <span class="secret-badge" id="byok-key-badge" data-i18n="settings.byokNotSaved">未保存</span>
+                <span class="settings-section-title" id="byok-secret-section-title">2. API Key</span>
+                <span class="secret-badge" id="byok-key-badge"></span>
               </div>
               <div class="secret-row">
-                <input id="inp-byok-secret" class="text-field" type="password" autocomplete="off" placeholder="粘贴 API Key，点右侧保存并自动拉取模型…" data-i18n-placeholder="settings.byokKeyPlaceholder" />
-                <button class="primary-btn byok-inline-save-btn hidden" id="btn-byok-save-fetch" type="button" data-i18n="settings.byokSaveAndFetch">保存并拉取模型</button>
-                <button class="outline-btn hidden" id="btn-byok-delete-key" type="button" data-i18n="settings.byokClearKey">清除 Key</button>
+                <input id="inp-byok-secret" class="text-field" type="password" autocomplete="off" aria-labelledby="byok-secret-section-title" aria-describedby="byok-key-guide byok-test-status" placeholder="" />
+                <button class="primary-btn byok-inline-save-btn" id="btn-byok-save-fetch" type="button">Save key</button>
+                <button class="outline-btn hidden" id="btn-byok-delete-key" type="button" data-i18n="settings.byokClearKey">Remove key</button>
               </div>
+              <span id="byok-test-status" role="status" aria-atomic="true"></span>
               <div class="byok-key-guide" id="byok-key-guide"></div>
             </section>
 
             <section class="settings-section-card">
               <div class="settings-section-head">
-                <span class="settings-section-title" data-i18n="settings.byokStep3">3. 选择模型</span>
+                <span class="settings-section-title" data-i18n="settings.byokStep3">3. Choose a model</span>
                 <div class="byok-models-head-actions">
-                  <span class="secret-badge" id="byok-models-source" data-i18n="settings.byokLoading">加载中…</span>
-                  <button class="outline-btn byok-refresh-btn" id="btn-byok-refresh-models" type="button" data-i18n="settings.byokRefreshModels">刷新模型</button>
+                  <span class="secret-badge" id="byok-models-source"></span>
+                  <button class="outline-btn byok-refresh-btn" id="btn-byok-refresh-models" type="button" data-i18n="settings.byokRefreshModels">Refresh models</button>
                 </div>
               </div>
 
@@ -267,14 +268,14 @@
               <div class="byok-selected-bar">
                 <div class="byok-selected-info">
                   <span class="byok-selected-label" data-i18n="settings.byokSelectedLabel">当前已选</span>
-                  <strong class="byok-selected-name" id="byok-selected-model-name" data-i18n="settings.byokNotSelected">未选择</strong>
+                  <strong class="byok-selected-name" id="byok-selected-model-name"></strong>
                   <code class="byok-selected-id" id="byok-selected-model-id"></code>
                 </div>
                 <button class="outline-btn" id="btn-byok-test" type="button" data-i18n="settings.byokTestConn">测试连接</button>
               </div>
 
               <label class="byok-thinking-row">
-                <span data-i18n="settings.byokThinkingLabel">思考深度（按所选模型自动适配）</span>
+                <span data-i18n="settings.byokThinkingLabel">Reasoning effort</span>
                 <select id="sel-byok-thinking" class="text-field byok-thinking-select">
                   <option value="" data-i18n="settings.effortAuto">自动</option>
                   <option value="off" data-i18n="settings.effortOff">关闭（off · 最快）</option>
@@ -288,8 +289,7 @@
               </label>
 
               <div class="byok-feedback-line hidden" id="byok-feedback-line">
-                <span id="byok-test-status" class="agent-muted"></span>
-                <span id="byok-models-warning" class="byok-models-warning"></span>
+                <span id="byok-models-warning" role="alert" class="byok-models-warning"></span>
               </div>
 
               <input id="inp-byok-model" type="hidden" value="" />
@@ -299,7 +299,7 @@
                   class="text-field"
                   type="text"
                   autocomplete="off"
-                  placeholder="搜索模型名称或 ID（如 3.8、flash、pro、sonnet…），或直接输入自定义 ID"
+                  placeholder="Search models or enter a custom model ID"
                   data-i18n-placeholder="settings.byokModelSearchPlaceholder"
                 />
               </div>
@@ -917,7 +917,7 @@
 
     <div class="modal-foot settings-modal-foot">
       <span class="settings-autosave-status-wrap" id="ai-autosave-status" data-state="saved" role="status" aria-live="polite">
-        <span class="agent-muted settings-autosave-status" id="ai-modal-foot-hint" data-state="saved" data-i18n="settings.saved">所有更改已自动保存</span>
+        <span class="agent-muted settings-autosave-status" id="ai-modal-foot-hint" role="status" data-state="saved" data-i18n="settings.saved">Preferences saved</span>
       </span>
       <div class="settings-foot-actions">
         <button class="outline-btn hidden" id="btn-ai-cancel" type="button" data-i18n="settings.cancel">取消</button>

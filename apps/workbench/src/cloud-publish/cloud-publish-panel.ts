@@ -222,6 +222,8 @@ export interface CloudPublishDraftContext {
   readonly remixAttribution?: CloudRemixAttributionRecord | null;
 }
 
+export type ExportFeedback = (message: string, role: "alert" | "status") => void;
+
 export interface CloudPublishPanelOptions {
   readonly container: HTMLElement | null;
   readonly modeBar?: HTMLElement | null;
@@ -240,8 +242,8 @@ export interface CloudPublishPanelOptions {
   readonly showToast?: (message: string, durationMs?: number) => void;
   readonly onOpenLanShare?: () => void;
   readonly onOpenExportFallback?: () => void;
-  readonly onExportSingleHtml?: () => Promise<void> | void;
-  readonly onExportZip?: () => Promise<void> | void;
+  readonly onExportSingleHtml?: (report: ExportFeedback) => Promise<void> | void;
+  readonly onExportZip?: (report: ExportFeedback) => Promise<void> | void;
   readonly onCaptureCover?: () => void;
   readonly onCoverChanged?: (target: CloudPublishTargetInfo) => void;
   readonly onCaptureCleanCover?: (
@@ -690,6 +692,7 @@ export class CloudPublishPanel {
   private qrExpanded = false;
   private moreOptionsOpen = false;
   private pastReleasesOpen = false;
+  private exportFeedback: { kind: "html" | "zip"; message: string; role: "alert" | "status" } | null = null;
   private exportBusyKind: "html" | "zip" | null = null;
 
   // Publish & streaming progress state (project-scoped)
@@ -824,6 +827,7 @@ export class CloudPublishPanel {
       this.endUnsubmittedIntent();
     }
     this.checkedBrowserReturn = false;
+    this.exportFeedback = null;
     if (options?.defaultMode && !this.publishBusy) {
       this.mode = options.defaultMode;
       this.opts.onModeChange?.(this.mode);
@@ -837,6 +841,7 @@ export class CloudPublishPanel {
     this.pastReleasesOpen = false;
     this.syncDraftWithTarget();
     this.render();
+    if (this.blankProjectGuard()) return;
     if (!this.publishBusy && (this.mode === "pressmake-cloud" || options?.defaultMode === "pressmake-cloud")) {
       if (options?.quickPublicLinkFromLan) {
         void this.runLanQuickPublicLinkFlow(options.expectedHandoff);
@@ -946,6 +951,7 @@ export class CloudPublishPanel {
     this.moreOptionsOpen = false;
     this.pastReleasesOpen = false;
     this.exportBusyKind = null;
+    this.exportFeedback = null;
 
     this.publishBusy = false;
     this.activePublish = null;
@@ -2932,10 +2938,16 @@ export class CloudPublishPanel {
   // DOM Rendering (100% Safe DOM APIs — Zero raw innerHTML)
   // ============================================================================
 
-  private syncHostVisibility(): void {
-    const showLegacy = this.mode === "self-host";
+  private blankProjectGuard(): CloudStageGuardBlocked | null {
+    const guard = this.opts.getStageGuard?.();
+    return guard?.kind === "blocked" && guard.reason === "blank_project" ? guard : null;
+  }
+
+  private syncHostVisibility(blank = Boolean(this.blankProjectGuard())): void {
+    const showLegacy = !blank && this.mode === "self-host";
     if (this.opts.legacyDetails) {
-      this.opts.legacyDetails.classList.toggle("hidden", !showLegacy);
+      this.opts.legacyDetails.classList.toggle("source-only", blank);
+      this.opts.legacyDetails.classList.toggle("hidden", !showLegacy && !blank);
       this.opts.legacyHost?.classList.remove("hidden");
     } else if (this.opts.legacyHost) {
       this.opts.legacyHost.classList.toggle("hidden", !showLegacy);
@@ -3074,10 +3086,16 @@ export class CloudPublishPanel {
     const handler = kind === "html" ? this.opts.onExportSingleHtml : this.opts.onExportZip;
     if (typeof handler !== "function") return;
     const gen = this.generation;
+    this.exportFeedback = null;
     this.exportBusyKind = kind;
     this.render();
+    const report: ExportFeedback = (message, role) => {
+      if (gen === this.generation && this.isModalVisible()) this.exportFeedback = { kind, message, role };
+    };
     try {
-      await handler();
+      await handler(report);
+    } catch {
+      report(this.opts.t("pmCloud.export.failed"), "alert");
     } finally {
       if (gen === this.generation) {
         this.exportBusyKind = null;
@@ -3090,9 +3108,34 @@ export class CloudPublishPanel {
     const container = this.opts.container;
     if (!container || typeof document === "undefined") return;
 
-    this.syncHostVisibility();
-
+    const blank = this.blankProjectGuard();
+    this.syncHostVisibility(Boolean(blank));
     const modeBarHost = this.opts.modeBar ?? null;
+    modeBarHost?.classList.toggle("hidden", Boolean(blank));
+    if (blank) {
+      modeBarHost?.replaceChildren();
+      const section = document.createElement("section");
+      section.className = "pm-pub-signin-hero";
+      section.dataset.cloudSection = "empty";
+      const title = document.createElement("h4");
+      title.className = "pm-pub-signin-h";
+      title.textContent = blank.title;
+      const detail = document.createElement("p");
+      detail.className = "pm-pub-signin-p";
+      detail.textContent = blank.description;
+      section.append(title, detail);
+      if (blank.action && this.opts.onStageGuardAction) {
+        const back = document.createElement("button");
+        back.type = "button";
+        back.className = "pm-pub-btn-primary";
+        back.dataset.cloudAction = blank.action.id;
+        back.textContent = blank.action.label;
+        back.addEventListener("click", () => void this.runStageGuardAction(blank));
+        section.appendChild(back);
+      }
+      container.replaceChildren(section);
+      return;
+    }
     if (modeBarHost) {
       modeBarHost.replaceChildren(...this.buildModeTabs());
     }
@@ -3180,6 +3223,8 @@ export class CloudPublishPanel {
     const t = this.opts.t;
     const draftSource = this.getEffectiveDraftSource();
     const isGodot = draftSource?.engineId === "godot-4";
+    const guard = this.resolveStageGuard();
+    const unavailable = guard.kind === "blocked" && !guard.revision && !this.isAutoSealableGuard(guard);
     const list = document.createElement("div");
     list.className = "pm-pub-export-list";
     list.dataset.cloudSection = "export-options";
@@ -3207,6 +3252,12 @@ export class CloudPublishPanel {
       },
     ];
 
+    if (unavailable) {
+      const reason = document.createElement("p");
+      reason.className = "pm-pub-signin-p";
+      reason.textContent = guard.description;
+      list.appendChild(reason);
+    }
     for (const rowSpec of rows) {
       const item = document.createElement("div");
       item.className = "pm-pub-export-item";
@@ -3225,7 +3276,7 @@ export class CloudPublishPanel {
       btn.type = "button";
       btn.className = "pm-pub-btn-secondary is-sm";
       btn.dataset.cloudAction = rowSpec.action;
-      btn.disabled = rowSpec.disabled;
+      btn.disabled = unavailable || rowSpec.disabled;
       btn.textContent =
         this.exportBusyKind === rowSpec.id ? t("pmCloud.export.busyBtn") : t("pmCloud.export.btn");
       btn.addEventListener("click", () => {
@@ -3233,6 +3284,14 @@ export class CloudPublishPanel {
       });
 
       item.append(copy, btn);
+      if (this.exportFeedback?.kind === rowSpec.id) {
+        const feedback = document.createElement("div");
+        feedback.className = "pm-pub-export-feedback";
+        feedback.setAttribute("role", this.exportFeedback.role);
+        feedback.dataset.exportFeedback = rowSpec.id;
+        feedback.textContent = this.exportFeedback.message;
+        item.appendChild(feedback);
+      }
       list.appendChild(item);
     }
 

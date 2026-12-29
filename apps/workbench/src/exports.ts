@@ -33,6 +33,7 @@ import {
   isSameCloudPublishTarget,
   type CloudPrepareBeforePublishResult,
   type CloudPublishPanel,
+  type ExportFeedback,
   type CloudPublishTargetInfo,
   type CloudShipCheckState,
   type CloudStageGuardActionId,
@@ -67,6 +68,19 @@ const DEFAULT_EXPORT_PROFILE = EXPORT_TARGET_PROFILES.mraid;
 type CloudProviderId = "cloudflare-pages" | "s3-r2" | "github-pages" | "byo-zip";
 type GodotDesktopPlatform = "macOS" | "Windows Desktop" | "Linux";
 type GodotDesktopArch = "x86_64" | "arm64" | "universal" | "x86_32";
+
+/** A local export can use the mounted revision even when cloud publishing is unavailable. */
+export function resolveExportReadiness(guard: CloudStageGuardEvaluation, revision: number | undefined) {
+  if (guard.kind === "blocked") {
+    if (guard.reason === "blank_project") return { kind: "blocked", message: guard.description } as const;
+    if ((guard.reason === "preset_demo" && guard.action?.id === "verify-v1") ||
+        (guard.reason === "dirty_draft" && guard.action?.id === "save-and-publish")) {
+      return { kind: "prepare", action: guard.action.id, guard } as const;
+    }
+    if (!revision) return { kind: "blocked", message: guard.description } as const;
+  }
+  return { kind: "ready" } as const;
+}
 
 export function createExportPopover(
   context: ExportPopoverContext,
@@ -147,9 +161,28 @@ export function createExportPopover(
     closeCloudPublishModal();
   }
 
-  async function handleExportSourceZip(): Promise<void> {
+  function exportError(error: unknown): string {
+    return formatPublishErrorReason(error, {
+      locale: detectLocaleFromTranslator(t), fallback: t("pmCloud.export.failed"),
+    });
+  }
+
+  function advancedExportFeedback(button: HTMLButtonElement): ExportFeedback {
+    const row = button.closest(".pm-pub-adv-row");
+    row?.querySelector(".pm-pub-export-feedback")?.remove();
+    return (message, role) => {
+      if (!row || !dom.cloudPublishModal.classList.contains("open")) return;
+      const feedback = document.createElement("div");
+      feedback.className = "pm-pub-export-feedback";
+      feedback.setAttribute("role", role);
+      feedback.textContent = message;
+      row.appendChild(feedback);
+    };
+  }
+
+  async function handleExportSourceZip(report?: ExportFeedback): Promise<void> {
     const target = getExportTarget();
-    if (!target) return;
+    if (!target) return report?.(t("pmCloud.quick.targetChanged"), "alert");
     const { scope, slug, revision, casVersion } = target;
     const revLabel = revision > 0 ? `-v${revision}` : "";
     const current = beginExportRequest("quick");
@@ -171,9 +204,11 @@ export function createExportPopover(
         ),
         { subtext: res.outZipPath },
       );
+      if (report) return report(t("pmCloud.export.success"), "status");
       shell.showToast(tr(`纯净源码 ZIP 导出成功（${res.fileCount} 个文件）`, `Clean source ZIP exported (${res.fileCount} files)`), 3600);
     } catch (err) {
       if (!current()) return;
+      if (report) return report(exportError(err), "alert");
       shell.showToast(tr(`导出源码 ZIP 失败：${err instanceof Error ? err.message : String(err)}`, `Source ZIP export failed: ${err instanceof Error ? err.message : String(err)}`), 4200);
     }
   }
@@ -209,9 +244,9 @@ export function createExportPopover(
     };
   }
 
-  async function handleExportZip(): Promise<void> {
+  async function handleExportZip(report?: ExportFeedback): Promise<void> {
     const target = getExportTarget();
-    if (!target?.revision) return;
+    if (!target?.revision) return report?.(t("export.noRevision"), "alert");
     const { scope, revision, slug } = target;
     const current = beginExportRequest("quick");
     try {
@@ -231,9 +266,11 @@ export function createExportPopover(
         ),
         { subtext: res.outZipPath },
       );
+      if (report) return report(t("pmCloud.export.success"), "status");
       shell.showToast(tr(`导出成功并通过 itch.io 校验（${res.fileCount} 个文件）`, `Exported & passed itch.io check (${res.fileCount} files)`), 3600);
     } catch (err) {
       if (!current()) return;
+      if (report) return report(exportError(err), "alert");
       shell.showToast(tr(`导出失败：${err instanceof Error ? err.message : String(err)}`, `Export failed: ${err instanceof Error ? err.message : String(err)}`), 4200);
     }
   }
@@ -265,10 +302,11 @@ export function createExportPopover(
       return;
     }
     metaEl.removeAttribute("data-i18n");
+    const version = target?.revision && !target.abSide ? ` · v${target.revision}` : "";
     const abSuffix = target?.abSide
       ? ` · ${tr(`${target.abSide} 侧 · v${target.revision}`, `Side ${target.abSide} · v${target.revision}`)}`
       : "";
-    metaEl.textContent = `${projectName} · ${formatCloudModalEngineLabel(engineId)}${abSuffix}`;
+    metaEl.textContent = `${projectName}${version}${abSuffix} · ${formatCloudModalEngineLabel(engineId)}`;
   }
 
   function renderConfirmedTargetMeta(
@@ -640,8 +678,10 @@ export function createExportPopover(
         ? (document.getElementById("btn-open-share-feedback") as HTMLButtonElement | null)
         : null;
     if (shareFeedbackBtn) shareFeedbackBtn.disabled = !canExportBuilt;
-    if (dom.btnExportMraidHtml) dom.btnExportMraidHtml.disabled = isGodot || !target;
-    if (dom.exportMraidCtaInput) dom.exportMraidCtaInput.disabled = isGodot || !target;
+    const canPrepare = Boolean(target && (canExportBuilt ||
+      resolveExportReadiness(evaluateCloudStageGuard(), target.revision).kind === "prepare"));
+    if (dom.btnExportMraidHtml) dom.btnExportMraidHtml.disabled = isGodot || !canPrepare;
+    if (dom.exportMraidCtaInput) dom.exportMraidCtaInput.disabled = isGodot || !canPrepare;
     if (dom.exportMraidHtmlSub) {
       dom.exportMraidHtmlSub.textContent = isGodot
         ? tr("Godot 4 项目暂不支持单文件 MRAID 导出", "Single-file MRAID export is not supported for Godot 4")
@@ -765,8 +805,9 @@ export function createExportPopover(
 
   function evaluateCloudStageGuard(): CloudStageGuardEvaluation {
     const snap = projectState.snapshot;
+    const evaluated = evaluateRawSharedStageTarget();
     const servingProfile = (snap?.project as { servingProfile?: string } | undefined)?.servingProfile;
-    if (snap && !projectState.projectSwitching) {
+    if (snap && !projectState.projectSwitching && evaluated.kind !== "blank_project") {
       const support = isCloudEngineSupported({
         engineId: snap.project.engineId,
         ...(servingProfile ? { servingProfile } : {}),
@@ -788,7 +829,6 @@ export function createExportPopover(
         };
       }
     }
-    const evaluated = evaluateRawSharedStageTarget();
     if (evaluated.kind === "ready") {
       if (!snap) {
         return {
@@ -1055,19 +1095,21 @@ export function createExportPopover(
     };
   }
 
-  async function ensureSealedRevisionForExport(): Promise<boolean> {
-    if (getExportTarget()?.revision) return true;
-    const guard = evaluateCloudStageGuard();
-    if (guard.kind === "ready" && guard.target.revision > 0) return true;
-    if (guard.kind === "blocked" && (guard.action?.id === "verify-v1" || guard.action?.id === "save-and-publish")) {
-      const res = await handleCloudStageGuardAction(guard.action.id, guard);
+  async function ensureSealedRevisionForExport(report: ExportFeedback): Promise<boolean> {
+    const readiness = resolveExportReadiness(evaluateCloudStageGuard(), getExportTarget()?.revision);
+    if (readiness.kind === "blocked") {
+      report(readiness.message, "alert");
+      return false;
+    }
+    if (readiness.kind === "prepare") {
+      const res = await handleCloudStageGuardAction(readiness.action, readiness.guard);
       if (!res.ok) {
-        if (res.errorMessage) shell.showToast(res.errorMessage, 4200);
+        report(res.errorMessage || t("pmCloud.autoSeal.failed"), "alert");
         return false;
       }
-      return Boolean(getExportTarget()?.revision);
     }
-    shell.showToast(t("export.noRevision"), 3600);
+    if (getExportTarget()?.revision) return true;
+    report(t("export.noRevision"), "alert");
     return false;
   }
 
@@ -1353,13 +1395,11 @@ export function createExportPopover(
       onOpenExportFallback: () => {
         pressmakeCloudPanel?.setMode("self-host");
       },
-      onExportSingleHtml: async () => {
-        if (!(await ensureSealedRevisionForExport())) return;
-        await handleExportSingleHtml("standard");
+      onExportSingleHtml: async (report) => {
+        if (await ensureSealedRevisionForExport(report)) await handleExportSingleHtml("standard", report);
       },
-      onExportZip: async () => {
-        if (!(await ensureSealedRevisionForExport())) return;
-        await handleExportZip();
+      onExportZip: async (report) => {
+        if (await ensureSealedRevisionForExport(report)) await handleExportZip(report);
       },
       onCaptureCover: () => {
         closeCloudPublishModal();
@@ -1935,6 +1975,7 @@ export function createExportPopover(
         ? (document.getElementById("cloud-publish-selfhost-details") as HTMLDetailsElement | null)
         : null;
     if (selfHostDetails) {
+      selfHostDetails.querySelectorAll?.(".pm-pub-export-feedback").forEach(node => node.remove());
       selfHostDetails.open = Boolean(liveUpload);
     }
     renderCloudPublishForm();
@@ -2301,20 +2342,22 @@ export function createExportPopover(
     }
   }
 
-  async function handleExportSingleHtml(playableAdMode: PlayableAdMode = "standard"): Promise<void> {
+  async function handleExportSingleHtml(playableAdMode: PlayableAdMode = "standard", report?: ExportFeedback): Promise<void> {
     const isMraid = playableAdMode === "mraid";
     let ctaUrl: string | undefined;
     if (isMraid) {
       const check = validatePlayableCtaUrlInput(dom.exportMraidCtaInput.value);
       if (!check.ok) {
+        if (report) return report(check.error, "alert");
         shell.showToast(check.error, 3600);
         return;
       }
       ctaUrl = check.url;
     }
     const target = getExportTarget();
-    if (!target?.revision) return;
+    if (!target?.revision) return report?.(t("export.noRevision"), "alert");
     if (target.engineId === "godot-4") {
+      if (report) return report(t("pmCloud.export.htmlGodotDesc"), "alert");
       shell.showToast(tr("Godot 4 项目请使用「导出 itch.io HTML5 ZIP」", "For Godot 4 projects, use Export itch.io HTML5 ZIP"), 3400);
       return;
     }
@@ -2322,6 +2365,7 @@ export function createExportPopover(
       typeof desktop.pickExportHtmlPath !== "function" ||
       typeof desktop.exportSingleFileHtml !== "function"
     ) {
+      if (report) return report(t("pmCloud.export.htmlUnavailable"), "alert");
       shell.showToast(tr("当前桌面桥接暂不支持单文件 HTML 导出", "Single-file HTML export is unavailable in this host"), 3200);
       return;
     }
@@ -2358,9 +2402,11 @@ export function createExportPopover(
           { subtext: `${budget.detailZh} · ${budget.labelZh} · ${res.outHtmlPath}` },
         );
       }
+      if (report) return report(t("pmCloud.export.success"), "status");
       shell.showToast(tr(`已导出${modeLabel}（${budget.detailZh}）`, `Exported ${modeLabel} (${budget.detailZh})`), 4200);
     } catch (err) {
       if (!current()) return;
+      if (report) return report(exportError(err), "alert");
       shell.showToast(tr(`单文件 HTML 导出失败：${err instanceof Error ? err.message : String(err)}`, `Single-file HTML export failed: ${err instanceof Error ? err.message : String(err)}`), 4200);
     }
   }
@@ -2372,13 +2418,17 @@ export function createExportPopover(
     });
     dom.btnExportMraidHtml.addEventListener("click", () => {
       void (async () => {
-        if (!(await ensureSealedRevisionForExport())) return;
-        await handleExportSingleHtml("mraid");
+        const report = advancedExportFeedback(dom.btnExportMraidHtml);
+        try {
+          if (await ensureSealedRevisionForExport(report)) await handleExportSingleHtml("mraid", report);
+        } catch {
+          report(t("pmCloud.export.failed"), "alert");
+        }
       })();
     });
     dom.exportMraidCtaInput.addEventListener("click", (e) => e.stopPropagation());
     dom.btnExportMenuSourceZip.addEventListener("click", () => {
-      void handleExportSourceZip();
+      void handleExportSourceZip(advancedExportFeedback(dom.btnExportMenuSourceZip));
     });
     dom.btnExportSourceZip.addEventListener("click", () => void handleExportSourceZip());
     dom.btnOpenExportFactory.addEventListener("click", () => {
