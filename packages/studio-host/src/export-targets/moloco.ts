@@ -4,6 +4,7 @@ import { transformSync } from "esbuild";
 import { gzipSync } from "node:zlib";
 import { inferArtifactContentType } from "@pressmake/protocol";
 import { parse, type DefaultTreeAdapterTypes } from "parse5";
+import { SINGLE_FILE_URL_BASE } from "../single-file-url-base.js";
 import { assertAdCssUrls, assertAdHtmlUrls, attribute, isJavaScriptTag } from "./ad-validation.js";
 import { getExportTargetProfile } from "./profiles.js";
 
@@ -169,9 +170,7 @@ function makeMolocoLoaderShim(assetJson: string, sheetsJson: string): string {
   var A=Object.fromEntries(${assetJson});
   var sheets=${sheetsJson};
   var cache=Object.create(null);
-  var baseDir=new URL(".",window.location.href).href;
-  var winDrive=/^file:\/\/\/[A-Za-z]:\//.exec(baseDir);
-  var rootOrigin=winDrive?winDrive[0]:new URL("/",window.location.href).href;
+  ${SINGLE_FILE_URL_BASE}
   function urlText(u){
     return typeof u==="string"?u:u&&typeof u.url==="string"?u.url:u&&typeof u.href==="string"?u.href:"";
   }
