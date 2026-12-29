@@ -1,6 +1,7 @@
 import { isAuthorStudyPath, type authorStudy } from "@pressmake/core/authoring";
 import { prepareBlenderSource, stageModelPlan, type BlenderSourceOptions } from "@pressmake/core";
 import { parseGameplayCheck, playtestFeedback, readGameplayDesign, stageTuningHint, threeStageReference } from "./authoring-help.js";
+import { expandRoundCheck, roundReceipt, type RoundPlan } from "./round-check.js";
 import { createTempWorkspace } from "@pressmake/core";
 import { buildProjectMap, readProjectMapFiles, type ProjectFocus } from "@pressmake/core/authoring";
 import { InteractiveInputSchema, checkInputSamples, mediaBlocked, type InteractiveInput } from "@pressmake/protocol";
@@ -187,8 +188,14 @@ export interface CandidatePlaytestToolOutput {
   behaviorSummaries?: readonly unknown[];
   behaviorDeltas?: readonly unknown[];
   candidateSourceDigest?: string;
+  preparedSourceDigest?: string;
   artifactDigestHex?: string;
   reviewContext?: {
+    shotComparison?: {
+      sourceRev: string;
+      artifactDigestHex: string;
+      replay?: { source: string; action: string; planDigestHex: string };
+    };
     creatorRequest?: string;
     signatureMoment?: string;
     intendedResult?: string;
@@ -2663,14 +2670,17 @@ async function executeHostOperation(
         }
         viewports = validated;
       }
-      if (rawArgs.gameplayCheck !== undefined) {
-        const { experienceProbe, gameplayRule, replacement } = parseGameplayCheck(rawArgs.gameplayCheck, !!viewports);
+      let roundPlan: RoundPlan | undefined;
+      if (rawArgs.gameplayCheck !== undefined || rawArgs.roundCheck !== undefined) {
+        const { experienceProbe, gameplayRule, replacement, roundCheck } =
+          parseGameplayCheck(rawArgs.gameplayCheck, !!viewports, rawArgs.roundCheck);
+        if (roundCheck && ctx.engineId === "godot-4") throw new Error("Round checks require a browser game.");
         await ctx.ops.updateJsonFile("design-constraints.json", (raw) => {
           const design = readGameplayDesign(raw);
           const primary = experienceProbe ?? design.experienceProbe;
           const existing = boundGameplayContrast(design, { acceptRevision: true });
           if (replacement) {
-            if (!existing || gameplayRule.kind !== "contrast" || existing.action === gameplayRule.quote ||
+            if (!existing || gameplayRule?.kind !== "contrast" || existing.action === gameplayRule.quote ||
                 !ctx.baseSourceRev || !ctx.baseRevision)
               throw new Error("A replacement needs a locked rule, a new creator quote and the current revision.");
             const proposed = { ...raw as object, gameplayRule, experienceProbe: primary, gameplayRuleRevision: {
@@ -2680,15 +2690,23 @@ async function executeHostOperation(
               throw new Error("A replacement needs two distinct input paths with measured outcomes.");
             return proposed;
           }
-          if (gameplayRule.kind !== "open" && !design.creatorRequest?.includes(gameplayRule.quote) &&
+          if (gameplayRule && gameplayRule.kind !== "open" && !design.creatorRequest?.includes(gameplayRule.quote) &&
               existing?.action !== gameplayRule.quote)
             throw new Error("Copy the rule verbatim from creatorRequest. No test has run.");
           if (existing && (canonicalJson(primary) !== canonicalJson(design.experienceProbe) ||
-              canonicalJson(gameplayRule) !== canonicalJson(design.gameplayRule)))
+              (gameplayRule && canonicalJson(gameplayRule) !== canonicalJson(design.gameplayRule))))
             throw new Error("Preserve the existing creator rule and primary path.");
-          const next = { ...raw as object, gameplayRule, ...(primary ? { experienceProbe: primary } : {}) };
-          DesignConstraintsSchema.parse(next);
-          return next;
+          const next = { ...raw as object, ...(gameplayRule ? { gameplayRule } : {}),
+            ...(experienceProbe ? { experienceProbe } : {}) };
+          const parsed = DesignConstraintsSchema.parse(next);
+          if (!roundCheck) return next;
+          const { plan, added, terminal } = expandRoundCheck(roundCheck, parsed);
+          const previous = (raw as { actionProbes?: unknown[] }).actionProbes ?? [];
+          const updated = { ...next, actionProbes: [...previous, ...added],
+            ...(terminal ? { terminalPlaytest: terminal } : {}) };
+          DesignConstraintsSchema.parse(updated);
+          roundPlan = plan;
+          return updated;
         });
         if (replacement) {
           const summary = "Rule replacement drafted only. Finish this edit for creator confirmation. No playtest has run and no change is approved.";
@@ -2707,6 +2725,7 @@ async function executeHostOperation(
       const summaryObj = {
         ok: out.ok,
         promotable: out.promotable,
+        ...(roundPlan ? { roundCheck: roundReceipt(roundPlan, out) } : {}),
         ...(out.candidateSourceDigest ? { candidateSourceDigest: out.candidateSourceDigest } : {}),
         ...(out.artifactDigestHex ? { artifactDigestHex: out.artifactDigestHex } : {}),
         ...(out.partial ? { partial: true } : {}),

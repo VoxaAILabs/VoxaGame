@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
@@ -77,6 +77,20 @@ it("exposes a runnable check on demand without expanding the catalog or writing 
       callbacks: { playtestCandidate } };
     const describe = await executeUnifiedHostTool(ctx, "pressmake_context", help);
     const { example, usage } = JSON.parse(describe.text);
+    const round = JSON.parse(example.roundCheck);
+    expect(round.terminal.outcome).toBe("win");
+    expect(usage).toContain("fullPath");
+    expect(usage).toContain("endless");
+    const verify = buildCodexDynamicToolSpecs(ctx).find(t => t.name === help.tool);
+    const transport = JSON.stringify(verify);
+    expect(transport).toContain("roundCheck");
+    expect(transport).not.toContain(round.moment.id);
+    expect(transport).not.toContain("fullPath");
+    // Byte budgets from the original single-callback projection and first-create hint.
+    expect(Buffer.byteLength(transport)).toBeLessThanOrEqual(1886);
+    const host = await readFile(new URL("../../studio-host/src/host/turn-helpers/agent-turn.ts", import.meta.url), "utf8");
+    const hint = host.split("\n").find(line => line.includes("playtest_candidate") && line.includes("roundCheck"));
+    expect(Buffer.byteLength(JSON.parse(hint!.trim().slice(0, -1)))).toBeLessThanOrEqual(168);
     expect(usage).toContain("omit-first");
     expect(usage).toContain("success-only waits");
     for (const limit of ["1–6", "0–1500", "100–5000", "100–12000", "After release", "multiTap"])
@@ -151,6 +165,10 @@ it("exposes a runnable check on demand without expanding the catalog or writing 
     const saved = DesignConstraintsSchema.parse(JSON.parse(await ops.readText(file)));
     expect(saved.experienceProbe).toEqual(primary);
     expect(boundGameplayContrast(saved)).toMatchObject(selection.gameplayRule.alternative);
+    expect(saved.actionProbes).toMatchObject([round.moment]);
+    expect(saved.terminalPlaytest).toMatchObject({ kind: "finite", requireRestartAfterOutcome: true,
+      outcomes: [{ outcome: "cleared", desktop: [...primary.desktop, ...round.terminal.append.desktop],
+        mobile: [...primary.mobile, ...round.terminal.append.mobile] }] });
   } finally { await rm(workspaceDir, { recursive: true, force: true }); }
 });
 
