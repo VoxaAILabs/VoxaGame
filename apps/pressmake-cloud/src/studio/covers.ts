@@ -11,7 +11,6 @@ export async function activeProject(repository: StudioContext["repository"]) {
   return columns.results.some(c => c.name === "archived_at") ? " AND p.archived_at IS NULL" : "";
 }
 
-const limit = CLOUD_LIMITS.maxCoverBytes;
 const tag = (data: Uint8Array, start: number) => String.fromCharCode(...data.subarray(start, start + 4));
 
 export async function readLimited(request: Request, limit: number = CLOUD_LIMITS.maxCoverBytes) {

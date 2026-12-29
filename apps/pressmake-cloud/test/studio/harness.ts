@@ -17,7 +17,7 @@ export const encoder = new TextEncoder();
 
 export async function harness(throughMigration?: string) {
   const h = createTestCloudHarness({...(throughMigration ? { throughMigration } : {}), envOverrides: {STUDIO_ENABLED: "1", PREVIEW_DOMAIN: "preview.example"}});
-  expect(h.db.appliedMigrations.at(-1)).toBe(throughMigration ?? "0013_d1_read_indexes.sql");
+  expect(h.db.appliedMigrations.at(-1)).toBe(throughMigration ?? "0014_studio_message_milestone_index.sql");
   for (const user of [owner, viewer]) {
     const now = h.clock.now().toISOString();
     h.db.sqlite.prepare("INSERT INTO users(id,handle,display_name,created_at,updated_at) VALUES (?,?,?,?,?)")
