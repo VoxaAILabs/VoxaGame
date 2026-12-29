@@ -1005,6 +1005,46 @@ describe("protocol playtest uiCraft canonical helpers & promotion gate", () => {
       evaluatePromotionGate(v2PassedEv, v2Profile, { ...expected, requireVisualDelivery: true }),
     ).toEqual({ promotable: true, reasons: [] });
 
+    // The same independent pass cannot override a measured card defect. Draft play stays available.
+    const cardFrame = {
+      role: "card" as const, path: "frames/ui-craft-desktop-card-upgrade-30.png",
+      seed: expected.seed, sceneId: expected.startSceneId, tick: 30, sha256Hex: HASH(3),
+    };
+    const cardFinding: UiCraftFinding = {
+      code: "IN_GAME_SAAS_CARD_SLOP", viewportId: "desktop", phase: "upgrade", target: "upgrade",
+      severity: "blocking", confidence: "confirmed", message: "Stable flat badge and wireframe card",
+      tick: cardFrame.tick, screenshotRef: cardFrame.path, screenshotSha256Hex: cardFrame.sha256Hex,
+    };
+    const cardReport: UiCraftReport = {
+      policyVersion: UI_CRAFT_REPORT_VERSION, profile: "advisory", artifactDigestHex: DIGEST, status: "measured",
+      verdict: "advisory", findings: [cardFinding],
+      viewports: [{ viewportId: "desktop", phase: "upgrade", status: "measured", frames: [cardFrame], findings: [cardFinding] }],
+    };
+    const painted: UiCraftReport = { ...cardReport, findings: [], viewports: [] };
+    const withCards = (uiCraft: UiCraftReport, nested = uiCraft) => ({
+      ...v2PassedEv, uiCraft, visualAssessment: { ...v2PassedEv.visualAssessment!, uiCraft: nested },
+    });
+    const blocked = PlaytestEvidenceSchema.parse(withCards(cardReport));
+    expect(resolveVisualDeliveryStatus(blocked)).toBe("visual_needs_refinement");
+    expect(isVisuallyDeliverable(blocked, v2Profile)).toBe(false);
+    expect(evaluatePromotionGate(blocked, v2Profile, { ...expected, requireVisualDelivery: true }).promotable).toBe(false);
+    expect(evaluatePromotionGate(blocked, v2Profile, expected)).toEqual({ promotable: true, reasons: [] });
+    expect(resolvePlayabilityStatus(blocked)).toBe("verified");
+    expect(resolveVisualDeliveryStatus(withCards(cardReport, painted))).toBe("visual_needs_refinement");
+    expect(resolveVisualDeliveryStatus(withCards(painted, cardReport))).toBe("visual_needs_refinement");
+    expect(isVisuallyDeliverable(withCards(painted), v2Profile)).toBe(true);
+    expect(isVisuallyDeliverable(withCards({ ...cardReport, artifactDigestHex: OTHER_DIGEST }), v2Profile)).toBe(true);
+    for (const mismatch of [
+      { tick: 31 }, { seed: expected.seed + 1 }, { path: "frames/unrelated.png" }, { sha256Hex: HASH(5) }, { role: "before-hit" as const },
+    ]) {
+      const report = { ...cardReport, viewports: [{ ...cardReport.viewports[0]!, frames: [{ ...cardFrame, ...mismatch }] }] };
+      expect(isVisuallyDeliverable(withCards(report), v2Profile)).toBe(true);
+    }
+    const advice = { ...cardFinding, confidence: "probable" as const, severity: "advisory" as const };
+    expect(isVisuallyDeliverable(withCards({
+      ...cardReport, findings: [advice], viewports: [{ ...cardReport.viewports[0]!, findings: [advice] }],
+    }), v2Profile)).toBe(true);
+
     // Hard technical defect (camera clipping / HUD safe-area clip) STILL blocks even in visual-review-v2!
     const v2HardDefectEv = makeBaseEvidence(v2Profile, {
       ...v2PassedEv,

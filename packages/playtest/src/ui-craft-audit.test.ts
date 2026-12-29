@@ -36,6 +36,7 @@ import {
   evaluateMobilePortraitFighterHeight,
   evaluateTitleFighterOcclusion,
   evaluateUiCraftAudit,
+  type UiCraftCardSurfaceSample,
 } from "./ui-craft-audit.js";
 import { assessVisualCraft, evaluateDeliverableQuality, type ViewportQuality } from "./quality-gate.js";
 
@@ -998,6 +999,30 @@ describe("Playtest Mobile Ergonomics Bug Fixes, Landscape Mobile & 5 Craft Redli
     });
   });
 
+  it("requires a bound placeholder, explicit role, translucent edge and wireframe or repeated hierarchy", () => {
+    const surface: UiCraftCardSurfaceSample = {
+      rectCss: [0, 0, 220, 160], kind: "upgrade", target: "boost", explicitRole: true,
+      backgroundColor: "rgb(15,23,42)", borderRadiusPx: 16, borderWidthPx: 1,
+      borderColor: "rgba(255,255,255,0.12)", monochromeWireframeSvgCount: 1, paint: "placeholder",
+    };
+    const frame = { role: "card" as const, path: "captured.png", sha256Hex: DIGEST, tick: 42, seed: 1, sceneId: "arena" };
+    const audit = (card: UiCraftCardSurfaceSample, bound = true) =>
+      evaluateUiCraftAudit({ profile: "advisory", artifactDigestHex: DIGEST, viewports: [{
+        viewportId: "desktop", phase: "upgrade", cardArtifactDigestHex: DIGEST,
+        tick: 42, screenshotRef: frame.path, screenshotSha256Hex: DIGEST, frames: bound ? [frame] : [], cardSurfaces: [card],
+      }] }).findings[0];
+    expect(audit(surface)).toMatchObject({ confidence: "confirmed", severity: "blocking" });
+    expect(audit(surface, false)).toMatchObject({ confidence: "probable", severity: "advisory" });
+    expect(audit({ ...surface, monochromeWireframeSvgCount: 0, repeatedHierarchy: true,
+      hasWhiteTitleMutedSubtitle: true, siblingCardCount: 2 })?.severity).toBe("blocking");
+    for (const change of [
+      { paint: "unknown" as const, backgroundImage: 'url("flat.png")', clipPath: "inset(0px)" },
+      { explicitRole: false }, { borderWidthPx: 0 }, { borderColor: "rgb(71,85,105)" },
+      { monochromeWireframeSvgCount: 0, siblingCardCount: 3, hasWhiteTitleMutedSubtitle: true },
+      { backdropFilter: "blur(0px)", borderWidthPx: 0 },
+    ]) expect(audit({ ...surface, ...change })).toMatchObject({ confidence: "probable", severity: "advisory" });
+  });
+
   it("detects IN_GAME_SAAS_CARD_SLOP on AI SaaS dark rounded wireframe cards and has zero false positives on 9-slice/painted-badge cards or frameless HUD", () => {
     // 1. Typical AI SaaS 3-choice upgrade cards: dark navy rounded box + 1px rgba(255,255,255,0.12) + 36px gray wireframe SVG box + white title/gray subtitle -> 100% caught
     const saasFindings = evaluateInGameSaasCardSlop(
@@ -1015,8 +1040,7 @@ describe("Playtest Mobile Ergonomics Bug Fixes, Landscape Mobile & 5 Craft Redli
           borderWidthPx: 1,
           borderColor: "rgba(255, 255, 255, 0.12)",
           clipPath: "none",
-          hasArtFrameTexture: false,
-          hasPaintedBadgeImage: false,
+          paint: "unknown",
           monochromeWireframeSvgCount: 1,
           hasWireframeIconBox: true,
           hasWhiteTitleMutedSubtitle: true,
@@ -1042,7 +1066,7 @@ describe("Playtest Mobile Ergonomics Bug Fixes, Landscape Mobile & 5 Craft Redli
     expect(saasFindings[0]).toMatchObject({
       code: "IN_GAME_SAAS_CARD_SLOP",
       severity: "advisory",
-      confidence: "confirmed",
+      confidence: "probable",
       target: "upgrade-card-1",
       threshold: 0,
     });
@@ -1058,6 +1082,7 @@ describe("Playtest Mobile Ergonomics Bug Fixes, Landscape Mobile & 5 Craft Redli
       [
         {
           target: "nine-slice-upgrade-card",
+          paint: "painted",
           kind: "upgrade",
           rectCss: [220, 180, 260, 150],
           backgroundColor: "rgba(15, 23, 42, 0.88)",
@@ -1070,6 +1095,7 @@ describe("Playtest Mobile Ergonomics Bug Fixes, Landscape Mobile & 5 Craft Redli
         },
         {
           target: "painted-plate-card",
+          paint: "painted",
           kind: "shop",
           rectCss: [500, 180, 260, 150],
           backgroundColor: "rgba(15, 23, 42, 0.88)",
@@ -1087,7 +1113,7 @@ describe("Playtest Mobile Ergonomics Bug Fixes, Landscape Mobile & 5 Craft Redli
           borderRadiusPx: 14,
           borderWidthPx: 1,
           borderColor: "rgba(255, 255, 255, 0.12)",
-          hasPaintedBadgeImage: true,
+          paint: "painted",
           hasWhiteTitleMutedSubtitle: true,
           siblingCardCount: 3,
         },

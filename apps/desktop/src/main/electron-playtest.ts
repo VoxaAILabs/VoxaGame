@@ -95,7 +95,7 @@ import {
   IN_PAGE_READ_HOST_AUDIO_PROBE_FN,
   assessExperienceResult, findDeclaredMobileGesture, replayControlDuration, replayExperience, runMobileGestureProbe,
   mergeHostAudioObservations, observeRepresentativeAudio, parseHostAudioObservation, type HostAudioObservation, type RepresentativeAudio,
-  applyRepresentativeAudioFallback, collectViewportQuality, evaluateWheelRotationSamples, IN_PAGE_SAMPLE_WHEEL_RIG_FN, persistViewportQualityFrames, type SampledWheelRigSnapshot, type ViewportQuality,
+  applyRepresentativeAudioFallback, collectViewportQuality, createCardCapture, evaluateWheelRotationSamples, IN_PAGE_SAMPLE_WHEEL_RIG_FN, persistViewportQualityFrames, type SampledWheelRigSnapshot, type ViewportQuality,
   collectVisualReviewFramesFromViewportRun,
   captureActionCanvas,
   computeInputTraceDigest,
@@ -1770,6 +1770,8 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
     // Phase B & C: Identical Cold-Start Real-Input Run + Restart Cleanliness
     // =========================================================================
     let quality: ViewportQuality | undefined;
+    const cardCapture = params.profile.uiCraftProfile === "fighting-ui-v1" ? undefined :
+      createCardCapture(vp.id, params.seed, params.artifact?.artifactDigestHex, params.signal);
     let baseControl: DrainedTrajectory = ctrlDrained;
     let experienceAssertionIndex = -1;
     let missingOutcomeTick: number | undefined;
@@ -2216,6 +2218,14 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
               preResetEnd,
             });
           }
+          await cardCapture?.sample({
+            includeControls: params.profile.uiCraftProfile === "advisory",
+            evaluate: script => evalJson(inputHandle, script, params.signal),
+            capture: () => {
+              inputHandle.resetPaintCache();
+              return capturePngBytes(inputHandle, params.startMs, "card-before-restart", params.signal);
+            },
+          });
           const restartTick = snapBeforeRestart?.tick ?? 26;
           await evalVoid(inputHandle, IN_PAGE_ARM_RESTART_FN, params.signal);
           await triggerRealRestart(inputHandle, vp.hasTouch, trace, restartTick, params.signal);
@@ -2316,6 +2326,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
       });
 
       quality = await collectViewportQuality({
+        ...(cardCapture ? { cardCapture } : {}),
         viewport: vp.id, hasTouch: vp.hasTouch, profile: params.profile, seed: params.seed,
         ...(params.artifact?.artifactDigestHex ? { artifactDigestHex: params.artifact.artifactDigestHex } : {}),
         ...(vp.hasTouch && inputCheck.ok && inputDelivery?.nativeTouch ? { gameplayTouchProbe: inputDelivery.nativeTouch } : {}),
@@ -2597,7 +2608,17 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
         parentConsoleErrors: consoleErrors,
         parentWaivedConsoleErrors: waivedConsoleErrors,
         parentPageErrors: pageErrors,
-        hosts: { openIsolatedSession: (target, role, outcome) => openSession(target, role, "terminal-" + outcome) },
+        hosts: {
+          openIsolatedSession: (target, role, outcome) => openSession(target, role, "terminal-" + outcome),
+          observeOutcome: async (session, outcome) => {
+            if (!quality || !cardCapture) return;
+            const input = await cardCapture.sample({
+              evaluate: script => session.evaluate(script),
+              capture: () => session.capturePngBytes("outcome"),
+            }, outcome);
+            if (input) quality.uiCraftViewports = [...(quality.uiCraftViewports ?? []), input];
+          },
+        },
         ...(params.signal ? { signal: params.signal } : {}),
       });
       if (terminalRes.assertion) {

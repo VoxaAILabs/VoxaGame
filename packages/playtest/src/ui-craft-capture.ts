@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { HAS_GAME_CARDS, hideCardPaintScript, verifyCardPaint, type PaintProbe } from "./card-paint.js";
 import { GameSnapshotSchema, type ExperienceProbe, type GameSnapshot, type PlaytestProfile, type UiCraftFrame, type ViewportId } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
 import { replayControlDuration } from "./experience-replay.js";
@@ -19,6 +21,7 @@ import type { CssRectTuple } from "./ui-layout-audit.js";
 
 export interface CapturedUiCraftFrame extends Omit<UiCraftFrame, "path"> {
   readonly png: Buffer;
+  readonly cardPhase?: GameSnapshot["phase"];
 }
 
 interface ActorSample {
@@ -529,6 +532,95 @@ const titleWorldOnly = `(() => {
 const finishTitleWorld = `document.head.querySelector('style[data-pm-title-capture]')?.remove()`;
 
 /** Uses composition-only screenshots for UI craft. Pure-canvas credibility is scored independently. */
+interface CardPage {
+  evaluate(script: string): Promise<unknown>;
+  capture(): Promise<Buffer | undefined>;
+  readonly includeControls?: boolean;
+}
+
+function sameCardState(a: GameSnapshot, b: GameSnapshot | undefined) {
+  return b && a.seed === b.seed && a.sceneId === b.sceneId && a.tick === b.tick && a.phase === b.phase;
+}
+
+async function measureCardGroup(
+  page: CardPage, state: GameSnapshot, dom: CraftDom, original: Buffer, signal?: AbortSignal,
+): Promise<NonNullable<CraftDom["cardSurfaces"]>> {
+  const cards = dom.cardSurfaces ?? [];
+  const unknown = cards.map(card => ({ ...card, paint: "unknown" as const }));
+  if (!cards.length) return unknown;
+  const key = "data-pm-measure-" + randomUUID();
+  const stable = async () => sameCardState(state,
+    GameSnapshotSchema.safeParse(await page.evaluate("window.__PRESSMAKE__?.getSnapshot?.()")).data);
+  try {
+    if (!await stable()) return unknown;
+    let probe: PaintProbe;
+    let hidden: Buffer | undefined;
+    try {
+      probe = await page.evaluate(hideCardPaintScript(key)) as PaintProbe;
+      if (!probe.regions.some(region => region.sources.length) ||
+          JSON.stringify(probe.size) !== JSON.stringify(dom.cssSize) ||
+          JSON.stringify(probe.regions.map(region => region.rect)) !== JSON.stringify(cards.map(card => card.rectCss)) ||
+          !await stable()) return unknown;
+      hidden = await page.capture();
+      if (!hidden || !await stable()) return unknown;
+    } finally {
+      await page.evaluate(`window["${key}"]?.()`);
+    }
+    const restored = await page.capture();
+    const after = await page.evaluate(IN_PAGE_COLLECT_UI_CRAFT_FN) as CraftDom;
+    if (!restored || !await stable() || JSON.stringify(after.cardSurfaces) !== JSON.stringify(cards) ||
+        JSON.stringify(after.cssSize) !== JSON.stringify(dom.cssSize)) return unknown;
+    const paints = verifyCardPaint(probe, original, hidden, restored);
+    return cards.map((card, i) => ({
+      ...card, paint: paints[i] ?? "unknown",
+      monochromeWireframeSvgCount: (card.monochromeWireframeSvgCount ?? 0) +
+        (probe.regions[i]?.sources.filter(s => s.kind === "wire").length ?? 0),
+    }));
+  } catch (error) {
+    if (signal?.aborted || (error as Error).name === "AbortError") throw error;
+    return unknown;
+  }
+}
+
+/** One budget across the input run, quality window and isolated terminal probes. Never step the clock. */
+export function createCardCapture(viewport: ViewportId, seed: number, digest?: string, signal?: AbortSignal) {
+  const seen = new Set<string>();
+  const viewports: UiCraftViewportInput[] = [];
+  const frames: CapturedUiCraftFrame[] = [];
+  const sample = async (page: CardPage, outcome?: { png: Buffer; path: string; state: GameSnapshot }) => {
+    if (seen.size >= 3) return;
+    try {
+      if (await page.evaluate(HAS_GAME_CARDS) !== true) return;
+      const state = outcome?.state ?? GameSnapshotSchema.safeParse(await page.evaluate("window.__PRESSMAKE__?.getSnapshot?.()")).data;
+      if (!state || state.seed !== seed) return;
+      const dom = await page.evaluate(IN_PAGE_COLLECT_UI_CRAFT_FN) as CraftDom;
+      if (!dom?.cardSurfaces?.length) return;
+      const key = JSON.stringify([state.sceneId, state.phase, dom.cardSurfaces.map(c => [c.kind, c.target, c.rectCss])]);
+      if (seen.has(key)) return;
+      seen.add(key);
+      const png = outcome?.png ?? await page.capture();
+      if (!png) return;
+      const shot = { role: "card" as const, sha256Hex: sha256Hex(png), tick: state.tick, seed, sceneId: state.sceneId };
+      const cardSurfaces = await measureCardGroup(page, state, dom, png, signal);
+      const input: UiCraftViewportInput = {
+        viewportId: viewport, phase: state.phase, tick: state.tick, screenshotSha256Hex: shot.sha256Hex,
+        cardSurfaces, ...(digest ? { cardArtifactDigestHex: digest } : {}),
+        ...(page.includeControls ? {
+          primaryControls: measurePrimaryControlPaint(dom.primaryControls, png, dom.cssSize), textSamples: dom.textSamples,
+        } : {}),
+        ...(outcome ? { screenshotRef: outcome.path, frames: [{ ...shot, path: outcome.path }] } : {}),
+      };
+      if (!outcome) frames.push({ ...shot, png, cardPhase: state.phase });
+      viewports.push(input);
+      return input;
+    } catch (error) {
+      if (signal?.aborted || (error as Error).name === "AbortError") throw error;
+      return;
+    }
+  };
+  return { sample, viewports, frames };
+}
+
 export async function collectUiCraftFrames(options: {
   readonly viewport: ViewportId;
   readonly profile: PlaytestProfile;
@@ -546,7 +638,7 @@ export async function collectUiCraftFrames(options: {
   const result = { viewports: inputs, frames };
   const hook = "window.__PRESSMAKE__";
   const read = async () => GameSnapshotSchema.safeParse(await evaluate(hook + "?.getSnapshot?.()")).data;
-  const sameFrame = (a: GameSnapshot, b: GameSnapshot | undefined) => b && a.seed === b.seed && a.sceneId === b.sceneId && a.tick === b.tick && a.phase === b.phase;
+  const sameFrame = sameCardState;
   const frame = async (role: UiCraftFrame["role"], state: GameSnapshot) => {
     const png = await capture();
     if (!png || !sameFrame(state, await read())) return undefined;
@@ -588,7 +680,7 @@ export async function collectUiCraftFrames(options: {
       contentRectCss: CssRectTuple;
     } | null>;
   const readPreHit = () => evaluate(readPreHitCraftDom) as Promise<PreHitCraftDom | undefined>;
-  const automaticSupported = await evaluate(`typeof ${hook}?.setAutomaticStep === "function"`) === true;
+  const automaticSupported = profile.uiCraftProfile === "fighting-ui-v1" && await evaluate(`typeof ${hook}?.setAutomaticStep === "function"`) === true;
   try {
     if (automaticSupported) await evaluate(`${hook}.setAutomaticStep(false)`);
     if (profile.uiCraftProfile !== "fighting-ui-v1") {
@@ -596,7 +688,12 @@ export async function collectUiCraftFrames(options: {
       if (state) {
         const dom = await readDom();
         const shot = await frame(state.phase === "menu" ? "title" : "before-hit", state);
-        if (shot) inputs.push(domInput(dom, shot, state.phase));
+        if (shot) {
+          const input = domInput(dom, shot, state.phase);
+          inputs.push(dom?.cardSurfaces?.length ? {
+            ...input, cardSurfaces: await measureCardGroup({ evaluate, capture }, state, dom, shot.png, options.signal),
+          } : input);
+        }
       }
       return result;
     }

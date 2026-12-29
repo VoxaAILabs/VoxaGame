@@ -169,6 +169,7 @@ export interface TerminalProbeSession {
 }
 
 export interface TerminalProbeHostHooks {
+  readonly observeOutcome?: (session: TerminalProbeSession, outcome: { png: Buffer; path: string; state: GameSnapshot }) => Promise<void>;
   readonly openIsolatedSession: (
     viewport: ViewportPreset,
     role: "active" | "idle",
@@ -242,7 +243,7 @@ async function captureTerminalCheckpointPng(params: {
   evidenceBaseDir?: string | undefined;
   frames: string[];
   signal?: AbortSignal | undefined;
-}): Promise<{ storedPath: string; sha256Hex: string } | null> {
+}): Promise<{ storedPath: string; sha256Hex: string; png: Buffer } | null> {
   params.signal?.throwIfAborted();
   const pngBytes = await params.session.capturePngBytes(params.label);
   if (!pngBytes || pngBytes.byteLength === 0) return null;
@@ -252,6 +253,7 @@ async function captureTerminalCheckpointPng(params: {
   const digest = sha256Hex(pngBytes);
   params.frames.push(params.outPath);
   return {
+    png: pngBytes,
     storedPath: formatStoredEvidencePath(params.outPath, params.evidenceBaseDir),
     sha256Hex: digest,
   };
@@ -536,6 +538,11 @@ async function runSingleTerminalOutcomeProbe(params: TerminalProbeParams): Promi
       if (capturedOutcome) {
         outcomeScreenshotPath = capturedOutcome.storedPath;
         outcomeScreenshotSha256Hex = capturedOutcome.sha256Hex;
+        if (endSnap?.phase === spec.outcome && endSnap.sceneId === startSceneId && endSnap.seed === seed) {
+          await params.hosts.observeOutcome?.(session, {
+            png: capturedOutcome.png, path: capturedOutcome.storedPath, state: endSnap,
+          });
+        }
       }
     } catch (err) {
       if (isAbortError(err, signal)) throw err;

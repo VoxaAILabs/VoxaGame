@@ -22,6 +22,7 @@ class MockStyle {
   boxSizing = "";
   zIndex = "";
   backgroundImage = "";
+  background = "";
   backgroundRepeat = "";
   backgroundPosition = "";
   backgroundSize = "";
@@ -402,6 +403,29 @@ describe("@pressmake/game-sdk/ui-surface — Safe 9-Slice & ornament-only Fallba
     expect(replayBtn.focusCount).toBe(2);
 
     surface.unmount();
+  });
+
+  it.each(["cozy-craft", "tactical-race"] as const)("preserves the cost and hit zone under %s fallback corners", preset => {
+    const doc = new MockDocument();
+    const button = doc.createElement("button");
+    const price = button.appendChild(doc.createElement("span"));
+    price.textContent = "75 amber";
+    button.setAttribute("disabled", "");
+    const handle = mountDiegeticCardSurface(button as unknown as HTMLElement, {
+      kind: "shop", direction: { preset }, ...(preset === "cozy-craft" ? { frameSkin: ornamentOnlyFrame } : {}),
+    });
+    const frame = button.firstChild!;
+    expect(frame.style.pointerEvents).toBe("none");
+    expect(frame.getAttribute("aria-hidden")).toBe("true");
+    expect(frame.style.background.match(/linear-gradient/g)).toHaveLength(8);
+    expect(frame.style.background).toContain(handle.direction.secondaryAccent);
+    expect(frame.style.background).toContain(handle.direction.accent);
+    expect(button.style.position).toBe("relative");
+    expect(button.getAttribute("disabled")).toBe("");
+    expect(price.textContent).toBe("75 amber");
+    handle.dispose();
+    expect(button.children).toEqual([price]);
+    expect(button.style.position).toBe("");
   });
 
   it("mounts diegetic in-game card surfaces with validated 9-slice skin and painted badge <img>, and cleans up on dispose", () => {

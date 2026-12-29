@@ -61,7 +61,8 @@ import {
   evaluateUiCraftAudit,
   type UiCraftViewportInput,
 } from "./ui-craft-audit.js";
-import { collectUiCraftFrames, type CapturedUiCraftFrame } from "./ui-craft-capture.js";
+export { createCardCapture } from "./ui-craft-capture.js";
+import { collectUiCraftFrames, createCardCapture, type CapturedUiCraftFrame } from "./ui-craft-capture.js";
 export * from "./ui-craft-audit.js";
 export {
   IN_PAGE_RUN_SCENE_AUDIT_FN,
@@ -1104,10 +1105,14 @@ export async function persistViewportQualityFrames(
   }
   if (run.uiCraftViewports?.length && run.uiCraftFrames?.length) {
     const references: UiCraftFrame[] = [];
-    for (const { png, ...frame } of run.uiCraftFrames) {
-      const file = path.join(framesDir, `ui-craft-${run.viewport}-${frame.role}.png`);
+    const byCard = new Map<string, UiCraftFrame>();
+    for (const { png, cardPhase, ...frame } of run.uiCraftFrames) {
+      const suffix = cardPhase ? `card-${cardPhase}-${frame.tick}-${frame.sha256Hex.slice(0, 16)}` : frame.role;
+      const file = path.join(framesDir, `ui-craft-${run.viewport}-${suffix}.png`);
       await writeFile(file, png, { signal });
-      references.push({ ...frame, path: path.relative(evidenceBaseDir, file).split(path.sep).join("/") });
+      const ref = { ...frame, path: path.relative(evidenceBaseDir, file).split(path.sep).join("/") };
+      if (cardPhase) byCard.set(`${cardPhase}:${frame.tick}:${frame.sha256Hex}`, ref);
+      else references.push(ref);
     }
     function withFrameRef<T extends { tick?: number; screenshotSha256Hex?: string }>(
       sample: T,
@@ -1119,6 +1124,9 @@ export async function persistViewportQualityFrames(
       return frame ? { ...sample, screenshotRef: frame.path } : sample;
     }
     run.uiCraftViewports = run.uiCraftViewports.map(input => {
+      const card = byCard.get(`${input.phase}:${input.tick}:${input.screenshotSha256Hex}`);
+      if (card && input.cardSurfaces?.length) return { ...input, frames: [card], screenshotRef: card.path };
+      if (input.frames?.some(frame => frame.role === "card")) return input;
       const title = input.phase === "menu";
       const matching = references.filter((frame) => title === frame.role.startsWith("title"));
       return {
@@ -1761,6 +1769,7 @@ export async function collectViewportQuality(options: {
   gameplayTouchProbe?: InputDeliveryBoundary["nativeTouch"];
   gestureProbeEvidence?: import("@pressmake/protocol").MobileGestureProbeEvidence;
   verifiedCombatInput?: boolean;
+  cardCapture?: ReturnType<typeof createCardCapture>;
   screenshotRef?: string;
   evaluate: (script: string) => Promise<unknown>;
   capture: (label: "playing" | "action") => Promise<Buffer | undefined>;
@@ -1774,6 +1783,10 @@ export async function collectViewportQuality(options: {
   signal?: AbortSignal;
 }): Promise<ViewportQuality> {
   const { viewport, evaluate, capture, profile } = options;
+  const cards = profile.uiCraftProfile === "fighting-ui-v1" ? undefined :
+    options.cardCapture ?? createCardCapture(viewport, options.seed, options.artifactDigestHex, options.signal);
+  const sampleCards = () => cards?.sample({ evaluate, capture: () => capture("action"), includeControls: profile.uiCraftProfile === "advisory" });
+  const cardEvidence = () => cards?.viewports.length ? { uiCraftViewports: cards.viewports, uiCraftFrames: cards.frames } : {};
   const frames: GameplayFrames = { playingViewport: viewport, actionViewport: viewport };
   const runtime: { -readonly [K in keyof RuntimeQualitySignal]: RuntimeQualitySignal[K] } = { rendererBackend: "unknown", degraded: false };
   const template = profileTemplate(profile);
@@ -1877,6 +1890,7 @@ export async function collectViewportQuality(options: {
     return { ...atom, tick: atom.tick!, png };
   };
   try {
+    await sampleCards();
     if (replay) await evaluate(hook + ".setAutomaticStep?.(false);" + reset + step(32, false));
     let playing = await read();
     // A compositor readback can take several frames. Reuse the actual reset
@@ -1899,7 +1913,10 @@ export async function collectViewportQuality(options: {
       await options.startGameplay();
       playing = await read();
     }
-    if (playing?.phase !== "playing" || playing.seed !== options.seed) return { viewport, frames, runtime };
+    if (playing?.phase !== "playing" || playing.seed !== options.seed) {
+      await sampleCards();
+      return { viewport, frames, runtime, ...cardEvidence() };
+    }
     // Without a replay driver, align the generic gesture with any leading waits.
     if (template && !replay && !representative && options.withGameplayInput && probe) {
       const sequence = viewport === "mobile-landscape" ? probe[viewport] ?? probe.mobile : probe[viewport];
@@ -1975,6 +1992,7 @@ export async function collectViewportQuality(options: {
     type AtomicCapture = Awaited<ReturnType<typeof captureAuditFrame>>;
     const observe = async (captureFrame: boolean, inputExercised = false, preArmedAtomic?: AtomicCapture | null) => {
       const action = await read();
+      if (captureFrame || !samePlayingRun(action)) await sampleCards();
       if (!samePlayingRun(action)) return false;
       lastPlaying = action;
       if (action.tick === baseline.tick) return true;
@@ -1996,7 +2014,10 @@ export async function collectViewportQuality(options: {
         }
         const second = (canvasCapture ? atomic?.png : undefined) ?? await capture("action");
         const afterCapture = await read();
-        if (!samePlayingRun(afterCapture) || afterCapture.tick < action.tick) return false;
+        if (!samePlayingRun(afterCapture) || afterCapture.tick < action.tick) {
+          await sampleCards();
+          return false;
+        }
         if (!second) return true;
         const motion = first ? computeViewportFrameMotion(first, second) : 0;
         if (motion >= bestMotion) {
@@ -2143,6 +2164,7 @@ export async function collectViewportQuality(options: {
       }
     } finally {
       const observations = await evaluate("window.__pmStopQualityWindow?.() ?? []");
+      await sampleCards();
       if (Array.isArray(observations)) samples.push(...observations as QualitySample[]);
       Object.assign(runtime, summarizeQualityWindow(baseline, lastPlaying, samples, profile.lookPreset));
       // Repeating the gesture for a new screenshot may unlock a reset context.
@@ -2330,7 +2352,8 @@ export async function collectViewportQuality(options: {
     // Retain partial observations so missing evidence is reported as unverified.
     runtime.degradedReason = String(err);
   }
-  const craft = profile.uiCraftProfile ? await collectUiCraftFrames({
+  await sampleCards();
+  const craft = profile.uiCraftProfile && !cards?.viewports.length ? await collectUiCraftFrames({
     viewport, profile, seed: options.seed, evaluate, capture: () => capture("action"),
     startGameplay: options.startGameplay, replayRepresentativeAction: options.replayRepresentativeAction,
     verifiedCombatInput: options.verifiedCombatInput, signal: options.signal,
@@ -2341,7 +2364,7 @@ export async function collectViewportQuality(options: {
     runtime,
     ...(uiLayoutAudit ? { uiLayoutAudit } : {}),
     ...(uiLayoutFixHints.length > 0 ? { uiLayoutFixHints } : {}),
-    ...(craft ? { uiCraftViewports: craft.viewports, uiCraftFrames: craft.frames } : {}),
+    ...(craft ? { uiCraftViewports: craft.viewports, uiCraftFrames: craft.frames } : cardEvidence()),
     ...(options.gestureProbeEvidence ? { gestureProbeEvidence: options.gestureProbeEvidence } : {}),
   };
 }

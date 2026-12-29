@@ -655,9 +655,68 @@ describe("Browser-bound game UI evidence", () => {
     expect(result.after).toEqual(result.before);
   }), 60_000);
 
+  it("keeps a missing nine-slice frame decorative through focus, hit tests and disposal", async () => withChromium(async browser => {
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    const sdk = path.resolve(import.meta.dirname, "../../game-sdk/src/ui-surface");
+    await page.route("https://skin.test/**", async route => {
+      const file = new URL(route.request().url()).pathname;
+      if (file === "/") {
+        await route.fulfill({ contentType: "text/html", body: `<!doctype html>
+          <style>button{width:240px;height:120px}button:focus{outline:3px solid gold}</style>
+          <button>Moon shard <span>75 amber</span></button>` });
+      } else if (/^\/[\w-]+\.js$/.test(file)) {
+        const source = await readFile(path.join(sdk, file.slice(1).replace(/\.js$/, ".ts")), "utf8");
+        const body = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText;
+        await route.fulfill({ contentType: "application/javascript", body });
+      } else await route.fulfill({ status: 404 });
+    });
+    await page.goto("https://skin.test/");
+    await page.evaluate(`(async () => {
+      const { mountDiegeticCardSurface } = await import("/diegetic-card.js");
+      const button = document.querySelector("button");
+      window.clicks = 0;
+      button.onclick = () => window.clicks++;
+      window.card = mountDiegeticCardSurface(button, {
+        kind: "shop", direction: { preset: "cozy-craft" },
+        frameSkin: { role: "frame", path: "/missing.png", width: 64, height: 64, confidence: "validated",
+          edgeMode: "stretch", insets: { top: 8, right: 8, bottom: 8, left: 8 } },
+      });
+    })()`);
+    await page.waitForFunction("!window.card.usesNineSliceArt");
+    const button = page.getByRole("button", { name: "Moon shard 75 amber" });
+    await button.focus();
+    expect(await button.evaluate(el => {
+      const layer = el.querySelector("span[data-pm-decorative]")!;
+      const style = getComputedStyle(layer);
+      return [style.pointerEvents, style.backgroundImage.match(/linear-gradient/g)?.length,
+        getComputedStyle(el).outlineWidth, el === document.activeElement, el.getBoundingClientRect().width];
+    })).toEqual(["none", 8, "3px", true, 240]);
+    await page.mouse.click(21, 21);
+    await button.evaluate(el => { (el as HTMLButtonElement).disabled = true; });
+    await page.mouse.click(21, 21);
+    expect(await page.evaluate("window.clicks")).toBe(1);
+    await page.evaluate("window.card.dispose()");
+    expect(await button.locator("[data-pm-decorative]").count()).toBe(0);
+    expect(await button.isDisabled()).toBe(true);
+  }));
+
   it("collects live DOM cardSurfaces in Chromium to flag AI SaaS upgrade cards and pass 9-slice/painted-badge cards + frameless HUD", async () => withChromium(async browser => {
     const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
-    const artDataUrl = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    const [frameUrl, badgeUrl] = await page.evaluate(() => {
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 64;
+      const ctx = canvas.getContext("2d")!;
+      ctx.fillStyle = "#ebbf63";
+      ctx.fillRect(0, 0, 64, 64);
+      ctx.clearRect(8, 8, 48, 48);
+      const frame = canvas.toDataURL();
+      ctx.clearRect(0, 0, 64, 64);
+      ctx.beginPath();
+      ctx.arc(32, 32, 28, 0, 2 * Math.PI);
+      ctx.fill();
+      ctx.clearRect(24, 24, 16, 16);
+      return [frame, canvas.toDataURL()];
+    });
     await page.setContent(`<!doctype html>
       <style>
         html,body { margin:0; width:100%; height:100%; background:#0a0f1c; font-family:system-ui; }
@@ -681,7 +740,7 @@ describe("Browser-bound game UI evidence", () => {
         }
         .craft-card-skin {
           position:absolute; inset:0; pointer-events:none; border:12px solid transparent;
-          border-image-source:url("${artDataUrl}"); border-image-slice:12 fill;
+          border-image-source:url("${frameUrl}"); border-image-slice:12 fill;
         }
       </style>
       <div class="top-hud" data-pm-hud="wave-score">WAVE 2 · 1,240</div>
@@ -699,7 +758,7 @@ describe("Browser-bound game UI evidence", () => {
           <span class="saas-desc">光束贯穿并触发电弧</span>
         </button>
         <button id="craft-upgrade-2" class="upgrade-card craft-card" data-pm-card="upgrade">
-          <img src="${artDataUrl}" width="44" height="44" alt="badge" />
+          <img src="${badgeUrl}" width="44" height="44" alt="badge" />
           <span class="saas-title">陨铁护盾</span>
           <span class="saas-desc">护盾上限 +35</span>
         </button>
@@ -708,17 +767,22 @@ describe("Browser-bound game UI evidence", () => {
     await page.waitForFunction(() => Array.from(document.querySelectorAll("img")).every((img) => img.complete && img.naturalWidth > 0));
     const collected = await page.evaluate<{
       probeDetected: boolean;
-      cardSurfaces: Array<{ target: string; hasArtFrameTexture?: boolean; hasPaintedBadgeImage?: boolean; monochromeWireframeSvgCount?: number; hasWireframeIconBox?: boolean }>;
+      cardSurfaces: Array<{ target: string }>;
     }>(IN_PAGE_COLLECT_UI_CRAFT_FN);
     expect(collected.probeDetected).toBe(true);
     // Frameless top HUD with data-pm-hud is excluded from cardSurfaces
     expect(collected.cardSurfaces.some((c) => c.target === "wave-score")).toBe(false);
     expect(collected.cardSurfaces).toHaveLength(3);
 
-    const report = evaluateUiCraftAudit({
-      profile: "advisory",
-      viewports: [{ viewportId: "desktop", phase: "upgrade", cardSurfaces: collected.cardSurfaces as never }],
+    await page.evaluate(`window.__PRESSMAKE__ = { getSnapshot: () => ({
+      schemaVersion: 1, phase: "upgrade", tick: 30, seed: 1, sceneId: "arena", metrics: {}, recentEvents: [], objects: [],
+    }) }`);
+    const { viewports } = await collectUiCraftFrames({
+      profile: { uiCraftProfile: "advisory" } as PlaytestProfile, viewport: "desktop", seed: 1,
+      evaluate: script => page.evaluate(script), capture: () => page.screenshot(),
     });
+    expect(viewports[0]?.cardSurfaces?.map(c => c.paint)).toEqual(["unknown", "painted", "painted"]);
+    const report = evaluateUiCraftAudit({ profile: "advisory", viewports });
     expect(report.findings.map((f) => f.code)).toEqual(["IN_GAME_SAAS_CARD_SLOP"]);
     expect(report.findings[0]?.message).toContain("gray wireframe SVG icon box");
   }), 60_000);
