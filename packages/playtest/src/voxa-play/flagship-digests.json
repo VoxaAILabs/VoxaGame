@@ -1,16 +1,17 @@
 {
   "current": {
     "atelier-chronometer": "d3840dc224a0af75c201bb72f853d8660f11fcf13836cc20f036f45600bbaf0a",
-    "basalt-cove": "081e23553b20c8e528413e704d78346561b9b608a8b46b634a6701cb98923bdf",
+    "basalt-cove": "d5d98e24f0f206112618762e1fa1632789a03d47a2f3faf5334ac77a79015e12",
     "brasswind-skyport": "832b4ade2a587c4a23f2cf4ae1b596c4e4e8f41e814c1a0d76aae2c8ab333a8c",
-    "breakwater-ops": "5e577360e77de12b769a7b9abc9b742b7ee6be3d0b2a07653cb0a6c5816ca8b0",
+    "breakwater-ops": "bd4033a50a18f51a9a134122930d22134470252f9568289ea10b1c99636a70d6",
     "gate-rush": "661ccac8587c4f525b9173919438a267a40fd30b6e7453a6246371f668c687b5",
-    "open-world-racing": "6c46b4f4c24d33ec5255a881a593e369703b6b4ec4b189e7c93c3d2912f66265",
+    "open-world-racing": "e9477f026ecc93a1f74ac37541fa6561b80acb685cac13596a5f69544b581d72",
     "pixel-dash": "1b67e63593196a2560c2b496ff667d33884a36efcadb3b7e1063af42a6276e64",
     "reedlight-post": "1e35a4ff92b4ed247a32c36e578a6d64b00b28524d448223657fbb6d37e85c89",
     "runespire-vale": "4cacdd5a5e1a1764a402f8835a4943922bee377336fb547560fa5c38399bf641"
   },
   "historical": {
+    "081e23553b20c8e528413e704d78346561b9b608a8b46b634a6701cb98923bdf": "basalt-cove",
     "0906d09b8bf1c4bebf9715c5faafa5970011d835065709f83218b6fd2aee8b0b": "gate-rush",
     "095085c5208feb9bcb987baae481d62411b48ab2a4b9f8d3523544540c051667": "pixel-dash",
     "0eb459828f96a33d8aaee0e1cc2f3f69361336d10a3c55a5c48cf61a56c78ef0": "breakwater-ops",
@@ -28,9 +29,11 @@
     "4e61a3c443f1f650ab17e360893f1ef637e858c9845f5faf236aa50d7987f755": "reedlight-post",
     "4f92c4a97c60aab3261d77026f088406f2ac79316c34753af88e7652b12a8279": "toy-warehouse-night-race",
     "50b180e25c96624384ea4659167e8dcc4bafc64b1cd866253dc7c438cbe78552": "atelier-chronometer",
+    "5e577360e77de12b769a7b9abc9b742b7ee6be3d0b2a07653cb0a6c5816ca8b0": "breakwater-ops",
     "667c9031b9e09facdeaf1719e07c8b8f09f5d3fb4395819c9d2c3d50abbf6ee2": "breakwater-ops",
     "66d1ecdd66158946961e78a5d3ef9e2c4cef1b05ffa2a66b84fe359ada4a6104": "breakwater-ops",
     "6acbc6202fb31f2f75143801e08b3d4886353d271b3676c258fcfc639c872185": "gate-rush",
+    "6c46b4f4c24d33ec5255a881a593e369703b6b4ec4b189e7c93c3d2912f66265": "open-world-racing",
     "6cbd82cf5c8a436ad639a85ba64d3c95ffd21a2e20141ab90adbf906ec793df5": "brasswind-skyport",
     "78e60ba8adcb58f7087f13c96f00794650c4c77fe9088cd5ae0b76a09fb6bc99": "brasswind-skyport",
     "793e4abbc772a39cd0a8f21c61ab9a0cff9736dce2aef77d93a479a5c1a0f715": "atelier-chronometer",

@@ -121,6 +121,9 @@ it("bounds renewal, scheduled cleanup and live feed work on a populated catalog"
     Object.assign(h.env, {PLAY_LEGACY_RENEWAL_ENABLED: "0"});
     await h.runScheduled();
     expect(plans().filter(line => line.includes("play_profile_candidates"))).toHaveLength(3);
+    // A nested device range would repeat for every public release.
+    const firstSteps = statements.mock.calls.map(([query]) => plan(h.db.sqlite, query)[0]);
+    expect(firstSteps.filter(line => line?.includes("play_profile_candidates (device_profile=?)"))).toHaveLength(3);
     expect(plans()).toContainEqual(expect.stringContaining("play_expiry"));
     const eligible = vi.spyOn(catalog, "eligible");
     const before = statements.mock.calls.length;
@@ -130,6 +133,8 @@ it("bounds renewal, scheduled cleanup and live feed work on a populated catalog"
     expect(eligible).toHaveBeenCalledTimes(1);
     expect(eligible.mock.calls[0]![2]).toHaveLength(2);
     expect(statements.mock.calls.length - before).toBe(3);
+    const livePlans = statements.mock.calls.slice(before).flatMap(([query]) => plan(h.db.sqlite, query));
+    expect(livePlans).toContainEqual(expect.stringMatching(/^SEARCH d USING .*\(release_id=\? AND device_profile=\?\)/));
     // json_each expands bounded ID lists and file declarations in memory.
     expect(plans().filter(line => line.startsWith("SCAN ") && !line.includes("VIRTUAL TABLE"))).toEqual([]);
   } finally { h.close(); }

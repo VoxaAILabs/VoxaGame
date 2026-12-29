@@ -11,7 +11,7 @@
 
 <p>
   <a href="https://play.bigsmart.cc/create?play=pixel-dash&amp;lang=en-US"><strong>デモを遊ぶ（英語）↗</strong></a> &nbsp;·&nbsp;
-  <a href="https://github.com/VoxaAILabs/VoxaGame/releases/download/v0.3.10/VoxaGame-0.3.10-mac-arm64.dmg">Mac 版をダウンロード（Apple シリコン） DMG v0.3.10</a> &nbsp;·&nbsp;
+  <a href="https://github.com/VoxaAILabs/VoxaGame/releases/download/v0.3.11/VoxaGame-0.3.11-mac-arm64.dmg">Mac 版をダウンロード（Apple シリコン） DMG v0.3.11</a> &nbsp;·&nbsp;
   <a href="https://voxa3d.ai/voxagame/"><strong>公式サイト ↗</strong></a>
 </p>
 
