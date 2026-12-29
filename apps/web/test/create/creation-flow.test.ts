@@ -39,6 +39,285 @@ function setup() {
   return {env, transport, ws, mount, find, send, type};
 }
 
+const saved: CreationDraft = {
+  text: "Snowboarding A", generation: "account-generation", engine: "phaser-2d", templateId: null,
+  model: { mode: "explicit", provider: "deepseek", model: "deepseek-flash", effort: "medium" }, pending: null,
+};
+
+function loginFixture() {
+  const fixture = setup();
+  const { env, transport, mount, find, type } = fixture;
+  const drafts = creationDrafts(env.asRoot, null);
+  const account = (id = "owner", route = "/create") => drafts.open(id, route);
+  const link = Object.assign(env.doc.createElement("a"), { href: "" });
+  Object.assign(env.doc, {querySelector: (selector: string) => selector === ".vg-login" ? link : null});
+  async function signIn(text = "", withTemplate = false) {
+    vi.mocked(transport.fetchMe).mockResolvedValueOnce({
+      authenticated: false, user: null, loginUrl: "/login", balances: [],
+    });
+    const guest = mount();
+    await vi.waitFor(() => expect(link.href).toBe("/login"));
+    if (text) type(text);
+    if (withTemplate) {
+      find("model-selector-btn").click();
+      find("model-option-deepseek").click();
+      find("model-selector-btn").click();
+      find("model-effort-medium").click();
+      find("template-card-pixel-dash").click();
+    }
+    link.click();
+    guest.dispose();
+  }
+  const identity = (id: string) => ({
+    authenticated: true as const, user: {id, handle: id, displayName: id, avatarUrl: null}, balances: [],
+  });
+  async function open(id = "owner") {
+    vi.mocked(transport.fetchMe).mockResolvedValueOnce(identity(id));
+    vi.mocked(transport.listProjects).mockClear();
+    const view = mount();
+    await vi.waitFor(() => expect(transport.listProjects).toHaveBeenCalled());
+    return view;
+  }
+  return { ...fixture, account, drafts, signIn, open, identity };
+}
+
+it.each(["empty", "absent", "whitespace"])("restores a saved 2D idea after %s guest login, even on remount", async kind => {
+  const { account, signIn, open, transport, find } = loginFixture();
+  const original = account();
+  original.save(saved);
+  if (kind !== "absent") await signIn(kind === "empty" ? "" : "  ");
+  for (let i = 0; i < 2; i++) {
+    const view = await open();
+    expect(find("composer-input").value).toBe(saved.text);
+    expect(find("engine-2d-btn").getAttribute("aria-pressed")).toBe("true");
+    expect(find("use-incoming-draft")).toBeNull();
+    expect(view.runtime.getSnapshot().modelChoice).toEqual(saved.model);
+    expect(account().draft).toEqual(saved);
+    expect(original.current()).toBe(true);
+    view.dispose();
+  }
+  expect(transport.start).not.toHaveBeenCalled();
+});
+
+it.each(["keep", "use"])("protects both ideas until an explicit %s choice and never starts on selection", async choice => {
+  const { account, signIn, open, drafts, transport, find, send, type } = loginFixture();
+  const original = account();
+  const prior: CreationDraft = {...saved, engine: "three-3d",
+    model: {mode:"explicit", provider:"codex", model:"gpt-6.2-sol", effort:"xhigh"}};
+  original.save(prior);
+  await signIn("  Lunar B  ", true);
+  const guest = drafts.open(null, "/create").draft!;
+  expect(guest).toMatchObject({text:"  Lunar B  ", templateId:"pixel-dash", engine:"phaser-2d", model:saved.model});
+  const view = await open();
+  expect(find("composer-submit").disabled).toBe(true);
+  expect(find("composer-input").value).toBe(saved.text);
+  expect(account().incoming).toEqual(guest);
+  expect(account().save(null)).toBe(false);
+  expect(drafts.open(null, "/create").draft).toBeUndefined();
+  type("Accidental edit");
+  find("engine-3d-btn").click();
+  find("template-card-pixel-dash").click();
+  send();
+  expect(original.current()).toBe(true);
+  expect(account().incoming).toEqual(guest);
+  expect(transport.start).not.toHaveBeenCalled();
+  view.setLocale("en-US");
+  expect(find("keep-saved-draft").textContent).toBe("Keep saved draft");
+  const oldChoice = find("use-incoming-draft");
+  view.dispose();
+  const next = await open();
+  oldChoice.click();
+  expect(account().incoming).toEqual(guest);
+  find(choice === "use" ? "use-incoming-draft" : "keep-saved-draft").click();
+  const chosen = choice === "use" ? guest : prior;
+  expect(find("composer-input").value).toBe(chosen.text);
+  expect(next.runtime.getSnapshot().modelChoice).toEqual(chosen.model);
+  expect(find("composer-submit").disabled).toBe(false);
+  expect(account().draft).toEqual(chosen);
+  expect(account().incoming).toBeUndefined();
+  expect(original.current()).toBe(choice === "keep");
+  expect(transport.start).not.toHaveBeenCalled();
+  if (choice === "use") {
+    send();
+    await vi.waitFor(() => expect(transport.start).toHaveBeenCalledOnce());
+    expect(vi.mocked(transport.start).mock.calls[0]![0]).toMatchObject({
+      kind:"template", templateId:"pixel-dash", modelChoice:guest.model, prompt:"Lunar B",
+    });
+  }
+  next.dispose();
+});
+
+it.each([false, true])("protects typing during 1100 ms identity resolution with a returning guest idea = %s", async returning => {
+  const { account, signIn, mount, find, type, transport, identity } = loginFixture();
+  account().save(saved);
+  if (returning) await signIn("Lunar B");
+  vi.useFakeTimers();
+  try {
+    vi.mocked(transport.fetchMe).mockImplementationOnce(() =>
+      new Promise(resolve => setTimeout(() => resolve(identity("owner")), 1100)));
+    const view = mount();
+    type("Forest C");
+    await vi.advanceTimersByTimeAsync(1099);
+    expect(find("composer-input").value).toBe("Forest C");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(account().draft).toEqual(saved);
+    if (returning) {
+      expect(account().incoming?.text).toBe("Lunar B");
+      find("keep-saved-draft").click();
+    }
+    expect(account().incoming?.text).toBe("Forest C");
+    expect(find("composer-submit").disabled).toBe(true);
+    find("use-incoming-draft").click();
+    expect(find("composer-input").value).toBe("Forest C");
+    expect(account().draft).toMatchObject({text:"Forest C", engine:"three-3d", pending:null});
+    expect(transport.start).not.toHaveBeenCalled();
+    view.dispose();
+  } finally { vi.useRealTimers(); }
+});
+
+it("adopts a guest idea immediately when the account has no draft", async () => {
+  const { signIn, open, find, account, transport } = loginFixture();
+  await signIn("Lunar B");
+  const view = await open();
+  expect(find("composer-input").value).toBe("Lunar B");
+  expect(find("use-incoming-draft")).toBeNull();
+  expect(find("composer-submit").disabled).toBe(false);
+  expect(account().draft).toMatchObject({text:"Lunar B", engine:"three-3d", pending:null});
+  expect(transport.start).not.toHaveBeenCalled();
+  view.dispose();
+});
+
+it("keeps a pending receipt on its original idea, only looks it up and starts a chosen draft with a fresh ID", async () => {
+  const { account, signIn, open, find, send, transport } = loginFixture();
+  const commandId = "receipt-1234567890";
+  const original: CreationDraft = {...saved, pending: {submitted: saved.generation,
+    command: {kind:"lookup", commandId, remix:false}}};
+  account().save(original);
+  await signIn("Lunar B");
+  const view = await open();
+  expect(transport.findCommand).toHaveBeenCalledWith(commandId, expect.any(AbortSignal));
+  expect(account().draft).toEqual(original);
+  expect(account().incoming).toMatchObject({text:"Lunar B", pending:null});
+  send();
+  find("check-draft").click();
+  await vi.waitFor(() => expect(find("use-incoming-draft").disabled).toBe(false));
+  expect(vi.mocked(transport.findCommand!).mock.calls.map(([id]) => id)).toEqual([commandId, commandId]);
+  expect(account().draft).toEqual(original);
+  find("use-incoming-draft").click();
+  expect(account().draft).toMatchObject({text:"Lunar B", pending:null});
+  expect(transport.start).not.toHaveBeenCalled();
+  send();
+  await vi.waitFor(() => expect(transport.start).toHaveBeenCalledOnce());
+  const request = vi.mocked(transport.start).mock.calls[0]![0];
+  expect(request).toMatchObject({prompt:"Lunar B", kind:"blank"});
+  expect(request.commandId).not.toBe(commandId);
+  view.dispose();
+});
+
+it("waits for the choice before opening an already accepted request and never moves the incoming idea into its project", async () => {
+  const { account, signIn, open, find, send, transport } = loginFixture();
+  const commandId = "accepted-request";
+  const original: CreationDraft = {...saved, pending:{submitted:"earlier", command:{kind:"blank",
+    engine:saved.engine, modelChoice:saved.model, commandId, prompt:"Original request", constraints:[]}}};
+  account().save(original);
+  vi.mocked(transport.findCommand!).mockResolvedValue({commandId, projectId:"draft", jobId:"job", userId:"owner"});
+  await signIn("Lunar B");
+  const view = await open();
+  send();
+  expect(view.runtime.getSnapshot().projectId).toBeFalsy();
+  expect(account().draft).toEqual(original);
+  expect(account().incoming?.text).toBe("Lunar B");
+  expect(find("retry-command")).toBeNull();
+  find("keep-saved-draft").click();
+  await vi.waitFor(() => expect(view.runtime.getSnapshot().projectId).toBe("draft"));
+  expect(find("composer-input").value).toBe(saved.text);
+  expect(account().incoming).toBeUndefined();
+  expect(transport.findCommand).toHaveBeenCalledOnce();
+  expect(transport.start).not.toHaveBeenCalled();
+  view.dispose();
+});
+
+it("skips duplicate ideas but compares model effort and rechecks the incoming version on both actions", () => {
+  const { account, drafts } = loginFixture();
+  const original = account();
+  original.save(saved);
+  drafts.open(null, "/create").save({...saved, generation:"new"}, true);
+  expect(account().incoming).toBeUndefined();
+  expect(original.current()).toBe(true);
+  const different = {...saved, model:{...saved.model, effort:"high"}};
+  drafts.open(null, "/create").save(different, true);
+  const stale = account();
+  expect(stale.incoming).toEqual(different);
+  expect(account().choose(false)).toBe(true);
+  expect(stale.choose(true)).toBe(false);
+  expect(original.current()).toBe(true);
+});
+
+it("isolates unresolved choices across account switches and routes and rejects a stale tab choice", async () => {
+  const { account, signIn, open, find, send, transport } = loginFixture();
+  account().save(saved);
+  const anotherTab = account();
+  await signIn("Lunar B");
+  const first = await open();
+  first.dispose();
+  const other = await open("other");
+  expect(find("composer-input").value).toBe("");
+  expect(find("use-incoming-draft")).toBeNull();
+  expect(account("owner", "/create?template=pixel-dash").incoming).toBeUndefined();
+  other.dispose();
+  const view = await open();
+  expect(anotherTab.save({...saved, text:"Changed in another tab"})).toBe(true);
+  find("use-incoming-draft").click();
+  send();
+  expect(find("composer-submit").disabled).toBe(true);
+  expect(account().draft?.text).toBe("Changed in another tab");
+  expect(account().incoming?.text).toBe("Lunar B");
+  expect(transport.start).not.toHaveBeenCalled();
+  view.dispose();
+});
+
+it("checks the original guest deadline before consuming a choice and ignores expired account ideas", () => {
+  const { account, drafts } = loginFixture();
+  vi.useFakeTimers();
+  try {
+    account().save(saved);
+    const guest = () => drafts.open(null, "/create");
+    guest().save({...saved, text:"Lunar B"}, true);
+    vi.advanceTimersByTime(14 * 60000);
+    const slot = account();
+    expect(slot.incoming?.text).toBe("Lunar B");
+    vi.advanceTimersByTime(60001);
+    expect(slot.choose(true)).toBe(false);
+    expect(account().incoming).toBeUndefined();
+    expect(account().draft).toEqual(saved);
+    vi.advanceTimersByTime(86400000);
+    guest().save({...saved, text:"Forest C"}, true);
+    expect(account().draft?.text).toBe("Forest C");
+  } finally { vi.useRealTimers(); }
+});
+
+it("never hands over redacted guest text or stores sensitive pre-auth typing in a conflict", async () => {
+  const { account, signIn, open, mount, find, transport, type, env } = loginFixture();
+  const secret = "-----BEGIN PRIVATE KEY-----";
+  account().save(saved);
+  await signIn(secret);
+  const first = await open();
+  expect(find("use-incoming-draft")).toBeNull();
+  expect(account().draft).toEqual(saved);
+  first.dispose();
+  const view = mount();
+  type(secret);
+  await vi.waitFor(() => expect(find("use-incoming-draft")).toBeTruthy());
+  expect(env.root.querySelector(".vs-draft")!.textContent).not.toContain(secret);
+  expect(account().incoming).toBeUndefined();
+  expect(account().draft).toEqual(saved);
+  find("use-incoming-draft").click();
+  expect(find("composer-input").value).toBe(secret);
+  expect(account().draft?.text).toBe("");
+  expect(transport.start).not.toHaveBeenCalled();
+  view.dispose();
+});
+
 it("rechecks the same owner's accepted write after remount without resubmitting or consuming newer typing", async () => {
   const { mount, transport, find, type, send } = setup();
   const first = mount();
