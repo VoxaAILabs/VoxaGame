@@ -65,6 +65,8 @@ import {
 export const DEFAULT_TEARDOWN_TIMEOUT_MS = 180;
 const SETTLE_MS = 175;
 const ANONYMOUS_DWELL_MS = 375;
+const REMIX_FLUSH_GRACE_MS = 150;
+const REMIX_DOUBLE_TAP_MS = 500;
 // One cold start includes fetching the scene and compiling its first frame.
 export const DEFAULT_BOOT_TIMEOUT_MS = 60_000;
 export const DEFAULT_MAX_RETRIES_PER_RELEASE = 2;
@@ -180,6 +182,7 @@ export class PlayFeedController {
   private shareAttempt = 0;
   private shareFeedback: { card: PlayFeedCard; message: string } | null = null;
   private shareFeedbackTimer: unknown = null;
+  private remixAttempt: { navigation: number; endWait: () => void; retryAtMs: number } | null = null;
   private lastRemixIntent: PlayRemixIntent | null = null;
   private feedFetchAbort = new AbortController();
   private nextPageStatus: PlayFeedControllerState["nextPageStatus"] = "idle";
@@ -358,6 +361,7 @@ export class PlayFeedController {
     } = {},
   ): Promise<boolean> {
     if (this.destroyed) return false;
+    this.cancelRemix();
     this.anonymousPoster = !!params.anonymous;
     const request = this.beginFeedRequest();
     this.status = "loading";
@@ -602,6 +606,7 @@ export class PlayFeedController {
     ) {
       return false;
     }
+    this.cancelRemix();
     this.isDragging = true;
     this.dragOffsetPx = offsetPx;
     this.emit();
@@ -668,6 +673,7 @@ export class PlayFeedController {
       return false;
     }
     if (this.nextPageStatus === "loading" || this.status !== "ready") return false;
+    this.cancelRemix();
     this.clearDwell();
     this.cancelPendingPlay();
     const startProfileEpoch = this.profileEpoch;
@@ -1020,20 +1026,38 @@ export class PlayFeedController {
     }
   }
 
+  private cancelRemix(): void {
+    this.remixAttempt?.endWait();
+    this.remixAttempt = null;
+  }
+
   async triggerRemix(): Promise<PlayRemixIntent | null> {
-    if (this.destroyed) return null;
+    if (this.destroyed || this.isDragging) return null;
     const card = this.cards[this.currentIndex];
     if (!card || !card.remix.allowed) return null;
+    const previous = this.remixAttempt;
+    if (previous?.navigation === this.navigationEpoch && this.clock.now() < previous.retryAtMs) return null;
 
     this.abortPagination();
     this.clearDwell();
     if (this.pendingPlay || this.silentWarm) this.cancelOpening();
+
+    // cancelOpening can advance the epoch. Claim this visit before any synchronous mount replies.
+    let endWait!: () => void;
+    const waitEnded = new Promise<void>((resolve) => { endWait = resolve; });
+    const attempt = { navigation: this.navigationEpoch, endWait, retryAtMs: Infinity };
+    this.remixAttempt = attempt;
+    const current = () => !this.destroyed && this.remixAttempt === attempt &&
+      this.navigationEpoch === attempt.navigation && this.cards[this.currentIndex] === card;
+
     // Pause current run cleanly and revoke input/audio before navigating to /create.
     this.telemetry.stopActivePlay();
     this.muteEnforced = true;
     if (this.activeMountHandle && this.activeSession) {
       this.sendToActiveMount("SET_MUTED", { muted: true });
+      if (!current()) return null;
       this.sendToActiveMount("PAUSE", {});
+      if (!current()) return null;
       this.activeMountHandle.setRevealState(this.iframeRevealed, false);
     }
     if (this.phase === "playing") {
@@ -1050,9 +1074,17 @@ export class PlayFeedController {
       returnUrl: this.portalPath,
       savedAtMs: this.clock.now(),
     };
-    saveRemixReturnAnchor(this.options.storage, returnAnchor);
     this.persistCheckpoint();
-    await this.flushTelemetry();
+    // End only the wait. Keep the POST alive across navigation, including after a timeout.
+    const timer = this.clock.setTimeout(endWait, REMIX_FLUSH_GRACE_MS);
+    try {
+      await Promise.race([this.flushTelemetry(true), waitEnded]);
+    } catch {
+      // Observation failures must never prevent navigation.
+    } finally {
+      this.clock.clearTimeout(timer);
+    }
+    if (!current()) return null;
 
     const targetUrl = `${WEB_STUDIO_ROUTES.create}?remix=${encodeURIComponent(card.releaseId)}`;
     const intent: PlayRemixIntent = {
@@ -1064,9 +1096,12 @@ export class PlayFeedController {
         : {}),
       returnAnchor,
     };
+    // Suppress a second tap even after a fast POST, but allow retry if the browser stays on /play.
+    attempt.retryAtMs = this.clock.now() + REMIX_DOUBLE_TAP_MS;
+    saveRemixReturnAnchor(this.options.storage, returnAnchor);
     this.lastRemixIntent = intent;
-    this.emit();
     this.options.onNavigateRemix?.(intent);
+    this.emit();
     return intent;
   }
 
@@ -1143,6 +1178,7 @@ export class PlayFeedController {
       hidden,
     };
     if (hidden) {
+      this.cancelRemix();
       this.clearDwell();
       if (this.silentWarm) this.cancelOpening();
       this.pendingPlay = null;
@@ -1191,6 +1227,7 @@ export class PlayFeedController {
 
   handlePageHide(): void {
     if (this.destroyed) return;
+    this.cancelRemix();
     this.clearDwell();
     this.abortPagination();
     if (this.silentWarm) this.cancelOpening();
@@ -1357,6 +1394,7 @@ export class PlayFeedController {
 
   destroy(): void {
     if (this.destroyed) return;
+    this.cancelRemix();
     this.options.storage?.removeItem(this.pendingKey);
     this.destroyed = true;
     this.generation += 1;
@@ -1608,6 +1646,7 @@ export class PlayFeedController {
   }
 
   private async teardownActiveMount(cause: PlayTerminationCause): Promise<void> {
+    this.cancelRemix();
     this.pendingPlay = null;
     if (this.pendingTeardownPromise) return this.pendingTeardownPromise;
     const handle = this.activeMountHandle;
@@ -1706,6 +1745,7 @@ export class PlayFeedController {
   }
 
   private hardDisposeActiveHandle(cause: PlayTerminationCause): void {
+    this.cancelRemix();
     this.pendingPlay = null;
     const handle = this.activeMountHandle;
     handle?.setRevealState(false, false);
