@@ -72,7 +72,6 @@ import { AcpToolCorrelator, matchBridgedMcpTool } from "./tool-correlator.js";
 import type { AcpAgentProfile, AcpChoices, AcpSpawnSpec } from "./types.js";
 import { AgentWaitStateTracker, type AgentWaitPhase } from "../wait-state-tracker.js";
 
-const CANCEL_GRACE_MS = 2_500;
 const CLOSE_GRACE_MS = 1_000;
 const MAX_STAGE_IMAGE_BYTES = MAX_REFERENCE_IMAGE_RAW_BYTES;
 const ACP_AUTH_REQUIRED_CODE = -32000;
