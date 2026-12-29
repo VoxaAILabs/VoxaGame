@@ -9,6 +9,7 @@ import {
   VFX_RECIPE_LIMITS,
   DesignConstraintsSchema,
   canonicalJson,
+  type BootObservation,
   type LiveGrowthBubblePayload,
   type LiveGrowthEvent,
   type LiveGrowthStageKind,
@@ -24,9 +25,11 @@ import {
 import {
   copyTrackedWorkspace,
   createRestrictedWorkspaceOps,
+  evaluateCreatorBoot,
   hashRegularFileStreamingNoFollow,
   inspectGlbBufferAsync,
   probeImageBytes,
+  type PlaytestExecutor,
 } from "@pressmake/core";
 import {
   hasMp3Header,
@@ -52,6 +55,50 @@ export const DEFAULT_FIRST_ENTRY_FAST_DEBOUNCE_MS = 0;
 export const FIRST_PLAYABLE_SLO_MS = 60_000;
 export const MAX_INLINE_BUBBLE_IMAGE_BYTES = 220 * 1024;
 export const MAX_INLINE_BUBBLE_IMAGE_DATA_URL_CHARS = 320_000;
+
+const LIVE_BOOT_READY_MS = 2_500;
+// Include launching a cold browser, navigation, screenshot and teardown.
+const LIVE_BOOT_TOTAL_MS = LIVE_BOOT_READY_MS + 5_000;
+
+type PreviewCheck = "passed" | "failed" | "timeout";
+
+// Both runners can report a startup exception alongside a readiness timeout.
+// Retry only isolated navigation timeouts or a present hook that is still loading.
+function isBootTimeout(observation: BootObservation): boolean {
+  if (observation.navigationSucceeded || observation.contextLost || observation.consoleErrors.length ||
+      observation.missingAssets.length || observation.pageErrors.length !== 1) return false;
+  const error = observation.pageErrors[0]!;
+  return /Navigation failed: .*timeout/i.test(error) ||
+    (observation.hookDetected && /Game did not become ready within the \d+ ms boot budget$/.test(error));
+}
+
+async function probeDesktopBoot(
+  executor: PlaytestExecutor,
+  params: Parameters<NonNullable<PlaytestExecutor["probeBoot"]>>[0],
+  suite: string,
+): Promise<PreviewCheck> {
+  if (!executor.probeBoot) return "failed";
+  const profile = {
+    ...params.profile,
+    smokeViewportId: "desktop" as const,
+    requiresPressMakeHook: true,
+    bootTimeoutMs: Math.min(params.profile.bootTimeoutMs, LIVE_BOOT_READY_MS),
+  };
+  const budget = AbortSignal.timeout(LIVE_BOOT_TOTAL_MS);
+  const signal = params.signal ? AbortSignal.any([params.signal, budget]) : budget;
+  try {
+    const observation = await executor.probeBoot({ ...params, profile, signal });
+    signal.throwIfAborted();
+    if (evaluateCreatorBoot(observation, profile, {
+      artifactDigestHex: params.artifact.artifactDigestHex, testSuiteVersion: suite,
+      seed: params.seed, startSceneId: params.startSceneId,
+    })) return "passed";
+    return isBootTimeout(observation) ? "timeout" : "failed";
+  } catch (error) {
+    params.signal?.throwIfAborted();
+    return budget.aborted || (error instanceof Error && error.name === "TimeoutError") ? "timeout" : "failed";
+  }
+}
 
 const ENTRY_SCRIPT_REL_PATH = "src/main.ts";
 const PROJECT_DESCRIPTOR = "voxa.project.json";
@@ -257,7 +304,7 @@ export interface LiveGrowthClassification {
 
 /**
  * Deterministic plain-Chinese classifier for live-growth preview milestones.
- * Strictly distinguishes compile-only viewable builds from playtest-verified builds.
+ * Startup checks alone make no claims about gameplay.
  */
 export function classifyLiveGrowthChange(
   input: ClassifyLiveGrowthInput,
@@ -518,8 +565,9 @@ export interface PlaytestScreenshotBubbleInput {
  * - Snapshots baseline `attemptWork` fingerprint before `session.run`.
  * - Runs debounced background compile probes strictly on fast web engines (`three-3d`, `phaser-2d`)
  *   via `CompilationReceiptCache.validateAndBuildWithReceipt` into ephemeral temp dirs.
+ * - Checks desktop controls for the first original Three entry and startup for every other new artifact.
  * - Retains successful candidates in `StudioHost`'s bounded ring buffer and emits `live_preview_updated`.
- * - Keeps the last-known-good candidate intact on transient compile failures, emitting non-alarming
+ * - Keeps the last-known-good candidate intact on compile or startup failures, emitting non-alarming
  *   `live_preview_building` (`editing_in_progress`).
  * - Extracts bounded `live_growth_bubble` events for new/modified images, GLBs, VFX recipes, audio,
  *   and playtest screenshots without bloating IPC or mutating `attemptWork` / `canonicalWorkspaceDir`.
@@ -555,6 +603,7 @@ export class LiveGrowthWatcher {
   private lastObservedFiles = new Map<string, WorkspaceFileFinger>();
   private lastGoodFiles = new Map<string, WorkspaceFileFinger>();
   private lastProbedDigest = "";
+  private timeoutRetryDigest: string | null = null;
   private readonly emittedAssetHashes = new Map<string, string>();
   private readonly emittedMediaContent = new Set<string>();
   private readonly emittedScreenshotDigests = new Set<string>();
@@ -595,7 +644,7 @@ export class LiveGrowthWatcher {
     this.attemptId = options.attemptId;
     this.media = new LiveGrowthMedia(options.attemptId);
     this.expectedRevision = options.expectedRevision;
-    this.checkFirstControls = options.checkFirstControls === true;
+    this.checkFirstControls = options.checkFirstControls === true && options.ctx.project.engineId === "three-3d";
     this.baseSync = options.baseSync;
     if (options.turnToken !== undefined) this.turnToken = options.turnToken;
     if (options.prepareSnapshot) this.prepareSnapshot = options.prepareSnapshot;
@@ -994,9 +1043,10 @@ export class LiveGrowthWatcher {
     const fastEntry = fastPathAttempt ? await this.readEntryVersion(signal) : null;
     signal.throwIfAborted();
 
+    if (generation !== this.writeGeneration || !this.isStillActiveContext()) return;
     const snapshot = await captureWorkspaceSnapshot(this.workspaceDir, this.lastObservedFiles, signal);
     signal.throwIfAborted();
-    if (generation !== this.writeGeneration) return;
+    if (generation !== this.writeGeneration || !this.isStillActiveContext()) return;
     const shellCheckpoint = this.shellDirty;
     if (shellCheckpoint) {
       // Two equal observations separated by a quiet window, followed by
@@ -1024,7 +1074,7 @@ export class LiveGrowthWatcher {
     if (!this.firstEntryPreviewSucceeded && !snapshot.files.has(PROJECT_DESCRIPTOR) && entryHash !== null && entryHash !== this.baselineEntryFileHash) {
       const entry = fastEntry?.hash === entryHash ? fastEntry : await this.readEntryVersion(signal);
       signal.throwIfAborted();
-      if (generation !== this.writeGeneration) return;
+      if (generation !== this.writeGeneration || !this.isStillActiveContext()) return;
       if (entry && entry.hash !== entryHash) {
         this.retryStability(generation);
         return;
@@ -1079,12 +1129,14 @@ export class LiveGrowthWatcher {
         );
       }
       signal.throwIfAborted();
+      if (generation !== this.writeGeneration || !this.isStillActiveContext()) return;
       await this.extractAndEmitAssetBubbles(snapshot.files, signal);
       return;
     }
 
     await this.extractAndEmitAssetBubbles(snapshot.files, signal);
     signal.throwIfAborted();
+    if (generation !== this.writeGeneration || !this.isStillActiveContext()) return;
     if (!shouldProbe) {
       if (entryWrite === this.coordinatedEntryWrite) this.coordinatedEntryWrite = null;
       return;
@@ -1121,26 +1173,39 @@ export class LiveGrowthWatcher {
       timestamp: new Date().toISOString(),
     });
 
+    const current = () => {
+      if (!probeSignal.aborted && generation === this.writeGeneration && this.isStillActiveContext()) return true;
+      this.lateFramesBlockedCount += 1;
+      this.publishTimeline();
+      return false;
+    };
+    const matchesSource = (digest: string) => {
+      if (!current()) return false;
+      if (digest === snapshot.digest) return true;
+      this.retryStability(generation);
+      return false;
+    };
+
     let tmpBase: string | undefined;
     let retainedByHost = false;
     const startedAt = Date.now();
     const isFirstCompile = this.firstCompileStartAtMs === null;
     try {
-      probeSignal.throwIfAborted();
+      if (!current()) return;
       tmpBase = await mkdtemp(path.join(resolveHealthyTempDir(), "pm-live-growth-"));
+      if (!current()) return;
       const workCopy = path.join(tmpBase, "work");
       const outDir = path.join(tmpBase, "out");
       await copyTrackedWorkspace(this.workspaceDir, workCopy, probeSignal);
+      if (!current()) return;
       const copiedDigest = await this.ctx.store.computeSourceDigest(workCopy, probeSignal);
+      if (!matchesSource(copiedDigest)) return;
       const afterCopy = await captureWorkspaceSnapshot(this.workspaceDir, snapshot.files, probeSignal);
-      if (copiedDigest !== snapshot.digest || afterCopy.digest !== snapshot.digest ||
-          generation !== this.writeGeneration) {
-        this.retryStability(generation);
-        return;
-      }
+      if (!matchesSource(afterCopy.digest)) return;
       await this.prepareSnapshot?.(workCopy);
+      if (!current()) return;
       await this.ctx.engine.prepareCandidateWorkspace?.(workCopy);
-      probeSignal.throwIfAborted();
+      if (!current()) return;
 
       if (isFirstCompile) {
         this.firstCompileStartAtMs = performance.now();
@@ -1159,22 +1224,9 @@ export class LiveGrowthWatcher {
         this.firstCompileOk = Boolean(compiled.validation.ok && compiled.artifact);
         this.publishTimeline();
       }
-      if (probeSignal.aborted || !this.isStillActiveContext()) {
-        this.lateFramesBlockedCount += 1;
-        this.publishTimeline();
-        return;
-      }
-      if (generation !== this.writeGeneration) return;
+      if (!current()) return;
       const latest = await captureWorkspaceSnapshot(this.workspaceDir, afterCopy.files, probeSignal);
-      if (latest.digest !== snapshot.digest || generation !== this.writeGeneration || !this.isStillActiveContext()) {
-        this.retryStability(generation);
-        if (!this.isStillActiveContext()) {
-          this.lateFramesBlockedCount += 1;
-          this.publishTimeline();
-        }
-        return;
-      }
-      probeSignal.throwIfAborted();
+      if (!matchesSource(latest.digest)) return;
 
       const buildDurationMs = Math.max(0, Math.round(Date.now() - startedAt));
 
@@ -1182,37 +1234,13 @@ export class LiveGrowthWatcher {
         this.lastProbedDigest = snapshot.digest;
         // A shell may leave a background writer finishing a partial file.
         // Check once more after quiet, never rebuild an identical failed digest.
-        if (shellCheckpoint) {
-          this.retryStability(generation);
-        } else {
-          this.coordinatedEntryWrite = null;
-        }
-        this.emitEvent({
-          type: "live_preview_building",
-          probeState: "editing_in_progress",
-          message: "正在编写多文件改动...",
-          ...(cappedChangedFiles.length > 0 ? { changedFiles: cappedChangedFiles } : {}),
-          keepingLastGood: this.lastGoodDigestRef.value !== null,
-          timestamp: new Date().toISOString(),
-        });
+        if (shellCheckpoint) this.retryStability(generation);
+        else this.coordinatedEntryWrite = null;
+        this.emitEditing(cappedChangedFiles);
         return;
       }
 
       const artifact = compiled.artifact;
-      const checkControls = this.checkFirstControls && isFirstEntryCandidate;
-      const design = checkControls ? DesignConstraintsSchema.parse(JSON.parse(
-        await readFile(path.join(workCopy, "design-constraints.json"), { encoding: "utf8", signal: probeSignal }),
-      )) : undefined;
-      await rm(workCopy, { recursive: true, force: true });
-      probeSignal.throwIfAborted();
-      if (generation !== this.writeGeneration) return;
-      if (shellCheckpoint &&
-          await this.ctx.store.computeSourceDigest(this.workspaceDir, probeSignal) !== snapshot.digest) {
-        this.retryStability(generation);
-        return;
-      }
-      probeSignal.throwIfAborted();
-      if (generation !== this.writeGeneration) return;
       if (artifact.artifactDigestHex === this.lastGoodDigestRef.value) {
         this.lastProbedDigest = snapshot.digest;
         this.coordinatedEntryWrite = null;
@@ -1220,43 +1248,66 @@ export class LiveGrowthWatcher {
         return;
       }
 
-      if (!this.isStillActiveContext()) {
-        this.lateFramesBlockedCount += 1;
-        this.publishTimeline();
-        return;
-      }
+      const checkControls = this.checkFirstControls && isFirstEntryCandidate;
       const policy = this.ctx.ledger.getProjectPolicy(this.ctx.project.projectId);
+      const desktop = policy?.profile.viewports.find(view => view.id === "desktop");
       const seed = policy?.profile.defaultSeed;
       const sceneId = policy?.profile.defaultSceneId;
-      if (checkControls) {
-        const desktop = policy?.profile.viewports.find(view => view.id === "desktop");
-        if (!policy || !desktop || seed === undefined || !sceneId ||
-            policy.expectedSuiteVersion !== this.host.playtest.suiteVersion) return;
-        // Replay only the first action on the isolated build. Do not request a
-        // review, seal evidence, edit the working tree or wait in the author loop.
-        const profile = { ...policy.profile, viewports: [desktop],
-          ...(design?.experienceProbe ? { experienceProbe: design.experienceProbe } : {}) };
-        const evidenceOutputDir = path.join(tmpBase, "control-check");
-        const measured = await this.host.playtest.run({
-          artifact, profile, seed, startSceneId: sceneId, signal: probeSignal,
-          evidenceBaseDir: tmpBase, evidenceOutputDir,
-          ...(this.turnToken ? { turnToken: this.turnToken } : {}),
-        });
-        await rm(evidenceOutputDir, { recursive: true, force: true });
-        probeSignal.throwIfAborted();
-        if (!this.isStillActiveContext()) return;
-        if (!hasDesktopControlEvidence(measured, profile, artifact.artifactDigestHex,
-            policy.expectedSuiteVersion, seed, sceneId)) {
-          this.lastProbedDigest = snapshot.digest;
-          return;
+      if (!policy || !desktop || seed === undefined || !sceneId ||
+          policy.expectedSuiteVersion !== this.host.playtest.suiteVersion) {
+        this.emitEditing(cappedChangedFiles);
+        return;
+      }
+      const design = checkControls ? DesignConstraintsSchema.parse(JSON.parse(
+        await readFile(path.join(workCopy, "design-constraints.json"), { encoding: "utf8", signal: probeSignal }),
+      )) : undefined;
+      if (!current()) return;
+      await rm(workCopy, { recursive: true, force: true });
+      if (!current()) return;
+      if (shellCheckpoint && !matchesSource(await this.ctx.store.computeSourceDigest(this.workspaceDir, probeSignal))) return;
+
+      const profile = { ...policy.profile, viewports: [desktop],
+        ...(design?.experienceProbe ? { experienceProbe: design.experienceProbe } : {}) };
+      const evidenceOutputDir = path.join(tmpBase, checkControls ? "control-check" : "boot-check");
+      const params = {
+        artifact, profile, seed, startSceneId: sceneId, signal: probeSignal,
+        evidenceBaseDir: tmpBase, evidenceOutputDir,
+        ...(this.turnToken ? { turnToken: this.turnToken } : {}),
+      };
+      let check: PreviewCheck;
+      try {
+        if (checkControls) {
+          // Keep the first desktop replay exclusive. Neither check seals evidence.
+          const measured = await this.host.playtest.run(params);
+          if (!current()) return;
+          check = hasDesktopControlEvidence(measured, profile, artifact.artifactDigestHex,
+            policy.expectedSuiteVersion, seed, sceneId) ? "passed" : "failed";
+        } else {
+          check = await probeDesktopBoot(this.host.playtest, params, policy.expectedSuiteVersion);
+          if (!current()) return;
         }
+      } finally {
+        await rm(evidenceOutputDir, { recursive: true, force: true });
+      }
+      // Unannounced writes do not advance the generation. Fence both success
+      // and failure after the last await, before touching any preview state.
+      if (!current() || !matchesSource(await this.ctx.store.computeSourceDigest(this.workspaceDir, probeSignal))) return;
+      if (check !== "passed") {
+        if (check === "timeout" && this.timeoutRetryDigest !== snapshot.digest) {
+          this.timeoutRetryDigest = snapshot.digest;
+          this.retryStability(generation);
+        } else {
+          this.lastProbedDigest = snapshot.digest;
+          this.coordinatedEntryWrite = null;
+        }
+        this.emitEditing(cappedChangedFiles);
+        return;
       }
       const candidateId = retainCandidate({
         artifact,
         tmpDir: tmpBase,
         ...(checkControls ? { desktopControlsChecked: true } : {}),
-        ...(seed !== undefined ? { seed } : {}),
-        ...(sceneId ? { sceneId } : {}),
+        seed, sceneId,
       });
       if (!candidateId) {
         this.lateFramesBlockedCount += 1;
@@ -1266,6 +1317,7 @@ export class LiveGrowthWatcher {
       retainedByHost = true;
       this.lastProbedDigest = snapshot.digest;
       if (generation === this.writeGeneration) this.coordinatedEntryWrite = null;
+      this.timeoutRetryDigest = null;
 
       this.milestoneCounter.value += 1;
       const milestoneIndex = this.milestoneCounter.value;
@@ -1288,13 +1340,14 @@ export class LiveGrowthWatcher {
         changedFiles,
       });
 
+      const firstPhaserBoot = milestoneIndex === 1 && this.ctx.project.engineId === "phaser-2d";
       this.emitEvent({
         type: "live_preview_updated",
         candidateId,
         artifactDigestHex: artifact.artifactDigestHex,
         milestoneIndex,
         stageKind: classification.stageKind,
-        badgeLabel: classification.badgeLabel,
+        badgeLabel: firstPhaserBoot ? "Desktop preview booted" : classification.badgeLabel,
         milestoneLabel: classification.milestoneLabel,
         changedFiles: cappedChangedFiles,
         buildDurationMs,
@@ -1313,24 +1366,28 @@ export class LiveGrowthWatcher {
         this.firstCompileOk = probeSignal.aborted ? null : false;
         this.publishTimeline();
       }
-      if (probeSignal.aborted || !this.isStillActiveContext()) {
-        this.lateFramesBlockedCount += 1;
-        this.publishTimeline();
-        return;
+      if (!current()) return;
+      if (matchesSource(await this.ctx.store.computeSourceDigest(this.workspaceDir, probeSignal))) {
+        this.emitEditing(cappedChangedFiles);
       }
-      this.emitEvent({
+    } finally {
+      if (tmpBase && !retainedByHost) {
+        await rm(tmpBase, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
+      }
+    }
+  }
+
+  private emitEditing(cappedChangedFiles: string[]): void {
+    this.emitEvent(
+      {
         type: "live_preview_building",
         probeState: "editing_in_progress",
         message: "正在编写多文件改动...",
         ...(cappedChangedFiles.length > 0 ? { changedFiles: cappedChangedFiles } : {}),
         keepingLastGood: this.lastGoodDigestRef.value !== null,
         timestamp: new Date().toISOString(),
-      });
-    } finally {
-      if (tmpBase && !retainedByHost) {
-        await rm(tmpBase, { recursive: true, force: true }).catch(() => {});
-      }
-    }
+      },
+    );
   }
 
   private async extractAndEmitAssetBubbles(
