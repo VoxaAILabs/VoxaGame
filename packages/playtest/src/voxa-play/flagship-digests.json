@@ -1,7 +1,7 @@
 {
   "current": {
     "atelier-chronometer": "55dd4a132d57296eb60dee591b7a0972c599f96ef92b8ac163257e04988edb8e",
-    "basalt-cove": "67756f2842bf9dfe2c219ed7e992c1c53e0ce7e249c2aa8cd491b2d025cf8451",
+    "basalt-cove": "dd59ab5c6930823f311241f083a16a726c81f4c3e6e4695a5b6373f0ed969d91",
     "brasswind-skyport": "faccda8e36fb91b0e2b224b87747c8373136a42d9eeb8201b472fe97328a1c4d",
     "breakwater-ops": "36dec1855b947d88aa26effe5f277768671bc324cd241705117b3f91ca5fc134",
     "gate-rush": "c5119fa2b3f72da8f131fce600118f7c4ad74b9cef2e5699fff4c3a924c61fba",
@@ -43,6 +43,7 @@
     "661ccac8587c4f525b9173919438a267a40fd30b6e7453a6246371f668c687b5": "gate-rush",
     "667c9031b9e09facdeaf1719e07c8b8f09f5d3fb4395819c9d2c3d50abbf6ee2": "breakwater-ops",
     "66d1ecdd66158946961e78a5d3ef9e2c4cef1b05ffa2a66b84fe359ada4a6104": "breakwater-ops",
+    "67756f2842bf9dfe2c219ed7e992c1c53e0ce7e249c2aa8cd491b2d025cf8451": "basalt-cove",
     "6acbc6202fb31f2f75143801e08b3d4886353d271b3676c258fcfc639c872185": "gate-rush",
     "6c46b4f4c24d33ec5255a881a593e369703b6b4ec4b189e7c93c3d2912f66265": "open-world-racing",
     "6cbd82cf5c8a436ad639a85ba64d3c95ffd21a2e20141ab90adbf906ec793df5": "brasswind-skyport",

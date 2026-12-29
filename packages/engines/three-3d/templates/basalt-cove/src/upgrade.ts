@@ -4,13 +4,17 @@ import type { CoastResources } from "./resources";
 import type { Ocean } from "./sea";
 import type { Drive } from "./physics";
 
-export function canUpgrade() {
+export function canUpgrade(renderer: T.WebGPURenderer, desktopDevice?: GPUDevice) {
   const { connection } = navigator as Navigator & {
     connection?: { saveData?: boolean; effectiveType?: string };
   };
-  return !matchMedia("(pointer: coarse)").matches &&
-    Math.min(screen.width, screen.height, innerWidth, innerHeight) >= 600 &&
-    !connection?.saveData && !["2g", "slow-2g"].includes(connection?.effectiveType ?? "");
+  if (typeof renderer.compileAsync !== "function" || typeof renderer.waitForGPU !== "function" ||
+    matchMedia("(pointer: coarse)").matches || connection?.saveData ||
+    ["2g", "slow-2g"].includes(connection?.effectiveType ?? "")) return false;
+  // A split Workbench pane can be smaller than a phone on a capable desktop.
+  if (desktopDevice) return !desktopDevice.adapterInfo?.isFallbackAdapter &&
+    typeof desktopDevice.createRenderPipelineAsync === "function";
+  return Math.min(screen.width, screen.height, innerWidth, innerHeight) >= 600;
 }
 
 export async function precompile(

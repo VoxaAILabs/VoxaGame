@@ -78,19 +78,27 @@ async function boot() {
     forceWebGL: fallback || capacity < 24 || device?.info?.isFallbackAdapter === true,
   });
   await renderer.init();
-  const gpu = !!(renderer.backend as any).isWebGPUBackend;
+  const backend = renderer.backend as typeof renderer.backend & {
+    isWebGPUBackend?: boolean; device: GPUDevice; context: GPUCanvasContext;
+  };
+  const gpu = !!backend.isWebGPUBackend;
   renderer.shadowMap.type = T.PCFShadowMap;
   renderer.toneMapping = T.AgXToneMapping;
   renderer.toneMappingExposure = 1.06;
   const sources = await fetch("./assets/PROVENANCE.json").then(r => r.json());
   const assets = new Set<string>(sources.files.map((file: { path: string }) => file.path));
-  // Desktop previews also use frames, but serve the game over loopback.
-  const remote = /^https?:$/.test(location.protocol) &&
-    !/^(?:localhost|127\.\d+\.\d+\.\d+|\[::1\])$/.test(location.hostname);
+  const http = /^https?:$/.test(location.protocol);
+  const loopback = /^(?:localhost|127\.\d+\.\d+\.\d+|\[::1\])$/.test(location.hostname);
+  const shared = embedded || (http && !loopback);
   const software = !gpu && softwareRasterizer(renderer);
   const override = params.get("compact");
-  const compact = assets.has("assets/drive-delta.u8z") &&
-    (software || override === "1" || (override !== "0" && (remote || embedded)));
+  const hasCompact = assets.has("assets/drive-delta.u8z");
+  // Decide once for Workbench so a pane resize cannot strand it on the compact coast.
+  // Unbridged loopback (including visual review) still waits for the full scene.
+  const desktopUpgrade = http && loopback && !embedded && params.get("pm_bridge") === "1" &&
+    override === null && hasCompact && gpu && canUpgrade(renderer, backend.device);
+  const compact = desktopUpgrade || (hasCompact &&
+    (software || override === "1" || (override !== "0" && shared)));
   renderer.shadowMap.enabled = !compact;
   async function buildCoast(resources: CoastResources, lowDetail: boolean, profile?: Drive["profile"]) {
     const detail = lowDetail ? undefined : await lab(renderer, gpu, assets, resources, profile);
@@ -773,6 +781,15 @@ async function boot() {
     bindFacies(undefined);
     audio.close();
     renderer.dispose();
+    if (desktopUpgrade) {
+      // Three r180 clears its caches but leaves the device it created alive.
+      const lost = renderer.onDeviceLost;
+      renderer.onDeviceLost = info => {
+        if (info.reason !== "destroyed") lost.call(renderer, info);
+      };
+      backend.context.unconfigure();
+      backend.device.destroy();
+    }
     root.replaceChildren();
     Reflect.deleteProperty(window, "cove");
     Reflect.deleteProperty(window, "__PRESSMAKE__");
@@ -807,7 +824,7 @@ async function boot() {
   frame(0);
   // The first submission warms the materials and shadow resources. Do not
   // advance player time by the amount spent compiling the initial frame.
-  if (gpu) await (renderer.backend as any).device.queue.onSubmittedWorkDone();
+  if (gpu) await backend.device.queue.onSubmittedWorkDone();
   await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
   if (disposed) return;
   last = performance.now();
@@ -906,7 +923,7 @@ async function boot() {
   play?.notifyFirstFrame(canvas.clientWidth, canvas.clientHeight, canvas);
   play?.notifyInputReady();
   async function upgrade() {
-    if (disposed || !canUpgrade() || typeof renderer.compileAsync !== "function") return;
+    if (disposed || (!desktopUpgrade && !canUpgrade(renderer))) return;
     const resources = new CoastResources(true);
     pending = resources;
     try {
@@ -949,7 +966,7 @@ async function boot() {
       pending = undefined;
     }
   }
-  if (compact && override !== "1" && gpu && !software) {
+  if (desktopUpgrade || (shared && compact && override !== "1" && gpu)) {
     const timer = window.setTimeout(() => void upgrade(), 1500);
     events.signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
   }
