@@ -32,6 +32,8 @@ import {
   validateActorContractFile,
   type ActorContractFile,
 } from "@pressmake/core";
+import { BINDINGS_PATH, blocksAdoption, diffSlotBindings, type BindingDiff } from "../active-asset-bindings.js";
+import { bindingReviewLine, recordBindingReplacement } from "../asset-binding-review.js";
 import type { OpenProjectSession } from "../host/types.js";
 import {
   CreatorSession,
@@ -583,8 +585,31 @@ export async function preparePromotedAssetSlotSync(params: {
         const ops = createRestrictedWorkspaceOps(workDir, { maxFileBytes: 16 * 1024 * 1024 });
         for (const { slot } of stagedUpdates) await params.ctx.engine.verifyRasterSlotConsumer(slot.slotId, ops.readBytes, true);
       }
+      // Check the final staged actor and the actual atlas layout before any writes.
+      const diffs: BindingDiff[] = [];
+      if (byPath.has(BINDINGS_PATH)) {
+        const ops = createRestrictedWorkspaceOps(workDir);
+        for (const update of stagedUpdates) {
+          const legacy = legacySlots.get(update.slot.slotId);
+          if (!legacy || legacy.kind !== update.slot.kind) continue;
+          diffs.push(...await diffSlotBindings(source, legacy, {
+            path: update.safePath, bytes: update.bytes, digest: update.slot.adoptedHash, actor: update.actorContract,
+            readFile: (file, maxFileBytes) => ops.readBytes(file, { maxFileBytes }).catch((error: NodeJS.ErrnoException) => {
+              if (error.code === "ENOENT") return null;
+              throw error;
+            }),
+          }));
+        }
+        const blocker = diffs.find(blocksAdoption);
+        if (blocker) throw new Error(bindingReviewLine(blocker));
+      }
       await applyVerifiedAssetSlotsToWorkspaceDir(workDir, stagedUpdates);
       await syncUiSkinDescriptors(workDir, params);
+      if (diffs.length) {
+        const manifest = await createRestrictedWorkspaceOps(workDir)
+          .readBytes("src/assets.manifest.json", { maxFileBytes: 4 * 1024 * 1024 }).catch(() => null);
+        if (manifest) recordBindingReplacement(params.ctx.store, params.baselineSourceRev, sha256Hex(manifest), diffs);
+      }
     },
   };
 }

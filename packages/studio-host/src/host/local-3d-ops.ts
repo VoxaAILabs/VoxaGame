@@ -29,6 +29,8 @@ import {
   prepareLocal3dReference, readRegularFileBounded, resolveHealthyTempDir,
   validateActorContractFile, type ActorContractFile, type GlbInspectionReport,
 } from "@pressmake/core";
+import { BINDINGS_PATH, blocksAdoption, diffSlotBindings, type BindingDiff } from "../active-asset-bindings.js";
+import { recordBindingReplacement } from "../asset-binding-review.js";
 import { evaluateModelSlotFit } from "../model-slot-fit.js";
 import type { OpenProjectSession, StudioHostOpsContext, StudioHostOptions } from "./types.js";
 import { modelClipNames, runVerifiedAssetWriteOp } from "./asset-ops.js";
@@ -2404,6 +2406,15 @@ export class Local3dOps {
           }
         }
 
+        if (!issues.length && slot && beforeBytes && beforeInspection && snap.files.some(f => f.path === BINDINGS_PATH)) {
+          const diffs = await diffSlotBindings(snap, slot, {
+            path: slot.adoptedPath, bytes: candidateBytes, digest: recipe.glbHash,
+            previousBytes: beforeBytes, previousInspection: beforeInspection, inspection: afterInspection,
+            rebuildActor: actor => rebuildSlotActor(actor, candidateBytes, recipe.glbHash, afterInspection),
+          });
+          if (diffs.some(blocksAdoption)) addIssue("intake_not_eligible");
+        }
+
         const beforeSize = beforeInspection?.bounds?.size;
         const afterSize = stats.size;
         const scaleRatio: readonly [number, number, number] | undefined = beforeSize
@@ -2556,6 +2567,7 @@ export class Local3dOps {
 
       type StagedSlotReplaceEvidence = {
         readonly manifestHash: string;
+        readonly bindingDiffs?: BindingDiff[];
         readonly updatedActorJson?: string;
         readonly updatedActorHash?: string;
         readonly replacedFiles: ReadonlyArray<{
@@ -2678,6 +2690,7 @@ export class Local3dOps {
           const nextManifestHash = sha256Hex(nextManifestBytes);
 
           // Geometry-derived fields (including wheelFit) must be bound to the new GLB.
+          let nextActor: ActorContractFile | undefined;
           let updatedActorJson: string | undefined;
           let updatedActorHash: string | undefined;
           const prevActorEntry = prevSnap.files.find(f => f.path === actorRelPath);
@@ -2698,10 +2711,18 @@ export class Local3dOps {
             if (parsedActor.clipMap && !retainsSlotAnimations(wsTargetBytes, candidateBytes, Object.values(parsedActor.clipMap))) {
               throw new Error("PREVIEW_NOT_ADOPTABLE");
             }
-            const nextActor = rebuildSlotActor(parsedActor, candidateBytes, recipe.glbHash, afterInspect);
+            nextActor = rebuildSlotActor(parsedActor, candidateBytes, recipe.glbHash, afterInspect);
             updatedActorJson = `${JSON.stringify(nextActor, null, 2)}\n`;
             updatedActorHash = sha256Hex(Buffer.from(updatedActorJson, "utf8"));
           }
+
+          const bindingDiffs = prevSnap.files.some(f => f.path === BINDINGS_PATH)
+            ? await diffSlotBindings(prevSnap, targetSlot, {
+                path: targetRelPath, bytes: candidateBytes, digest: recipe.glbHash, actor: nextActor ?? null,
+                previousBytes: wsTargetBytes, previousInspection: beforeInspect, inspection: afterInspect,
+              })
+            : [];
+          if (bindingDiffs.some(blocksAdoption)) throw new Error("PREVIEW_NOT_ADOPTABLE");
 
           const prevHadSlotRecord = prevSnap.files.some(f => f.path === slotRecordRel);
           const prevHadSuiteJson = prevSnap.files.some(f => f.path === suite.json);
@@ -2761,6 +2782,7 @@ export class Local3dOps {
 
           return {
             manifestHash: nextManifestHash,
+            ...(bindingDiffs.length ? { bindingDiffs } : {}),
             ...(updatedActorJson !== undefined && updatedActorHash !== undefined
               ? { updatedActorJson, updatedActorHash }
               : {}),
@@ -2791,6 +2813,9 @@ export class Local3dOps {
           return { committed: false, workspaceSyncPending: false };
         }
         this.slotPreviewTokens.delete(previewEntry.token);
+        if (result.assetResult?.bindingDiffs) {
+          recordBindingReplacement(ctx.store, previewEntry.sourceRev, result.assetResult.manifestHash, result.assetResult.bindingDiffs);
+        }
         const undoRecord = result.assetResult && result.revision ? this.issueSlotUndoRecord({
           projectId: req.projectId,
           sessionId: req.sessionId,
