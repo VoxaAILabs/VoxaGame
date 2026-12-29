@@ -159,6 +159,7 @@ describe("Phaser blank single-file exports", () => {
         }
         expect(errors).toEqual([]);
         await frame.locator("#phaser-root canvas").waitFor({ state: "visible" });
+        await frame.locator("#btn-start").click();
         await frame.waitForFunction(() => (window as PhaserWindow).__PRESSMAKE__.getSnapshot().tick > 0);
         expect(await frame.locator("#pressmake-playable-cta").isVisible()).toBe(format !== "standard");
         const result = await frame.evaluate(async () => {
