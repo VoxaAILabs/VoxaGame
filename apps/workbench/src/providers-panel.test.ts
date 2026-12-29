@@ -323,6 +323,27 @@ describe("providers-panel unreadable secret UX and bilingual completeness", () =
     return { dom, connections, desktop, panel, showToast, state };
   }
 
+  it("separates offline props from the unavailable cloud default and restores real cloud choices", async () => {
+    setActiveWorkbenchLocale("en-US");
+    const { dom, panel, connections, desktop } = createHarness({ configured: [], unreadable: [] });
+    panel.setSelection("model3d");
+    panel.render();
+    const select = () => dom.providerDefaultsRows.querySelector('[data-default-capability="model3d"]')!;
+    expect(select().disabled).toBe(true);
+    expect(select().options.map(o => o.textContent)).toEqual(["No cloud 3D provider connected"]);
+    expect(dom.providerDefaultsRows.querySelector(".provider-3d-offline-note")!.textContent).toContain("offline");
+    expect(dom.providersAvailableList.children.map(el => el.dataset.providerId)).not.toContain("pressmake-procedural-3d");
+    expect(dom.providersAvailableCount.textContent).toBe(String(dom.providersAvailableList.children.length));
+    await select().change();
+    expect(desktop.saveAiSettings).not.toHaveBeenCalled();
+
+    connections.configuredProviders.push("voxa3d");
+    panel.render();
+    expect(select().disabled).toBe(false);
+    expect(select().options.some(o => o.textContent.includes("Voxa3D"))).toBe(true);
+    expect(select().textContent).not.toContain("Procedural");
+  });
+
   it("renders a subtle monochrome re-enter hint (never falsely Connected) in en-US with 0 CJK leaks and recovers on save", async () => {
     setActiveWorkbenchLocale("en-US");
     const { dom, desktop, panel } = createHarness({ configured: ["google"], unreadable: ["openai"] });

@@ -5,6 +5,7 @@ import type {
   PlayableAdMode,
   ProjectSkillSummary,
 } from "@pressmake/protocol";
+import { WORKSHOP_EN_US, WORKSHOP_ZH_CN } from "./i18n/messages-workshop.js";
 import { tr } from "./i18n/runtime-locale.js";
 
 export interface SfxPresetDescriptor {
@@ -26,8 +27,8 @@ export const SFX_STUDIO_PRESETS: readonly SfxPresetDescriptor[] = [
   { id: "click", labelZh: "按钮点击", labelEn: "UI Click", defaultDurationSec: 0.08, defaultFrequencyHz: 780, defaultFileName: "sfx_click.wav" },
   { id: "powerup", labelZh: "升级/强化", labelEn: "Power-Up", defaultDurationSec: 0.38, defaultFrequencyHz: 440, defaultFileName: "sfx_powerup.wav" },
   { id: "win", labelZh: "通关/胜利", labelEn: "Win / Victory", defaultDurationSec: 0.65, defaultFrequencyHz: 523, defaultFileName: "sfx_win.wav" },
-  { id: "bgm_chiptune", labelZh: "复古芯片 BGM", labelEn: "Retro Chiptune BGM", defaultDurationSec: 4.0, defaultFrequencyHz: 440, defaultFileName: "bgm_chiptune.wav", isBgm: true },
-  { id: "bgm_ambient", labelZh: "氛围环境 BGM", labelEn: "Ambient BGM", defaultDurationSec: 4.0, defaultFrequencyHz: 330, defaultFileName: "bgm_ambient.wav", isBgm: true },
+  { id: "bgm_chiptune", labelZh: WORKSHOP_ZH_CN["audio.chiptune"], labelEn: WORKSHOP_EN_US["audio.chiptune"], defaultDurationSec: 4.0, defaultFrequencyHz: 440, defaultFileName: "bgm_chiptune.wav", isBgm: true },
+  { id: "bgm_ambient", labelZh: WORKSHOP_ZH_CN["audio.ambient"], labelEn: WORKSHOP_EN_US["audio.ambient"], defaultDurationSec: 4.0, defaultFrequencyHz: 330, defaultFileName: "bgm_ambient.wav", isBgm: true },
 ] as const;
 
 export function getSfxPresetLabel(preset: Pick<SfxPresetDescriptor, "labelZh" | "labelEn">): string {

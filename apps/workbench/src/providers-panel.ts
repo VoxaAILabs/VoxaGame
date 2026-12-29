@@ -46,7 +46,7 @@ import {
   type ProviderCapabilityFilter,
 } from "./ai-config.js";
 import type { WorkbenchAppContext } from "./app-context.js";
-import { tr } from "./i18n/runtime-locale.js";
+import { tr, tt } from "./i18n/runtime-locale.js";
 import type { ByokModelDiscoveryResult, ByokPresetDefinition } from "./types.js";
 import {
   VOXA3D_DESKTOP_PROMO_URL,
@@ -127,8 +127,6 @@ export function createProvidersPanel(
         return "tripo";
       case "meshy":
         return "meshy";
-      case "pressmake-procedural-3d":
-        return "procedural3d";
       case "google":
         return "google";
       case "openai":
@@ -225,10 +223,6 @@ export function createProvidersPanel(
       case "openrouter":
         box.innerHTML =
           '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5.5" cy="12" r="2.2"/><circle cx="18.5" cy="6.5" r="2.2"/><circle cx="18.5" cy="17.5" r="2.2"/><path d="M7.6 11.1l8.7-3.7M7.6 12.9l8.7 3.7"/></svg>';
-        break;
-      case "procedural3d":
-        box.innerHTML =
-          '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2.8L20 7.4v9.2L12 21.2 4 16.6V7.4L12 2.8z"/><path d="M12 12l8-4.6M12 12v9.2M12 12L4 7.4"/></svg>';
         break;
       case "procedural-audio":
         box.innerHTML =
@@ -368,7 +362,8 @@ export function createProvidersPanel(
     const configuredDisabled = Boolean(configuredProvider && configuredProvider.connected && !configuredProvider.enabled);
 
     const hasBuiltinAuto = Boolean(opts.fallbackAutoLabel);
-    if (opts.models.length === 0 && !hasBuiltinAuto) {
+    const noCloud3d = opts.capability === "model3d" && opts.models.length === 0;
+    if (opts.models.length === 0 && !hasBuiltinAuto && !noCloud3d) {
       const empty = document.createElement("span");
       empty.className = configuredDisabled ? "provider-default-state is-warn" : "provider-default-empty";
       empty.textContent = configuredDisabled ? tr("默认服务已停用", "Default provider disabled") : tr("先连接对应服务商", "Connect a provider first");
@@ -386,13 +381,17 @@ export function createProvidersPanel(
       const sel = document.createElement("select");
       sel.className = "settings-inline-select provider-default-select";
       sel.dataset.defaultCapability = opts.capability;
+      sel.setAttribute("aria-label", opts.label);
+      sel.disabled = noCloud3d;
 
       const autoOpt = document.createElement("option");
       autoOpt.value = "";
       const autoName = opts.resolvedDefault
         ? formatCapabilityModelLabel(opts.resolvedDefault)
         : opts.fallbackAutoLabel ?? tr("自动", "Auto");
-      autoOpt.textContent = opts.resolvedDefault ? autoName : tr(`自动 · ${autoName}`, `Auto · ${autoName}`);
+      autoOpt.textContent = noCloud3d ? tt("studio3d.noCloud")
+        : opts.resolvedDefault || !hasBuiltinAuto ? autoName
+        : tt("provider.autoWithFallback", { name: autoName });
       sel.appendChild(autoOpt);
 
       // Group options cleanly by provider
@@ -437,7 +436,7 @@ export function createProvidersPanel(
       );
       sel.value = hasMatch ? encodedConfigured : "";
       sel.addEventListener("change", () => {
-        void persistMediaDefaultChange(opts.capability, decodeMediaModelRef(sel.value));
+        if (!sel.disabled) void persistMediaDefaultChange(opts.capability, decodeMediaModelRef(sel.value));
       });
       wrap.appendChild(sel);
       ctrl.appendChild(wrap);
@@ -457,12 +456,17 @@ export function createProvidersPanel(
       appendCapabilityDefaultSelectRow(dom.providerDefaultsRows, {
         label: tr("3D 模型", "3D Models"),
         capability: "model3d",
-        models: caps.availableModels.model3d,
+        models: caps.model3dAvailable ? caps.availableModels.model3d : [],
         resolvedDefault: caps.resolvedDefaults.model3d,
         configuredRef: configured.model3d,
         providers: caps.providers,
-        fallbackAutoLabel: tr("内置程序化 3D", "Built-in Procedural 3D"),
       });
+      if (filter === "model3d") {
+        const note = document.createElement("p");
+        note.className = "provider-3d-offline-note";
+        note.textContent = tt("studio3d.offlineNote");
+        dom.providerDefaultsRows.appendChild(note);
+      }
     }
 
     // 2. Image generation default row
@@ -1947,65 +1951,6 @@ export function createProvidersPanel(
     }
   }
 
-  function renderBuiltinProcedural3dRow(): HTMLElement {
-    const isExpanded = localState.expandedProviderId === "pressmake-procedural-3d";
-    const wrap = document.createElement("div");
-    wrap.className = isExpanded ? "provider-card-wrap expanded" : "provider-card-wrap";
-    wrap.dataset.providerId = "pressmake-procedural-3d";
-
-    const row = document.createElement("div");
-    row.className = "provider-row-item settings-group-row";
-    row.tabIndex = 0;
-    row.setAttribute("role", "button");
-    row.setAttribute("aria-label", tr("查看内置程序化 3D 说明", "View built-in procedural 3D details"));
-
-    const left = document.createElement("div");
-    left.className = "settings-row-left";
-    const icon = createProviderBrandMark("pressmake-procedural-3d");
-    const text = document.createElement("div");
-    text.className = "settings-row-text";
-    const nameEl = document.createElement("strong");
-    nameEl.className = "provider-card-name settings-row-title";
-    nameEl.textContent = tr("内置程序化 3D", "Built-in Procedural 3D");
-    const descEl = document.createElement("span");
-    descEl.className = "provider-card-desc settings-row-sub";
-    descEl.textContent = tr("免 Key · 免费离线低模", "No key · Free offline low-poly");
-    text.append(nameEl, descEl);
-    left.append(icon, text);
-
-    const actions = document.createElement("div");
-    actions.className = "settings-row-right provider-card-actions";
-    const badge = document.createElement("span");
-    badge.className = "settings-builtin-badge";
-    badge.textContent = tr("内置", "Built-in");
-    actions.appendChild(badge);
-
-    row.append(left, actions);
-    row.addEventListener("click", () => toggleProviderExpanded("pressmake-procedural-3d"));
-    row.addEventListener("keydown", (ev) => {
-      if (ev.target !== ev.currentTarget) return;
-      if (ev.key === "Enter" || ev.key === " ") {
-        ev.preventDefault();
-        toggleProviderExpanded("pressmake-procedural-3d");
-      }
-    });
-    wrap.appendChild(row);
-
-    if (isExpanded) {
-      const drawer = document.createElement("div");
-      drawer.className = "provider-config-drawer";
-      const note = document.createElement("p");
-      note.className = "agent-muted";
-      note.textContent = tr(
-        "VoxaGame 内置离线程序化 3D 道具与低模管线，免 API Key 即开即用；连接 Voxa3D / Tripo / Meshy 后可在上方「默认生成模型」切换高精 PBR 3D 生成。",
-        "VoxaGame includes an offline procedural 3D prop & low-poly pipeline with no API key required. Connect Voxa3D / Tripo / Meshy above to switch to high-detail PBR 3D generation.",
-      );
-      drawer.appendChild(note);
-      wrap.appendChild(drawer);
-    }
-    return wrap;
-  }
-
   function renderProviderCard(provider: ProviderCatalogEntry): HTMLElement {
     const isExpanded = localState.expandedProviderId === provider.id;
     const wrap = document.createElement("div");
@@ -2433,31 +2378,17 @@ export function createProvidersPanel(
     const connected = filtered.connected;
     const available = localState.connectedOnly ? [] : filtered.available;
 
-    const q = localState.providerSearch.trim().toLowerCase();
-    const includeBuiltin3d =
-      !localState.connectedOnly &&
-      localState.providerFilter === "model3d" &&
-      (!q || "内置程序化 3d 免 key 免费离线低模 procedural 3d".includes(q));
-
     dom.providersConnectedCount.textContent = String(connected.length);
     dom.providersConnectedList.innerHTML = "";
     for (const p of connected) {
       dom.providersConnectedList.appendChild(renderProviderCard(p));
     }
 
-    dom.providersAvailableCount.textContent = String(available.length + (includeBuiltin3d ? 1 : 0));
+    dom.providersAvailableCount.textContent = String(available.length);
     dom.providersAvailableList.innerHTML = "";
     for (const p of available) {
       dom.providersAvailableList.appendChild(renderProviderCard(p));
     }
-    if (includeBuiltin3d) {
-      if (available.length > 0) {
-        dom.providersAvailableList.appendChild(renderBuiltinProcedural3dRow());
-      } else {
-        dom.providersConnectedList.appendChild(renderBuiltinProcedural3dRow());
-      }
-    }
-
     const connectedVisible = dom.providersConnectedList.childElementCount > 0;
     const availableVisible = dom.providersAvailableList.childElementCount > 0;
     dom.providersConnectedSection.classList.toggle("hidden", !connectedVisible);
