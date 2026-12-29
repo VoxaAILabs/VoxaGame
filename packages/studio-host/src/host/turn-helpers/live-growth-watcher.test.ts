@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -13,6 +13,8 @@ import {
 } from "@pressmake/core";
 import {
   CREATOR_EXPERIENCE_PROBE_EXAMPLE,
+  DESKTOP_VIEWPORT_PRESET,
+  MOBILE_PORTRAIT_VIEWPORT_PRESET,
   LiveGrowthEventSchema,
   PlaytestEvidenceSchema,
   type CodingRunRequest,
@@ -30,12 +32,14 @@ import {
   extractDirtyRelativePath,
   LiveGrowthWatcher,
   type FirstPlayableTimelineSnapshot,
+  type LiveGrowthWatcherOptions,
 } from "./live-growth-watcher.js";
 import {
   clearFirstPlayableTimelineHistoryForTest,
   getFirstPlayableTimelineByTurnToken,
   registerPrepareOriginalClockSample,
 } from "./agent-turn.js";
+import type { BuiltInteractiveCandidate } from "../types.js";
 import { LiveGrowthMedia } from "./live-growth-media.js";
 import { buildCandidateInspectionOp } from "./candidate-build.js";
 import { hasDesktopControlEvidence } from "./first-control-preview.js";
@@ -47,6 +51,13 @@ async function makeTempDir(prefix: string): Promise<string> {
   const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
   tempDirs.push(dir);
   return dir;
+}
+
+// Other test files can be running a real browser probe in the same temp root.
+function trackLiveDirectories(host: StudioHost) {
+  const compiles = vi.spyOn(host["compilationCache"], "validateAndBuildWithReceipt");
+  return () => compiles.mock.calls.map(([, work]) => path.dirname(work))
+    .filter(dir => path.basename(dir).startsWith("pm-live-growth-") && existsSync(dir));
 }
 
 function makeMockSnapshot(): SessionSnapshot {
@@ -62,10 +73,28 @@ function makeMockSnapshot(): SessionSnapshot {
   };
 }
 
-function makePassingPlaytestExecutor(): PlaytestExecutor {
+function makePassingPlaytestExecutor(): Required<PlaytestExecutor> {
   const png1x1 = encodePngRgba({ width: 1, height: 1, rgba: new Uint8Array([40, 180, 250, 255]) });
   return {
     suiteVersion: "2.0.0",
+    async probeBoot(params) {
+      const desktop = params.profile.viewports[0]!;
+      const frame = path.join(params.evidenceOutputDir, "frame.png");
+      await mkdir(params.evidenceOutputDir, { recursive: true });
+      await writeFile(frame, png1x1);
+      return {
+        artifactDigestHex: params.artifact.artifactDigestHex, testSuiteVersion: "2.0.0",
+        seed: params.seed, startSceneId: params.startSceneId, hookDetected: true,
+        navigationSucceeded: true, sceneMatched: true, rendered: true, contextLost: false,
+        pageErrors: [], consoleErrors: [], waivedConsoleErrors: [], missingAssets: [],
+        screenshotPath: frame, screenshotSha256Hex: sha256Hex(png1x1),
+        environment: {
+          browserName: "chromium", browserVersion: "136", gpuBackend: "angle-metal",
+          renderMode: "hardware", webgl2Available: true, viewportId: desktop.id,
+          viewportWidth: desktop.width, viewportHeight: desktop.height,
+        },
+      };
+    },
     async run(params) {
       await mkdir(params.evidenceOutputDir, { recursive: true });
       const rel = (abs: string) =>
@@ -168,6 +197,310 @@ afterEach(async () => {
   while (tempDirs.length > 0) {
     await rm(tempDirs.pop()!, { recursive: true, force: true }).catch(() => {});
   }
+});
+
+function previewPolicy(engineId: string) {
+  return {
+    expectedSuiteVersion: "2.0.0",
+    profile: {
+      engineId, defaultSceneId: "main", defaultSeed: 0, requiresWebGL: engineId === "three-3d",
+      requiresPressMakeHook: true, bootTimeoutMs: 30_000,
+      viewports: [DESKTOP_VIEWPORT_PRESET, MOBILE_PORTRAIT_VIEWPORT_PRESET],
+      mandatoryAssertions: ["boot_no_errors", "seed_and_scene_bound", "start_transitions_to_playing", "real_input_moves_player"],
+    },
+  };
+}
+
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>(done => { resolve = done; });
+  return { promise, resolve };
+}
+
+async function watchPreview(engineId: "three-3d" | "phaser-2d", playtest: PlaytestExecutor = makePassingPlaytestExecutor()) {
+  const workspaceDir = await makeTempDir("pm-lg-race-");
+  const entry = path.join(workspaceDir, "src/main.ts");
+  await mkdir(path.dirname(entry));
+  await writeFile(entry, "export const v = 0;");
+  await copyFile(path.resolve(import.meta.dirname, `../../../../engines/${engineId}/templates/blank/design-constraints.json`),
+    path.join(workspaceDir, "design-constraints.json"));
+  const store = new LocalCasStore(path.join(workspaceDir, ".cas-test"));
+  const sync = { casVersion: 1, workerEpoch: 2 };
+  const turn = { state: { attemptId: "race", phase: "running", sqlCommitted: false },
+    turnToken: "token", abortController: new AbortController() };
+  const ctx = {
+    project: { projectId: "project", engineId, skeletonId: "blank" }, engine: { id: engineId }, store,
+    ledger: { getProjectPolicy: () => previewPolicy(engineId), getProjectSyncState: () => sync },
+  } as unknown as LiveGrowthWatcherOptions["ctx"];
+  const active = { project: ctx as typeof ctx | null, turn, sync };
+  const dirs: string[] = [];
+  const events: LiveGrowthEvent[] = [];
+  const ready: string[] = [];
+  const retained: BuiltInteractiveCandidate[] = [];
+  const timeline: FirstPlayableTimelineSnapshot[] = [];
+  const lastGood = { value: null as string | null };
+  const abort = new AbortController();
+  const host = {
+    playtest, getActiveProject: () => active.project, getActiveTurnCtx: () => active.turn,
+    emit: (event: LiveGrowthEvent) => events.push(event),
+    compilationCache: {
+      async validateAndBuildWithReceipt(_engine: unknown, work: string, outDir: string) {
+        dirs.push(path.dirname(outDir));
+        await mkdir(outDir);
+        const artifactDigestHex = sha256Hex(await readFile(path.join(work, "src/main.ts")));
+        return { validation: { ok: true }, artifact: { artifactDigestHex, outDir }, receipt: {} };
+      },
+    },
+  } as unknown as LiveGrowthWatcherOptions["host"];
+  const watcher = new LiveGrowthWatcher({
+    host, ctx, workspaceDir, attemptId: turn.state.attemptId, turnToken: turn.turnToken,
+    expectedRevision: 0, baseSync: { ...sync }, signal: abort.signal, debounceMs: 1,
+    checkFirstControls: engineId === "three-3d", lastGoodDigestRef: lastGood,
+    onFirstPlayableTimelineUpdate: frame => timeline.push(frame),
+    beginCandidate: () => candidate => {
+      // Mirror the host's ready notification only for a desktop control replay.
+      if (candidate.desktopControlsChecked) ready.push(candidate.artifact.artifactDigestHex);
+      retained.push(candidate);
+      return "11111111-1111-4111-8111-111111111111";
+    },
+  });
+  await watcher.start();
+  async function write(version: number, notify = true) {
+    const source = `export const v = ${version};`;
+    await writeFile(entry, source);
+    if (notify) watcher.handleRuntimeEvent(makeToolFinishedEvent("race"));
+    return sha256Hex(source);
+  }
+  const updates = () => events.filter(event => event.type === "live_preview_updated");
+  const failures = () => events.filter(event => event.type === "live_preview_building" && event.probeState === "editing_in_progress");
+  async function close() {
+    await watcher.stop();
+    for (const candidate of retained) {
+      expect(await readdir(candidate.tmpDir)).toEqual(["out"]);
+      await rm(candidate.tmpDir, { recursive: true, force: true });
+    }
+    expect(dirs.filter(dir => existsSync(dir))).toEqual([]);
+  }
+  const idle = () => vi.waitUntil(() => !watcher["debounceTimer"] && !watcher["inFlight"] &&
+    !watcher["checkpointQueued"], { interval: 10, timeout: 3000 });
+  return { idle, watcher, active, abort, dirs, ready, timeline, lastGood, write, updates, failures, close, store, workspaceDir };
+}
+
+describe("live preview freshness", () => {
+  it.each(["new write", "silent write", "same bytes after stale failure"])(
+    "reserves the first milestone for a fresh replay (%s)", async scenario => {
+      const executor = makePassingPlaytestExecutor();
+      const run = executor.run;
+      const gate = deferred();
+      const replay = vi.spyOn(executor, "run").mockImplementationOnce(async params => {
+        const evidence = await run(params);
+        await gate.promise;
+        return scenario === "same bytes after stale failure" ? { ...evidence, hookDetected: false } : evidence;
+      });
+      const boot = vi.spyOn(executor, "probeBoot");
+      const fixture = await watchPreview("three-3d", executor);
+      try {
+        const stale = await fixture.write(1);
+        await vi.waitFor(() => expect(replay).toHaveBeenCalledOnce());
+        const latest = await fixture.write(scenario === "same bytes after stale failure" ? 1 : 2,
+          scenario !== "silent write");
+        gate.resolve();
+        await vi.waitFor(() => expect(fixture.updates().some(event => event.artifactDigestHex === latest)).toBe(true),
+          { timeout: 3000 });
+        expect(fixture.updates().map(event => [event.artifactDigestHex, event.milestoneIndex])).toEqual([[latest, 1]]);
+        expect(fixture.ready).toEqual([latest]);
+        expect(fixture.failures()).toEqual([]);
+        expect(fixture.lastGood.value).toBe(latest);
+        expect(fixture.timeline.find(frame => frame.candidateReadyAtMs !== null)?.candidateArtifactDigestHex).toBe(latest);
+        expect(replay.mock.calls.map(([call]) => call.artifact.artifactDigestHex)).toEqual([stale, latest]);
+        expect(boot).not.toHaveBeenCalled();
+      } finally {
+        gate.resolve();
+        await fixture.close();
+      }
+    },
+  );
+
+  it.each(["abort", "project", "turn", "workerEpoch", "casVersion"] as const)(
+    "drops an in-flight replay after a change to %s", async change => {
+      const executor = makePassingPlaytestExecutor();
+      const run = executor.run;
+      const gate = deferred();
+      const replay = vi.spyOn(executor, "run").mockImplementationOnce(async params => {
+        const result = await run(params);
+        await gate.promise;
+        return result;
+      });
+      const fixture = await watchPreview("three-3d", executor);
+      try {
+        await fixture.write(1);
+        await vi.waitFor(() => expect(replay).toHaveBeenCalledOnce());
+        if (change === "abort") fixture.abort.abort();
+        else if (change === "project") fixture.active.project = null;
+        else if (change === "turn") fixture.active.turn.turnToken = "replacement";
+        else fixture.active.sync[change]++;
+        gate.resolve();
+        await vi.waitFor(() => expect(existsSync(fixture.dirs[0]!)).toBe(false));
+        expect(fixture.ready).toEqual([]);
+        expect(fixture.updates()).toEqual([]);
+        expect(fixture.failures()).toEqual([]);
+        expect(fixture.lastGood.value).toBeNull();
+        expect(fixture.watcher.getFirstPlayableTimeline().candidateReadyAtMs).toBeNull();
+      } finally {
+        gate.resolve();
+        await fixture.close();
+      }
+    },
+  );
+
+  it.each(["new write", "silent failure", "formal verification"])(
+    "discards a deferred boot on %s and drains the queued edit once", async scenario => {
+      const executor = makePassingPlaytestExecutor();
+      const sample = executor.probeBoot;
+      const gate = deferred();
+      const boot = vi.spyOn(executor, "probeBoot").mockImplementationOnce(async params => {
+        const observation = await sample(params);
+        await gate.promise;
+        return { ...observation, contextLost: scenario === "silent failure" };
+      });
+      const fixture = await watchPreview("phaser-2d", executor);
+      try {
+        await fixture.write(1);
+        await vi.waitFor(() => expect(boot).toHaveBeenCalledOnce());
+        const { evidenceOutputDir, signal, artifact } = boot.mock.calls[0]![0];
+        await vi.waitFor(() => expect(existsSync(path.join(evidenceOutputDir, "frame.png"))).toBe(true));
+        const release = scenario === "formal verification" ? fixture.watcher.prioritizeVerification() : undefined;
+        const latest = await fixture.write(2, scenario !== "silent failure");
+        expect(signal?.aborted).toBe(Boolean(release));
+        expect(existsSync(artifact.outDir)).toBe(true);
+        gate.resolve();
+        if (release) {
+          await vi.waitFor(() => expect(existsSync(fixture.dirs[0]!)).toBe(false));
+          expect(boot).toHaveBeenCalledOnce();
+          expect(fixture.updates()).toEqual([]);
+          release();
+        }
+        await vi.waitFor(() => expect(fixture.updates()).toHaveLength(1), { timeout: 3000 });
+        expect(boot).toHaveBeenCalledTimes(2);
+        expect(fixture.updates()[0]).toMatchObject({ artifactDigestHex: latest, milestoneIndex: 1 });
+        expect(fixture.watcher.getFirstPlayableTimeline().candidateArtifactDigestHex).toBe(latest);
+        expect(fixture.failures()).toEqual([]);
+        expect(fixture.ready).toEqual([]);
+      } finally {
+        gate.resolve();
+        await fixture.close();
+      }
+    },
+  );
+
+  it("checks the generation again after evidence cleanup and the final source read", async () => {
+    const executor = makePassingPlaytestExecutor();
+    const boot = vi.spyOn(executor, "probeBoot");
+    const fixture = await watchPreview("phaser-2d", executor);
+    const digest = fixture.store.computeSourceDigest.bind(fixture.store);
+    let cleaned = false;
+    let latest: string | undefined;
+    vi.spyOn(fixture.store, "computeSourceDigest").mockImplementation(async (dir, signal) => {
+      const observed = await digest(dir, signal);
+      if (dir === fixture.workspaceDir && boot.mock.calls.length === 1 && !latest) {
+        cleaned = !existsSync(boot.mock.calls[0]![0].evidenceOutputDir);
+        latest = await fixture.write(2);
+      }
+      return observed;
+    });
+    try {
+      await fixture.write(1);
+      await fixture.idle();
+      expect(cleaned).toBe(true);
+      expect(boot).toHaveBeenCalledTimes(2);
+      expect(fixture.updates().map(event => event.artifactDigestHex)).toEqual([latest]);
+      expect(fixture.watcher.getFirstPlayableTimeline().candidateArtifactDigestHex).toBe(latest);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it("rejects misbound or broken boots once per source digest and keeps the last working preview", async () => {
+    const executor = makePassingPlaytestExecutor();
+    const sample = executor.probeBoot;
+    const boot = vi.spyOn(executor, "probeBoot");
+    const fixture = await watchPreview("phaser-2d", executor);
+    try {
+      const good = await fixture.write(1);
+      await fixture.idle();
+      expect(fixture.lastGood.value).toBe(good);
+      const { profile, seed, startSceneId } = boot.mock.calls[0]![0];
+      expect(profile.viewports).toEqual([DESKTOP_VIEWPORT_PRESET]);
+      expect(profile.bootTimeoutMs).toBeLessThan(previewPolicy("phaser-2d").profile.bootTimeoutMs);
+      expect(seed).toBe(0);
+      expect(startSceneId).toBe("main");
+      const faults = [
+        { artifactDigestHex: "0".repeat(64) }, { seed: 1 }, { startSceneId: "other" }, { testSuiteVersion: "old" },
+        { rendered: false }, { contextLost: true }, { missingAssets: ["game.js"] }, { hookDetected: false },
+        { navigationSucceeded: false, pageErrors: ["uncaught error", "Game did not become ready within the 2500 ms boot budget"] },
+      ];
+      for (const [index, fault] of faults.entries()) {
+        boot.mockImplementationOnce(async params => ({ ...await sample(params), ...fault }));
+        await fixture.write(index + 2);
+        await fixture.idle();
+        expect(fixture.failures().at(-1)).toMatchObject({ keepingLastGood: true });
+        await fixture.write(index + 2);
+        await fixture.idle();
+        expect(boot).toHaveBeenCalledTimes(index + 2);
+        expect(fixture.dirs).toHaveLength(index + 2);
+        expect(fixture.lastGood.value).toBe(good);
+      }
+      expect(fixture.updates()).toHaveLength(1);
+      expect(fixture.failures()).toHaveLength(faults.length);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it.each(["readiness", "navigation", "repeated"])("retries a timeout only once after stability (%s)", async kind => {
+    const recover = kind !== "repeated";
+    const executor = makePassingPlaytestExecutor();
+    const sample = executor.probeBoot;
+    const boot = vi.spyOn(executor, "probeBoot").mockImplementationOnce(async params => ({
+      ...await sample(params), navigationSucceeded: false,
+      hookDetected: kind !== "navigation",
+      pageErrors: [kind === "navigation" ? "[desktop] Navigation failed: Navigation timeout after 2500ms" :
+        "[desktop] Error: Game did not become ready within the 2500 ms boot budget"],
+    }));
+    if (!recover) boot.mockRejectedValueOnce(Object.assign(new Error("Timed out"), { name: "TimeoutError" }));
+    const fixture = await watchPreview("phaser-2d", executor);
+    try {
+      const latest = await fixture.write(1);
+      await fixture.idle();
+      await fixture.write(1);
+      await fixture.idle();
+      expect(boot).toHaveBeenCalledTimes(2);
+      expect(fixture.failures()).toHaveLength(recover ? 1 : 2);
+      expect(fixture.lastGood.value).toBe(recover ? latest : null);
+      expect(fixture.updates()).toHaveLength(recover ? 1 : 0);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it("preserves a replayed preview when the executor supports only manual playtests", async () => {
+    const { run, suiteVersion } = makePassingPlaytestExecutor();
+    const executor = { run: vi.fn(run), suiteVersion };
+    const fixture = await watchPreview("three-3d", executor);
+    try {
+      const first = await fixture.write(1);
+      await fixture.idle();
+      await fixture.write(2);
+      await fixture.idle();
+      expect(fixture.failures()).toMatchObject([{ keepingLastGood: true }]);
+      expect(executor.run).toHaveBeenCalledOnce();
+      expect(fixture.lastGood.value).toBe(first);
+      expect(fixture.ready).toEqual([first]);
+      expect(fixture.updates()).toHaveLength(1);
+    } finally {
+      await fixture.close();
+    }
+  });
 });
 
 describe("classifyLiveGrowthChange", () => {
@@ -396,7 +729,7 @@ describe("LiveGrowthWatcher & StudioHost integration", () => {
     });
     const snap = await host.getProjectState();
     const canonicalMainBefore = await readFile(path.join(projectDir, "src", "main.ts"), "utf8");
-    const tmpDirsBefore = (await readdir(os.tmpdir())).filter((n) => n.startsWith("pm-live-growth-"));
+    const liveDirectories = trackLiveDirectories(host);
 
     host.subscribe((ev) => events.push(ev));
 
@@ -431,7 +764,7 @@ describe("LiveGrowthWatcher & StudioHost integration", () => {
     );
     expect(LiveGrowthEventSchema.parse(updated1)).toEqual(updated1);
     expect(updated1.stageKind).toBe("graybox");
-    expect(updated1.badgeLabel).toBe("✨ 新画面可查看 · 亮屏骨架");
+    expect(updated1.badgeLabel).toBe("Desktop preview booted");
     expect(updated1.milestoneLabel).toBe("亮屏骨架");
     expect(updated1.muteByDefault).toBe(true);
     expect(updated1.changedFiles).toContain("src/main.ts");
@@ -687,10 +1020,7 @@ describe("LiveGrowthWatcher & StudioHost integration", () => {
       }),
     ).rejects.toThrow(/不可用/);
 
-    const leakedLiveDirs = (await readdir(os.tmpdir())).filter(
-      (n) => n.startsWith("pm-live-growth-") && !tmpDirsBefore.includes(n),
-    );
-    expect(leakedLiveDirs).toEqual([]);
+    expect(liveDirectories()).toEqual([]);
     await host.closeProject();
     await expect(host.readWorkspaceMediaAsset(bgmRequest)).rejects.toThrow("这段预览已结束");
     const reopened = await host.openProject({ projectDir, autoBootstrapV1: false });
@@ -766,7 +1096,7 @@ describe("LiveGrowthWatcher & StudioHost integration", () => {
     const snap = await host.getProjectState();
     expect(snap.pointers.previewRev).toBe(1);
 
-    const tmpDirsBefore = (await readdir(os.tmpdir())).filter((n) => n.startsWith("pm-live-growth-"));
+    const liveDirectories = trackLiveDirectories(host);
     host.subscribe(({ event }) => {
       if (event.type === "live_preview_updated") updatedEvents.push(event);
     });
@@ -832,10 +1162,7 @@ describe("LiveGrowthWatcher & StudioHost integration", () => {
     const res = await turnPromise;
     expect(res.committed).toBe(true);
 
-    const leakedLiveDirs = (await readdir(os.tmpdir())).filter(
-      (n) => n.startsWith("pm-live-growth-") && !tmpDirsBefore.includes(n),
-    );
-    expect(leakedLiveDirs).toEqual([]);
+    expect(liveDirectories()).toEqual([]);
   }, 60_000);
 
   it("skips debounced background compile probes for godot-4 while still emitting asset bubbles", async () => {
@@ -965,7 +1292,7 @@ describe("LiveGrowthWatcher & StudioHost integration", () => {
       projectSessionId: created.projectSessionId,
     });
     const snap = await host.getProjectState();
-    const tmpDirsBefore = new Set((await readdir(os.tmpdir())).filter((n) => n.startsWith("pm-live-growth-")));
+    const liveDirectories = trackLiveDirectories(host);
     host.subscribe(({ event }) => {
       if (event.type === "live_preview_updated") updatedEvents.push(event);
     });
@@ -992,11 +1319,9 @@ describe("LiveGrowthWatcher & StudioHost integration", () => {
       "milestone 1",
     );
 
-    const dirsAfter1 = (await readdir(os.tmpdir())).filter(
-      (n) => n.startsWith("pm-live-growth-") && !tmpDirsBefore.has(n),
-    );
+    const dirsAfter1 = liveDirectories();
     expect(dirsAfter1).toHaveLength(1);
-    const pinnedDirPath = path.join(os.tmpdir(), dirsAfter1[0]!);
+    const pinnedDirPath = dirsAfter1[0]!;
     expect(existsSync(pinnedDirPath)).toBe(true);
 
     const mounted1 = await host.startDraftPreview({
@@ -1086,10 +1411,7 @@ describe("LiveGrowthWatcher & StudioHost integration", () => {
     const res = await turnPromise;
     expect(res.committed).toBe(true);
 
-    const leakedLiveDirs = (await readdir(os.tmpdir())).filter(
-      (n) => n.startsWith("pm-live-growth-") && !tmpDirsBefore.has(n),
-    );
-    expect(leakedLiveDirs).toEqual([]);
+    expect(liveDirectories()).toEqual([]);
     if (mounted7.superseded) throw new Error("Expected confirmed candidate");
     expect((await fetch(mounted7.baseUrl)).status).toBe(200);
     await host.closeProject();
@@ -1267,7 +1589,7 @@ describe("LiveGrowthWatcher & StudioHost integration", () => {
     });
   });
 
-  it("prioritizes first src/main.ts semantic build while slow 3D media is in flight, ignores blank off-screen modules, restores debounce, and records dual clocks", async () => {
+  it.each([false, true])("prioritizes first src/main.ts semantic build during slow media (superseded replay %s)", async supersede => {
     const projectDir = await makeTempDir("pm-lg-first-entry-");
     const turnToken = "live-growth-first-entry-turn";
     const events: SequencedStudioEvent[] = [];
@@ -1294,7 +1616,11 @@ describe("LiveGrowthWatcher & StudioHost integration", () => {
     let attemptId = "";
 
     const playtest = makePassingPlaytestExecutor();
+    const run = playtest.run;
     const replay = vi.spyOn(playtest, "run");
+    const boot = vi.spyOn(playtest, "probeBoot");
+    const firstReplayCount = supersede ? 2 : 1;
+    const gate = deferred();
     const host = new StudioHost({
       playtest,
       codingSessionFactory: () => ({
@@ -1303,6 +1629,7 @@ describe("LiveGrowthWatcher & StudioHost integration", () => {
           sessionWorkspaceDir = req.workspaceDir;
           emitRuntimeEvent = onEvent;
           attemptId = req.attemptId;
+          req.signal?.addEventListener("abort", () => { gate.resolve(); releaseTurn(); }, { once: true });
           readyResolve();
           await waitTurn;
           return {
@@ -1414,6 +1741,17 @@ describe("LiveGrowthWatcher & StudioHost integration", () => {
     await new Promise((r) => setTimeout(r, 650));
     expect(liveEvents().filter((e) => e.type === "live_preview_updated")).toHaveLength(0);
 
+    if (supersede) {
+      replay.mockImplementationOnce(async params => {
+        const result = await run(params);
+        await gate.promise;
+        return result;
+      });
+      await writeFile(mainPath, origMain + '\ndocument.title = "Stale draft";');
+      emitRuntimeEvent?.(makeToolFinishedEvent(attemptId));
+      await waitForCondition(() => replay.mock.calls[0], 15_000, "pending desktop replay");
+    }
+
     // 4. Write a real asset alongside the first semantic src/main.ts edit while slow 3D media is STILL in flight
     await mkdir(path.join(sessionWorkspaceDir, "assets", "sprites"), { recursive: true });
     const png = encodePngRgba({ width: 4, height: 4, rgba: new Uint8Array(4 * 4 * 4).fill(180) });
@@ -1437,6 +1775,7 @@ describe("LiveGrowthWatcher & StudioHost integration", () => {
       timestamp: new Date().toISOString(),
     });
 
+    gate.resolve();
     const firstUpdated = await waitForCondition(
       () =>
         liveEvents().find(
@@ -1452,13 +1791,21 @@ describe("LiveGrowthWatcher & StudioHost integration", () => {
       type: "candidate_preview_ready", candidateId: firstUpdated.candidateId,
       artifactDigestHex: firstUpdated.artifactDigestHex, verified: false,
     }]);
-    expect(replay).toHaveBeenCalledTimes(1);
-    const [input] = replay.mock.calls[0]!;
+    expect(replay).toHaveBeenCalledTimes(firstReplayCount);
+    expect(boot).not.toHaveBeenCalled();
+    if (supersede) {
+      const [stale] = replay.mock.calls[0]!;
+      expect(firstUpdated.artifactDigestHex).not.toBe(stale.artifact.artifactDigestHex);
+      expect(existsSync(stale.evidenceBaseDir!)).toBe(false);
+      expect([...host["interactiveCandidates"].keys()]).toEqual([firstUpdated.candidateId]);
+      expect(liveEvents().filter(event => event.type === "live_preview_updated")).toEqual([firstUpdated]);
+    }
+    const [input] = replay.mock.calls.at(-1)!;
     expect(input.profile.viewports.map(view => view.id)).toEqual(["desktop"]);
     expect(input.experienceReviewRequest).toBeUndefined();
     expect(input.artifact.artifactDigestHex).toBe(firstUpdated.artifactDigestHex);
     expect(existsSync(input.evidenceOutputDir)).toBe(false);
-    const ev = PlaytestEvidenceSchema.parse(await replay.mock.results[0]!.value);
+    const ev = PlaytestEvidenceSchema.parse(await replay.mock.results.at(-1)!.value);
     const accepts = (changes: Partial<typeof ev>) => hasDesktopControlEvidence(
       { ...ev, ...changes }, input.profile, firstUpdated.artifactDigestHex, playtest.suiteVersion,
       input.seed, input.startSceneId,
@@ -1517,7 +1864,8 @@ describe("LiveGrowthWatcher & StudioHost integration", () => {
     expect(timeline!.firstCompileOk).toBe(true);
     expect(timeline!.firstPlayableSloMet).toBe(true);
     expect(timeline!.missStage).toBe("none");
-    expect(timeline!.totalCompilesStarted).toBe(1);
+    expect(timeline!.totalCompilesStarted).toBe(firstReplayCount);
+    expect(timeline!.candidateArtifactDigestHex).toBe(firstUpdated.artifactDigestHex);
     expect(timeline!.candidateId).toBe(firstUpdated.candidateId);
 
     // 5. After first preview, rapid multi-module burst MUST coalesce via restored debounce (no parallel compile storm!)
@@ -1575,9 +1923,9 @@ describe("LiveGrowthWatcher & StudioHost integration", () => {
       "debounced milestone 2",
     );
     const afterBurst = getFirstPlayableTimelineByTurnToken(turnToken)!;
-    // Only 2 total compiles (1 first-entry + 1 coalesced burst), NEVER 5!
-    expect(afterBurst.totalCompilesStarted).toBe(2);
-    expect(replay).toHaveBeenCalledTimes(1);
+    expect(afterBurst.totalCompilesStarted).toBe(firstReplayCount + 1);
+    expect(replay).toHaveBeenCalledTimes(firstReplayCount);
+    expect(boot).toHaveBeenCalledOnce();
     expect(events.filter(e => e.event.type === "candidate_preview_ready")).toHaveLength(1);
 
     // Write valid experienceProbe from Lane E schema examples before turn settles
@@ -1619,10 +1967,11 @@ describe("LiveGrowthWatcher & StudioHost integration", () => {
       project: { projectId: "proj-coord", engineId: "three-3d", skeletonId: "blank" },
       engine: { id: "three-3d" },
       store,
-      ledger: { getProjectPolicy: () => null },
+      ledger: { getProjectPolicy: () => previewPolicy("three-3d") },
     } as unknown as ConstructorParameters<typeof LiveGrowthWatcher>[0]["ctx"];
 
     const fakeHost = {
+      playtest: makePassingPlaytestExecutor(),
       compilationCache: {
         validateAndBuildWithReceipt: async (_engine: unknown, _workCopy: string, _outDir: string) => {
           compileCount += 1;
@@ -1729,7 +2078,10 @@ describe("LiveGrowthWatcher & StudioHost integration", () => {
     const shellWatcher = new LiveGrowthWatcher({
       host: fakeHost, ctx: fakeCtx, workspaceDir: workDir, attemptId: "att-shell",
       expectedRevision: 0, debounceMs: 20,
-      beginCandidate: () => () => "22222222-2222-4222-8222-222222222222",
+      beginCandidate: () => candidate => {
+        tempDirs.push(candidate.tmpDir);
+        return "22222222-2222-4222-8222-222222222222";
+      },
     });
     await shellWatcher.start();
     const start = (callId: string) => shellWatcher.handleRuntimeEvent({
