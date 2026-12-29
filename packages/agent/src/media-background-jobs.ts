@@ -69,6 +69,7 @@ export interface RunOrAttachBackgroundMediaJobParams<TOutcome> {
   noticeScope?: string;
   userInitiated?: boolean;
   waitBudgetMs?: number;
+  /** Cancels this caller's wait only. The job can still complete for other callers. */
   waitSignal?: AbortSignal;
   start: (ctx: BackgroundMediaJobStartContext) => Promise<TOutcome>;
   makePending: (snapshot: BackgroundMediaJobSnapshot) => TOutcome;
@@ -351,6 +352,9 @@ export class BackgroundMediaJobManager {
         if (this.active.get(params.key) === (entry as ActiveEntry<unknown>)) {
           this.active.delete(params.key);
         }
+        // The executor has already journaled provider settlement for reconciliation.
+        // An ignored job abort must not deliver that result to waiters or either notice channel.
+        controller.signal.throwIfAborted();
         if (entry.waiting === 0 && !this.disposed) {
           const classified = params.classifyOutcome
             ? params.classifyOutcome(outcome)
@@ -423,6 +427,11 @@ export class BackgroundMediaJobManager {
         entry.controller.abort(makeAbortError("Creator permission revoked. Remote completion is unknown."));
       }
     }
+  }
+
+  /** Explicit user cancellation applies even to jobs exempt from creator policy revocation. */
+  cancel(key: string): void {
+    this.active.get(key)?.controller.abort(makeAbortError("Media job cancelled by user"));
   }
 
   disposeAll(): Promise<void> {
@@ -567,8 +576,12 @@ export class BackgroundMediaJobManager {
     entry: ActiveEntry<TOutcome>,
     opts: AttachBackgroundMediaJobOptions<TOutcome>,
   ): Promise<TOutcome> {
-    const { waitBudgetMs, waitSignal, makePending } = opts;
-    if (waitSignal?.aborted) {
+    const { waitBudgetMs, makePending } = opts;
+    // Job cancellation ends every wait. Abandoning one wait never aborts the provider.
+    const waitSignal = opts.waitSignal
+      ? AbortSignal.any([entry.controller.signal, opts.waitSignal])
+      : entry.controller.signal;
+    if (waitSignal.aborted) {
       throw makeAbortError(waitSignal.reason);
     }
 
@@ -590,21 +603,17 @@ export class BackgroundMediaJobManager {
           clearTimeout(timer);
           timer = undefined;
         }
-        if (waitSignal) {
-          waitSignal.removeEventListener("abort", onAbort);
-        }
+        waitSignal.removeEventListener("abort", onAbort);
       };
 
       const onAbort = () => {
         if (settled) return;
         settled = true;
         cleanup();
-        reject(makeAbortError(waitSignal?.reason));
+        reject(makeAbortError(waitSignal.reason));
       };
 
-      if (waitSignal) {
-        waitSignal.addEventListener("abort", onAbort, { once: true });
-      }
+      waitSignal.addEventListener("abort", onAbort, { once: true });
 
       if (bounded) {
         timer = setTimeout(() => {
