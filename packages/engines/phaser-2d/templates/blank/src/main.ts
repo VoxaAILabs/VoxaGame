@@ -13,9 +13,12 @@ import {
   type StageTuningParamSpec,
 } from "@pressmake/game-sdk";
 import configData from "./config.json";
+import { bindRoundInput } from "./round-input.js";
 
 const audio = createAudioDirector();
 const juice = createJuice2D({ audio });
+const seedParam = new URLSearchParams(window.location.search).get("seed") ?? "";
+const initialSeed = /^-?\d+$/.test(seedParam) && Number.isSafeInteger(Number(seedParam)) ? Number(seedParam) : 42;
 
 const HERO_EDITABLE_PROPS: readonly StageEditablePropSpec[] = [
   {
@@ -132,14 +135,14 @@ class BlankScene extends Phaser.Scene {
   private titleText: Phaser.GameObjects.Text | null = null;
   private heroBody: Phaser.GameObjects.Rectangle | null = null;
   private renderedHeroBounds: StageNormalizedRect | undefined;
-  private cursors: Phaser.Types.Input.Keyboard.CursorKeys | null = null;
-  private wasd: Record<"W" | "A" | "S" | "D", Phaser.Input.Keyboard.Key> | null = null;
+  private controls?: ReturnType<typeof bindRoundInput>;
+  phase: "menu" | "playing" = "menu";
   private ready = false;
   private tick = 0;
   private elapsedSeconds = 0;
   private effectsSettled = true;
   private score = 0;
-  private seed = 42;
+  private seed = initialSeed;
   private heroColor = "#38bdf8";
   private heroScale = 1;
   private heroMoveSpeed = 240;
@@ -172,28 +175,30 @@ class BlankScene extends Phaser.Scene {
       .setScale(this.heroScale)
       .setDepth(10);
 
-    if (this.input.keyboard) {
-      this.cursors = this.input.keyboard.createCursorKeys();
-      this.wasd = this.input.keyboard.addKeys("W,A,S,D") as Record<"W" | "A" | "S" | "D", Phaser.Input.Keyboard.Key>;
-    }
-
-    const triggerConfirm = () => {
-      this.score += 1;
-      this.effectsSettled = false;
-      this.recentEvents.push("confirm");
-      if (this.recentEvents.length > 24) this.recentEvents.shift();
-      if (!play?.audio.muted) {
-        void audio.unlock();
-        audio.playSynthCue("confirm", 0.4);
-      }
-      juice.triggerImpact("light", {
-        x: this.heroBody?.x ?? width / 2,
-        y: this.heroBody?.y ?? height / 2,
-        particles: false,
-      });
-    };
-    this.input.on("pointerdown", triggerConfirm);
-    this.input.keyboard?.on("keydown-SPACE", triggerConfirm);
+    this.controls = bindRoundInput(this.game.canvas, {
+      enabled: () => !play || play.inputOwner,
+      playing: () => this.phase === "playing",
+      start: () => {
+        this.restartRun();
+        play?.notifyStarted();
+      },
+      move: (dx, dy, source) => {
+        const hero = this.heroBody;
+        if (!hero) return;
+        // A single soft pickup sound when crossing the drag threshold, independent of confirm.
+        if (source === "grab" && !audio.isMuted()) {
+          void audio.unlock();
+          audio.playSynthCue("footstep", 0.25);
+        }
+        const zoom = source === "keyboard" ? 1 : this.cameraZoom;
+        hero.x = clamp(hero.x + dx / zoom, hero.width / 2, width - hero.width / 2);
+        hero.y = clamp(hero.y + dy / zoom, hero.height / 2, height - hero.height / 2);
+      },
+      confirm: () => this.confirm(),
+      restart: () => this.restartRun(),
+    });
+    this.controls.render(this.score);
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => this.disposeControls());
     this.events.on(Phaser.Scenes.Events.RENDER, () => {
       this.renderedHeroBounds = projectPhaserObjectBounds(this, this.heroBody);
     });
@@ -201,7 +206,35 @@ class BlankScene extends Phaser.Scene {
     this.onCreated?.();
   }
 
+  private confirm(): void {
+    if (!this.heroBody) return;
+    this.score += 1;
+    this.controls?.render(this.score);
+    this.effectsSettled = false;
+    this.recentEvents.push("confirm");
+    if (this.recentEvents.length > 24) this.recentEvents.shift();
+    if (!audio.isMuted()) {
+      void audio.unlock();
+      audio.playSynthCue("confirm", 0.4);
+    }
+    juice.triggerImpact("light", {
+      x: this.heroBody.x,
+      y: this.heroBody.y,
+      particles: false,
+    });
+  }
+
+  clearInputs(): void {
+    this.controls?.clear();
+  }
+
+  disposeControls(): void {
+    this.controls?.dispose();
+    this.ready = false;
+  }
+
   override update(_time: number, delta: number): void {
+    if (this.phase !== "playing") return;
     this.tick += 1;
     const dtSec = Math.min(delta, 50) / 1000;
     this.elapsedSeconds += dtSec;
@@ -217,19 +250,7 @@ class BlankScene extends Phaser.Scene {
     const squashScaleY = snap.squash.settled || Math.abs(snap.squash.scaleY - 1) < 0.004 ? 1 : snap.squash.scaleY;
     this.effectsSettled = targetScrollX === 0 && targetScrollY === 0 && squashScaleX === 1 && squashScaleY === 1;
     if (this.heroBody) {
-      const moveX =
-        Number(Boolean(this.cursors?.right?.isDown || this.wasd?.D?.isDown)) -
-        Number(Boolean(this.cursors?.left?.isDown || this.wasd?.A?.isDown));
-      const moveY =
-        Number(Boolean(this.cursors?.down?.isDown || this.wasd?.S?.isDown)) -
-        Number(Boolean(this.cursors?.up?.isDown || this.wasd?.W?.isDown));
-      if (moveX !== 0 || moveY !== 0) {
-        const len = Math.hypot(moveX, moveY) || 1;
-        const halfW = this.heroBody.width / 2;
-        const halfH = this.heroBody.height / 2;
-        this.heroBody.x = clamp(this.heroBody.x + (moveX / len) * this.heroMoveSpeed * dtSec, halfW, this.scale.width - halfW);
-        this.heroBody.y = clamp(this.heroBody.y + (moveY / len) * this.heroMoveSpeed * dtSec, halfH, this.scale.height - halfH);
-      }
+      this.controls?.step(this.heroMoveSpeed * dtSec);
       const nextScaleX = this.heroScale * squashScaleX;
       const nextScaleY = this.heroScale * squashScaleY;
       if (this.heroBody.scaleX !== nextScaleX || this.heroBody.scaleY !== nextScaleY) {
@@ -291,17 +312,19 @@ class BlankScene extends Phaser.Scene {
   }
 
   restartRun(nextSeed?: number): void {
+    this.clearInputs();
+    this.phase = "playing";
     if (typeof nextSeed === "number" && Number.isSafeInteger(nextSeed)) {
       this.seed = nextSeed;
     }
     this.tick = 0;
     this.elapsedSeconds = 0;
     this.score = 0;
+    this.controls?.render(this.score);
     this.recentEvents = [];
     this.renderedHeroBounds = undefined;
     juice.reset();
-    audio.stopAll();
-    audio.resetMetrics();
+    audio.stopAll({ resetMetrics: true });
     this.effectsSettled = true;
     this.titleText?.setScale(1);
     if (this.heroBody) {
@@ -445,7 +468,7 @@ const stageBridge = createStageDirectEditBridge({
   getStateSummary: () => ({
     sceneId: "main",
     seed: mainScene.getSeed(),
-    phase: "playing",
+    phase: mainScene.phase,
     tick: mainScene.getTick(),
     score: mainScene.getScore(),
   }),
@@ -460,11 +483,12 @@ mainScene.onCreated = () => {
 const disposeBridge = stageBridge.mountPreviewBridge();
 (window as unknown as { __PRESSMAKE__?: Record<string, unknown> }).__PRESSMAKE__ = {
   schemaVersion: 1,
+  isReady: () => mainScene.isSceneReady(),
   getSnapshot: () => ({
     schemaVersion: 1,
     sceneId: "main",
     seed: mainScene.getSeed(),
-    phase: "playing",
+    phase: mainScene.phase,
     tick: mainScene.getTick(),
     metrics: mainScene.getRuntimeMetrics(),
     recentEvents: mainScene.getRecentEvents(),
@@ -486,6 +510,8 @@ const game = new Phaser.Game({
   width: 1280,
   height: 720,
   backgroundColor: "#0d1117",
+  // Pointer capture and touch-action handle drags, including non-cancelable touchcancel events.
+  input: { touch: { capture: false } },
   scale: {
     mode: Phaser.Scale.FIT,
     autoCenter: Phaser.Scale.CENTER_BOTH,
@@ -494,6 +520,7 @@ const game = new Phaser.Game({
 });
 
 function teardown() {
+  mainScene.disposeControls();
   disposeBridge();
   void audio.dispose();
   disposePhaserGame(game, { forceLoseContext: true, removeCanvas: true });
@@ -506,14 +533,22 @@ const play = globalThis.location?.hash?.startsWith("#voxaPlay=") ? createVoxaPla
     hasAudio: true,
     initialMuted: true,
     onMuteChange: muted => audio.setMuted(muted),
+    onUnlockInGesture: () => audio.unlock(),
     onSuspend: () => audio.stopAll(),
   },
   hooks: {
-    onStart: () => ({ started: true }),
-    onClearInputs: () => mainScene.input.keyboard?.resetKeys(),
+    onStart: mode => {
+      game.resume();
+      if (mode === "instant" && mainScene.phase === "menu") mainScene.restartRun();
+      return { started: mainScene.phase === "playing" };
+    },
+    onClearInputs: () => mainScene.clearInputs(),
     onPause: () => game.pause(),
     onResume: () => game.resume(),
-    onReplay: () => mainScene.restartRun(),
+    onReplay: () => {
+      mainScene.restartRun();
+      game.resume();
+    },
     onTeardown: teardown,
   },
 }) : null;

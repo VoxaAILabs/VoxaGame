@@ -17,8 +17,11 @@ export const catalog = {
   "blank-three-3d": "three-3d",
 } as const;
 
-export const templateVersion = (id: keyof typeof catalog) =>
-  id.startsWith("blank-") ? "7a2fc94a" : OFFICIAL_WEB_TEMPLATES.find(t => t.templateId === id)!.templateVersion;
+export function templateVersion(id: keyof typeof catalog) {
+  if (id === "blank-phaser-2d") return "round-input-v1";
+  if (id === "blank-three-3d") return "7a2fc94a";
+  return OFFICIAL_WEB_TEMPLATES.find(t => t.templateId === id)!.templateVersion;
+}
 
 function usage(path: string): SourceManifest["files"][number]["usage"] {
   if (path === "studio.lock") return "lock";
