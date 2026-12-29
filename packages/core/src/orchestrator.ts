@@ -506,9 +506,13 @@ export interface TurnOrchestratorDeps {
   session: CodingSession;
   /** Pass the verified loop and choices to the host separately from the executor's IPC payload. */
   playtest: Omit<PlaytestExecutor, "run"> & {
-    /** Optional edit diagnosis, independent of gate decisions and repair budgets. */
+    /** Only a host-bound, explicitly preserved flat transition can supply a
+     * loss key. Neither the notice nor untrusted observations grant a repair. */
     compareEdit?(previous: RevisionRecord, evidence: PlaytestEvidence, sourceRev: string,
-      artifactDigestHex: string): { detail: string; notice?: string } | undefined;
+      artifactDigestHex: string): {
+        verdict: "preserved" | "outcome_lost" | "different_outcome" | "unverified";
+        detail: string; notice?: string; lossKey?: string;
+      } | undefined;
     run(params: Parameters<PlaytestExecutor["run"]>[0],
       design?: Pick<DesignConstraints, "coreLoop" | "keyChoices" | "experienceProbe" | "gameplayRule" | "playDirection" | "actionProbes">): Promise<PlaytestEvidence>;
   };
@@ -1937,6 +1941,56 @@ export class TurnOrchestrator {
             }
           }
 
+          const compare = this.deps.playtest.compareEdit;
+          const parent = command.kind === "edit" && options?.recordVisibleChat && !resumeSourceRev && priorRev &&
+            priorRev.sourceRev === baselineSourceRev && !isFastTweak ? priorRev : undefined;
+          let comparison = parent && compare?.(parent, evidence, sourceRev, sealedArtifact.artifactDigestHex);
+          const pinned = (ev: PlaytestEvidence) => parent && ev.evidenceId !== parent.evidenceId &&
+            ev.artifactDigestHex === sealedArtifact.artifactDigestHex && ev.experienceReview?.sourceRev === sourceRev &&
+            ev.experienceReview.prior?.sourceRev === parent.sourceRev && ev.experienceReview.prior.evidenceId === parent.evidenceId;
+          // Function scoped so a later round with a different source cannot
+          // spend a second slot on continuity, even after another gate failure.
+          var continuityRepairSpent: true | undefined;
+          let confirmedLoss = false;
+          if (gate.promotable && parent && compare && comparison?.lossKey && pinned(evidence) &&
+              (comparison.verdict === "outcome_lost" || comparison.verdict === "different_outcome") &&
+              !options?.authorizedRuleChangeIds?.length && !ruleEdit?.approving &&
+              baselineConstraints?.gameplayRule?.kind !== "open" && candidateDesign?.gameplayRule?.kind !== "open" &&
+              candidateDesign && !candidateDesign.gameplayRuleRevision) {
+            // Reopen the sealed build directly. Never use the in-turn cache
+            // twice or attach the diagnostic run to the primary media bundle.
+            assertNotAborted(options?.signal, "before edit recheck");
+            const digest = sealedArtifact.artifactDigestHex;
+            const verified = await this.deps.store.verifySealedArtifact(digest, options?.signal);
+            const fresh = await this.deps.playtest.run({
+              artifact: { ...sealedArtifact, manifest: verified.manifest, outDir: verified.filesDir, builtFromSourceRev: sourceRev },
+              profile: candidateProfile, seed, startSceneId,
+              evidenceOutputDir: evidenceOutDir + "-continuity", evidenceBaseDir: this.deps.store.storeRoot,
+              ...(options?.signal ? { signal: options.signal } : {}),
+            }, {
+              coreLoop: candidateDesign.coreLoop, keyChoices: candidateDesign.keyChoices,
+              experienceProbe: candidateDesign.experienceProbe, gameplayRule: candidateDesign.gameplayRule,
+            }).catch(() => undefined);
+            assertNotAborted(options?.signal, "after edit recheck");
+            this.deps.ledger.assertActiveLease(command.projectId, attemptId, command.workerEpoch);
+            await this.deps.store.verifySealedArtifact(digest, options?.signal);
+            if (fresh && fresh.evidenceId !== evidence.evidenceId && pinned(fresh) &&
+                canonicalJson(fresh.experienceProbe ?? null) === canonicalJson(evidence.experienceProbe ?? null) &&
+                evaluatePromotionGate(fresh, candidateProfile, {
+                  artifactDigestHex: digest, testSuiteVersion: policy.expectedSuiteVersion, seed, startSceneId,
+                }).promotable) {
+              const repeated = compare(parent, fresh, sourceRev, digest);
+              confirmedLoss = repeated?.lossKey === comparison.lossKey &&
+                (repeated.verdict === "outcome_lost" || repeated.verdict === "different_outcome");
+            }
+            if (confirmedLoss) {
+              gate.promotable = false;
+              gate.reasons.push("An explicitly preserved action stopped producing its saved result on two independent checks.");
+              reportEvidence = evidence = { ...evidence, promotable: false };
+            } else {
+              comparison = { verdict: "unverified", detail: "The second check did not confirm the same loss." };
+            }
+          }
           const passedCount = evidence.assertions.filter((a) => a.passed).length;
           safeEmit({
             type: "playtest_finished",
@@ -1951,11 +2005,10 @@ export class TurnOrchestrator {
           await this.deps.store.saveEvidenceBundle(evidence);
           assertNotAborted(options?.signal, "after evidence save");
 
-          const comparison = command.kind === "edit" && options?.recordVisibleChat && !resumeSourceRev && priorRev &&
-            priorRev.sourceRev === baselineSourceRev && !isFastTweak
-            ? this.deps.playtest.compareEdit?.(priorRev, evidence, sourceRev, sealedArtifact.artifactDigestHex) : undefined;
           if (!gate.promotable) {
-            if (!stalled(canonicalJson(gate.reasons)) && round < maxAiRepairRounds && !options?.signal?.aborted) {
+            if (!(confirmedLoss && continuityRepairSpent) && !stalled(canonicalJson(gate.reasons)) &&
+                round < maxAiRepairRounds && !options?.signal?.aborted) {
+              if (confirmedLoss) continuityRepairSpent = true;
               const failedAssertions = evidence.assertions
                 .filter((a) => !a.passed)
                 .map((a) => `${a.name}: ${a.message ?? "failed"}`);

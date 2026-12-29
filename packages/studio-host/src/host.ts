@@ -4494,10 +4494,15 @@ export class StudioHost {
         suiteVersion: this.playtest.suiteVersion,
         compareEdit: (previous, evidence, source, artifact) => {
           const base = editBaseline(ctx);
-          if (!base || base.sourceRev !== previous.sourceRev || base.revision !== previous.revision ||
-              base.casVersion !== params.command.expectedCasVersion || base.evidence.evidenceId !== previous.evidenceId) return;
-          const prompt = params.visibleUserPrompt ?? ("prompt" in params.command ? params.command.prompt : undefined);
-          return editReplayFeedback(base, evidence, source, artifact, inferReplyLanguage(prompt, undefined) === "en");
+          if (!base || previous.projectId !== ctx.project.projectId || base.sourceRev !== previous.sourceRev ||
+              base.revision !== previous.revision || base.revision !== params.command.expectedRevision ||
+              base.casVersion !== params.command.expectedCasVersion || base.evidence.evidenceId !== previous.evidenceId ||
+              base.evidence.artifactDigestHex !== previous.artifactDigestHex)
+            return { verdict: "unverified", detail: "No matching full check for the previous preview revision." };
+          const prompt = params.visibleUserPrompt ?? params.gameplayRuleEdit ??
+            ("prompt" in params.command ? params.command.prompt : undefined);
+          return editReplayFeedback(base, evidence, source, artifact, inferReplyLanguage(prompt, undefined) === "en",
+            isCreatorVisibleExecute && params.kind === "edit" && !params.authorizedRuleChangeIds?.length ? prompt : undefined);
         },
         run: async (p, sealedDesign) => {
           assertCurrent?.();

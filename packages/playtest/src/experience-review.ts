@@ -133,7 +133,9 @@ function sampleAction(view: ViewportPreset, probe: ExperienceProbe, prior: Exper
   if (before.phase !== "playing" || before.seed !== after.seed || before.sceneId !== after.sceneId ||
       after.tick <= before.tick) return;
   const sequence = probe[view.id] ?? probe.mobile;
-  if (!actionInputsMatch(sequence, view.hasTouch, edges)) return;
+  if (!actionInputsMatch(sequence, view.hasTouch, edges) ||
+      edges.some(edge => (edge.control === "touch" || edge.control.startsWith("Mouse")) &&
+        (!edge.point || edge.point.length !== 2 || !edge.point.every(Number.isFinite)))) return;
   const names = new Set([probe.metric?.name, probe.finalState?.name, prior?.probe.metric?.name,
     prior?.probe.finalState?.name, ...prior?.metrics ?? [], ...stateDelta(before, after).map(change => change.name)]);
   const metrics = [...names].flatMap(name => {
@@ -332,13 +334,27 @@ export async function collectExperienceReview(ctx: ReviewContext, sources: Revie
     const { id: viewportId, width, height } = source.viewport;
     const saved = request.prior?.probe;
     const same = saved && probe && replayPath(saved, viewportId) === replayPath(probe, viewportId);
-    // A one-shot replay in a clean scene, no extra media, repeats or action discovery.
-    // Reuse existing primary and locked runs, including wording-only changes.
-    if (saved && !same && !ctx.profile.regressionProbes?.some(p => canonicalJson(p) === canonicalJson(saved))) {
-      const rerun = await play(source, ctx, saved, "primary", "unavailable").catch(unknown);
+    // "only" disables media collection, never a device. A normal primary gets
+    // first use of the session, including when its declared outcome changed.
+    const collectPrior = async (current?: ReplaySample) => {
+      if (!saved || (same && current && [saved.metric, saved.finalState].every(check =>
+        !check || current.metrics.some(m => m.name === check.name)))) return;
+      if (ctx.profile.regressionProbes?.some(p => replayPath(p, viewportId) === replayPath(saved, viewportId) &&
+          canonicalJson(p.metric ?? null) === canonicalJson(saved.metric ?? null) &&
+          canonicalJson(p.finalState ?? null) === canonicalJson(saved.finalState ?? null))) return;
+      // If the retained primary already succeeds, spend its normal bounded
+      // outcome wait on the dropped final state. Do not dispatch again.
+      const watchFinal = same && saved.finalState && saved.metric && probe.metric &&
+        canonicalJson(probe.metric) === canonicalJson(saved.metric) &&
+        canonicalJson(probe.finalState ?? null) !== canonicalJson(saved.finalState);
+      const observation = watchFinal ? { ...saved, metric: saved.finalState, finalState: saved.metric } : saved;
+      const rerun = await play(source, ctx, observation, "primary", "unavailable").catch(unknown);
       if (rerun?.sample) prior.push(rerun.sample);
+    };
+    if (!probe || request.prior?.only) {
+      await collectPrior();
+      continue;
     }
-    if (!probe || request.prior?.only) continue;
     const store = await createReviewStore(ctx.evidenceOutputDir, ctx.evidenceBaseDir).catch(unknown);
     const alternative = chooseAlternative(ctx, source.viewport, request, probe);
     const primary = store && await play(source, ctx, probe, "primary", request.audio, store).catch(unknown);
@@ -381,13 +397,14 @@ export async function collectExperienceReview(ctx: ReviewContext, sources: Revie
       views.push(valid.data);
       if (primary?.sample) samples.push(primary.sample);
     }
+    await collectPrior(valid.success ? primary?.sample : undefined);
   }
   const review: ExperienceReview = {
     version: 1, artifactDigestHex: ctx.artifact.artifactDigestHex, seed: ctx.seed, sceneId: ctx.startSceneId,
     ...(ctx.artifact.builtFromSourceRev ? {
       sourceRev: ctx.artifact.builtFromSourceRev,
       ...(samples.length ? { samples } : {}),
-      ...(request.prior && prior.length ? { prior: {
+      ...(request.prior ? { prior: {
         sourceRev: request.prior.sourceRev, evidenceId: request.prior.evidenceId, samples: prior,
       } } : {}),
     } : {}),

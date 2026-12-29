@@ -188,7 +188,7 @@ it("replays only the displaced device input, including a completed path that mis
   expect(review?.samples?.[0]?.metrics).toContainEqual({ name: "latched", from: false, to: true });
   const mobile = await inspect(primary, { saved, touch: true });
   expect(mobile.runs).toBe(2);
-  expect(mobile.review?.prior).toBeUndefined();
+  expect(mobile.review?.prior).toEqual({ sourceRev: "c".repeat(64), evidenceId: "saved", samples: [] });
   expect(mobile.review?.samples?.[0]?.viewportId).toBe("mobile");
 });
 
