@@ -1,30 +1,19 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import { deflateRawSync, inflateRawSync } from "node:zlib";
+import { crc32, deflateRawSync, inflateRawSync } from "node:zlib";
 import { assertSafeRelativePosixPath, type BuiltArtifact } from "@pressmake/protocol";
 import { sha256Hex, verifyBuiltArtifactOnDisk } from "@pressmake/protocol/node";
 
 import { writeAtomicExportFile, type ExportDestinationOptions } from "./export-destination.js";
 import { verifyZipScriptGraph, zipHtmlDocument, elementText } from "./zip-script-graph.js";
 
-const CRC32_TABLE = (() => {
-  const table = new Uint32Array(256);
-  for (let n = 0; n < 256; n++) {
-    let c = n;
-    for (let k = 0; k < 8; k++) {
-      c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-    }
-    table[n] = c >>> 0;
-  }
-  return table;
-})();
+const STORED_MEDIA_V1 = new Set([".webp", ".png", ".jpg", ".jpeg", ".avif", ".mp3", ".ogg", ".mp4", ".woff2"]);
 
-function crc32(buf: Uint8Array): number {
-  let c = 0xffffffff;
-  for (let i = 0; i < buf.length; i++) {
-    c = CRC32_TABLE[(c ^ buf[i]!) & 0xff]! ^ (c >>> 8);
-  }
-  return (c ^ 0xffffffff) >>> 0;
+export interface ZipCompressionOptions {
+  /** Default legacy policy preserves the exact archive digest. */
+  compression?: "legacy" | "store-media-v1";
+  /** Hard limit including both headers, UTF-8 filenames and the central directory. */
+  maxZipBytes?: number;
 }
 
 export interface ZipFileInput {
@@ -40,8 +29,17 @@ export interface ZipFileInput {
  * Produces standard itch.io-compatible HTML5 ZIP archives with `index.html` at archive root,
  * POSIX `/` separators, deterministic DOS timestamps, and verified CRC-32 checksums.
  */
-export function buildDeterministicZip(entries: readonly ZipFileInput[]): Buffer {
+export function buildDeterministicZip(entries: readonly ZipFileInput[], opts?: ZipCompressionOptions): Buffer {
   if (entries.length > 0xffff) throw new Error("ZIP supports at most 65,535 entries");
+  const limit = opts?.maxZipBytes;
+  if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 0)) {
+    throw new Error("maxZipBytes must be a non-negative safe integer");
+  }
+  // The legacy writer only keeps smaller DEFLATE results. An all-STORE bound
+  // lets us fall back before doing any compression, even for mixed bundles.
+  const storeMedia = opts?.compression === "store-media-v1" && (limit === undefined ||
+    entries.reduce((size, entry) => size + 30 + 46 + 2 * Buffer.byteLength(entry.path) + entry.data.byteLength, 22)
+      < limit * 0.99);
   const sorted = [...entries].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   const localParts: Buffer[] = [];
   const centralParts: Buffer[] = [];
@@ -57,10 +55,10 @@ export function buildDeterministicZip(entries: readonly ZipFileInput[]): Buffer 
     const uncompressed = entry.data;
     const checksum = crc32(uncompressed);
 
-    const deflated = deflateRawSync(uncompressed, { level: 6 });
-    const useDeflate = deflated.byteLength < uncompressed.byteLength;
-    const method = useDeflate ? 8 : 0;
-    const payload = useDeflate ? deflated : uncompressed;
+    const skip = storeMedia && STORED_MEDIA_V1.has(path.posix.extname(safePath).toLowerCase());
+    const deflated = skip ? null : deflateRawSync(uncompressed, { level: 6 });
+    const payload = deflated && deflated.byteLength < uncompressed.byteLength ? deflated : uncompressed;
+    const method = payload === uncompressed ? 0 : 8;
 
     const localHeader = Buffer.alloc(30);
     localHeader.writeUInt32LE(0x04034b50, 0); // Local file header signature
@@ -112,6 +110,9 @@ export function buildDeterministicZip(entries: readonly ZipFileInput[]): Buffer 
   eocd.writeUInt32LE(offset, 16);
   eocd.writeUInt16LE(0, 20); // Comment length
 
+  if (limit !== undefined && offset + centralDir.byteLength + eocd.byteLength > limit) {
+    throw new Error(`ZIP exceeds maximum size of ${limit} bytes`);
+  }
   return Buffer.concat([...localParts, centralDir, eocd]);
 }
 
@@ -450,7 +451,7 @@ export function verifyItchHtml5Zip(zipBuf: Buffer): ItchZipVerificationResult {
 export async function exportSealedArtifactToZip(
   artifact: BuiltArtifact,
   outZipPath: string,
-  opts?: ExportDestinationOptions,
+  opts?: ExportDestinationOptions & ZipCompressionOptions,
 ): Promise<ExportArtifactZipResult> {
   const verified = await verifyBuiltArtifactOnDisk(artifact);
   const zipInputs: ZipFileInput[] = [];
@@ -468,7 +469,7 @@ export async function exportSealedArtifactToZip(
     throw new Error(`Sealed artifact missing entry "${verified.canonicalManifest.entry}"`);
   }
 
-  const zipBuf = buildDeterministicZip(zipInputs);
+  const zipBuf = buildDeterministicZip(zipInputs, opts);
   // Immediately verify ZIP integrity & itch.io relative subpath compatibility before writing!
   verifyItchHtml5Zip(zipBuf);
 
