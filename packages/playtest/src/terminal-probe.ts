@@ -2,11 +2,13 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
   GameSnapshotSchema,
+  terminalControlTicks,
   type AssertionResult,
   type GameSnapshot,
   type InputTraceStep,
   type TerminalOutcomeProbeSpec,
   type TerminalOutcomeRunEvidence,
+  type TerminalReplayEvidence,
   type TerminalPlaytest,
   type ViewportPreset,
 } from "@pressmake/protocol";
@@ -181,6 +183,18 @@ function isAbortError(err: unknown, signal?: AbortSignal): boolean {
   return Boolean(signal?.aborted || (err instanceof Error && err.name === "AbortError"));
 }
 
+// Closing the page also interrupts an in-flight browser call, including a pending setup hook.
+function closeOnAbort(session: TerminalProbeSession, signal?: AbortSignal) {
+  let closing: Promise<void> | undefined;
+  const close = () => closing ??= session.close();
+  const abort = () => { void close().catch(() => {}); };
+  signal?.addEventListener("abort", abort, { once: true });
+  return () => {
+    signal?.removeEventListener("abort", abort);
+    return close();
+  };
+}
+
 function buildInPageRunTerminalSetupScript(
   setup: NonNullable<TerminalOutcomeProbeSpec["setup"]>,
 ): string {
@@ -282,7 +296,7 @@ async function prepareTerminalRun(
   params: TerminalProbeParams,
   trace: InputTraceStep[],
 ): Promise<GameSnapshot> {
-  const { spec, seed, startSceneId, bootTimeoutMs, signal } = params;
+  const { seed, startSceneId, bootTimeoutMs, signal } = params;
   signal?.throwIfAborted();
   await session.navigate(params.url, bootTimeoutMs);
   await session.waitForBootReady(bootTimeoutMs);
@@ -300,6 +314,12 @@ async function prepareTerminalRun(
   if (!playing || playing.phase !== "playing" || playing.seed !== seed || playing.sceneId !== startSceneId) {
     throw new Error("Terminal probe could not start the requested seed and scene");
   }
+  return prepareTerminalBaseline(session, params, playing);
+}
+
+async function prepareTerminalBaseline(session: TerminalProbeSession, params: TerminalProbeParams, playing: GameSnapshot) {
+  const { spec, seed, startSceneId, signal } = params;
+  signal?.throwIfAborted();
   let baseline: GameSnapshot | null = playing;
   if (spec.setup) {
     const prepared = await session.evaluate<{ invoked?: boolean; snapshot?: unknown }>(
@@ -321,11 +341,99 @@ async function prepareTerminalRun(
   return baseline;
 }
 
+async function replayTerminalRound(session: TerminalProbeSession, params: TerminalProbeParams, baseline: GameSnapshot) {
+  const { spec, viewport, trace, signal, seed, startSceneId } = params;
+  const firstInput = trace.length;
+  let atInput: GameSnapshot | undefined;
+  let observableDetail: string | undefined;
+  let failureReason: string | undefined;
+  try {
+    observableDetail = await replayExperience(spec, viewport, {
+      signal,
+      send: (method, args) => session.sendCdp(method, args),
+      evaluate: (script) => session.evaluate(script),
+      readSnapshot: () => readSnapshotSafe(session, signal),
+      pause: (ms) => {
+        signal?.throwIfAborted();
+        return session.pause(ms);
+      },
+      onOutcome: (before) => { atInput = before; },
+    }, trace);
+  } catch (err) {
+    if (isAbortError(err, signal)) throw err;
+    failureReason = `Terminal real input replay failed: ${err instanceof Error ? err.message : String(err)}`;
+  }
+  const inputs = trace.slice(firstInput).filter(step =>
+    step.action === "key_down" || step.action === "pointer_tap" || step.action === "pointer_drag" ||
+    (step.action === "mouse_button" && step.down));
+  if (!atInput || !inputs.length) {
+    failureReason ??= "Terminal probe did not deliver any gameplay input";
+  } else if (atInput.phase !== "playing" || atInput.seed !== seed || atInput.sceneId !== startSceneId ||
+    atInput.tick < baseline.tick) {
+    failureReason ??= "Terminal simulation changed before real gameplay input";
+  }
+
+  let endSnap = await readSnapshotSafe(session, signal);
+  const deadline = Date.now() + Math.max(500, spec.settleMs ?? 600);
+  while (!failureReason && endSnap?.phase === "playing" && Date.now() < deadline) {
+    signal?.throwIfAborted();
+    await session.pause(40);
+    endSnap = await readSnapshotSafe(session, signal);
+  }
+
+  let replay: TerminalReplayEvidence | undefined;
+  if (!endSnap) {
+    failureReason ??= "Snapshot unavailable after terminal input replay";
+  } else if (atInput) {
+    const { tick, phase, sceneId } = endSnap;
+    const before = spec.metric && atInput.metrics[spec.metric.name];
+    const after = spec.metric && endSnap.metrics[spec.metric.name];
+    const priorEvents = new Set([...baseline.recentEvents, ...atInput.recentEvents].map(event => event.trim()));
+    const newEvents = endSnap.recentEvents.map(event => event.trim()).filter(event => event && !priorEvents.has(event))
+      .slice(0, 8).map(event => event.slice(0, 160));
+    replay = {
+      startTick: baseline.tick, inputTick: atInput.tick, endTick: tick, seed: endSnap.seed, sceneId, phase, inputs, newEvents,
+      ...(spec.metric && before !== undefined && after !== undefined
+        ? { metric: { name: spec.metric.name, before, after } } : {}),
+    };
+    if (endSnap.seed !== seed || sceneId !== startSceneId) {
+      failureReason ??= `Terminal outcome switched seed/scene: got (${endSnap.seed}, ${sceneId}), expected (${seed}, ${startSceneId})`;
+    } else if (phase !== spec.outcome) {
+      failureReason ??= `Expected terminal phase "${spec.outcome}", observed "${phase}" at tick ${tick}`;
+    } else if (tick <= baseline.tick || tick < atInput.tick) {
+      failureReason ??= `Terminal phase "${spec.outcome}" did not advance simulation tick (baseline=${baseline.tick}, end=${tick})`;
+    } else if (spec.metric) {
+      if (baseline.metrics[spec.metric.name] === spec.metric.equals || after !== spec.metric.equals) {
+        failureReason ??= `Terminal gameplay metric "${spec.metric.name}" must change and hold through the outcome`;
+      }
+    } else if (newEvents.length) {
+      observableDetail = `Gameplay events: ${newEvents.join(", ")}`;
+    } else if (spec.setup) {
+      failureReason ??= "A near-finish probe requires a changed gameplay metric or a new gameplay event";
+    }
+  }
+  return { endSnap, replay, observableDetail, failureReason };
+}
+
+function outcomeUiFailure(ui: InspectedOutcomeDialog, outcome: TerminalOutcomeProbeSpec["outcome"]) {
+  if (ui.visibleErrorOverlay) return "Shell error overlay appeared during terminal outcome";
+  if (ui.visibleOutcomeDialogCount === 0) return `Reached phase "${outcome}" but no visible outcome dialog was rendered`;
+  if (ui.visibleOutcomeDialogCount > 1) {
+    return `Duplicate visible outcome dialogs detected (${ui.visibleOutcomeDialogCount}: ${ui.dialogTags.join(", ")}); single outcome owner required`;
+  }
+  if (!ui.restartButton.found || !ui.restartButton.clickable) {
+    return `Outcome dialog restart button is not clickable (${ui.restartButton.reason ?? "unavailable"})`;
+  }
+  return undefined;
+}
+
 async function verifyIdleControl(
   params: TerminalProbeParams,
   elapsedTicks: number,
 ): Promise<number> {
+  params.signal?.throwIfAborted();
   const control = await params.hosts.openIsolatedSession(params.viewport, "idle", params.spec.outcome);
+  const close = closeOnAbort(control, params.signal);
   let idleComparedTicks: number | undefined;
   let idleError: unknown;
   try {
@@ -366,11 +474,12 @@ async function verifyIdleControl(
     if (!params.signal?.aborted) {
       await control.drainPendingChecks?.().catch(() => {});
     }
-    await control.close();
+    await close();
     params.parentConsoleErrors.push(...control.consoleErrors);
     params.parentWaivedConsoleErrors.push(...control.waivedConsoleErrors);
     params.parentPageErrors.push(...control.pageErrors);
   }
+  params.signal?.throwIfAborted();
   if (idleError !== undefined) throw idleError;
   if (!params.signal?.aborted && (control.consoleErrors.length || control.pageErrors.length)) {
     throw new Error("Runtime errors in idle terminal control");
@@ -381,6 +490,7 @@ async function verifyIdleControl(
 async function runSingleTerminalOutcomeProbe(params: TerminalProbeParams): Promise<TerminalOutcomeRunEvidence> {
   const { viewport, spec, seed, startSceneId, signal } = params;
   const session = await params.hosts.openIsolatedSession(viewport, "active", spec.outcome);
+  const close = closeOnAbort(session, signal);
   const { consoleErrors, waivedConsoleErrors, pageErrors } = session;
 
   const beforeFile = path.join(params.framesDir, `06-${viewport.id}-terminal-${spec.outcome}-before.png`);
@@ -403,7 +513,8 @@ async function runSingleTerminalOutcomeProbe(params: TerminalProbeParams): Promi
   let restartedCleanly = false;
   let postRestartSeed: number | undefined;
   let postRestartTickAfterReset: number | undefined;
-  let postRestartAdvancedTick: number | undefined;
+  let advanced: GameSnapshot | undefined;
+  let postRestartReplay: TerminalReplayEvidence | undefined;
   let setupHookUsed: string | undefined;
   let observableDetail: string | undefined;
   let failureReason: string | undefined;
@@ -433,96 +544,20 @@ async function runSingleTerminalOutcomeProbe(params: TerminalProbeParams): Promi
       failureReason = `Failed to capture terminal before-input PNG screenshot: ${err instanceof Error ? err.message : String(err)}`;
     }
 
-    // Dispatch real bounded keyboard (desktop) / CDP touch (mobile) inputs
-    if (!failureReason) {
-      try {
-        const firstInput = params.trace.length;
-        observableDetail = await replayExperience(
-          {
-            action: spec.action,
-            expected: spec.expected,
-            ...(spec.metric ? { metric: spec.metric } : {}),
-            ...(spec.settleMs !== undefined ? { settleMs: spec.settleMs } : {}),
-            desktop: spec.desktop,
-            mobile: spec.mobile,
-            ...(spec["mobile-landscape"] ? { "mobile-landscape": spec["mobile-landscape"] } : {}),
-          },
-          viewport,
-          {
-            signal,
-            send: (method, args) => session.sendCdp(method, args),
-            evaluate: (script) => session.evaluate(script),
-            readSnapshot: () => readSnapshotSafe(session, signal),
-            pause: (ms) => {
-              signal?.throwIfAborted();
-              return session.pause(ms);
-            },
-          },
-          params.trace,
-        );
-        if (!params.trace.slice(firstInput).some((step) =>
-          step.action === "key_down" || step.action === "pointer_tap" || step.action === "pointer_drag" ||
-          (step.action === "mouse_button" && step.down)
-        )) {
-          throw new Error("Terminal probe did not deliver any gameplay input");
-        }
-      } catch (err) {
-        if (isAbortError(err, signal)) throw err;
-        failureReason = `Terminal real input replay failed: ${err instanceof Error ? err.message : String(err)}`;
-      }
+    const firstRound = !failureReason ? await replayTerminalRound(session, params, baseline) : undefined;
+    const endSnap = firstRound ? firstRound.endSnap : await readSnapshotSafe(session, signal);
+    failureReason ??= firstRound?.failureReason;
+    observableDetail = firstRound?.observableDetail;
+    if (!failureReason && endSnap?.phase === spec.outcome) {
+      reachedPhase = endSnap.phase;
+      transitionTick = endSnap.tick;
     }
 
-    // Wait briefly for simulation to settle into target terminal outcome
-    let endSnap = await readSnapshotSafe(session, signal);
-    if (!failureReason && endSnap && endSnap.phase === "playing") {
-      const deadline = Date.now() + Math.max(500, spec.settleMs ?? 600);
-      while (Date.now() < deadline && endSnap && endSnap.phase === "playing") {
-        signal?.throwIfAborted();
-        await session.pause(40);
-        endSnap = await readSnapshotSafe(session, signal);
-      }
-    }
-
-    if (!failureReason) {
-      if (!endSnap) {
-        failureReason = "Snapshot unavailable after terminal input replay";
-      } else if (endSnap.seed !== seed || endSnap.sceneId !== startSceneId) {
-        failureReason = `Terminal outcome switched seed/scene: got (${endSnap.seed}, ${endSnap.sceneId}), expected (${seed}, ${startSceneId})`;
-      } else if (endSnap.phase !== spec.outcome) {
-        failureReason = `Expected terminal phase "${spec.outcome}", observed "${endSnap.phase}" at tick ${endSnap.tick}`;
-      } else if (endSnap.tick <= baselineTick) {
-        failureReason = `Terminal phase "${spec.outcome}" did not advance simulation tick (baseline=${baselineTick}, end=${endSnap.tick})`;
-      } else {
-        reachedPhase = endSnap.phase;
-        transitionTick = endSnap.tick;
-        if (!spec.metric) {
-          const events = endSnap.recentEvents.filter((event) => !baseline.recentEvents.includes(event));
-          if (events.length) {
-            observableDetail = `Gameplay events: ${events.join(", ")}`;
-          } else if (spec.setup) {
-            failureReason = "A near-finish probe requires a changed gameplay metric or a new gameplay event";
-          }
-        }
-      }
-    }
-
-    // Inspect outcome DOM: require EXACTLY 1 visible top-level outcome dialog & clickable real restart button
     const uiInspection = await inspectOutcomeUi(session, signal);
     visibleOutcomeDialogCount = uiInspection.visibleOutcomeDialogCount;
     outcomeOwner = uiInspection.outcomeOwner;
     outcomeRestartClickable = uiInspection.restartButton.clickable;
-
-    if (!failureReason) {
-      if (uiInspection.visibleErrorOverlay) {
-        failureReason = "Shell error overlay appeared during terminal outcome";
-      } else if (uiInspection.visibleOutcomeDialogCount === 0) {
-        failureReason = `Reached phase "${spec.outcome}" but no visible outcome dialog was rendered`;
-      } else if (uiInspection.visibleOutcomeDialogCount > 1) {
-        failureReason = `Duplicate visible outcome dialogs detected (${uiInspection.visibleOutcomeDialogCount}: ${uiInspection.dialogTags.join(", ")}); single outcome owner required`;
-      } else if (!uiInspection.restartButton.found || !uiInspection.restartButton.clickable) {
-        failureReason = `Outcome dialog restart button is not clickable (${uiInspection.restartButton.reason ?? "unavailable"})`;
-      }
-    }
+    failureReason ??= outcomeUiFailure(uiInspection, spec.outcome);
 
     // Capture outcome screenshot even on failure for visual diagnosis
     try {
@@ -591,15 +626,17 @@ async function runSingleTerminalOutcomeProbe(params: TerminalProbeParams): Promi
         // Confirm simulation advances forward cleanly after dialog closes
         const advanceDeadline = Date.now() + 1800;
         let advSnap = resetSnap;
-        while (Date.now() < advanceDeadline && advSnap && advSnap.phase === "playing" && advSnap.tick <= resetSnap.tick + 2) {
+        while (Date.now() < advanceDeadline && advSnap.phase === "playing" && advSnap.tick <= resetSnap.tick + 2) {
           signal?.throwIfAborted();
           await session.pause(45);
           advSnap = (await readSnapshotSafe(session, signal)) ?? advSnap;
         }
-        if (!advSnap || advSnap.phase !== "playing" || advSnap.tick <= resetSnap.tick) {
-          failureReason = `Simulation ticks did not advance after outcome restart (resetTick=${resetSnap.tick}, laterTick=${advSnap?.tick ?? "null"})`;
+        if (advSnap.seed !== seed || advSnap.sceneId !== startSceneId) {
+          failureReason = "Outcome restart switched seed or scene while advancing";
+        } else if (advSnap.phase !== "playing" || advSnap.tick <= resetSnap.tick) {
+          failureReason = `Simulation ticks did not advance after outcome restart (resetTick=${resetSnap.tick}, laterTick=${advSnap.tick})`;
         } else {
-          postRestartAdvancedTick = advSnap.tick;
+          advanced = advSnap;
           restartedCleanly = true;
           try {
             const capturedRestart = await captureTerminalCheckpointPng({
@@ -630,8 +667,21 @@ async function runSingleTerminalOutcomeProbe(params: TerminalProbeParams): Promi
         outcomeScreenshotSha256Hex === postRestartScreenshotSha256Hex)) {
       failureReason = "Terminal outcome screenshot repeats a playing frame";
     }
-    if (!failureReason) {
-      idleComparedTicks = await verifyIdleControl(params, transitionTick - (spec.setup ? baselineTick : 0));
+    if (!failureReason && advanced) {
+      // Reuse the restarted page. Only cold starts go through navigation and Start.
+      try {
+        const restartBaseline = await prepareTerminalBaseline(session, params, advanced);
+        const secondRound = await replayTerminalRound(session, params, restartBaseline);
+        postRestartReplay = secondRound.replay;
+        const reason = secondRound.failureReason ?? outcomeUiFailure(await inspectOutcomeUi(session, signal), spec.outcome);
+        if (reason) failureReason = `Post-restart replay failed: ${reason}`;
+      } catch (err) {
+        if (isAbortError(err, signal)) throw err;
+        failureReason = `Post-restart replay failed: ${err instanceof Error ? err.message : String(err)}`;
+      }
+
+      // Keep the independent first-round control even when the second attempt fails.
+      idleComparedTicks = await verifyIdleControl(params, terminalControlTicks(spec, baselineTick, transitionTick, postRestartReplay));
     }
 
     // Drain any pending asset checks and trailing CDP error events before deciding
@@ -648,7 +698,8 @@ async function runSingleTerminalOutcomeProbe(params: TerminalProbeParams): Promi
     if (!signal?.aborted) {
       await session.drainPendingChecks?.().catch(() => {});
     }
-    await session.close();
+    await close();
+    signal?.throwIfAborted();
   }
 
   // Fold errors from the terminal window into the main runner so shell/page faults can NEVER be washed away.
@@ -673,7 +724,8 @@ async function runSingleTerminalOutcomeProbe(params: TerminalProbeParams): Promi
     restartedCleanly,
     ...(postRestartSeed !== undefined ? { postRestartSeed } : {}),
     ...(postRestartTickAfterReset !== undefined ? { postRestartTickAfterReset } : {}),
-    ...(postRestartAdvancedTick !== undefined ? { postRestartAdvancedTick } : {}),
+    ...(advanced ? { postRestartAdvancedTick: advanced.tick } : {}),
+    ...(postRestartReplay ? { postRestartReplay } : {}),
     ...(beforeScreenshotPath ? { beforeScreenshotPath } : {}),
     ...(beforeScreenshotSha256Hex ? { beforeScreenshotSha256Hex } : {}),
     ...(outcomeScreenshotPath ? { outcomeScreenshotPath } : {}),
@@ -742,13 +794,13 @@ export async function runTerminalPlaytestForViewport(params: {
   const allPassed = failedRuns.length === 0 && runs.length === params.terminalPlaytest.outcomes.length;
   const primaryRun = failedRuns[0] ?? runs[0];
   const message = allPassed
-    ? `${runs.length}/${runs.length} finite terminal outcome(s) reached with single dialog, clean restart, and 0 errors (${runs.map((r) => `${r.outcome}@t${r.transitionTick}`).join(", ")})`
+    ? `${runs.length}/${runs.length} finite terminal outcome(s) reached before and after restart with single dialog and 0 errors (${runs.map((r) => `${r.outcome}@t${r.transitionTick}/t${r.postRestartReplay?.endTick}`).join(", ")})`
     : failedRuns.map((r) => `[${r.outcome}] ${r.failureReason ?? "failed"}`).join(" | ");
 
   const assertion: AssertionResult = {
     id: "terminal_outcome_reachable",
     viewportId: params.viewport.id,
-    name: "Finite game reaches terminal outcome via real input, shows single outcome dialog, and restarts cleanly",
+    name: "Finite game reaches the declared outcome via real input before and after restart",
     mandatory: true,
     passed: allPassed,
     message,

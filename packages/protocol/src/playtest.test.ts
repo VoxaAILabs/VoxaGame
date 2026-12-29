@@ -632,6 +632,7 @@ describe("protocol playtest uiCraft canonical helpers & promotion gate", () => {
           outcome: "cleared",
           action: "Hold throttle across the checkered finish line",
           expected: "Cross finish line into cleared outcome dialog and restart cleanly",
+          metric: { name: "laps", equals: 1 },
           desktop: [{ type: "key", code: "KeyW", holdMs: 800 }],
           mobile: [{ type: "tap", at: { target: "touch-gas" }, holdMs: 800 }],
         },
@@ -683,7 +684,7 @@ describe("protocol playtest uiCraft canonical helpers & promotion gate", () => {
       seed: 42,
       sceneId: "circuit",
       baselineTick: 12,
-      idleComparedTicks: 54,
+      idleComparedTicks: 62,
       transitionTick: 54,
       reachedPhase: "cleared" as const,
       visibleOutcomeDialogCount: 1,
@@ -693,6 +694,13 @@ describe("protocol playtest uiCraft canonical helpers & promotion gate", () => {
       postRestartSeed: 42,
       postRestartTickAfterReset: 0,
       postRestartAdvancedTick: 18,
+      postRestartReplay: {
+        startTick: 18, inputTick: 20, endTick: 62, seed: 42, sceneId: "circuit", phase: "cleared" as const,
+        inputs: viewportId === "desktop"
+          ? [{ tick: 20, action: "key_down" as const, key: "KeyW" }]
+          : [{ tick: 20, action: "pointer_tap" as const, xRatio: 0.8, yRatio: 0.9 }],
+        metric: { name: "laps", before: 0, after: 1 }, newEvents: ["finish"],
+      },
       beforeScreenshotPath: `evidence/${viewportId}-before.png`,
       beforeScreenshotSha256Hex: HASH(1),
       outcomeScreenshotPath: `evidence/${viewportId}-outcome.png`,
@@ -754,6 +762,55 @@ describe("protocol playtest uiCraft canonical helpers & promotion gate", () => {
       wheelRotationEvidence: [makeValidWheelEv("desktop"), makeValidWheelEv("mobile")],
     });
     expect(evaluatePromotionGate(fullPassingEv, finiteProfile, expected)).toEqual({ promotable: true, reasons: [] });
+    const legacy = PlaytestEvidenceSchema.parse(fullPassingEv);
+    delete legacy.terminalEvidence![0]!.postRestartReplay;
+    expect(PlaytestEvidenceSchema.parse(legacy).promotable).toBe(true);
+    for (const profile of [finiteProfile, { ...finiteProfile, terminalPlaytest: endlessTerminal }]) {
+      const verdict = evaluatePromotionGate(legacy, profile, expected);
+      expect(verdict.promotable).toBe(false);
+      expect(verdict.reasons).toContain('Missing or invalid terminal outcome replay after restart for "cleared" on "desktop"');
+    }
+
+    const desktop = makeValidTerminalRun("desktop");
+    const mobile = makeValidTerminalRun("mobile");
+    for (const patch of [
+      { seed: 43 }, { sceneId: "other" }, { phase: "failed" }, { startTick: 17 }, { inputTick: 17 },
+      { endTick: 18 }, { inputs: [] }, { inputs: mobile.postRestartReplay.inputs },
+      { inputs: [{ tick: 20, action: "key_down", key: "KeyX" }] },
+      { inputs: [{ tick: 63, action: "key_down", key: "KeyW" }] },
+      { metric: { name: "laps", before: 1, after: 1 } }, { metric: { name: "laps", before: 0, after: 0 } },
+      { metric: { name: "other", before: 0, after: 1 } },
+    ]) {
+      const stale = PlaytestEvidenceSchema.parse({
+        ...fullPassingEv,
+        terminalEvidence: [{ ...desktop, postRestartReplay: { ...desktop.postRestartReplay, ...patch } }, mobile],
+      });
+      expect(evaluatePromotionGate(stale, finiteProfile, expected).promotable, JSON.stringify(patch)).toBe(false);
+    }
+    const shortIdle = { ...fullPassingEv, terminalEvidence: [{ ...desktop, idleComparedTicks: 54 }, mobile] };
+    expect(evaluatePromotionGate(shortIdle, finiteProfile, expected).reasons).toContain(
+      'Missing comparable idle control for terminal outcome on "desktop"');
+
+    // A setup starts a fresh comparison window on each round. Only the longer delta is required.
+    const prepared = PlaytestEvidenceSchema.parse(fullPassingEv);
+    if (prepared.terminalPlaytest?.kind !== "finite") throw Error("Expected a finite fixture");
+    const spec = prepared.terminalPlaytest.outcomes[0]!;
+    delete spec.metric;
+    spec.setup = { hookId: "near_finish" };
+    const preparedProfile = { ...finiteProfile, terminalPlaytest: prepared.terminalPlaytest };
+    for (const run of prepared.terminalEvidence!) {
+      run.setupHookUsed = "near_finish";
+      run.idleComparedTicks = 44;
+      delete run.postRestartReplay!.metric;
+    }
+    expect(evaluatePromotionGate(prepared, preparedProfile, expected)).toEqual({ promotable: true, reasons: [] });
+    prepared.terminalEvidence![1]!.idleComparedTicks = 43;
+    expect(evaluatePromotionGate(prepared, preparedProfile, expected).reasons).toContain(
+      'Missing comparable idle control for terminal outcome on "mobile"');
+    prepared.terminalEvidence![1]!.idleComparedTicks = 44;
+    prepared.terminalEvidence![1]!.postRestartReplay!.newEvents = [];
+    expect(evaluatePromotionGate(prepared, preparedProfile, expected).reasons).toContain(
+      'Missing terminal outcome metric or event change after restart on "mobile"');
     const repeatedFrame = {
       ...fullPassingEv,
       terminalEvidence: [

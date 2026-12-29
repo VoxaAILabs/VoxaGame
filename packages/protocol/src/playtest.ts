@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ExperienceReviewSchema } from "./experience-review.js";
+import { ExperienceReviewSchema, gesturePlan } from "./experience-review.js";
 import { SafeNonNegativeIntSchema } from "./artifact.js";
 import { assertSafeRelativePosixPath, canonicalJson, isValidSha256Hex } from "./codec.js";
 import {
@@ -9,6 +9,7 @@ import {
   TerminalOutcomeKindSchema,
   TerminalPlaytestSchema,
   type ExperienceProbe,
+  type TerminalOutcomeProbeSpec,
   type TerminalPlaytest,
 } from "./creative.js";
 import {
@@ -34,7 +35,7 @@ declare module "./engine.js" {
     visualGateMode?: VisualGateMode;
     /** Optional locked regression probes from design-constraints.json replayed on every required viewport. */
     regressionProbes?: readonly ExperienceProbe[];
-    /** Optional terminal reachability contract (`finite` requires real outcome + single dialog + clean restart; `endless` skips). */
+    /** Finite contracts require a real outcome before and after restart. Endless games skip this gate. */
     terminalPlaytest?: TerminalPlaytest;
     /** Enforce zero visible virtual touch controls on non-touch desktop viewports (defaults to true for Three.js delivery profiles). */
     enforceDesktopNoTouchControls?: boolean;
@@ -834,6 +835,23 @@ export const AssertionResultSchema = z.object({
 });
 export type AssertionResult = z.infer<typeof AssertionResultSchema>;
 
+const snapshotPhase = z.enum(["menu", "playing", "upgrade", "cleared", "failed", "paused"]);
+const snapshotMetric = z.union([z.number().finite(), z.string(), z.boolean()]);
+
+const TerminalReplayEvidenceSchema = z.object({
+  startTick: SafeNonNegativeIntSchema,
+  inputTick: SafeNonNegativeIntSchema,
+  endTick: SafeNonNegativeIntSchema,
+  seed: z.number().int().refine(Number.isSafeInteger),
+  sceneId: z.string().min(1),
+  phase: snapshotPhase,
+  // Only presses and contacts from the replay, excluding Start, Restart and releases.
+  inputs: z.array(InputTraceStepSchema).max(24),
+  metric: z.object({ name: z.string().min(1).max(80), before: snapshotMetric, after: snapshotMetric }).strict().optional(),
+  newEvents: z.array(z.string().min(1).max(160)).max(8),
+}).strict();
+export type TerminalReplayEvidence = z.infer<typeof TerminalReplayEvidenceSchema>;
+
 export const TerminalOutcomeRunEvidenceSchema = z.object({
   viewportId: ViewportIdSchema,
   outcome: TerminalOutcomeKindSchema,
@@ -851,6 +869,8 @@ export const TerminalOutcomeRunEvidenceSchema = z.object({
   postRestartSeed: z.number().int().refine(Number.isSafeInteger).optional(),
   postRestartTickAfterReset: SafeNonNegativeIntSchema.optional(),
   postRestartAdvancedTick: SafeNonNegativeIntSchema.optional(),
+  // Historical captures only measured the reset clock. Promotion requires a second result.
+  postRestartReplay: TerminalReplayEvidenceSchema.optional(),
   beforeScreenshotPath: z.string().min(1).max(200).optional(),
   beforeScreenshotSha256Hex: z.string().refine(isValidSha256Hex, "Invalid SHA-256 hex").optional(),
   outcomeScreenshotPath: z.string().min(1).max(200).optional(),
@@ -864,6 +884,50 @@ export const TerminalOutcomeRunEvidenceSchema = z.object({
   failureReason: z.string().max(400).optional(),
 }).strict();
 export type TerminalOutcomeRunEvidence = z.infer<typeof TerminalOutcomeRunEvidenceSchema>;
+
+function matchesTerminalInputs(spec: TerminalOutcomeProbeSpec, vp: ViewportPreset, replay: TerminalReplayEvidence) {
+  const { inputs, inputTick, endTick } = replay;
+  if (!inputs.length || inputs.some((input, i) =>
+    input.tick < (inputs[i - 1]?.tick ?? inputTick) || input.tick > endTick)) return false;
+  let offset = 0;
+  for (const step of spec[vp.id] ?? spec.mobile) {
+    const plan = gesturePlan(step, vp.hasTouch);
+    if (plan.kind === "wait") continue;
+    if (plan.kind === "pointer") {
+      const action = plan.segments.length ? "pointer_drag" : "pointer_tap";
+      for (let i = 0; i < plan.contacts.length; i++) {
+        if (inputs[offset++]?.action !== action) return false;
+      }
+    } else {
+      // Timed chords and modifiers can change the dispatch order within a chord.
+      const codes = new Set(plan.input.type === "key" ? [plan.input.code] : plan.input.codes);
+      while (codes.size) {
+        const input = inputs[offset++];
+        if (input?.action === "key_down") {
+          if (!codes.delete(input.key)) return false;
+        } else if (input?.action === "mouse_button" && input.down) {
+          if (!codes.delete(`Mouse${input.button[0]!.toUpperCase()}${input.button.slice(1)}`)) return false;
+        } else return false;
+      }
+    }
+  }
+  return offset === inputs.length;
+}
+
+function hasTerminalReplayDelta(spec: TerminalOutcomeProbeSpec, replay: TerminalReplayEvidence) {
+  if (!spec.metric) return !spec.setup || replay.newEvents.some(event => event.trim());
+  const { name, equals } = spec.metric;
+  const { metric } = replay;
+  return metric?.name === name && typeof metric.before === typeof equals &&
+    metric.before !== equals && metric.after === equals;
+}
+
+/** Setup establishes a new clock origin. Otherwise include all ticks since Start or Restart. */
+export function terminalControlTicks(spec: TerminalOutcomeProbeSpec, startTick: number, endTick: number,
+  replay?: TerminalReplayEvidence): number {
+  return Math.max(endTick - (spec.setup ? startTick : 0),
+    replay ? replay.endTick - (spec.setup ? replay.startTick : 0) : 0);
+}
 
 export const WheelRotationEvidenceSchema = z.object({
   viewportId: ViewportIdSchema,
@@ -1713,8 +1777,16 @@ export function evaluatePromotionGate(
               `Terminal evidence did not reach "${outcomeSpec.outcome}" via real simulation ticks on "${vp.id}"`,
             );
           }
-          const originTick = outcomeSpec.setup ? run.baselineTick : 0;
-          if ((run.idleComparedTicks ?? 0) < run.transitionTick - originTick) {
+          const replay = run.postRestartReplay;
+          if (!replay || replay.seed !== expected.seed || replay.sceneId !== expected.startSceneId ||
+              replay.startTick < (run.postRestartAdvancedTick ?? 0) || replay.inputTick < replay.startTick ||
+              replay.endTick <= replay.startTick || replay.phase !== outcomeSpec.outcome ||
+              !matchesTerminalInputs(outcomeSpec, vp, replay)) {
+            reasons.push(`Missing or invalid terminal outcome replay after restart for "${outcomeSpec.outcome}" on "${vp.id}"`);
+          } else if (!hasTerminalReplayDelta(outcomeSpec, replay)) {
+            reasons.push(`Missing terminal outcome metric or event change after restart on "${vp.id}"`);
+          }
+          if ((run.idleComparedTicks ?? 0) < terminalControlTicks(outcomeSpec, run.baselineTick, run.transitionTick, replay)) {
             reasons.push(`Missing comparable idle control for terminal outcome on "${vp.id}"`);
           }
           if (run.visibleOutcomeDialogCount !== 1 || !run.outcomeRestartClickable) {
@@ -1962,12 +2034,12 @@ export function evaluatePromotionGate(
  */
 export const GameSnapshotSchema = z.object({
   schemaVersion: z.literal(1),
-  phase: z.enum(["menu", "playing", "upgrade", "cleared", "failed", "paused"]),
+  phase: snapshotPhase,
   sceneId: z.string().min(1),
   tick: SafeNonNegativeIntSchema,
   elapsedSec: z.number().finite().nonnegative().optional(),
   seed: z.number().int().refine(Number.isSafeInteger),
-  metrics: z.record(z.union([z.number().finite(), z.string(), z.boolean()])),
+  metrics: z.record(snapshotMetric),
   recentEvents: z.array(z.string()),
   objects: z.array(StableObjectRefSchema),
 });

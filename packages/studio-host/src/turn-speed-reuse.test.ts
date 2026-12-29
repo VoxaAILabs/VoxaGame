@@ -881,7 +881,7 @@ async function createFighting3ViewportCandidateFixture(opts?: {
 }
 
 describe("relocateVerifiedPlaytestEvidence uiCraft & layout full relocation + fail-closed invariants", () => {
-  it("relocates the three terminal checkpoint references and rejects a tampered restart frame", async () => {
+  it("preserves the restart replay across relocation and rejects missing proof or a tampered frame", async () => {
     const fixture = await createFighting3ViewportCandidateFixture();
     const evidence = fixture.cached.evidence;
     const writeTerminalPng = async (phase: string, index: number) => {
@@ -889,34 +889,61 @@ describe("relocateVerifiedPlaytestEvidence uiCraft & layout full relocation + fa
       const bytes = makeDistinctPng(index);
       await writeFile(path.join(fixture.tempEvDir, file), bytes);
       const relative = path.relative(fixture.tempBaseDir, path.join(fixture.tempEvDir, file)).split(path.sep).join("/");
-      return { file, relative, sha: sha256Hex(bytes) };
+      return { relative, sha: sha256Hex(bytes) };
     };
-    const [before, outcome, restart] = await Promise.all([
-      writeTerminalPng("before", 100), writeTerminalPng("outcome", 101), writeTerminalPng("restart", 102),
-    ]);
-    evidence.contactSheetPaths.push(before.relative, outcome.relative, restart.relative);
-    evidence.terminalEvidence = [{
-      viewportId: "desktop", outcome: "cleared", seed: evidence.seed, sceneId: evidence.startSceneId,
-      baselineTick: 1, transitionTick: 10, reachedPhase: "cleared", idleComparedTicks: 10,
-      visibleOutcomeDialogCount: 1, outcomeOwner: "shell", outcomeRestartClickable: true,
-      restartedCleanly: true, postRestartSeed: evidence.seed, postRestartTickAfterReset: 1,
-      postRestartAdvancedTick: 4, consoleErrorCount: 0, pageErrorCount: 0, passed: true,
-      beforeScreenshotPath: before.relative, beforeScreenshotSha256Hex: before.sha,
-      outcomeScreenshotPath: outcome.relative, outcomeScreenshotSha256Hex: outcome.sha,
-      postRestartScreenshotPath: restart.relative, postRestartScreenshotSha256Hex: restart.sha,
-    }];
+    evidence.terminalPlaytest = { kind: "finite", requireRestartAfterOutcome: true, outcomes: [{
+      outcome: "cleared", action: "Finish", expected: "Round won", metric: { name: "wins", equals: 1 },
+      desktop: [{ type: "key", code: "KeyW" }], mobile: [{ type: "tap", at: { x: 0.5, y: 0.5 } }],
+    }] };
+    const profile = { ...fixture.profile, terminalPlaytest: evidence.terminalPlaytest };
+    evidence.terminalEvidence = [];
+    for (const [index, vp] of profile.viewports.entries()) {
+      const [before, outcome, restart] = await Promise.all([
+        writeTerminalPng(vp.id + "-before", 100 + index * 3), writeTerminalPng(vp.id + "-outcome", 101 + index * 3),
+        writeTerminalPng(vp.id + "-restart", 102 + index * 3),
+      ]);
+      evidence.contactSheetPaths.push(before.relative, outcome.relative, restart.relative);
+      evidence.assertions.push({
+        id: "terminal_outcome_reachable", name: "Finish", viewportId: vp.id, mandatory: true, passed: true,
+        screenshotPath: outcome.relative, screenshotSha256Hex: outcome.sha,
+      });
+      evidence.terminalEvidence.push({
+        viewportId: vp.id, outcome: "cleared", seed: evidence.seed, sceneId: evidence.startSceneId,
+        baselineTick: 1, transitionTick: 10, reachedPhase: "cleared", idleComparedTicks: 12,
+        visibleOutcomeDialogCount: 1, outcomeOwner: "shell", outcomeRestartClickable: true,
+        restartedCleanly: true, postRestartSeed: evidence.seed, postRestartTickAfterReset: 1,
+        postRestartAdvancedTick: 4, consoleErrorCount: 0, pageErrorCount: 0, passed: true,
+        postRestartReplay: {
+          startTick: 4, inputTick: 5, endTick: 12, seed: evidence.seed, sceneId: evidence.startSceneId, phase: "cleared",
+          inputs: [vp.hasTouch ? { tick: 5, action: "pointer_tap", xRatio: 0.5, yRatio: 0.5 }
+            : { tick: 5, action: "key_down", key: "KeyW" }],
+          metric: { name: "wins", before: 0, after: 1 }, newEvents: [],
+        },
+        beforeScreenshotPath: before.relative, beforeScreenshotSha256Hex: before.sha,
+        outcomeScreenshotPath: outcome.relative, outcomeScreenshotSha256Hex: outcome.sha,
+        postRestartScreenshotPath: restart.relative, postRestartScreenshotSha256Hex: restart.sha,
+      });
+    }
+    const cached = { ...fixture.cached, profileFingerprint: canonicalProfileFingerprint(profile) };
     const target = await makeTempDir("pm-cas-terminal-");
-    const relocated = await relocateVerifiedPlaytestEvidence(fixture.cached, path.join(target, "evidence", "verified"), target);
+    const relocated = await relocateVerifiedPlaytestEvidence(cached, path.join(target, "evidence", "verified"), target);
     const run = relocated?.terminalEvidence?.[0];
     expect(run).toMatchObject({
-      beforeScreenshotPath: `evidence/verified/${before.file}`,
-      outcomeScreenshotPath: `evidence/verified/${outcome.file}`,
-      postRestartScreenshotPath: `evidence/verified/${restart.file}`,
+      beforeScreenshotPath: "evidence/verified/terminal-desktop-before.png",
+      outcomeScreenshotPath: "evidence/verified/terminal-desktop-outcome.png",
+      postRestartScreenshotPath: "evidence/verified/terminal-desktop-restart.png",
+      postRestartReplay: evidence.terminalEvidence[0]!.postRestartReplay,
     });
-    expect(sha256Hex(await readFile(path.join(target, run!.postRestartScreenshotPath!)))).toBe(restart.sha);
-    await writeFile(path.join(fixture.tempEvDir, restart.file), makeDistinctPng(200));
+    expect(evaluatePromotionGate(relocated!, profile, cached)).toEqual({ promotable: true, reasons: [] });
+    const legacy = PlaytestEvidenceSchema.parse(relocated);
+    delete legacy.terminalEvidence![1]!.postRestartReplay;
+    expect(evaluatePromotionGate(legacy, profile, cached).reasons).toContain(
+      'Missing or invalid terminal outcome replay after restart for "cleared" on "mobile"');
+    expect(sha256Hex(await readFile(path.join(target, run!.postRestartScreenshotPath!))))
+      .toBe(evidence.terminalEvidence[0]!.postRestartScreenshotSha256Hex);
+    await writeFile(path.join(fixture.tempEvDir, "terminal-desktop-restart.png"), makeDistinctPng(200));
     const rejectedDir = path.join(target, "evidence", "rejected");
-    expect(await relocateVerifiedPlaytestEvidence(fixture.cached, rejectedDir, target)).toBeNull();
+    expect(await relocateVerifiedPlaytestEvidence(cached, rejectedDir, target)).toBeNull();
     expect(existsSync(rejectedDir)).toBe(false);
   });
 
