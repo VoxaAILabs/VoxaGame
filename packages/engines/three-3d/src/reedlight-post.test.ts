@@ -21,6 +21,41 @@ it("Reedlight Post holds both grips through catch, drive, finish, recovery and f
   } finally {
     textures.mockRestore();
   }
+  const piece = (name: string) => skiff.pilot.getObjectByName(name) as T.Mesh;
+  const head = piece("Pelt").parent!;
+  // Bound the full ear rotation in head space, including all intermediate
+  // twitch angles. The common head transform cannot close this gap.
+  const capFloor = Math.min(...["Crown", "Badge"].map(name => {
+    const mesh = piece(name);
+    expect(mesh.parent).toBe(head);
+    mesh.updateMatrix();
+    return new T.Box3().setFromBufferAttribute(mesh.geometry.getAttribute("position") as T.BufferAttribute)
+      .applyMatrix4(mesh.matrix).min.y;
+  }));
+  const clearance = ["EarL", "EarR"].map(name => {
+    const ear = piece(name);
+    expect(ear.parent).toBe(head);
+    expect(ear.rotation.order).toBe("YXZ");
+    expect(ear.rotation.z).toBe(0);
+    const pos = ear.geometry.getAttribute("position");
+    let radius = 0;
+    for (let i = 0; i < pos.count; i++) {
+      radius = Math.max(radius, Math.hypot(pos.getY(i) * ear.scale.y, pos.getZ(i) * ear.scale.z));
+    }
+    return capFloor - ear.position.y - radius;
+  });
+  expect(Math.min(...clearance)).toBeGreaterThan(0.005);
+  const arms = skiff.deck.children.filter(o => o.name === "Foreleg") as T.Mesh[];
+  expect(arms).toHaveLength(2);
+  for (const arm of arms) {
+    const mat = arm.material as T.MeshStandardMaterial;
+    expect(mat).toBe(piece("Coat").material);
+    expect(mat.map && mat.normalMap && mat.roughnessMap).toBeInstanceOf(T.Texture);
+    const uv = arm.geometry.getAttribute("uv");
+    const bounds = new T.Box2().setFromPoints(Array.from({ length: uv.count }, (_, i) => new T.Vector2(uv.getX(i), uv.getY(i))));
+    expect(bounds.max.x - bounds.min.x).toBeGreaterThan(0.4);
+    expect(bounds.max.y - bounds.min.y).toBeGreaterThan(0.8);
+  }
   const run = createRun(42, "main", "playing");
   const a = new T.Vector3(),
     b = new T.Vector3(),
@@ -88,7 +123,7 @@ it("Reedlight Post holds both grips through catch, drive, finish, recovery and f
   expect(maxGap).toBeLessThan(1e-9);
   expect(minHull).toBeGreaterThan(0.057);
   expect(minBody).toBeGreaterThan(0.01);
-  console.info({ maxGap, minHull, minBody, wet, dry });
+  console.info({ maxGap, minHull, minBody, wet, dry, earClearance: clearance });
 }, 20000);
 
 it.each([[1000 / 120], [11, 13.7]])("Reedlight Post interpolates independent spring and stroke poses at %f ms", (...intervals) => {

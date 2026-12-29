@@ -302,8 +302,10 @@ def bake():
     scene.render.engine = "CYCLES"
     scene.cycles.samples = 48
     obj = parts["Pelt"].obj
+    # The captain folds the ears down at runtime. A fixed ear shadow would
+    # leave two dark marks at the bare-headed passengers' ear positions.
     for key, part in parts.items():
-        part.obj.hide_render = key in ("Mitt", "Dispatch", "Crown", "Badge") or part.finish == "Hair"
+        part.obj.hide_render = key in ("Mitt", "Dispatch", "Crown", "Badge", "EarL", "EarR") or part.finish == "Hair"
     bpy.context.view_layer.objects.active = obj
     obj.select_set(True)
     skin = materials["Face"]

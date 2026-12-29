@@ -4,11 +4,12 @@ import { DECK_PILE, RIDER_STOPS, riderScale } from "./stack.ts";
 import { clamp, type Run } from "./state.ts";
 
 export type LoadRider = () => Promise<{ scene: T.Group }>;
+export type RiderMaps = Record<"honey" | "bristle" | "shade", string>;
 type Skiff = ReturnType<typeof buildSkiff>;
 
-async function wardrobe(load: LoadRider) {
+async function wardrobe(load: LoadRider, maps?: RiderMaps) {
   const loader = new T.TextureLoader();
-  const texture = (name: string) => loader.loadAsync("./assets/models/" + name + ".webp");
+  const texture = (name: keyof RiderMaps) => loader.loadAsync(maps?.[name] ?? "./assets/models/" + name + ".webp");
   const [{ scene }, map, normalMap, packed] = await Promise.all([
     load(),
     texture("honey"),
@@ -60,7 +61,7 @@ async function wardrobe(load: LoadRider) {
     });
   const finishes: Record<string, T.Material> = {
     Face: fur({ map, normalMap, normalScale: new T.Vector2(0.56, 0.56), aoMap: packed, roughnessMap: packed }),
-    Wool: fur({ normalMap, normalScale: new T.Vector2(0.31, 0.31) }),
+    Wool: fur({ map, normalMap, normalScale: new T.Vector2(0.31, 0.31), roughnessMap: packed }),
     Hair: fur({ roughness: 1 }),
     Hide: skin(0.71),
     Knit: cloth(0.87),
@@ -114,7 +115,19 @@ function dress(kit: Kit, id: number, software: boolean) {
       else {
         mesh.position.sub(head.position);
         head.add(mesh);
-        if (name.startsWith("Ear")) ears.push(mesh);
+        if (name.startsWith("Ear")) {
+          // The captain folds each ear beneath the band. Passengers keep
+          // the full upright shell and the same independent twitch pivot.
+          if (captain) {
+            const side = Math.sign(mesh.position.x);
+            mesh.position.x += side * 0.031;
+            mesh.position.y -= 0.123;
+            mesh.rotation.set(0, -side * 0.46, 0, "YXZ");
+            mesh.scale.y = 0.72;
+          }
+          ears.push(mesh);
+        }
+        if (name === "Crown" || name === "Badge") mesh.position.y += 0.009;
         if (finish === "Glass" || finish === "Spark") eyes.push(mesh);
       }
     }
@@ -145,24 +158,33 @@ function bindArm(skiff: Skiff, oar: Skiff["oars"][number], kit: Kit) {
   hand.castShadow = hand.receiveShadow = true;
   oar.grip.add(hand);
   const bands = 14,
-    sides = 16,
+    sides = 20,
+    stride = sides + 1,
+    uv: number[] = [],
     indices: number[] = [],
     colors: number[] = [];
-  const pos = new T.BufferAttribute(new Float32Array((bands + 1) * sides * 3), 3).setUsage(T.DynamicDrawUsage);
+  const pos = new T.BufferAttribute(new Float32Array((bands + 1) * stride * 3), 3).setUsage(T.DynamicDrawUsage);
   const g = new T.BufferGeometry();
   for (let i = 0; i <= bands; i++) {
-    const c = new T.Color("#bf743d").lerp(new T.Color("#8c472b"), (i / bands) ** 3);
-    for (let j = 0; j < sides; j++) {
+    const t = i / bands;
+    const c = new T.Color("#be763d").lerp(new T.Color("#934929"), t ** 3);
+    for (let j = 0; j <= sides; j++) {
+      // Run the coat grain from shoulder to wrist. Split the UV seam on
+      // the inside so each ring wraps without stretching its final face.
+      uv.push(0.27 + 0.46 * t, 0.05 + 0.9 * (j / sides));
       colors.push(c.r, c.g, c.b);
-      const a = i * sides + j,
-        b = i * sides + ((j + 1) % sides);
-      if (i) indices.push(a - sides, b - sides, a, b - sides, b, a);
+      const a = i * stride + j;
+      if (i && j) indices.push(a - stride - 1, a - stride, a - 1, a - stride, a, a - 1);
     }
   }
+  const normals = new T.BufferAttribute(new Float32Array(pos.array.length), 3).setUsage(T.DynamicDrawUsage);
   g.setAttribute("position", pos);
+  g.setAttribute("normal", normals);
+  g.setAttribute("uv", new T.Float32BufferAttribute(uv, 2));
   g.setAttribute("color", new T.Float32BufferAttribute(colors, 3));
   g.setIndex(indices);
   const arm = new T.Mesh(g, kit.finishes.Wool);
+  arm.name = "Foreleg";
   arm.frustumCulled = false;
   arm.castShadow = arm.receiveShadow = true;
   skiff.deck.add(arm);
@@ -171,9 +193,13 @@ function bindArm(skiff: Skiff, oar: Skiff["oars"][number], kit: Kit) {
     axis = new T.Vector3(),
     cross = new T.Vector3(),
     up = new T.Vector3(0, 1, 0),
-    dir = new T.Vector3();
+    dir = new T.Vector3(),
+    radial = new T.Vector3(),
+    chest = new T.Vector3(),
+    shoulder = new T.Vector3();
   return () => {
     const { side, grip, group } = oar;
+    chest.set(0, 0.296, 0.059).applyMatrix4(skiff.pilot.matrix);
     curve.v0.set(-side * 0.244, 0.273, -0.087).applyMatrix4(skiff.pilot.matrix);
     curve.v2.set(0, 0.033, -0.047).add(grip.position).applyMatrix4(group.matrix);
     curve.v1.lerpVectors(curve.v0, curve.v2, 0.47);
@@ -185,29 +211,32 @@ function bindArm(skiff: Skiff, oar: Skiff["oars"][number], kit: Kit) {
       curve.getTangent(t, dir);
       axis.crossVectors(up, dir).normalize();
       cross.crossVectors(dir, axis);
+      const root = 1 - T.MathUtils.smoothstep(t, 0.04, 0.41);
       const radius = 0.115 - 0.049 * t + 0.017 * Math.sin(t * Math.PI);
-      for (let j = 0; j < sides; j++) {
-        const a = (2 * Math.PI * j) / sides;
-        const x = radius * Math.cos(a),
-          y = radius * Math.sin(a);
-        pos.setXYZ(
-          i * sides + j,
-          centre.x + x * axis.x + y * cross.x,
-          centre.y + x * axis.y + y * cross.y,
-          centre.z + x * axis.z + y * cross.z,
-        );
+      for (let j = 0; j <= sides; j++) {
+        const a = (2 * Math.PI * j) / sides + (side > 0 ? Math.PI : 0);
+        radial.copy(axis).multiplyScalar(Math.cos(a)).addScaledVector(cross, Math.sin(a));
+        const k = i * stride + j;
+        const x = centre.x + radius * radial.x;
+        const y = centre.y + radius * radial.y;
+        const z = centre.z + radius * radial.z;
+        pos.setXYZ(k, x, y, z);
+        // Round the root into the chest and share normals across the seam.
+        shoulder.set(x, y, z).sub(chest).normalize();
+        radial.lerp(shoulder, root).normalize();
+        normals.setXYZ(k, radial.x, radial.y, radial.z);
       }
     }
     pos.needsUpdate = true;
-    g.computeVertexNormals();
+    normals.needsUpdate = true;
   };
 }
 
-export function createCapys(scene: T.Scene, skiff: Skiff, software: boolean, load: LoadRider) {
+export function createCapys(scene: T.Scene, skiff: Skiff, software: boolean, load: LoadRider, maps?: RiderMaps) {
   const riders: ReturnType<typeof dress>[] = [];
   let driver: ReturnType<typeof dress> | undefined;
   let arms: Array<() => void> = [];
-  const ready = wardrobe(load).then((kit) => {
+  const ready = wardrobe(load, maps).then((kit) => {
     driver = dress(kit, -1, software);
     skiff.pilot.add(driver.body);
     arms = skiff.oars.map((oar) => bindArm(skiff, oar, kit));

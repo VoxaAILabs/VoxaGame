@@ -6,7 +6,7 @@ import {
 } from "@pressmake/three-runtime/live-art-recipe";
 import type { BoundArtRecipe } from "@pressmake/three-runtime/look-spec-adapter";
 import { buildSkiff } from "./boat.ts";
-import { createCapys, type LoadRider } from "./capy.ts";
+import { createCapys, type LoadRider, type RiderMaps } from "./capy.ts";
 import { buildRiver } from "./scenery.ts";
 import { STEP, type Run, type Tuning } from "./state.ts";
 import { PIER, SHORE, WATER_LEVEL, inWater } from "./river.ts";
@@ -213,7 +213,7 @@ function environment(renderer: T.WebGLRenderer): T.WebGLRenderTarget {
   return radiance;
 }
 
-export function createView(stage: HTMLElement, loadRider: LoadRider): View {
+export function createView(stage: HTMLElement, loadRider: LoadRider, maps?: RiderMaps): View {
   const canvas=document.createElement("canvas");
   const context=canvas.getContext("webgl2",{ alpha:false, antialias:false, powerPreference:"high-performance" });
   if(!context) return canvasFallback(stage,document.createElement("canvas"));
@@ -236,7 +236,7 @@ export function createView(stage: HTMLElement, loadRider: LoadRider): View {
   }
   const water=softwareRasterizer ? new SoftwareRiverSurface(renderer,scene) : new RiverSurface(renderer,bed,scene);
   const skiff=buildSkiff(scene,scenery.timber,scenery.rail);
-  const capys=createCapys(scene,skiff,softwareRasterizer,loadRider);
+  const capys=createCapys(scene,skiff,softwareRasterizer,loadRider,maps);
   const splashes=spray(scene,water);
   const flecks = new T.InstancedMesh(new T.PlaneGeometry(0.081, 0.128), new T.MeshBasicMaterial({ side: T.DoubleSide }), 58);
   const fleck = new T.Object3D();

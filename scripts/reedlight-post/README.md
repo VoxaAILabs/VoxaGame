@@ -15,9 +15,10 @@ pnpm exec vitest run packages/engines/three-3d/src/reedlight-post.test.ts
 
 The script writes the Meshopt GLB and three WebP textures to the template's
 assets/models folder and updates the capybara slot hash. Cycles bakes facial
-occlusion on the assembled head without the cap or letter so the passengers
-can share the same shading. The red channel of shade.webp holds occlusion
-and green holds roughness. Bristle supplies tangent normals and honey
+occlusion on the assembled head without the cap, the letter or the
+articulated ears so the two ear positions share the same shading. The red
+channel of shade.webp holds occlusion and green holds roughness. Bristle
+supplies tangent normals and honey
 modulates the underlying vertex tint. The surface and grooming helpers are
 adapted from scripts/citrus-circuit/paddock.py.
 
@@ -26,6 +27,12 @@ The captain faces the stern when rowing. Keep the eye, ear and head pivots
 intact. Mitt curls around the local X axis through its origin. Both grips
 use copies of this mesh on their oar frames. Only the blades feather. The
 sleeves deform between shoulder and palm independently of the grip.
+
+The Web instant preview uses the same scene and pose interpolation. Its Vite
+plugin expands Meshopt at build time because the Create portal does not
+permit WebAssembly compilation. The lazy river chunk contains the gzipped
+GLB and the three WebP maps. The sealed game retains the original Meshopt
+payload and loads its textures from local asset paths.
 
 After changing shipped bytes, follow scripts/web-studio/official-templates.md
 to refresh the official version and digest and exercise both feed profiles.

@@ -93,7 +93,7 @@ export function createReedlightWaterStyle(): {
         float amber=exp(-dot(rlLight*vec2(5.,2.8),rlLight*vec2(5.,2.8)));
         color += vec3(1.48,.48,.108)*amber*(.37+.76*lace);
         float sparkle=pow(max(0.,dot(N,normalize(V+uLight))),69.);
-        color+=vec3(.46,.33,.21)*sparkle*smoothstep(.65,.93,grain)*lace;
+        color+=vec3(.38,.29,.19)*sparkle*smoothstep(.55,.96,grain)*(.18+.68*lace);
         bladeFoam*=2.18;
         wake*=1.68;
         float rlMove = smoothstep(.5, 3.8, abs(uRlBoatSpeed));

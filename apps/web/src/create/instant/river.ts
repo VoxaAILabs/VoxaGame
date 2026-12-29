@@ -1,24 +1,23 @@
 import { loseCanvasWebGLContext } from "@pressmake/game-sdk/voxa-play";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { createView } from "../../../../../packages/engines/three-3d/templates/reedlight-post/src/game/view.js";
-import { createRun, tickRun, lerp, SCENE, STEP, type Pose } from "../../../../../packages/engines/three-3d/templates/reedlight-post/src/game/state.js";
+import { createRun, tickRun, capturePose, interpolatePose, SCENE, STEP } from "../../../../../packages/engines/three-3d/templates/reedlight-post/src/game/state.js";
 import { defaultBoat } from "./catalog.js";
 import capybara from "../../../../../packages/engines/three-3d/templates/reedlight-post/assets/models/capybara.glb?inline";
+import honey from "../../../../../packages/engines/three-3d/templates/reedlight-post/assets/models/honey.webp?inline";
+import bristle from "../../../../../packages/engines/three-3d/templates/reedlight-post/assets/models/bristle.webp?inline";
+import shade from "../../../../../packages/engines/three-3d/templates/reedlight-post/assets/models/shade.webp?inline";
 import { RecentPlay } from "@pressmake/game-sdk/recent-play";
 import type { SceneBindings, Stage } from "./controls.js";
 
-async function modelBytes(signal: AbortSignal) {
-  // Production keeps the model inside the lazy chunk. The development
-  // server may return a same-origin module asset URL instead.
-  if (capybara.startsWith("data:")) {
-    const raw = atob(capybara.slice(capybara.indexOf(",") + 1));
-    const bytes = new Uint8Array(raw.length);
-    for (let i = 0; i < bytes.length; i++) bytes[i] = raw.charCodeAt(i);
-    return bytes.buffer;
-  }
-  const res = await fetch(capybara, { signal, mode: "same-origin", credentials: "omit" });
-  if (!res.ok) throw new Error("Model unavailable");
-  return res.arrayBuffer();
+async function modelBytes() {
+  // The Vite plugin expands Meshopt outside the browser. Keep the inline
+  // payload compressed over the wire without requiring a WASM decoder.
+  const raw = atob(capybara.slice(capybara.indexOf(",") + 1));
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < bytes.length; i++) bytes[i] = raw.charCodeAt(i);
+  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
+  return new Response(stream).arrayBuffer();
 }
 
 export async function mount(opts: SceneBindings): Promise<Stage> {
@@ -26,15 +25,15 @@ export async function mount(opts: SceneBindings): Promise<Stage> {
   signal.throwIfAborted();
   const zh = sample.locale === "zh-CN";
   const view = createView(node, async () => {
-    const model = await modelBytes(signal);
+    const model = await modelBytes();
     signal.throwIfAborted();
     return new GLTFLoader().parseAsync(model, "");
-  });
+  }, { honey, bristle, shade });
   view.setLocale(zh ? "zh-CN" : "en");
   const tuning = { ...defaultBoat, paddlePower: opts.initial };
   const initial = () => createRun(42, SCENE, "playing");
   let run = initial();
-  const prev: Pose = { ...run }, pose: Pose = { ...run };
+  const prev = initial(), pose = initial();
   const example = Array.from({ length: 143 }, (_, n) => ({ gas: n < 103 ? 1 : 0, steer: n >= 43 && n < 77 ? 1 : 0 }));
   let peakSpeed = 0;
   const tape = new RecentPlay<typeof run, typeof example[number]>(1 / STEP, source => {
@@ -73,7 +72,7 @@ export async function mount(opts: SceneBindings): Promise<Stage> {
       if (tape.take !== priorTake) opts.recorded();
       const before = run.pile.order.length;
       const wasReplay = tape.playing;
-      Object.assign(prev, run);
+      capturePose(prev, run);
       tickRun(run, input, tuning);
       if (wasReplay) peakSpeed = Math.max(peakSpeed, Math.abs(run.speed));
       elapsed -= STEP;
@@ -89,8 +88,8 @@ export async function mount(opts: SceneBindings): Promise<Stage> {
       if (wasReplay && run.lastContactTick === run.tick) feedback(zh ? "碰到障碍了，试试轻划。" : "Bumped into something. Paddle gently.");
     }
     const alpha = run.phase === "playing" ? elapsed / STEP : 1;
-    for (const key of ["x", "z", "yaw", "speed", "turn"] as const) pose[key] = lerp(prev[key], run[key], alpha);
-    view.render(run, pose, dt, tuning);
+    interpolatePose(pose, prev, run, alpha);
+    view.render(pose, dt, tuning);
     stats((zh ? "乘客 " : "Aboard ") + run.pile.order.length + " / " + run.pile.riders.length + " · " + Math.abs(run.speed).toFixed(1) + " m/s");
     frame = requestAnimationFrame(render);
   }
@@ -98,7 +97,7 @@ export async function mount(opts: SceneBindings): Promise<Stage> {
   function restore(state: typeof run) {
     controls.clear();
     run = state;
-    Object.assign(prev, run);
+    capturePose(prev, run);
     elapsed = prior = 0;
     view.reset();
   }
