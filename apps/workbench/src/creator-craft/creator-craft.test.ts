@@ -194,6 +194,19 @@ describe("Wave 1B creator-craft pure-DOM helpers & stylesheet contract", () => {
     expect(css).toMatch(/\.stage-more-popover button:disabled\s*\{[^}]*opacity: 0\.42;[^}]*cursor: default/);
   });
 
+  it("keeps the light runtime count and error label readable on the open More surface", async () => {
+    const css = await readFile(new URL("./creator-craft.css", import.meta.url), "utf8");
+    const foreground = css.match(/\[data-theme="light"\] \.console-badge\.err,\s*\[data-theme="light"\] \.console-entry\.level-error \.console-level-tag\s*\{\s*color: #(\w{6});/)?.[1];
+    expect(foreground).toBeDefined();
+    const luminance = (hex: string) => [0.2126, 0.7152, 0.0722].reduce((sum, weight, i) => {
+      const channel = parseInt(hex.slice(i * 2, i * 2 + 2), 16) / 255;
+      return sum + weight * (channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4);
+    }, 0);
+    for (const surface of ["d6d7d7", "f5f5f4"]) {
+      expect((luminance(surface) + 0.05) / (luminance(foreground!) + 0.05)).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
   it("declares Apple Craft dark elevation tokens, frosted glass bars, and light theme parity in creator-craft.css", async () => {
     const css = await readFile(new URL("./creator-craft.css", import.meta.url), "utf8");
     expect(css).toContain("--pm-app: #0b0c0f;");

@@ -17,6 +17,7 @@ import {
 } from "./markdown.js";
 import { createWorkbenchState } from "./state.js";
 import { createStreamView } from "./stream-view.js";
+import { createTurnController } from "./turns.js";
 import type { StudioProjectSnapshot } from "./types.js";
 import {
   WELCOME_ORIGINAL_DRAFT_TTL_MS,
@@ -314,6 +315,73 @@ describe("Lane F — Workbench browser-safe local-path sanitization & streaming 
   afterEach(() => {
     setActiveWorkbenchLocale(null);
     vi.unstubAllGlobals();
+  });
+
+  it("waits for this turn's events before advancing the phase and preserves explicit initial phases", async () => {
+    setActiveWorkbenchLocale("en-US");
+    vi.stubGlobal("window", { setInterval, clearInterval });
+    const state = createWorkbenchState();
+    const identity = { projectId: "rooftops", projectSessionId: "session" };
+    state.project.snapshot = makeSnapshot({ ...identity, previewRev: null });
+    const submit = deferred<{ workspaceConflict: object }>();
+    const submitAgentTurn = vi.fn(() => submit.promise);
+    let receive!: (message: unknown) => void;
+    const dom = new Proxy({} as Record<string, FakeNode>, {
+      get: (target, key: string) => target[key] ??= new FakeNode("div", key),
+    });
+    const turns = createTurnController({
+      state, dom,
+      desktop: { submitAgentTurn, onStudioEvent: (cb: typeof receive) => { receive = cb; } },
+      stage: { getCurrentPreview: () => null, getAbState: () => null },
+      shell: {
+        isAnyWriteRunning: () => state.turn.isMutatingTurn, isSyncPendingSnapshot: () => false,
+        isCurrentWorkspaceRevision: () => true, updateStatusChrome: vi.fn(),
+      },
+      settings: { isAiReady: () => true, t: (key: string) => key },
+      tuning: { renderTuningPanel: vi.fn() }, assets: { renderAssetsPanel: vi.fn() },
+      preview: { hasUsableStageBox: () => false },
+      stream: { renderStream: vi.fn(), renderLiveStream: vi.fn(), expandLiveTimeline: vi.fn() },
+    } as never);
+    turns.bindEvents();
+    const running = turns.runAiAgentTurn("Add a jump", { turnToken: "current" });
+    try {
+      expect(submitAgentTurn).toHaveBeenCalledOnce();
+      expect(state.turn.activeTurnPhase).toBe("Getting ready");
+      expect(state.turn.liveTimeline[0]?.label).toBe("Getting ready");
+      const emit = (turnToken: string, type: string) => receive({ ...identity, turnToken, event: { type } });
+      emit("previous", "turn_started");
+      emit("previous", "build_started");
+      expect(state.turn.activeTurnPhase).toBe("Getting ready");
+      expect(state.turn.reportedSteps).toBe(0);
+      expect(state.turn.liveTokens).toBe(0);
+      emit("current", "turn_started");
+      expect(state.turn.activeTurnPhase).toBe("Preparing update");
+      emit("current", "build_started");
+      expect(state.turn.activeTurnPhase).toBe("Building game");
+      const receipt = {
+        jobId: "progress", depthMode: "auto-refine" as const, hasOwner: true, stepCount: 42, totalTokens: 1_200_000,
+        elapsedMs: 408_000, estimatedCostUsd: 0, paused: false, resumable: true,
+        stageReceipts: [], activeAssetJobs: [], unmetRequirements: [],
+      };
+      turns.applyExternalStageProgress(receipt, "previous");
+      expect(state.turn.reportedSteps).toBe(0);
+      turns.applyExternalStageProgress(receipt, "current");
+      expect(state.turn.reportedSteps).toBe(42);
+      expect(state.turn.liveTokens).toBe(1_200_000);
+    } finally {
+      submit.resolve({ workspaceConflict: {} });
+      await running;
+    }
+    const initialPhases: Array<[Parameters<typeof turns.runAiAgentTurn>[1], string]> = [
+      [{ initialPhaseLabel: "Understanding your idea" }, "Understanding your idea"],
+      [{ resumeFromCandidateSourceRev: "failed" }, "Resuming targeted repair"],
+      [{ resumeFromCandidateSourceRev: "failed", authorizedRuleChangeIds: ["jump"] }, "Continuing verification"],
+    ];
+    for (const [options, phase] of initialPhases) {
+      const custom = turns.runAiAgentTurn("A new game", options);
+      expect(state.turn.activeTurnPhase).toBe(phase);
+      await custom;
+    }
   });
 
   it("strips file:// URLs, POSIX/staging paths, Windows drive/UNC paths, URL-encoded paths, and truncated tails while preserving https:// and project-relative references", () => {

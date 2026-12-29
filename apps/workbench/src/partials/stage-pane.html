@@ -39,6 +39,7 @@
       </button>
     </div>
     <div class="stage-more-sep" aria-hidden="true" data-dev-only="true"></div>
+    <button class="quiet-btn hidden" id="btn-runtime-issues" type="button" aria-controls="stage-console-drawer" aria-expanded="false"></button>
     <button class="quiet-btn console-toggle-btn" id="btn-console-toggle" data-dev-only="true" type="button" title="查看游戏运行日志或把报错一键发给 AI 修复" data-i18n-title="stage.consoleTitle">
       <span data-i18n="stage.console">控制台</span>
       <span class="console-badge err hidden" id="console-err-badge">0</span>
@@ -311,8 +312,10 @@
     </div>
 
     <!-- M5 Collapsible Live Runtime Console / JS Error Drawer -->
-    <div class="stage-console-drawer hidden" id="stage-console-drawer">
+    <div class="stage-console-drawer hidden" id="stage-console-drawer" tabindex="-1" role="region" data-i18n-aria-label="stage.console">
+      <div class="console-summary" id="console-summary" data-i18n="console.issueSummary"></div>
       <div class="console-drawer-head">
+        <button class="quiet-btn" id="btn-console-details" type="button" aria-expanded="false" aria-controls="stage-console-list console-filter-pills" data-i18n="console.details"></button>
         <div class="console-filter-pills" id="console-filter-pills" role="tablist" aria-label="控制台级别筛选" data-i18n-aria-label="console.filterAria">
           <button class="filter-pill active" data-console-filter="all" type="button" data-i18n="console.all">全部</button>
           <button class="filter-pill" data-console-filter="error" type="button" data-i18n="console.error">错误</button>
@@ -322,9 +325,8 @@
         <div class="console-drawer-actions">
           <button class="outline-btn console-act-btn" id="btn-console-clear" type="button" data-i18n="console.clear">清空</button>
           <button class="outline-btn console-act-btn" id="btn-console-copy" type="button" data-i18n="console.copy">复制</button>
-          <button class="primary-btn console-act-btn" id="btn-console-send-ai" type="button" disabled data-i18n="console.sendToAi">
-            把报错发给 AI 修复
-          </button>
+          <button class="primary-btn console-act-btn" id="btn-console-send-ai" type="button" disabled data-i18n="console.sendToAi">Send Errors to AI</button>
+          <button class="quiet-btn console-act-btn" id="btn-console-close" type="button" data-i18n="console.close"></button>
         </div>
       </div>
       <div class="stage-console-list" id="stage-console-list">
