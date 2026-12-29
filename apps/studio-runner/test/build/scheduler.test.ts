@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import * as isolation from "../../src/build/isolation.js";
 import {
   DEFAULT_NATIVE_BUILD_ENV,
   SingleSlotBuildCoordinator,
@@ -137,6 +138,175 @@ function createGate() {
 }
 
 describe("SingleSlotBuildCoordinator", () => {
+  const immediate: BuildTaskExecutor = {
+    async runPreview(submission) { return makePreviewReceipt(submission); },
+    async runOfficial(submission) { return makeOfficialReceipt(submission); },
+  };
+
+  it("rejects invalid preflight, drains the next official and leaks no rejection", async () => {
+    const unhandled: unknown[] = [];
+    const record = (error: unknown) => unhandled.push(error);
+    process.on("unhandledRejection", record);
+    try {
+      const executed: string[] = [];
+      const coordinator = new SingleSlotBuildCoordinator({
+        ...immediate,
+        async runOfficial(submission) {
+          executed.push(submission.buildId);
+          return makeOfficialReceipt(submission);
+        },
+      });
+      const a = coordinator.enqueueOfficial(makeSubmission({ buildId: "A", tmpDir: "relative" }));
+      const b = coordinator.enqueueOfficial(makeSubmission({ buildId: "B" }));
+      const results = Promise.allSettled([a, b]);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(unhandled).toEqual([]);
+      expect(coordinator.getSnapshot()).toMatchObject({
+        activeCount: 0, queuedOfficialCount: 0, completedCount: 1, failedCount: 1,
+      });
+      expect(executed).toEqual(["B"]);
+      expect(await results).toMatchObject([
+        { status: "rejected", reason: { message: expect.stringMatching(/absolute path/) } },
+        { status: "fulfilled", value: { status: "completed" } },
+      ]);
+    } finally {
+      process.off("unhandledRejection", record);
+    }
+  });
+
+  it("rejects both preview handles on asynchronous preflight failure and releases idle waiters", async () => {
+    const env = vi.spyOn(isolation, "buildIsolatedChildEnv").mockRejectedValueOnce(new Error("preflight"));
+    try {
+      const coordinator = new SingleSlotBuildCoordinator(immediate);
+      const handle = coordinator.enqueuePreview(makeSubmission());
+      const results = await Promise.allSettled([handle.preview, handle.officialVerification]);
+      await coordinator.waitForIdle();
+      for (const result of results) {
+        expect(result).toMatchObject({ status: "rejected", reason: { message: "preflight" } });
+      }
+      expect(coordinator.getSnapshot()).toMatchObject({ activeCount: 0, failedCount: 1 });
+    } finally {
+      env.mockRestore();
+    }
+  });
+
+  it("rejects with the original preflight error even if it cannot be converted to a diagnostic string", async () => {
+    const reason = Object.create(null);
+    const submission = makeSubmission();
+    Object.defineProperty(submission, "tmpDir", { get() { throw reason; } });
+    const coordinator = new SingleSlotBuildCoordinator(immediate);
+    const results = Promise.allSettled([coordinator.enqueueOfficial(submission)]);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(coordinator.getSnapshot()).toMatchObject({ activeCount: 0, failedCount: 1 });
+    const [result] = await results;
+    expect(result.status).toBe("rejected");
+    if (result.status === "rejected") expect(result.reason).toBe(reason);
+  });
+
+  it("isolates throwing and rejecting observers from work, outcomes and accounting", async () => {
+    const starts = vi.fn()
+      .mockImplementationOnce(() => { throw new Error("start"); })
+      .mockRejectedValueOnce(new Error("async start"));
+    const finishes = vi.fn()
+      .mockRejectedValueOnce(new Error("async finish"))
+      .mockImplementationOnce(() => { throw new Error("finish"); });
+    const coordinator = new SingleSlotBuildCoordinator(immediate, {
+      onTaskStart: starts, onTaskFinish: finishes,
+    });
+    const handle = coordinator.enqueuePreview(makeSubmission());
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(coordinator.getSnapshot()).toMatchObject({ activeCount: 0, completedCount: 2, failedCount: 0 });
+    expect(starts).toHaveBeenCalledTimes(2);
+    expect(finishes).toHaveBeenCalledTimes(2);
+    expect((await handle.preview).ok).toBe(true);
+    expect((await handle.officialVerification).ok).toBe(true);
+  });
+
+  it("bounds verification gaps with 8 previews and 16 officials competing for the slot", async () => {
+    const order: string[] = [];
+    const coordinator = new SingleSlotBuildCoordinator(immediate, {
+      onTaskStart: ({ taskKind }) => order.push(taskKind),
+    });
+    const previews = Array.from({ length: 8 }, (_, i) =>
+      coordinator.enqueuePreview(makeSubmission({ buildId: `p${i}`, projectId: `p${i}` })));
+    const officials = Array.from({ length: 16 }, (_, i) =>
+      coordinator.enqueueOfficial(makeSubmission({ buildId: `o${i}`, projectId: `o${i}` })));
+    await Promise.all([...officials, ...previews.flatMap((h) => [h.preview, h.officialVerification])]);
+    expect(order).toHaveLength(32);
+    expect(order.slice(0, 3)).toEqual(["official", "official", "preview"]);
+    let pending = 0;
+    let skipped = 0;
+    for (const kind of order) {
+      if (kind === "official_verify") {
+        pending--;
+        skipped = 0;
+      } else {
+        if (pending) expect(++skipped).toBeLessThanOrEqual(3);
+        if (kind === "preview") pending++;
+      }
+    }
+    expect(pending).toBe(0);
+  });
+
+  it.each(["official", "preview", "official_verify"] as const)(
+    "withholds a late %s success when the executor ignores abort", async (kind) => {
+      const signal = new AbortController();
+      const started = createGate();
+      const resume = createGate();
+      const finish = vi.fn();
+      const pause = async (ctx: BuildTaskExecutionContext) => {
+        if (ctx.taskKind !== kind) return;
+        started.release();
+        await resume.promise;
+      };
+      const coordinator = new SingleSlotBuildCoordinator({
+        async runPreview(s, ctx) { await pause(ctx); return makePreviewReceipt(s); },
+        async runOfficial(s, ctx) { await pause(ctx); return makeOfficialReceipt(s, { artifactDigest: DIGEST_B }); },
+      }, { onTaskFinish: finish });
+      const submission = makeSubmission({ signal: signal.signal });
+      const handle = kind === "official" ? null : coordinator.enqueuePreview(submission);
+      const outcome = handle ? handle.officialVerification : coordinator.enqueueOfficial(submission);
+      await started.promise;
+      signal.abort(new Error("withdrawn"));
+      resume.release();
+      await coordinator.waitForIdle();
+      const cancelled = { ok: false, status: "cancelled", diagnostic: { code: "CANCELLED" } };
+      expect(await outcome).toMatchObject(cancelled);
+      if (kind === "preview") expect(await handle!.preview).toMatchObject(cancelled);
+      expect(finish).toHaveBeenLastCalledWith(expect.objectContaining({ taskKind: kind, ok: false }));
+      expect(coordinator.getSnapshot()).toMatchObject({
+        activeCount: 0, completedCount: kind === "official_verify" ? 1 : 0, failedCount: 1, remountRequiredCount: 0,
+      });
+    },
+  );
+
+  it.each(["preview", "official_verify"] as const)(
+    "supersedes a running %s even when active abort is disabled and the build ID is reused", async (kind) => {
+      const started = createGate();
+      const resume = createGate();
+      const coordinator = new SingleSlotBuildCoordinator({
+        async runPreview(s) {
+          if (s.revision === 1 && kind === "preview") { started.release(); await resume.promise; }
+          return makePreviewReceipt(s);
+        },
+        async runOfficial(s) {
+          if (s.revision === 1 && kind === "official_verify") { started.release(); await resume.promise; }
+          return makeOfficialReceipt(s);
+        },
+      }, { abortSupersededActivePreview: false });
+      const first = coordinator.enqueuePreview(makeSubmission());
+      await started.promise;
+      const second = coordinator.enqueuePreview(makeSubmission({ revision: 2 }));
+      resume.release();
+      await coordinator.waitForIdle();
+      const stale = { ok: false, status: "superseded", supersededByRevision: 2 };
+      if (kind === "preview") expect(await first.preview).toMatchObject(stale);
+      expect(await first.officialVerification).toMatchObject(stale);
+      expect((await second.officialVerification).ok).toBe(true);
+      expect(coordinator.getSnapshot().coalescedCount).toBe(1);
+    },
+  );
+
   it("enforces strict single-slot mutual exclusion and injects GOMAXPROCS=1 and GOMEMLIMIT=192MiB defaults", async () => {
     let activeNow = 0;
     let observedMaxActive = 0;

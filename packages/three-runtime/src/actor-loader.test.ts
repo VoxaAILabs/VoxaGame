@@ -145,8 +145,14 @@ describe("ref-counted PlayAssetCache & actor-loader deduplication", () => {
     assetB.root.traverse((o) => { if ((o as THREE.SkinnedMesh).isSkinnedMesh) meshB = o as THREE.SkinnedMesh; });
     expect(meshA.geometry).toBe(fixture.geo);
     expect(meshB.geometry).toBe(fixture.geo);
-    expect((meshA.material as THREE.MeshStandardMaterial).map).toBe(fixture.tex);
-    expect((meshB.material as THREE.MeshStandardMaterial).map).toBe(fixture.tex);
+    const mapA = (meshA.material as THREE.MeshStandardMaterial).map!;
+    const mapB = (meshB.material as THREE.MeshStandardMaterial).map!;
+    expect(mapA).not.toBe(mapB);
+    expect(mapA.source).toBe(fixture.tex.source);
+    expect(mapB.source).toBe(fixture.tex.source);
+    mapA.offset.x = 0.5;
+    expect(mapB.offset.x).toBe(0);
+    expect(fixture.tex.offset.x).toBe(0);
 
     // ...while owning independent materials, skeletons, bones, and AnimationMixers!
     expect(meshA.material).not.toBe(meshB.material);

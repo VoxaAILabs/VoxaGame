@@ -133,6 +133,7 @@ export class Smoother {
   private buffer: SmootherSample[] = [];
   private dampedCurrent: SmootherSample | null = null;
   private dampedTarget: SmootherSample | null = null;
+  private maxSampleTime: number | null = null;
   private pendingSnap = false;
 
   constructor(options?: SmootherOptions) {
@@ -165,6 +166,7 @@ export class Smoother {
     const clean = cloneSample(sample);
 
     if (this.mode === "damped") {
+      if (this.dampedTarget && clean.timestampMs < this.dampedTarget.timestampMs) return;
       if (!this.dampedCurrent) {
         this.dampedCurrent = cloneSample(clean);
         this.dampedTarget = cloneSample(clean);
@@ -225,6 +227,7 @@ export class Smoother {
     this.buffer = [];
     this.dampedCurrent = null;
     this.dampedTarget = null;
+    this.maxSampleTime = null;
     this.pendingSnap = false;
     if (initial) {
       this.push(initial);
@@ -235,9 +238,11 @@ export class Smoother {
     if (!this.dampedCurrent || !this.dampedTarget) return null;
     const snapped = this.pendingSnap;
     this.pendingSnap = false;
-    const dt = Math.max(0, nowMs - this.dampedCurrent.timestampMs);
+    // Packet timestamps can change on a snap. Only the render clock advances
+    // the time already consumed by damping once sampling has begun.
+    const dt = Math.max(0, nowMs - (this.maxSampleTime ?? this.dampedCurrent.timestampMs));
+    this.maxSampleTime = Math.max(this.maxSampleTime ?? nowMs, nowMs);
     if (dt === 0 || snapped) {
-      this.dampedCurrent = { ...this.dampedCurrent, timestampMs: nowMs };
       return toState(this.dampedCurrent, nowMs, snapped);
     }
     const alpha = 1 - Math.pow(0.5, dt / this.halfLifeMs);
