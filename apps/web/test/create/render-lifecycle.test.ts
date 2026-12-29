@@ -8,6 +8,74 @@ import { createCreateTranslator } from "../../src/create/i18n.js";
 import { mountCreateWorkbench } from "../../src/create/workbench-view.js";
 import { createMockDomEnvironment, MockElement } from "./dom-harness.js";
 
+it("tracks the visible viewport and workspace only while the picker is open", () => {
+  const env = createMockDomEnvironment();
+  const visualViewport = Object.assign(new EventTarget(), { width: 390, height: 844, offsetTop: 0, offsetLeft: 0 });
+  const win = Object.assign(new EventTarget(), { innerWidth: 390, innerHeight: 844, visualViewport });
+  Object.assign(env.doc, { defaultView: win });
+  const runtime = createStudioRuntime({ transport: createCloudStudioTransport() });
+  const view = mountCreateWorkbench({ root: env.asRoot, runtime });
+  const workspace = env.root.querySelector(".vs-workspace")!;
+  const removeWorkspace = vi.spyOn(workspace, "removeEventListener");
+  const removeViewport = vi.spyOn(visualViewport, "removeEventListener");
+  const removeWindow = vi.spyOn(win, "removeEventListener");
+  const trigger = env.root.querySelector(".vs-model-btn")!;
+  const menu = env.root.querySelector('[data-testid="model-popover"]')!;
+  const rect = { top: 300, bottom: 336, left: 111, right: 200 };
+  const measure = vi.fn(() => rect);
+  Object.assign(trigger, { getBoundingClientRect: measure });
+  Object.assign(workspace, { getBoundingClientRect: () => ({ top: 52, bottom: 844, left: 0, right: 390 }) });
+  const addWorkspace = vi.spyOn(workspace, "addEventListener");
+  Object.assign(menu, {
+    scrollHeight: 380,
+    getBoundingClientRect: () => ({
+      width: Math.min(312, parseFloat(menu.style.maxWidth!)),
+      height: Math.min(380, parseFloat(menu.style.maxHeight!)),
+    }),
+  });
+  trigger.click();
+  const position = addWorkspace.mock.calls.find(([type]) => type === "scroll")![1];
+  expect(menu.style).toMatchObject({ left: "70px", top: "342px" });
+  Object.assign(visualViewport, { width: 280, height: 340, offsetTop: 70, offsetLeft: 60 });
+  visualViewport.dispatchEvent(new Event("resize"));
+  expect(menu.style).toMatchObject({ top: "78px", left: "68px", maxHeight: "216px", maxWidth: "264px" });
+  visualViewport.offsetTop = 100;
+  visualViewport.dispatchEvent(new Event("scroll"));
+  expect(menu.style.top).toBe("108px");
+  rect.top -= 90;
+  rect.bottom -= 90;
+  workspace.dispatchEvent("scroll");
+  expect(menu.style.top).toBe("252px");
+  rect.bottom = 48;
+  rect.top = 12;
+  visualViewport.offsetTop = 0;
+  workspace.dispatchEvent("scroll");
+  expect(menu.hasAttribute("hidden")).toBe(true);
+  expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  function expectDetached() {
+    expect(removeWorkspace).toHaveBeenCalledWith("scroll", position);
+    for (const remove of [removeWindow, removeViewport]) {
+      expect(remove).toHaveBeenCalledWith("resize", position);
+      expect(remove).toHaveBeenCalledWith("scroll", position);
+      remove.mockClear();
+    }
+    removeWorkspace.mockClear();
+    measure.mockClear();
+    for (const target of [visualViewport, win]) {
+      target.dispatchEvent(new Event("resize"));
+      target.dispatchEvent(new Event("scroll"));
+    }
+    workspace.dispatchEvent("scroll");
+    expect(measure).not.toHaveBeenCalled();
+  }
+  expectDetached();
+  Object.assign(rect, { top: 200, bottom: 236 });
+  trigger.click();
+  expect(menu.hasAttribute("hidden")).toBe(false);
+  view.dispose();
+  expectDetached();
+});
+
 it("keeps Stop in view when a job attaches after hydration without pulling readers down", () => {
   const env = createMockDomEnvironment();
   const runtime = createStudioRuntime({ transport: createCloudStudioTransport() });
@@ -93,6 +161,25 @@ it("keeps all 200 messages, cancel focus, draft title and exact iframe across 10
     expect(logs).not.toHaveBeenCalled();
     const after = env.root.querySelectorAll('[data-testid="msg-assistant"]');
     expect(after.every((n, i) => n === nodes[i])).toBe(true);
+    const decision = { ...state.activeJob!, status: "waiting", stage: "waiting_decision", streamMode: "idle" } as const;
+    const workspace = {
+      activeJob: { ...decision, question: "Day or night?", baseRevision: 1 },
+      project: { projectId: "project", coverUrl: null },
+      messages: { items: [], nextCursor: null },
+    } as NonNullable<StudioRuntimeSnapshot["workspace"]>;
+    const tabs = env.root.querySelector(".vs-tabs")!.querySelectorAll("button");
+    tabs[2]!.click();
+    internals.update({ activeJob: decision, workspace });
+    handle.setLocale("en-US");
+    expect(tabs[1]!.getAttribute("aria-description")).toBe("Waiting for your answer");
+    expect(env.root.querySelector(".vs-shell")!.getAttribute("data-tab")).toBe("play");
+    expect(env.root.querySelector(".vs-empty")!.hasAttribute("hidden")).toBe(true);
+    expect(find("stage-reply").hasAttribute("hidden")).toBe(true);
+    expect(env.root.querySelector(".vs-dock")!.hasAttribute("hidden")).toBe(false);
+    expect(find("stage-iframe")).toBe(frame);
+    internals.update({ activeJob: state.activeJob });
+    expect(tabs[1]!.hasAttribute("aria-description")).toBe(false);
+    expect(env.root.querySelector(".vs-question")!.textContent).toBe("");
     handle.setLocale("zh-CN");
     expect(find("stage-iframe")).toBe(frame);
     expect(writes.mock.calls.filter(([key]) => key === "src")).toHaveLength(0);

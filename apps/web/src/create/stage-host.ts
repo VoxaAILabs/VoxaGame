@@ -85,6 +85,7 @@ export function stageHost(
   onFault: (fault: RuntimeFault) => void,
   onMoment: (moment: PreviewMoment) => void,
   onCapture: (revision: number, buildId: string, blob: Blob) => void,
+  onReply: () => void,
 ) {
   const doc = wrap.ownerDocument,
     win = doc.defaultView;
@@ -93,6 +94,11 @@ export function stageHost(
     pending = node(doc, "div", "vs-pending"),
     dock = node(doc, "div", "vs-dock");
   const hint = node(doc, "div", "vs-hint");
+  const emptyStatus = node(doc, "p"),
+    prompt = node(doc, "p", "vs-stage-question"),
+    reply = button(doc, "", onReply, "vs-primary", "stage-reply");
+  emptyStatus.setAttribute("role", "status");
+  for (const el of [emptyStatus, prompt, reply]) empty.appendChild(el);
   pending.setAttribute("data-testid", "pending-candidate-bar");
   let iframe: HTMLIFrameElement | undefined,
     channel: PreviewChannel | undefined,
@@ -169,7 +175,7 @@ export function stageHost(
     const { t } = tr();
     here.textContent = "⌖  " + t("moment.here");
     layer.render();
-    empty.textContent = t("stage.emptySubhead");
+    reply.textContent = t("stage.reply");
     pause.textContent = (paused ? "▷  " : "Ⅱ  ") + t(paused ? "stage.resumePlay" : "stage.pausePlay");
     restart.textContent = "↻  " + t("stage.restart");
     pair.textContent = "◫  " + t("stage.compareNow");
@@ -197,7 +203,7 @@ export function stageHost(
       }
     }
   }
-  function update(s: StudioRuntimeSnapshot) {
+  function update(s: StudioRuntimeSnapshot, progress: string, question: string) {
     if (disposed) return;
     const p = s.activePreview;
     const review = s.workspace?.activeJob;
@@ -212,7 +218,15 @@ export function stageHost(
     visible(dock, !!p);
     updateMoment(s);
     visible(empty, !p);
+    visible(reply, !p && !!question);
+    prompt.textContent = p ? "" : question;
     if (!p) {
+      const state = question ? "waiting_decision" :
+        s.activeJob?.streamMode === "reconnecting" ? "reconnecting" :
+        progress ? "building" : "idle_no_preview";
+      empty.setAttribute("data-state", state);
+      emptyStatus.textContent = progress || t("stage.emptySubhead");
+      visible(prompt, !!question);
       detach(true);
       return;
     }
