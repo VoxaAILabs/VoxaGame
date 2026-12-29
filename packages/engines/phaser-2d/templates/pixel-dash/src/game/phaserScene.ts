@@ -48,7 +48,16 @@ export interface HeroAnimResolution {
 export const HERO_MAX_TILT_RAD = 0.12;
 export const HERO_IDLE_FPS = 2.6;
 export const HERO_RUN_BASE_FPS = 12;
-export const HERO_RUN_FRAME_COUNT = 6;
+// Keep fallback paths literal so asset adoption can prove which files are still in use.
+const HERO_RUN_URLS = [
+  "./assets/hero-fox-run-0.png",
+  "./assets/hero-fox-run-1.png",
+  "./assets/hero-fox-run-2.png",
+  "./assets/hero-fox-run-3.png",
+  "./assets/hero-fox-run-4.png",
+  "./assets/hero-fox-run-5.png",
+] as const;
+export const HERO_RUN_FRAME_COUNT = HERO_RUN_URLS.length;
 
 function clampTilt(rad: number): number {
   return Math.max(-HERO_MAX_TILT_RAD, Math.min(HERO_MAX_TILT_RAD, rad));
@@ -716,7 +725,7 @@ export class PixelDashScene extends Phaser.Scene {
   loadEnhancements(resources: ManagedLifecycleResources): void {
     if (this.enhancements.length || !this.sceneReady) return;
     const urls = this.assetUrls;
-    const request = (key: string, url?: string) => {
+    const request = (key: string, url: string) => {
       const slot = createProgressiveResourceSlot<HTMLImageElement>(resources, {
         swap: (image) => {
           if (!this.textures.addImage(key, image)) throw new Error("Duplicate frame");
@@ -735,14 +744,14 @@ export class PixelDashScene extends Phaser.Scene {
       });
       this.enhancements.push(slot);
       slot.setPaused(this.externalPaused);
-      void slot.request(signal => loadFrame(url ?? `./assets/${key}.png`, signal));
+      void slot.request(signal => loadFrame(url, signal));
     };
     request("skyline-bg", urls.skylineUrl ?? "./assets/skyline-bg.webp");
-    request("hero-fox-idle-1", urls.heroIdle1Url);
-    for (let i = 0; i < HERO_RUN_FRAME_COUNT; i++) request(`hero-fox-run-${i}`, urls.heroRunUrls?.[i]);
-    request("hero-fox-jump", urls.heroJumpUrl);
-    request("hero-fox-fall", urls.heroFallUrl);
-    request("hero-fox-dash", urls.heroDashUrl);
+    request("hero-fox-idle-1", urls.heroIdle1Url ?? "./assets/hero-fox-idle-1.png");
+    HERO_RUN_URLS.forEach((fallback, i) => request(`hero-fox-run-${i}`, urls.heroRunUrls?.[i] ?? fallback));
+    request("hero-fox-jump", urls.heroJumpUrl ?? "./assets/hero-fox-jump.png");
+    request("hero-fox-fall", urls.heroFallUrl ?? "./assets/hero-fox-fall.png");
+    request("hero-fox-dash", urls.heroDashUrl ?? "./assets/hero-fox-dash.png");
   }
 
   create(): void {
