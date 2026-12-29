@@ -272,7 +272,44 @@ describe("creating-terrain-canvas", () => {
     expect(Math.max(...ctxStep4.strokeWidths)).toBeGreaterThan(Math.max(...ctxStep2.strokeWidths));
   });
 
+  it.each(["zh-CN", "en-US"] as const)("starts at step one without events in %s", (locale) => {
+    setActiveWorkbenchLocale(locale);
+    for (const activeTurnPhase of ["Thinking and editing code", "Editing code", "Build", "Making 3D assets"]) {
+      const view = resolveCreatingStageState({ engineId: "phaser-2d", activeTurnPhase, liveTimeline: [] });
+      expect(view.stepIndex).toBe(0);
+      expect(view.steps.some(step => step.state === "done")).toBe(false);
+      expect(view.hudStepText).toContain("01 / 04");
+      if (locale === "zh-CN") {
+        for (const label of [view.hudDomain, view.hudStepText, view.stateShort, view.tickerTag]) {
+          expect(label).toMatch(CJK_RE);
+        }
+      } else {
+        expect(view.stateShort).toBe("Understanding your idea");
+      }
+    }
+  });
+
+  it("keeps completed work across thinking pulses and skips failed or unobserved assets", () => {
+    const thinking = { id: "thinking", kind: "thinking", label: "Thinking", startedAtMs: 3, status: "running" } as const;
+    const build = { id: "build", kind: "build", label: "Build", startedAtMs: 2, status: "done" } as const;
+    const asset = { id: "asset", kind: "asset", label: "Image", startedAtMs: 1, status: "done" } as const;
+    const deep = makeDeepProgress({ activeStage: "visual-critic", waitingFor: "review" });
+    expect(resolveCreatingStageState({ liveTimeline: [asset, build, thinking], deepStageProgress: deep })
+      .steps.map(s => s.state)).toEqual(["done", "done", "done", "active"]);
+    expect(resolveCreatingStageState({ liveTimeline: [{ ...asset, status: "error" }, build, thinking] })
+      .steps.map(s => s.state)).toEqual(["done", "pending", "active", "pending"]);
+    const playtest = { ...build, id: "test", kind: "playtest", label: "Check", startedAtMs: 3 } as const;
+    expect(resolveCreatingStageState({ liveTimeline: [asset, build, playtest, thinking] })
+      .steps.map(s => s.state)).toEqual(["done", "done", "done", "active"]);
+    const receipt = { stage: "asset-production", status: "completed", assignedProviderId: "provider",
+      assignedModelId: "model", wallTimeMs: 100, updatedAtIso: new Date().toISOString() } as const;
+    expect(resolveCreatingStageState({ liveTimeline: [thinking], deepStageProgress: {
+      ...deep, stageReceipts: [receipt], activeStage: "targeted-refinement", waitingFor: "refinement",
+    } }).steps.map(s => s.state)).toEqual(["done", "done", "active", "pending"]);
+  });
+
   it("keeps the last substantive activity across thinking pulses and prioritizes active work", () => {
+    setActiveWorkbenchLocale("en-US");
     const thinking = { id: "think", label: "Thinking", kind: "thinking", status: "running", startedAtMs: 0 } as const;
     const work = resolveCreatingStageState({
       liveTimeline: [
@@ -280,6 +317,7 @@ describe("creating-terrain-canvas", () => {
       ],
     });
     expect(work.tickerTag).toBe("BUILD");
+    expect(work.steps[1]?.state).toBe("pending");
     expect(work.hudStepText).not.toContain("v1");
     const assets = resolveCreatingStageState({
       liveTimeline: [thinking],
@@ -303,7 +341,7 @@ describe("creating-terrain-canvas", () => {
     for (const locale of ["zh-CN", "en-US"] as const) {
       setActiveWorkbenchLocale(locale);
       const view = resolveCreatingStageState(input);
-      expect(view.tickerTag).toBe("BUILD");
+      expect(view.stepIndex).toBe(0);
       expect(view.tickerText).not.toMatch(/tmp|checkpoint|json|candidateSourceDigest|dddd/);
       const testing = resolveCreatingStageState({ ...input, deepStageProgress: {
         ...input.deepStageProgress, previewActivity: { testing: true },
@@ -317,6 +355,7 @@ describe("creating-terrain-canvas", () => {
   });
 
   it("maps real creation progress across steps 0..3 for 3D & 2D projects with 0 CJK leaks in en-US", () => {
+    setActiveWorkbenchLocale("en-US");
     // Step 0: Plan / initial phase
     const s0 = resolveCreatingStageState({
       engineId: "three-3d",
@@ -354,13 +393,13 @@ describe("creating-terrain-canvas", () => {
     // Step 2: 2D project building gameplay
     const s2 = resolveCreatingStageState({
       engineId: "phaser-2d",
-      activeTurnPhase: "打包游戏",
+      liveTimeline: [{ id: "build", kind: "build", label: "Build", status: "running", startedAtMs: 1 }],
     });
     expect(s2.stepIndex).toBe(2);
     expect(s2.hudDomain).toBe("STAGE CANVAS");
     expect(s2.hudStepText).toBe("STEP 03 / 04");
     expect(s2.tickerTag).toBe("BUILD");
-    expect(s2.steps.map((s) => s.state)).toEqual(["done", "done", "active", "pending"]);
+    expect(s2.steps.map((s) => s.state)).toEqual(["done", "pending", "active", "pending"]);
 
     // Step 3: Automated playtest / visual critic
     const s3 = resolveCreatingStageState({
@@ -373,7 +412,7 @@ describe("creating-terrain-canvas", () => {
     expect(s3.stepIndex).toBe(3);
     expect(s3.hudStepText).toBe("STEP 04 / 04");
     expect(s3.tickerTag).toBe("PLAYTEST");
-    expect(s3.steps.map((s) => s.state)).toEqual(["done", "done", "done", "active"]);
+    expect(s3.steps.map((s) => s.state)).toEqual(["done", "pending", "pending", "active"]);
 
     // en-US mode guarantees 0 CJK leaks even when backend sends Chinese tool/status text
     setActiveWorkbenchLocale("en-US");

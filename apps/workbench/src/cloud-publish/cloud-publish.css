@@ -2107,18 +2107,72 @@
 .pm-pub-export-list {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  background: rgba(255, 255, 255, 0.04);
+  padding: 0 16px;
+  border-radius: 12px;
 }
 
 .pm-pub-export-item {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
   gap: 12px;
-  padding: 12px 14px;
-  border-radius: 10px;
-  background: rgba(255, 255, 255, 0.03);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  padding: 16px 0;
+}
+
+.pm-pub-export-item + .pm-pub-export-item {
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.pm-pub-export-feedback {
+  flex-basis: 100%;
+  color: #c5c8d0;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.pm-pub-export-feedback[role="alert"] {
+  color: #ffaaa4;
+}
+
+.pm-pub-export-item .pm-pub-btn-secondary,
+.pm-pub-adv-row .pm-pub-btn-secondary {
+  border: 0;
+}
+
+.pm-pub-export-list > .pm-pub-signin-p {
+  padding-top: 16px;
+}
+
+#cloud-publish-modal .pm-pub-export-sub,
+#cloud-publish-modal .pm-pub-signin-p {
+  color: #abb0ba;
+}
+
+[data-theme="light"] #cloud-publish-modal .pm-pub-export-sub,
+[data-theme="light"] #cloud-publish-modal .pm-pub-signin-p,
+[data-theme="light"] .pm-pub-export-feedback {
+  color: #525662;
+}
+
+[data-theme="light"] .pm-pub-export-feedback[role="alert"] {
+  color: #a52b24;
+}
+
+[data-theme="light"] .pm-pub-export-item + .pm-pub-export-item {
+  border-color: rgba(15, 20, 28, 0.1);
+}
+
+[data-theme="light"] .pm-pub-btn-primary:hover:not(:disabled) {
+  background: #303136;
+}
+
+/* Developer archives are available before the first playable version. */
+:root:not([data-ui-mode="developer"]) #cloud-publish-selfhost-details.source-only,
+.source-only .pm-pub-disclosure-body > :not(.pm-pub-adv-tools),
+.source-only .pm-pub-adv-tools > :not(:has(#btn-export-menu-source-zip)) {
+  display: none;
 }
 
 .pm-pub-export-copy {
@@ -2149,13 +2203,13 @@
 
 .pm-pub-adv-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   padding: 10px 12px;
   border-radius: 10px;
   background: rgba(255, 255, 255, 0.028);
-  border: 1px solid rgba(255, 255, 255, 0.07);
 }
 
 .pm-pub-adv-mraid {
@@ -2165,7 +2219,6 @@
   padding: 10px 12px;
   border-radius: 10px;
   background: rgba(255, 255, 255, 0.028);
-  border: 1px solid rgba(255, 255, 255, 0.07);
 }
 
 .pm-pub-adv-mraid > .pm-pub-adv-row {
@@ -2310,7 +2363,7 @@
 [data-theme="light"] .pm-pub-inline-input,
 [data-theme="light"] .pm-pub-inline-desc,
 [data-theme="light"] .pm-pub-vis-opt,
-[data-theme="light"] .pm-pub-export-item,
+[data-theme="light"] .pm-pub-export-list,
 [data-theme="light"] .pm-pub-adv-row,
 [data-theme="light"] .pm-pub-adv-mraid,
 [data-theme="light"] .pm-pub-link-box {

@@ -35,7 +35,7 @@ import {
   getEffectiveMediaCapabilitiesFrom,
   hasAnySwitcherCandidateFrom,
 } from "./settings/agent-persistence.js";
-import { createByokFormController } from "./settings/byok-form.js";
+import { byokProviderName, createByokFormController } from "./settings/byok-form.js";
 import { createModelSwitcherController } from "./settings/model-switcher.js";
 import { createAgentsPanelController } from "./settings/quota-and-agents-panel.js";
 import { createStudioAndGodotPanelController } from "./settings/studio-and-godot-panel.js";
@@ -131,7 +131,17 @@ export function createSettingsModal(context: SettingsModalContext) {
     return i18n.refreshSystemLocale(document);
   }
 
+  function localizeByokPresets(): void {
+    localState.byokPresets = localState.byokPresets.map(preset =>
+      preset.id === "custom-openai" ? { ...preset, displayName: byokProviderName(preset) } : preset,
+    );
+    for (const option of dom.selByokPreset?.options ?? []) {
+      if (option.value === "custom-openai") option.textContent = i18n.t("settings.keyCustom");
+    }
+  }
+
   function rerenderSettingsDynamicLocale(): void {
+    localizeByokPresets();
     updateAiFooterChrome();
     updateSettingsNavBadges();
     autosave.updateAutosaveStatusFooter();
@@ -141,6 +151,7 @@ export function createSettingsModal(context: SettingsModalContext) {
       agentsPanel.renderAntigravityStatusBox();
       agentsPanel.syncAgentViewVisibility();
       if (localState.byokPresets.length > 0 && dom.selByokPreset?.value) {
+        byokForm.showKeyFeedback("");
         byokForm.renderByokPresetFields(dom.selByokPreset.value as ByokPresetId, true);
       }
       providersPanel.render();
@@ -158,8 +169,11 @@ export function createSettingsModal(context: SettingsModalContext) {
     setActiveWorkbenchLocale(initial);
     await refreshSystemLocale();
     setActiveWorkbenchLocale(i18n.getLocale());
-    // The HTML is authored in zh-CN. A changed locale was already applied above.
-    if (initial === "en-US" && i18n.getLocale() === initial) i18n.applyToDom(document);
+    // A changed locale was already applied above.
+    if (i18n.getLocale() === initial) {
+      if (initial === "en-US") i18n.applyToDom(document);
+      else if (dom.aiPanelByok) i18n.applyToDom(dom.aiPanelByok);
+    }
     syncStudioLocaleUi();
     syncStudioUiModeControls();
     rerenderSettingsDynamicLocale();
@@ -204,7 +218,25 @@ export function createSettingsModal(context: SettingsModalContext) {
     getEffectiveMediaCapabilities,
   });
 
-  const autosave = createAgentAutosaveController(context, localState, {
+  // The settings footer already announces persistence. Keep a second toast
+  // from appearing behind this modal or exposing a raw provider error.
+  const autosave = createAgentAutosaveController({
+    ...context,
+    shell: {
+      ...shell,
+      showToast(message, duration) {
+        if (dom.aiSettingsModal.classList.contains("open") &&
+            localState.aiModalTab === "agent" && localState.agentEngineTab === "pi-byok") {
+          if (localState.agentAutosaveStatus === "error") {
+            localState.agentAutosaveError = i18n.t("settings.saveError");
+            autosave.updateAutosaveStatusFooter();
+          }
+          return;
+        }
+        shell.showToast(message, duration);
+      },
+    },
+  }, localState, {
     studioText,
     snapshotCurrentByokProfileDraft: () => byokForm.snapshotCurrentByokProfileDraft(),
     refreshMediaCapabilities: () => refreshMediaCapabilities(),
@@ -242,7 +274,7 @@ export function createSettingsModal(context: SettingsModalContext) {
     setAiModalTab: (tab) => setAiModalTab(tab),
     persistAgentSettingsNow: (opts) => autosave.persistAgentSettingsNow(opts),
     triggerImmediateAgentAutosave: (opts) => autosave.triggerImmediateAgentAutosave(opts),
-    persistPendingByokSecretIfPresent: (providerId) => byokForm.persistPendingByokSecretIfPresent(providerId),
+    showMissingKey: () => byokForm.showKeyFeedback(i18n.t("settings.keyRequired"), true),
     renderByokPresetFields: (presetId, keepExisting) => byokForm.renderByokPresetFields(presetId, keepExisting),
     updateSettingsNavBadges: () => updateSettingsNavBadges(),
     renderProvidersIfOpen: () => {
@@ -276,6 +308,7 @@ export function createSettingsModal(context: SettingsModalContext) {
     localState.agentViewMode = "detail";
     setAgentEngineTab(engine);
     agentsPanel.syncAgentViewVisibility();
+    if (engine === "pi-byok") dom.inpByokSecret.focus({ preventScroll: true });
   }
 
   function openAgentOverview(): void {
@@ -325,6 +358,10 @@ export function createSettingsModal(context: SettingsModalContext) {
   function updateAiFooterChrome(): void {
     const ready = isAiReady();
     dom.welcomeOverlay?.toggleAttribute?.("data-needs-ai", !ready);
+    const note = document.getElementById("home-create-note");
+    if (note) note.textContent = i18n.t("home.createNote");
+    note?.classList.toggle("pm-sr-only", ready);
+    note?.classList.toggle("pm-composer-foot", !ready);
     if (ready) dom.inpWelcomeHeroIdea?.removeAttribute?.("aria-describedby");
     else dom.inpWelcomeHeroIdea?.setAttribute?.("aria-describedby", "home-create-note");
     const createLabel = dom.btnWelcomeHeroCreate?.querySelector?.("span");
@@ -403,6 +440,7 @@ export function createSettingsModal(context: SettingsModalContext) {
     ]);
     settingsState.aiSettings = settings;
     localState.byokPresets = presets;
+    localizeByokPresets();
     localState.configuredProviders = configured;
     await refreshMediaCapabilities();
     updateAiFooterChrome();
@@ -779,6 +817,7 @@ export function createSettingsModal(context: SettingsModalContext) {
       localState.agentViewMode === "detail" &&
       localState.agentEngineTab === "pi-byok" &&
       Boolean(dom.inpByokSecret?.value.trim());
+    if (hasPendingByokSecret && dom.inpByokSecret.readOnly) return;
     const hasPendingAutosave = autosave.hasPendingAutosave();
 
     if (!hasGodotPathDiff && !hasPendingByokSecret && !hasPendingAutosave) {
@@ -806,17 +845,17 @@ export function createSettingsModal(context: SettingsModalContext) {
         }
       }
       if (hasPendingByokSecret) {
+        if (!byokForm.validateKey(true)) return;
         const presetId = dom.selByokPreset.value as ByokPresetId;
         const preset = localState.byokPresets.find((p) => p.id === presetId);
         const providerId = preset?.providerId ?? presetId;
         try {
           await byokForm.persistPendingByokSecretIfPresent(providerId);
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
+        } catch {
           localState.agentAutosaveStatus = "error";
-          localState.agentAutosaveError = i18n.t("settings.saveError");
+          localState.agentAutosaveError = i18n.t("settings.keySaveFailed");
           autosave.updateAutosaveStatusFooter();
-          shell.showToast(tr(`保存 Key 失败：${msg}`, `Failed to save key: ${msg}`));
+          byokForm.showKeyFeedback(i18n.t("settings.keySaveFailed"), true);
           return;
         }
       }
@@ -942,6 +981,7 @@ export function createSettingsModal(context: SettingsModalContext) {
 
     // BYOK form events
     dom.selByokPreset.addEventListener("change", () => {
+      dom.inpByokSecret.value = "";
       dom.byokTestStatus.textContent = "";
       localState.byokModelSearch = "";
       dom.inpByokModelSearch.value = "";
@@ -954,100 +994,115 @@ export function createSettingsModal(context: SettingsModalContext) {
       byokForm.renderByokModelPicker(dom.selByokPreset.value as ByokPresetId);
     });
     dom.inpByokSecret.addEventListener("input", () => {
-      dom.btnByokSaveFetch.classList.toggle("hidden", dom.inpByokSecret.value.trim().length === 0);
+      byokForm.showKeyFeedback("");
+      byokForm.syncKeyActions();
     });
-    dom.btnByokSaveFetch.addEventListener("click", async () => {
+    dom.inpByokSecret.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" || event.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      dom.btnByokSaveFetch.click();
+    });
+
+    async function runKeyAction(action: "save" | "refresh" | "test"): Promise<void> {
+      if (!byokForm.validateKey(action === "save")) return;
       const presetId = dom.selByokPreset.value as ByokPresetId;
-      const preset = localState.byokPresets.find((p) => p.id === presetId);
+      const preset = localState.byokPresets.find(p => p.id === presetId);
       const providerId = preset?.providerId ?? presetId;
+      const isCustom = presetId === "custom-openai";
+      if (isCustom && action !== "save" && !dom.inpByokBaseUrl.value.trim()) {
+        dom.byokModelsWarning.textContent = i18n.t("settings.keyAddressRequired");
+        byokForm.syncByokFeedbackVisibility();
+        dom.inpByokBaseUrl.focus();
+        return;
+      }
+      const sequence = aiSettingsOpenSequence;
+      const current = () => sequence === aiSettingsOpenSequence && dom.selByokPreset.value === presetId;
+      const firstConnection = !isAiReady();
+      const modelId = dom.inpByokModel.value.trim() || preset?.defaultModelId || "gpt-6.1-sol";
+      const baseUrl = isCustom ? dom.inpByokBaseUrl.value.trim() : "";
+      const protocol = (isCustom && dom.selByokProtocol.value as ByokApiProtocol) || preset?.defaultApiProtocol;
+      const sameModel = () => current() && modelId === dom.inpByokModel.value.trim() &&
+        (!isCustom || baseUrl === dom.inpByokBaseUrl.value.trim());
+      const buttons = [dom.btnByokSaveFetch, dom.btnByokRefreshModels, dom.btnByokTest, dom.btnByokDeleteKey];
+      buttons.forEach(button => { button.disabled = true; });
+      dom.inpByokSecret.readOnly = true;
+      byokForm.showKeyFeedback(action === "test" ? i18n.t("settings.keyTesting") : "");
+      let saving = true;
       try {
         const saved = await byokForm.persistPendingByokSecretIfPresent(providerId);
+        saving = false;
+        if (!current()) return;
         if (saved) {
-          dom.byokTestStatus.textContent = tr("已保存 Key（待测试）", "Key saved (untested)");
-          byokForm.syncByokFeedbackVisibility();
-          if (!isAiReady()) {
+          if (firstConnection && settingsState.aiSettings.providers?.[providerId]?.enabled !== false) {
             await autosave.persistAgentSettingsNow({ overrideActiveEngine: "pi-byok", promoteSelectedByok: true, refreshCaps: true });
-          } else {
-            agentsPanel.renderAgentOverviewList();
-            agentsPanel.syncAgentDetailHeader();
           }
-          shell.showToast(tr(`已加密保存 ${preset?.displayName ?? providerId} API Key，正在拉取可用模型…`, `Saved encrypted ${preset?.displayName ?? providerId} API key; fetching models…`));
+          if (!current()) return;
+          agentsPanel.renderAgentOverviewList();
+          agentsPanel.syncAgentDetailHeader();
         }
-        const res = await byokForm.loadByokModelsForPreset(presetId, { forceRefresh: true });
-        if (res && res.source === "live") {
-          shell.showToast(tr(`已在线拉取 ${res.models.length} 个可用模型`, `Fetched ${res.models.length} live models`));
+        if (action !== "test") {
+          const result = await byokForm.loadByokModelsForPreset(presetId, { forceRefresh: true });
+          if (!current()) return;
+          if (settingsState.aiSettings.providers?.[providerId]?.enabled === false) {
+            byokForm.showKeyFeedback(i18n.t("settings.keyDisabled"));
+          } else if (!result && action === "refresh") {
+            byokForm.showKeyFeedback(i18n.t("settings.keyModelsFailed"), true);
+          }
+          return;
         }
-      } catch (err) {
-        shell.showToast(tr(`保存 Key 失败：${err instanceof Error ? err.message : String(err)}`, `Failed to save key: ${err instanceof Error ? err.message : String(err)}`));
+
+        if (saved) void byokForm.loadByokModelsForPreset(presetId, { forceRefresh: true });
+        if (!sameModel()) return;
+        const res = await desktop.testByokConnection({
+          presetId,
+          providerId,
+          modelId,
+          ...(baseUrl ? { baseUrl } : {}),
+          ...(protocol ? { apiProtocol: protocol } : {}),
+        });
+        if (sameModel()) {
+          byokForm.showKeyFeedback(res.ok
+            ? i18n.t("settings.keyConnected", { ms: res.latencyMs })
+            : i18n.t("settings.keyTestFailed"), !res.ok);
+        }
+      } catch {
+        if (current()) byokForm.showKeyFeedback(i18n.t(saving ? "settings.keySaveFailed"
+          : action === "test" ? "settings.keyTestFailed" : "settings.keyModelsFailed"), true);
+      } finally {
+        dom.inpByokSecret.readOnly = false;
+        buttons.forEach(button => { button.disabled = false; });
+        byokForm.syncKeyActions();
       }
-    });
-    dom.btnByokRefreshModels.addEventListener("click", async () => {
+    }
+
+    dom.btnByokSaveFetch.addEventListener("click", () => void runKeyAction("save"));
+    dom.btnByokRefreshModels.addEventListener("click", () => void runKeyAction("refresh"));
+    dom.btnByokTest.addEventListener("click", () => void runKeyAction("test"));
+    dom.btnByokDeleteKey.addEventListener("click", async () => {
       const presetId = dom.selByokPreset.value as ByokPresetId;
       const preset = localState.byokPresets.find((p) => p.id === presetId);
       const providerId = preset?.providerId ?? presetId;
-      try {
-        await byokForm.persistPendingByokSecretIfPresent(providerId);
-        const res = await byokForm.loadByokModelsForPreset(presetId, { forceRefresh: true });
-        if (res?.source === "live") {
-          shell.showToast(tr(`已同步 ${res.models.length} 个在线模型`, `Synced ${res.models.length} live models`));
-        } else if (res?.warning) {
-          shell.showToast(res.warning, 3600);
-        }
-      } catch (err) {
-        shell.showToast(tr(`刷新模型列表失败：${err instanceof Error ? err.message : String(err)}`, `Failed to refresh model list: ${err instanceof Error ? err.message : String(err)}`));
-      }
-    });
-    dom.btnByokDeleteKey.addEventListener("click", async () => {
-      const preset = localState.byokPresets.find((p) => p.id === dom.selByokPreset.value);
-      const providerId = preset?.providerId ?? dom.selByokPreset.value;
+      const sequence = aiSettingsOpenSequence;
+      const current = () => sequence === aiSettingsOpenSequence && dom.selByokPreset.value === presetId;
       try {
         const res = await desktop.deleteProviderSecret({ providerId });
         localState.configuredProviders = res.configuredProviders;
         localState.unreadableSecretProviders =
           res.unreadableSecretProviders ??
           (localState.unreadableSecretProviders ?? []).filter((id) => id !== providerId);
-        localState.byokModelsByPreset.delete(dom.selByokPreset.value as ByokPresetId);
-        byokForm.renderByokPresetFields(dom.selByokPreset.value as ByokPresetId, true);
-        void byokForm.loadByokModelsForPreset(dom.selByokPreset.value as ByokPresetId, { forceRefresh: true });
+        localState.byokModelsByPreset.delete(presetId);
+        if (current()) {
+          byokForm.renderByokPresetFields(presetId, true);
+          void byokForm.loadByokModelsForPreset(presetId, { forceRefresh: true });
+        }
         await refreshMediaCapabilities();
         updateAiFooterChrome();
         agentsPanel.renderAgentOverviewList();
         agentsPanel.syncAgentDetailHeader();
-        shell.showToast(tr(`已清除 ${providerId} API Key`, `Cleared ${providerId} API key`));
-      } catch (err) {
-        shell.showToast(tr(`清除 Key 失败：${err instanceof Error ? err.message : String(err)}`, `Failed to clear key: ${err instanceof Error ? err.message : String(err)}`));
-      }
-    });
-    dom.btnByokTest.addEventListener("click", async () => {
-      const presetId = dom.selByokPreset.value as ByokPresetId;
-      const preset = localState.byokPresets.find((p) => p.id === presetId);
-      const providerId = preset?.providerId ?? presetId;
-      const isCustom = presetId === "custom-openai";
-      dom.byokTestStatus.textContent = tr("正在保存 Key 并测试连接…", "Saving key and testing connection…");
-      byokForm.syncByokFeedbackVisibility();
-      try {
-        const savedKey = await byokForm.persistPendingByokSecretIfPresent(providerId);
-        if (savedKey) {
-          void byokForm.loadByokModelsForPreset(presetId, { forceRefresh: true });
-        }
-        const res = await desktop.testByokConnection({
-          presetId,
-          providerId,
-          modelId: dom.inpByokModel.value.trim() || preset?.defaultModelId || "gpt-6.1-sol",
-          ...(isCustom && dom.inpByokBaseUrl.value.trim() ? { baseUrl: dom.inpByokBaseUrl.value.trim() } : {}),
-          ...(isCustom && dom.selByokProtocol.value
-            ? { apiProtocol: dom.selByokProtocol.value as ByokApiProtocol }
-            : preset?.defaultApiProtocol
-              ? { apiProtocol: preset.defaultApiProtocol }
-              : {}),
-        });
-        dom.byokTestStatus.textContent = res.ok
-          ? tr(`连接成功（${res.latencyMs}ms）`, `Connected (${res.latencyMs}ms)`)
-          : tr(`连接失败：${res.errorMessage ?? "请检查 API Key 或网络"}`, `Connection failed: ${res.errorMessage ?? "Check API key or network"}`);
-        byokForm.syncByokFeedbackVisibility();
-      } catch (err) {
-        dom.byokTestStatus.textContent = tr(`测试异常：${err instanceof Error ? err.message : String(err)}`, `Test error: ${err instanceof Error ? err.message : String(err)}`);
-        byokForm.syncByokFeedbackVisibility();
+        if (current()) byokForm.showKeyFeedback(i18n.t("settings.keyDeleted"));
+      } catch {
+        if (current()) byokForm.showKeyFeedback(i18n.t("settings.keyDeleteFailed"), true);
       }
     });
 
@@ -1130,7 +1185,12 @@ export function createSettingsModal(context: SettingsModalContext) {
 
     dom.selByokThinking.addEventListener("change", () => autosave.triggerImmediateAgentAutosave());
     dom.selByokProtocol.addEventListener("change", () => autosave.triggerImmediateAgentAutosave());
-    dom.inpByokBaseUrl.addEventListener("input", () => autosave.scheduleDebouncedAgentAutosave(450));
+    dom.inpByokBaseUrl.addEventListener("input", () => {
+      byokForm.showKeyFeedback("");
+      dom.byokModelsWarning.textContent = "";
+      byokForm.syncByokFeedbackVisibility();
+      autosave.scheduleDebouncedAgentAutosave(450);
+    });
     dom.inpByokBaseUrl.addEventListener("blur", () => void autosave.flushPendingAgentAutosave());
 
     dom.inpGlobalCustomInstructions.addEventListener("input", () => {

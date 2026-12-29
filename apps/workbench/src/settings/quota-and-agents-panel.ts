@@ -11,7 +11,7 @@ import {
   getConnectedCustomLlmProvidersFrom,
   hasConfiguredByokProviderFrom,
 } from "./agent-persistence.js";
-import { tr } from "../i18n/runtime-locale.js";
+import { tr, tt } from "../i18n/runtime-locale.js";
 import {
   FALLBACK_ANTIGRAVITY_MODELS,
   FALLBACK_CLAUDE_CODE_MODELS,
@@ -179,7 +179,7 @@ export interface AgentsPanelCallbacks {
     refreshCaps?: boolean;
     toast?: string;
   }): void;
-  persistPendingByokSecretIfPresent(providerId: string): Promise<boolean>;
+  showMissingKey(): void;
   renderByokPresetFields(presetId: ByokPresetId, keepExistingValues?: boolean): void;
   updateSettingsNavBadges(): void;
   renderProvidersIfOpen(): void;
@@ -233,52 +233,39 @@ export function createAgentsPanelController(
   async function setDefaultConversationEngine(engine: AiEngineMode): Promise<void> {
     if (engine === "codex-cli") {
       if (dom.chkCodexEnabled) dom.chkCodexEnabled.checked = true;
-      const model = dom.selCodexModel?.value || settingsState.aiSettings.codex.modelId || tr("默认模型", "Default Model");
       await callbacks.persistAgentSettingsNow({
         overrideActiveEngine: "codex-cli",
         refreshCaps: true,
-        toast: tr(`已设为默认对话大脑：Codex CLI（${model}）`, `Set default dialogue brain: Codex CLI (${model})`),
       });
       return;
     }
     if (engine === "claude-code") {
       if (dom.chkClaudeEnabled) dom.chkClaudeEnabled.checked = true;
-      const model = dom.selClaudeModel?.value || settingsState.aiSettings.claudeCode?.modelId || tr("默认模型", "Default Model");
       await callbacks.persistAgentSettingsNow({
         overrideActiveEngine: "claude-code",
         refreshCaps: true,
-        toast: tr(`已设为默认对话大脑：Claude Code CLI（${model}）`, `Set default dialogue brain: Claude Code CLI (${model})`),
       });
       return;
     }
     if (engine === "acp-cli") {
       if (dom.chkAntigravityEnabled) dom.chkAntigravityEnabled.checked = true;
-      const model = dom.selAntigravityModel?.value || getAntigravitySettingsFrom(settingsState.aiSettings).modelId || tr("默认模型", "Default Model");
       await callbacks.persistAgentSettingsNow({
         overrideActiveEngine: "acp-cli",
         refreshCaps: true,
-        toast: tr(`已设为默认对话大脑：Antigravity CLI（${model}）`, `Set default dialogue brain: Antigravity CLI (${model})`),
       });
       return;
     }
     let targetPresetId = (dom.selByokPreset?.value || settingsState.aiSettings.byok.presetId || "openai") as ByokPresetId;
-    let targetPreset = localState.byokPresets.find((p) => p.id === targetPresetId);
+    const targetPreset = localState.byokPresets.find((p) => p.id === targetPresetId);
     let targetProviderId = targetPreset?.providerId ?? targetPresetId;
 
-    if (localState.agentViewMode === "detail" && localState.agentEngineTab === "pi-byok") {
-      try {
-        await callbacks.persistPendingByokSecretIfPresent(targetProviderId);
-      } catch (err) {
-        shell.showToast(tr(`保存 Key 失败：${err instanceof Error ? err.message : String(err)}`, `Failed to save key: ${err instanceof Error ? err.message : String(err)}`));
-        return;
-      }
-    } else if (!hasConfiguredByokProviderFrom(settingsState.aiSettings, localState.configuredProviders, targetProviderId)) {
+    if (localState.agentViewMode !== "detail" &&
+        !hasConfiguredByokProviderFrom(settingsState.aiSettings, localState.configuredProviders, targetProviderId)) {
       const fallbackPreset = localState.byokPresets.find((p) =>
         hasConfiguredByokProviderFrom(settingsState.aiSettings, localState.configuredProviders, p.providerId),
       );
       if (fallbackPreset) {
         targetPresetId = fallbackPreset.id;
-        targetPreset = fallbackPreset;
         targetProviderId = fallbackPreset.providerId;
         if (dom.selByokPreset) {
           dom.selByokPreset.value = targetPresetId;
@@ -289,20 +276,14 @@ export function createAgentsPanelController(
 
     if (!hasConfiguredByokProviderFrom(settingsState.aiSettings, localState.configuredProviders, targetProviderId)) {
       callbacks.openAgentDetail("pi-byok");
-      dom.inpByokSecret?.focus();
-      shell.showToast(tr("请先粘贴 API Key，再设为默认引擎", "Paste an API key first before setting as default engine"));
+      callbacks.showMissingKey();
       return;
     }
 
-    const chosenModel = dom.inpByokModel?.value.trim() || targetPreset?.defaultModelId || settingsState.aiSettings.byok.modelId;
     await callbacks.persistAgentSettingsNow({
       overrideActiveEngine: "pi-byok",
       promoteSelectedByok: true,
       refreshCaps: true,
-      toast: tr(
-        `已设为默认对话大脑：${targetPreset?.displayName ?? targetProviderId}（${chosenModel}）`,
-        `Set default dialogue brain: ${targetPreset?.displayName ?? targetProviderId} (${chosenModel})`,
-      ),
     });
   }
 
@@ -311,32 +292,41 @@ export function createAgentsPanelController(
     const setDefaultBtn = document.getElementById("btn-agent-set-default") as HTMLButtonElement | null;
     const engine = localState.agentEngineTab;
     if (titleEl) {
-      titleEl.textContent = getAgentEngineTitle(engine);
+      titleEl.textContent = engine === "pi-byok" ? tt("settings.agentByok") : getAgentEngineTitle(engine);
     }
     if (!setDefaultBtn) return;
     const activeEngine = settingsState.aiSettings.activeEngine;
     let isCurrentDefault = false;
+    let canSetDefault = true;
     if (engine === "codex-cli") {
+      canSetDefault = Boolean(localState.codexStatus?.signedIn && localState.codexStatus.compatible);
       isCurrentDefault = activeEngine === "codex-cli" && Boolean(settingsState.aiSettings.codex.enabled);
     } else if (engine === "claude-code") {
+      canSetDefault = Boolean(localState.claudeStatus?.signedIn && localState.claudeStatus.compatible);
       isCurrentDefault = activeEngine === "claude-code" && Boolean(settingsState.aiSettings.claudeCode?.enabled);
     } else if (engine === "acp-cli") {
+      canSetDefault = Boolean(localState.antigravityStatus?.signedIn && localState.antigravityStatus.compatible);
       isCurrentDefault = activeEngine === "acp-cli" && Boolean(getAntigravitySettingsFrom(settingsState.aiSettings).enabled);
     } else {
       const viewedPresetId = dom.selByokPreset?.value as ByokPresetId | undefined;
       const viewedPreset = localState.byokPresets.find((p) => p.id === viewedPresetId);
       const viewedProviderId = viewedPreset?.providerId ?? viewedPresetId;
+      canSetDefault = Boolean(viewedProviderId && settingsState.aiSettings.providers?.[viewedProviderId]?.enabled !== false &&
+        !dom.inpByokSecret?.value.trim() &&
+        hasConfiguredByokProviderFrom(settingsState.aiSettings, localState.configuredProviders, viewedProviderId));
       isCurrentDefault =
         activeEngine === "pi-byok" &&
         callbacks.isAiReady() &&
         (!viewedProviderId || settingsState.aiSettings.byok.providerId === viewedProviderId);
     }
-    setDefaultBtn.disabled = isCurrentDefault;
+    setDefaultBtn.hidden = !canSetDefault;
+    setDefaultBtn.disabled = isCurrentDefault || !canSetDefault;
     setDefaultBtn.className = isCurrentDefault ? "outline-btn" : "primary-btn";
     setDefaultBtn.textContent = isCurrentDefault ? tr("当前默认引擎", "Current Default") : tr("设为默认引擎", "Set as Default");
   }
 
   function renderAgentOverviewList(): void {
+    if (localState.agentViewMode === "detail") syncAgentDetailHeader();
     const listEl = document.getElementById("agent-overview-list");
     if (!listEl) return;
     listEl.replaceChildren();
@@ -375,8 +365,8 @@ export function createAgentsPanelController(
             : agSt.found && !agSt.compatible
               ? tr(`版本不兼容 (${agSt.version ?? ""})`, `Incompatible version (${agSt.version ?? ""})`)
               : agSt.found && !agSt.signedIn
-                ? tr("待登录 · 在终端运行 agy auth login", "Sign-in required · Run agy auth login in terminal")
-                : tr("未安装 · 点击查看配置指引", "Not installed · Click for setup guide"),
+                ? tt("settings.localLogin")
+                : tt("settings.notInstalled"),
         quotaItems: extractAntigravityQuotaBars(agSt, agSettings.modelId ?? "", 2),
       },
       {
@@ -394,8 +384,8 @@ export function createAgentsPanelController(
             : codexSt.found && !codexSt.compatible
               ? tr(`版本不兼容 (${codexSt.version ?? ""})`, `Incompatible version (${codexSt.version ?? ""})`)
               : codexSt.found && !codexSt.signedIn
-                ? tr("待登录 · 在终端运行 codex login", "Sign-in required · Run codex login in terminal")
-                : tr("未安装 · 点击查看配置指引", "Not installed · Click for setup guide"),
+                ? tt("settings.localLogin")
+                : tt("settings.notInstalled"),
       },
       {
         engine: "claude-code",
@@ -412,15 +402,15 @@ export function createAgentsPanelController(
             : claudeSt.found && !claudeSt.compatible
               ? tr(`版本不兼容 (${claudeSt.version ?? ""})`, `Incompatible version (${claudeSt.version ?? ""})`)
               : claudeSt.found && !claudeSt.signedIn
-                ? tr("待登录 · 在终端运行 claude login", "Sign-in required · Run claude login in terminal")
-                : tr("未安装 · 点击查看配置指引", "Not installed · Click for setup guide"),
+                ? tt("settings.localLogin")
+                : tt("settings.notInstalled"),
       },
     ];
 
     const byokRowSpec: AgentOverviewRowSpec = {
       engine: "pi-byok",
       brand: "byok",
-      title: tr("自带 API Key", "API Key (BYOK)"),
+      title: tt("settings.agentByok"),
       isDefault: activeEngine === "pi-byok" && callbacks.isAiReady(),
       enabled: activeEngine === "pi-byok" && callbacks.isAiReady(),
       ready: byokReady,
@@ -430,20 +420,24 @@ export function createAgentsPanelController(
           return getActiveConversationModelSummaryFrom(settingsState.aiSettings, localState);
         }
         if (byokConfiguredCount > 0) {
-          return tr(
-            `已配置 ${byokConfiguredCount} 个服务商 · OpenAI / Gemini / DeepSeek`,
-            `${byokConfiguredCount} configured · OpenAI / Gemini / DeepSeek`,
-          );
+          return tt("settings.savedKeys", { count: byokConfiguredCount });
         }
-        return tr("OpenAI / Gemini / Claude / DeepSeek 或自定义网关", "OpenAI / Gemini / Claude / DeepSeek or custom gateway");
+        return tt("settings.keyProviders");
       })(),
     };
+
+    const needsSetup = !byokRowSpec.isDefault && !localSubscriptionRows.some(item => item.isDefault && item.ready);
+    const installed = localSubscriptionRows.find(item => item.ready)
+      ?? localSubscriptionRows.find(item => item.needsLogin);
+    const preferKey = needsSetup && !installed?.ready && (byokReady || !installed);
+    const preferred = needsSetup ? (preferKey ? byokRowSpec : installed) : null;
 
     const buildEngineRow = (item: AgentOverviewRowSpec): HTMLDivElement => {
       const row = document.createElement("div");
       row.className = "settings-drill-row settings-group-row";
       row.dataset.overviewEngine = item.engine;
-      if (item.isDefault) row.dataset.isDefault = "true";
+      if (item.isDefault && item.ready) row.dataset.isDefault = "true";
+      if (item === preferred) row.dataset.preferred = "true";
       row.tabIndex = 0;
       row.setAttribute("role", "button");
       row.setAttribute("aria-label", tr(`配置 ${item.title}`, `Configure ${item.title}`));
@@ -483,7 +477,7 @@ export function createAgentsPanelController(
         if (ev.key === "Enter" || ev.key === " ") ev.stopPropagation();
       };
 
-      if (item.isDefault) {
+      if (item.isDefault && item.ready) {
         const defPill = document.createElement("span");
         defPill.className = "settings-default-pill";
         defPill.textContent = tr("默认", "Default");
@@ -506,8 +500,9 @@ export function createAgentsPanelController(
         const actBtn = document.createElement("button");
         actBtn.type = "button";
         actBtn.className = "settings-connect-btn";
-        actBtn.textContent = item.needsLogin ? tr("登录", "Sign In") : tr("配置", "Configure");
-        actBtn.setAttribute("aria-label", item.needsLogin ? tr(`登录 ${item.title}`, `Sign in to ${item.title}`) : tr(`配置 ${item.title}`, `Configure ${item.title}`));
+        actBtn.textContent = item.needsLogin ? tt("settings.signIn")
+          : tt(item.engine === "pi-byok" ? "settings.addKey" : "settings.setupGuide");
+        actBtn.setAttribute("aria-label", `${actBtn.textContent} · ${item.title}`);
         actBtn.addEventListener("click", (ev) => {
           ev.stopPropagation();
           callbacks.markInteraction();
@@ -517,7 +512,7 @@ export function createAgentsPanelController(
         right.appendChild(actBtn);
       }
 
-      if (!item.needsLogin) {
+      if (item.ready) {
         const chev = document.createElement("span");
         chev.className = "settings-row-chevron";
         chev.setAttribute("aria-hidden", "true");
@@ -548,7 +543,6 @@ export function createAgentsPanelController(
     subCaption.textContent = tr("本机订阅", "Local Subscriptions");
     const subCard = document.createElement("div");
     subCard.className = "settings-group-card";
-    const needsSetup = !callbacks.isAiReady();
     if (needsSetup) {
       const rank = (row: AgentOverviewRowSpec) => row.ready ? 0 : row.needsLogin ? 1 : 2;
       localSubscriptionRows.sort((a, b) => rank(a) - rank(b));
@@ -562,7 +556,7 @@ export function createAgentsPanelController(
     keySection.className = "settings-section-block";
     const keyCaption = document.createElement("div");
     keyCaption.className = "settings-section-caption";
-    keyCaption.textContent = tr("API Key 与指令", "API Keys & Instructions");
+    keyCaption.textContent = tt("settings.keysAndInstructions");
     const keyCard = document.createElement("div");
     keyCard.className = "settings-group-card";
     keyCard.appendChild(buildEngineRow(byokRowSpec));
@@ -623,15 +617,12 @@ export function createAgentsPanelController(
     keyCard.appendChild(instrRow);
     keySection.append(keyCaption, keyCard);
 
-    const preferKey = needsSetup && byokReady && !localSubscriptionRows.some(item => item.ready);
     if (needsSetup) {
-      const installed = localSubscriptionRows.find(item => item.ready)
-        ?? localSubscriptionRows.find(item => item.needsLogin);
       const hint = document.createElement("p");
       hint.className = "settings-row-sub settings-connection-hint";
       const fromHome = shell?.getSurface?.() === "home";
       const draft = fromHome && dom.inpWelcomeHeroIdea?.value.trim();
-      const next = preferKey
+      const next = preferKey && !byokReady ? tt("settings.useKey") : preferKey
         ? tr("可选用已配置的 API Key。", "You can use a configured API key. ")
         : installed?.ready
           ? tr(`${installed.title} 已登录，可设为默认。`, `${installed.title} is signed in. You can set it as default. `)

@@ -1,11 +1,11 @@
 import type { LiveStageProgressSnapshot } from "@pressmake/protocol";
-import { getActiveWorkbenchLocale, tr } from "../i18n/runtime-locale.js";
+import { getActiveWorkbenchLocale, tr, tt } from "../i18n/runtime-locale.js";
 import { formatActiveAssetJobLabel } from "../live-growth/live-growth-state.js";
 import type { TurnTimelineStep } from "../state.js";
 
 export type CreatingStageStepIndex = 0 | 1 | 2 | 3;
 
-export type CreatingStageTickerTag = "PLAN" | "ASSET" | "BUILD" | "PLAYTEST";
+export type CreatingStageTickerTag = string;
 
 export interface CreatingStageStepNodePresentation {
   readonly index: CreatingStageStepIndex;
@@ -43,12 +43,7 @@ const PLAN_RE =
   /构思|规划|方案|思考|推演|准备|理解|上下文|扫描|读取|问卷|plan|think|prepar|understand|context|scan|read/i;
 
 const STEP_CODES: readonly ["01", "02", "03", "04"] = ["01", "02", "03", "04"];
-const STEP_TAGS: readonly ["PLAN", "ASSET", "BUILD", "PLAYTEST"] = [
-  "PLAN",
-  "ASSET",
-  "BUILD",
-  "PLAYTEST",
-];
+const STEP_TAGS = ["stage.planTag", "stage.assetsTag", "stage.buildTag", "stage.testTag"] as const;
 
 function is2dEngine(engineId: string | null | undefined): boolean {
   return engineId === "phaser-2d";
@@ -70,7 +65,7 @@ function getStepLabel(index: CreatingStageStepIndex): string {
 function getStepShortState(index: CreatingStageStepIndex, is2d: boolean): string {
   switch (index) {
     case 0:
-      return tr("构思世界观", "Planning world");
+      return tt("stage.understanding");
     case 1:
       return is2d
         ? tr("雕琢场景资产", "Crafting scene assets")
@@ -94,14 +89,14 @@ function getDefaultStepTicker(index: CreatingStageStepIndex): string {
 function classifySignalText(raw: string): CreatingStageStepIndex | null {
   const text = raw.trim();
   if (!text) return null;
+  if (PLAN_RE.test(text)) return 0;
   if (ASSET_RE.test(text)) return 1;
   if (BUILD_RE.test(text)) return 2;
-  if (PLAN_RE.test(text)) return 0;
   return null;
 }
 
 function classifyTimelineStep(step: TurnTimelineStep): CreatingStageStepIndex | null {
-  if (step.kind === "playtest") return step.status === "running" ? 3 : null;
+  if (step.kind === "playtest") return 3;
   if (step.kind === "asset") return 1;
   if (step.kind === "build" || step.kind === "repair") return 2;
   // Never infer a verification from a filename, tool result or assistant prose.
@@ -112,13 +107,30 @@ export function resolveCreatingStageState(input: CreatingStageResolveInput): Cre
   const is2d = is2dEngine(input.engineId);
   const deep = input.deepStageProgress;
   const isDeepLive = Boolean(deep && deep.hasOwner && !deep.terminal && !deep.paused);
-  // Reading a file or thinking between writes is not a new planning phase.
-  const lastWork = input.liveTimeline?.findLast(step => (classifyTimelineStep(step) ?? 0) > 0);
-  const observedStep = (lastWork && classifyTimelineStep(lastWork)) || classifySignalText(input.activeTurnPhase ?? "");
+  // The initial phase can mention editing before the first tool call. Only
+  // recorded work can advance the rail, even when a later pulse says "thinking".
+  const completed = new Set<CreatingStageStepIndex>();
+  let observedStep: CreatingStageStepIndex = 0;
+  for (const step of input.liveTimeline ?? []) {
+    const index = classifyTimelineStep(step);
+    if (!index || step.status === "error") continue;
+    observedStep = index;
+    if (step.status === "done" && (step.kind === "asset" || step.kind === "build")) {
+      completed.add(index);
+    }
+  }
 
   let stepIndex: CreatingStageStepIndex | null = null;
-
   if (isDeepLive && deep) {
+    for (const receipt of deep.stageReceipts) {
+      if (receipt.status !== "completed") continue;
+      if (receipt.stage === "asset-production") completed.add(1);
+      if (receipt.stage === "visual-critic" || receipt.stage === "final-ship-gate") completed.add(3);
+      if (receipt.stage === "bootstrap-playable" || receipt.stage === "targeted-refinement") completed.add(2);
+    }
+    if (deep.activeAssetJobs.length && deep.activeAssetJobs.every(job =>
+      job.status === "completed" || job.status === "reused_cache")) completed.add(1);
+
     if (
       deep.previewActivity?.testing || deep.previewActivity?.checkpointCandidateId !== undefined ||
       deep.waitingFor === "verification" ||
@@ -134,13 +146,14 @@ export function resolveCreatingStageState(input: CreatingStageResolveInput): Cre
       stepIndex = 1;
     } else if (deep.waitingFor === "refinement" || deep.activeStage === "targeted-refinement") {
       stepIndex = 2;
-    } else if (deep.waitingFor === "entry" || deep.activeStage === "bootstrap-playable") {
+    } else if (deep.stageReceipts.some(receipt => receipt.stage === "bootstrap-playable" &&
+        receipt.status === "running" && receipt.attemptActions?.some(action => BUILD_RE.test(action)))) {
       stepIndex = observedStep || 2;
     }
   }
 
   if (stepIndex === null) {
-    stepIndex = observedStep ?? 0;
+    stepIndex = observedStep || (completed.has(3) ? 3 : completed.has(2) ? 2 : completed.has(1) ? 1 : 0);
   }
 
   const isEn = getActiveWorkbenchLocale() === "en-US";
@@ -202,16 +215,16 @@ export function resolveCreatingStageState(input: CreatingStageResolveInput): Cre
     index: idx,
     code: STEP_CODES[idx],
     label: getStepLabel(idx),
-    state: idx < stepIndex ? "done" : idx === stepIndex ? "active" : "pending",
+    state: idx === stepIndex ? "active" : idx === 0 || completed.has(idx) ? "done" : "pending",
   }));
 
   return {
     stepIndex,
     stepCode,
-    hudDomain: is2d ? "STAGE CANVAS" : "WORLD TOPOLOGY",
-    hudStepText: `STEP ${stepCode} / 04`,
+    hudDomain: tt(is2d ? "stage.canvas" : "stage.world"),
+    hudStepText: tt("stage.stepCount", { step: stepCode }),
     stateShort,
-    tickerTag: STEP_TAGS[stepIndex],
+    tickerTag: tt(STEP_TAGS[stepIndex]),
     tickerText,
     steps,
   };
@@ -570,7 +583,13 @@ export function createCreatingTerrainCanvasController(
   }
 
   function start(): void {
-    if (disposed || active) return;
+    if (disposed) return;
+    // The static English wordmark and separator precede the localized domain.
+    const header = canvas.parentElement?.querySelector("#blank-creating-hud-tl");
+    for (const part of header?.querySelectorAll<HTMLElement>(":scope > span:not(#blank-creating-hud-domain)") ?? []) {
+      part.hidden = getActiveWorkbenchLocale() !== "en-US";
+    }
+    if (active) return;
     active = true;
     if (!hasInitializedSmooth) {
       smoothStep = targetStep;
