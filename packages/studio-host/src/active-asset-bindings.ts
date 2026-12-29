@@ -94,9 +94,8 @@ async function observeSockets(asset: Asset, bindings: Binding[]): Promise<(Value
     meshes: (doc.meshes as unknown[]).map(() => ({ primitives: [{ attributes: {} }] })),
     skins: (doc.skins as { joints: number[] }[] | undefined)?.map(({ joints }) => ({ joints })),
   };
-  const { createConfiguredGltfLoader, resolveActorSockets } = await import("@pressmake/three-runtime/actor-loader");
-  const loader = createConfiguredGltfLoader({ draco: false, meshopt: false, surfaceEvidence: false });
-  const inner = (await loader.parseAsync(JSON.stringify(hierarchy), "")).scene;
+  const { parseSocketHierarchy, resolveActorSockets } = await import("@pressmake/three-runtime/socket-resolver");
+  const inner = await parseSocketHierarchy(JSON.stringify(hierarchy));
   // Match loadActorWithContract in an isolated subject frame. No scene or
   // camera transform can contaminate the resulting socket world transform.
   const root = inner.clone(false);
