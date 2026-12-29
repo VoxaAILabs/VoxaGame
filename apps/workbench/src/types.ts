@@ -1062,7 +1062,7 @@ export interface PressMakeDesktopBridge extends Partial<PressMakeCloudDesktopBri
     expectedCasVersion: number;
     promoteToRevision?: boolean;
     turnToken?: string;
-  } & ({ sourceFilePath: string } | { referenceImageDataUrl: string })): Promise<TurnExecutionResult>;
+  } & ({ sourceFilePath: string } | { referenceImageDataUrl: string } | { voxaCandidate: string })): Promise<TurnExecutionResult>;
   adoptVerifiedAssetToSession?(req: {
     projectId: string;
     projectSessionId?: string;
@@ -1289,6 +1289,17 @@ export interface PressMakeDesktopBridge extends Partial<PressMakeCloudDesktopBri
     waitSeconds?: number;
     retainForAdoption?: boolean;
   }): Promise<WorkbenchAudioAssetOutcome>;
+  privateVoxaMaster?(req: WorkshopProjectSession & (
+    | { action: "list" }
+    | { action: "derive"; id: string; tier: Model3dAssetTier }
+    | { action: "delete"; id: string }
+  )): Promise<
+    | { status: "listed"; entries: {
+        id: string; createdAt: string; status: "saved" | "save-failed" | "unverified" | "quota";
+      }[] }
+    | { status: "candidate"; token: string; bytes: number; glbBase64: string }
+    | { status: "deleted" | "unavailable" | "corrupt" | "over-budget" | "failed" }
+  >;
   generateModel3dAsset?(req: WorkshopProjectSession & {
     prompt?: string;
     providerId?: string;

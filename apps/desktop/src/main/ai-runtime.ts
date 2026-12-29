@@ -924,6 +924,14 @@ export class DesktopAiRuntime {
     return this.mediaExecutor.generateMusic(params, signal, opts);
   }
 
+  bindMasterAccount(resolve: () => Promise<string | null>) {
+    this.mediaExecutor.bindMasterAccount(resolve);
+  }
+
+  privateVoxaMaster(projectId: string, action: import("./ai-runtime/voxa-private-masters.js").MasterAction) {
+    return this.mediaExecutor.privateVoxaMaster(projectId, action);
+  }
+
   async generateModel3d(
     params: MainModel3dGenRequest,
     signal: AbortSignal,

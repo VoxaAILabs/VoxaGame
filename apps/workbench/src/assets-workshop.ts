@@ -149,6 +149,7 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     handleAi3d: (resume, taskLabelOverride) => mediaTasks.handleAi3d(resume, taskLabelOverride),
     onModelSceneLoaded: (model) => local3d?.handleSceneLoaded(model),
     onModelSceneError: (model, err) => local3d?.handleSceneError(model, err),
+    adoptVoxaCandidate: (slotId, token) => handleImportAsset(slotId, "model3d", token),
     onWorkspaceGlbSelected: (file, meta) => local3d?.handleWorkspaceModelSelected(file.path, meta),
     onCloudPreviewSelected: (title, operationId) => local3d?.handleCloudPreviewSelected(title, operationId),
     getLocal3dShelfEntry: () => local3d?.getShelfEntry() ?? null,
@@ -797,7 +798,7 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     return null;
   }
 
-  async function handleImportAsset(slotId: string, kind: "image" | "model3d" = "image"): Promise<void> {
+  async function handleImportAsset(slotId: string, kind: "image" | "model3d" = "image", voxaCandidate?: string): Promise<void> {
     const initialSnap = projectState.snapshot;
     if (
       !initialSnap ||
@@ -825,11 +826,12 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     const token = makeTurnToken("asset");
     const mediaLabel = kind === "model3d" ? tr("模型替换", "Model replacement") : tr("图片采纳", "Image adoption");
     try {
-      const picked = await (kind === "model3d" ? desktop.pickLocalAssetFile?.("model3d") : desktop.pickLocalImage());
+      const picked = voxaCandidate ? null
+        : await (kind === "model3d" ? desktop.pickLocalAssetFile?.("model3d") : desktop.pickLocalImage());
+      const source = voxaCandidate ? { voxaCandidate }
+        : picked && !picked.canceled && picked.path ? { sourceFilePath: picked.path } : null;
       if (
-        !picked ||
-        picked.canceled ||
-        !picked.path ||
+        !source ||
         !shell.isCurrentWorkspaceRevision(snap) ||
         shell.isAnyWriteRunning() ||
         Boolean(stage.getAbState()?.active) ||
@@ -849,7 +851,7 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
         projectId: snap.project.projectId,
         projectSessionId: origSessionId,
         slotId,
-        sourceFilePath: picked.path,
+        ...source,
         expectedRevision: snap.pointers.previewRev,
         expectedCasVersion: snap.pointers.casVersion,
         turnToken: token,

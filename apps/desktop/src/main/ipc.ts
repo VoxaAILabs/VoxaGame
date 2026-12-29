@@ -802,6 +802,7 @@ export function registerDesktopIpc(params: {
 
   const setActiveProjectLifecycle = (next: StudioProjectSnapshot | null): void => {
     activeProjectEpoch += 1;
+    if (next?.projectSessionId !== activeProject?.projectSessionId) localCandidate = undefined;
     activeProject = next;
   };
 
@@ -1534,7 +1535,53 @@ export function registerDesktopIpc(params: {
     return params.worker.call("submitRollback", { ...req, projectSessionId });
   });
 
+  // Keep one bounded preview in main. Neither a master path nor arbitrary
+  // renderer bytes are valid input to the verified local import route.
+  let localCandidate: { token: string; session: string; id: string; bytes: Buffer } | undefined;
+  const masterId = z.string().regex(/^[a-f0-9]{64}$/);
+  const masterRequest = z.discriminatedUnion("action", [
+    z.object({ ...ipcAssetSessionFields, action: z.literal("list") }).strict(),
+    z.object({ ...ipcAssetSessionFields, action: z.literal("delete"), id: masterId }).strict(),
+    z.object({ ...ipcAssetSessionFields, action: z.literal("derive"), id: masterId, tier: Model3dAssetTierSchema }).strict(),
+  ]);
+  handle(IPC_CHANNELS.privateVoxaMaster, (_ev, rawReq) => {
+    const req = masterRequest.parse(rawReq);
+    return withActiveSession(req, async () => {
+      const result = await requireAiRuntime().privateVoxaMaster(req.projectId, req);
+      currentSessionFor(req);
+      if (req.action === "derive" && result.status === "candidate") {
+        const token = randomUUID();
+        localCandidate = { token, session: req.projectSessionId, id: req.id, bytes: result.bytes };
+        return { status: "candidate", token, bytes: result.bytes.length, glbBase64: result.bytes.toString("base64") };
+      }
+      if (req.action === "delete" && req.id === localCandidate?.id) localCandidate = undefined;
+      return result;
+    });
+  });
+
   handle(IPC_CHANNELS.importAndAdoptLocalAsset, async (_ev, rawReq) => {
+    if (rawReq && typeof rawReq === "object" && "voxaCandidate" in rawReq) {
+      const { voxaCandidate, ...fields } = rawReq;
+      const candidate = localCandidate;
+      if (!candidate || candidate.token !== voxaCandidate) throw new Error("Preview unavailable");
+      const req = ImportLocalAssetRequestSchema.parse({ ...fields, sourceFilePath: "candidate.glb" });
+      const session = currentSessionFor(req);
+      if (session !== candidate.session) throw new Error("Preview unavailable");
+      const access = await requireAiRuntime().privateVoxaMaster(req.projectId, { action: "list" });
+      if (access.status !== "listed" || !access.entries.some(item => item.id === candidate.id && item.status === "saved")) {
+        throw new Error("Preview unavailable");
+      }
+      const temp = await mkdtemp(path.join(os.tmpdir(), "model-preview-"));
+      try {
+        const sourceFilePath = path.join(temp, "candidate.glb");
+        await writeFile(sourceFilePath, candidate.bytes, { mode: 0o600, flag: "wx" });
+        currentSessionFor(req);
+        if (localCandidate !== candidate) throw new Error("Preview changed");
+        return await params.worker.call("importAndAdoptLocalAsset", { ...req, sourceFilePath, projectSessionId: session });
+      } finally {
+        await rm(temp, { recursive: true, force: true });
+      }
+    }
     const req = ImportLocalAssetRequestSchema.parse(rawReq);
     const projectSessionId = currentSessionFor(req);
     if (!("sourceFilePath" in req)) {
@@ -4190,6 +4237,11 @@ export function registerDesktopIpc(params: {
     ...(params.cloudEnv ? { env: params.cloudEnv } : {}),
     ...(params.cloudFetchImpl ? { fetchImpl: params.cloudFetchImpl } : {}),
     ...(params.cloudOpenExternal ? { openExternal: params.cloudOpenExternal } : {}),
+  });
+
+  params.aiRuntime?.bindMasterAccount?.(async () => {
+    const status = await cloudIpc.authManager.getAuthStatus({ verifyRemote: false });
+    return status.signedIn && status.user ? JSON.stringify([status.portalOrigin, status.user.id]) : null;
   });
 
   const unsubscribeLocal3d = params.worker.onLocal3dProgress?.(progress => {

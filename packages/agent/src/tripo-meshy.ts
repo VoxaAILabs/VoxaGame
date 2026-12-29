@@ -64,6 +64,7 @@ import {
   pollVoxaMcpModel3dJob,
   prepareVoxaHumanoidTextRequest,
   resolveVoxaMode,
+  snapVoxaExportPolycount,
   submitVoxaMcpModel3dJob,
 } from "./voxa-mcp.js";
 import {
@@ -190,7 +191,26 @@ export interface DownloadModel3dOptions {
   timeoutMs?: number;
 }
 
+/** Local-only payload. Never attach this to an outcome, checkpoint, or tool response. */
+export interface VoxaStaticMaster {
+  projectId: string;
+  jobId: string;
+  voxaModelId: string;
+  sourceKind: "voxa3d-original-static";
+  masterSha256: string;
+  byteLength: number;
+  bytes: Uint8Array;
+  derivationParams: {
+    targetPolycount: number;
+    maxTextureDimension: number;
+    maxGameTriangles?: number;
+    profile: "static" | "animated-humanoid" | "articulated-vehicle";
+  };
+}
+
 export interface GenerateModel3dWithJournalParams {
+  savePrivateMaster?: (master: VoxaStaticMaster) => Promise<void>;
+  onPrivateMasterFailure?: (reason: "unverified" | "save-failed") => Promise<void>;
   projectId: string;
   config: Model3dProviderConfig;
   request: Model3dGenerationRequest;
@@ -2779,7 +2799,10 @@ export function matchesModel3dResumeEndpoint(config: Model3dProviderConfig, job:
 
 function jobIdentity(job: MediaJobRecord, config?: Model3dProviderConfig) {
   const secrets = [...(config?.apiKey ? [config.apiKey] : []), ...(config?.diagnosticSecrets ?? [])];
-  const providerJobId = safeTaskId(job.providerJobId, config?.apiKey, config?.diagnosticSecrets);
+  // Completed static Voxa tool responses reach model context. Remote source
+  // identifiers remain available to the local journal for reconciliation.
+  const privateStatic = job.status === "completed" && job.providerId === "voxa3d" && !job.model3dResume?.rig;
+  const providerJobId = privateStatic ? undefined : safeTaskId(job.providerJobId, config?.apiKey, config?.diagnosticSecrets);
   return {
     provider: redactMediaProviderText(job.providerId, secrets),
     model: redactMediaProviderText(job.model, secrets),
@@ -3073,6 +3096,79 @@ async function completedModel3d(
   };
 }
 
+const PRIVATE_LINK = /https?:\/\/[^"\s]*\?|private-voxa-originals|[?&](?:signature|token|x-amz-signature)=/i;
+
+// Preserve the binary data and semantic node names. Optional provider metadata
+// can otherwise survive the optimizer and travel with the public runtime GLB.
+export function cleanVoxaRuntimeMetadata(bytes: Uint8Array, privateIds: readonly string[]): Buffer {
+  const buf = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (!isFullGlbDocument(bytes)) return buf;
+  const { doc } = readGlbDocument(buf);
+  const unsafe = (text: string) => PRIVATE_LINK.test(text) ||
+    privateIds.some(id => id && (id.length >= 6 ? text.includes(id) : text === id || text.includes(JSON.stringify(id))));
+  const original = JSON.stringify(doc);
+  if (!unsafe(original)) return buf;
+  const cleaned = JSON.stringify(doc, (key, value) => {
+    if (key === "extras") return undefined;
+    if (["name", "generator", "copyright"].includes(key) && typeof value === "string" && unsafe(value)) return undefined;
+    return value;
+  });
+  if (unsafe(cleaned)) throw new Error("Unsafe runtime metadata");
+  const json = Buffer.from(cleaned);
+  const padded = Math.ceil(json.length / 4) * 4;
+  const tail = buf.subarray(20 + buf.readUInt32LE(12));
+  const output = Buffer.concat([buf.subarray(0, 20), json, Buffer.alloc(padded - json.length, 32), tail]);
+  output.writeUInt32LE(output.length, 8);
+  output.writeUInt32LE(padded, 12);
+  return output;
+}
+
+async function retainVoxaStaticMaster(
+  opts: Model3dExecutionOptions,
+  job: MediaJobRecord,
+  config: Model3dProviderConfig,
+  modelId: string | undefined,
+  source: DownloadedModel3dArtifact,
+  derivationParams: VoxaStaticMaster["derivationParams"],
+): Promise<boolean> {
+  if (!opts.savePrivateMaster) return false;
+  let verified = false;
+  try {
+    const { bytes, contentHash } = source;
+    const cp = job.checkpoint;
+    // Only get_task on this poll supplies a fresh model ID. A persisted ID
+    // alone can also belong to a resumed get_export or rigging operation.
+    if (job.providerId !== "voxa3d" || (config.baseUrl ?? DEFAULT_VOXA_MCP_URL).replace(/\/+$/, "") !== DEFAULT_VOXA_MCP_URL ||
+        !modelId || (cp?.voxaModelId && cp.voxaModelId !== modelId) || !["textured", "mesh"].includes(job.model) ||
+        cp?.voxaExportId || cp?.voxaExportStarted || cp?.voxaExportPolycount || cp?.voxaExportFallbackReason ||
+        cp?.rigStage || !isFullGlbDocument(bytes) || sha256Hex(bytes) !== contentHash ||
+        PRIVATE_LINK.test(JSON.stringify(readGlbDocument(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.length)).doc))) {
+      throw new Error("Unverified source");
+    }
+    const info = await inspectGlbBufferAsync(bytes, {
+      strictGeometry: { maxTriangles: 8_000_000, maxVertices: 24_000_000 },
+    });
+    // Fail closed on native low-poly and pre-optimized geometry, including
+    // old jobs whose submitted mode was normalized during recovery.
+    if (!info.valid || !info.selfContained || info.fileBytes !== bytes.byteLength ||
+        info.geometryVerified === false || info.triangleCount <= snapVoxaExportPolycount(Number.MAX_SAFE_INTEGER) ||
+        info.skinCount || info.animationCount || info.hasSkinningAttributes || info.hasMorphTargets ||
+        info.extensionsUsed?.some(ext => /draco|meshopt/i.test(ext)) ||
+        /gltf-transform|pressmake/i.test(info.generator ?? "")) throw new Error("Unverified geometry");
+    verified = true;
+    await opts.savePrivateMaster({
+      projectId: job.projectId, jobId: job.jobId, voxaModelId: modelId,
+      sourceKind: "voxa3d-original-static", byteLength: bytes.byteLength,
+      masterSha256: contentHash, bytes, derivationParams,
+    });
+    return true;
+  } catch {
+    // A private storage error must never disclose a path or fail the runtime job.
+    try { await opts.onPrivateMasterFailure?.(verified ? "save-failed" : "unverified"); } catch { /* best effort during disk failure */ }
+    return verified;
+  }
+}
+
 async function continueModel3dJob(
   opts: Model3dExecutionOptions,
   initialJob: MediaJobRecord,
@@ -3119,7 +3215,9 @@ async function continueModel3dJob(
     const maxGameCap = job.collectionOptions?.maxGameTriangles;
     return maxGameCap !== undefined ? Math.min(basePoly, maxGameCap) : basePoly;
   };
+  let polledModelId: string | undefined;
   const buildPollOptions = () => {
+    polledModelId = undefined;
     const targetPolycount = resolveEffectiveTargetPolycount();
     const parsedExportStartedAt = job.checkpoint?.voxaExportStartedAt
       ? Date.parse(job.checkpoint.voxaExportStartedAt)
@@ -3168,6 +3266,8 @@ async function continueModel3dJob(
               });
             },
             onModelId: (modelId: string) => {
+              polledModelId = modelId;
+              if (opts.savePrivateMaster && !settings.rig) return;
               if (job.checkpoint?.voxaModelId !== modelId) {
                 job = journal.recordCheckpoint(job.jobId, {
                   checkpoint: { voxaModelId: modelId },
@@ -3565,6 +3665,14 @@ async function continueModel3dJob(
           }
         }
       }
+      const keepOriginal = config.protocol === "voxa-3d-mcp" && !settings.rig && Boolean(opts.savePrivateMaster);
+      const maxGameTriangles = job.collectionOptions?.maxGameTriangles;
+      const verifiedSource = keepOriginal && await retainVoxaStaticMaster(opts, job, config, polledModelId, baseStaticArtifact, {
+        targetPolycount: resolveEffectiveTargetPolycount(),
+        maxTextureDimension: MODEL3D_TARGET_TEXTURE_SIZE,
+        profile: settings.assetProfile ?? job.collectionOptions?.assetProfile ?? "static",
+        ...(maxGameTriangles !== undefined ? { maxGameTriangles } : {}),
+      });
       const optimized = rigAlreadyOptimized
         ? { artifact: finalArtifact, warning: undefined }
         : await optimizeDownloadedModel3dArtifact(finalArtifact, {
@@ -3574,6 +3682,14 @@ async function continueModel3dJob(
             ...(signal ? { signal } : {}),
           });
       finalArtifact = optimized.artifact;
+      if (verifiedSource && finalArtifact.contentHash === baseStaticArtifact.contentHash) {
+        // The legacy optimizer can fall back to returning its input on failure.
+        throw new Error("A separate runtime model could not be produced locally");
+      }
+      if (keepOriginal && isFullGlbDocument(finalArtifact.bytes)) {
+        const bytes = cleanVoxaRuntimeMetadata(finalArtifact.bytes, [polledModelId ?? "", providerJobId, job.jobId]);
+        finalArtifact = { ...finalArtifact, bytes, contentHash: sha256Hex(bytes) };
+      }
       let localPath: string | undefined;
       if (opts.persistArtifact) {
         const persisted = await opts.persistArtifact({ ...finalArtifact, job, providerJobId });
