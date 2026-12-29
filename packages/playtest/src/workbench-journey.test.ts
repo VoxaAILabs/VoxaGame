@@ -492,8 +492,8 @@ it("completes a creator journey through the built Workbench using Chromium UI an
     expect(await welcome.locator("#home-preview").getAttribute("src")).toBeNull();
     expect(await welcome.locator("#welcome-quick-templates button")
       .evaluateAll(cards => cards.map(card => card.dataset.feature)))
-      .toEqual(["unbound-nightline", "basalt-cove", "pixel-dash", "reedlight-post"]);
-    expect(await firstQuickCard.innerText()).toContain("午夜赛线");
+      .toEqual(["breakwater-ops", "open-world-racing", "basalt-cove", "runespire-vale"]);
+    expect(await firstQuickCard.innerText()).toContain("断潮行动");
     expect(await welcome.locator("#home-play").isVisible()).toBe(true);
     expect(await welcome.locator("#home-remix").isVisible()).toBe(true);
     expect(await page.locator("#welcome-recents").isVisible()).toBe(false);
@@ -838,7 +838,9 @@ it("Home showcase keeps drafts and references local through Play, Remix, navigat
     expect(activity).toEqual([]);
     await input.fill("");
     await next.click();
-    expect(await input.getAttribute("placeholder")).toContain("rain-soaked streets");
+    expect(await input.getAttribute("placeholder")).toContain("coastal tactical FPS");
+    await next.click();
+    expect(await input.getAttribute("placeholder")).toContain("rain-soaked neon streets");
     await next.click();
     expect(await play.innerText()).toBe("Play");
     expect(await remix.innerText()).toBe("Remix");
@@ -877,7 +879,7 @@ it("Home showcase keeps drafts and references local through Play, Remix, navigat
       }),
     );
     await page.locator("#btn-rail-home").click();
-    for (const [id, engine] of [["unbound-nightline", "three-3d"], ["basalt-cove", "three-3d"], ["pixel-dash", "phaser-2d"], ["reedlight-post", "three-3d"]]) {
+    for (const [id, engine] of [["breakwater-ops", "three-3d"], ["open-world-racing", "three-3d"], ["basalt-cove", "three-3d"], ["runespire-vale", "three-3d"]]) {
       await page.locator(`.pm-home-tile[data-feature="${id}"]`).click();
       await play.click();
       await expect.poll(() => activity.findLast(a => a.kind === "create")).toMatchObject({

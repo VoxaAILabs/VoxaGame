@@ -20,10 +20,16 @@ export const HOME_FEATURES: readonly Feature[] = [
     "en-US": ["Citrus Circuit", "3D kart racing", "Make a seaside kart racer with a raccoon at the wheel. Drift through turns and release to boost."],
   },
   {
-    art: "unbound-nightline",
-    game: { skeletonId: "unbound-nightline", engineId: "three-3d" },
-    "zh-CN": ["午夜赛线", "街头竞速", "在午夜的雨中飞驰，沿霓虹闪烁的街道连续漂移，攒满氮气后加速超车。"],
-    "en-US": ["Unbound Nightline", "Street racing", "Race through rain-soaked streets at midnight. Chain drifts to fill your nitro tank."],
+    art: "breakwater-ops", poster: "./media/tpl-breakwater-ops.webp",
+    game: { skeletonId: "breakwater-ops", engineId: "three-3d" },
+    "zh-CN": ["断潮行动", "3D 战术射击", "做一个 3D 海岸战术射击游戏，在潮汐湾与掩体间滑铲交火，举枪瞄准夺回港口据点。"],
+    "en-US": ["Operation Breakwater", "3D tactical FPS", "Build a 3D coastal tactical FPS. Slide between dockside cover, aim down sights, and clear the harbor."],
+  },
+  {
+    art: "open-world-racing", poster: "./media/tpl-open-world-racing.webp",
+    game: { skeletonId: "open-world-racing", engineId: "three-3d" },
+    "zh-CN": ["开放世界赛车", "3D 街头赛车", "驾驶超跑在雨夜霓虹都市自由驰骋，沿湿滑街区甩尾漂移，开启氮气冲线。"],
+    "en-US": ["Open-World Racing", "3D street racing", "Drive a supercar through rain-soaked neon streets. Chain drifts down coastal highways and hit nitrous."],
   },
   {
     art: "basalt-cove", movie: "cove", poster: "./media/tpl-basalt-cove.webp",
@@ -32,16 +38,10 @@ export const HOME_FEATURES: readonly Feature[] = [
     "en-US": ["Basalt Cove", "Off-road driving", "Take a survey truck across a volcanic island. Climb over wet basalt and splash through the Atlantic surf."],
   },
   {
-    art: "pixel-dash",
-    game: { skeletonId: "pixel-dash", engineId: "phaser-2d" },
-    "zh-CN": ["像素跃迁", "2D 平台跳跃", "让一只像素小狐狸在雨夜的屋顶间跳跃。收集星星，冲刺越过楼间的空隙。"],
-    "en-US": ["Pixel Dash", "2D platformer", "Make a pixel fox leap between rooftops in the rain. Collect stars and dash across gaps."],
-  },
-  {
-    art: "reedlight-post",
-    game: { skeletonId: "reedlight-post", engineId: "three-3d" },
-    "zh-CN": ["苇灯邮航", "河流冒险", "划着小木船穿过芦苇荡，接上被困的水豚，把它们安全送到河边邮局。"],
-    "en-US": ["Reedlight Post", "River adventure", "Row a wooden boat through the reeds. Pick up stranded capybaras and bring them safely to the post office."],
+    art: "runespire-vale", poster: "./media/tpl-runespire-vale.webp",
+    game: { skeletonId: "runespire-vale", engineId: "three-3d" },
+    "zh-CN": ["圣符峡谷", "5v5 峡谷竞技", "做一款 5v5 3D 魔幻峡谷竞技游戏，释放连招技能推掉中路防御塔，一举攻破敌方水晶。"],
+    "en-US": ["Aegis of Glory", "5v5 3D arena", "Create a 5v5 3D fantasy arena battle. Cast combo abilities, push midlane towers, and shatter the nexus."],
   },
 ];
 

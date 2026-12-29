@@ -8,7 +8,7 @@ describe("Home showcase", () => {
   it("opens every featured game from its own template and pairs it with the right cover", () => {
     expect(FIRST_FEATURE.game).toEqual({ skeletonId: "citrus-circuit", engineId: "three-3d" });
     expect(HOME_FEATURES.map(item => item.art)).toEqual([
-      "circuit", "unbound-nightline", "basalt-cove", "pixel-dash", "reedlight-post",
+      "circuit", "breakwater-ops", "open-world-racing", "basalt-cove", "runespire-vale",
     ]);
     expect(HOME_FEATURES.find(item => item.movie === "cove")?.game.skeletonId).toBe("basalt-cove");
     for (const item of HOME_FEATURES) {
