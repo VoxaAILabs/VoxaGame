@@ -6,6 +6,7 @@ import {
   publicationTarget,
   WorkspaceSession,
   StudioTransportError,
+  type StudioRuntimeSnapshot,
 } from "@pressmake/studio-ui/runtime";
 import { type Workspace, type Summary } from "@pressmake/cloud-contract";
 import { mountCreateWorkbench, resolveCreateLocale, CREATE_EN_MESSAGES, createCreateTranslator } from "../../src/create/index.js";
@@ -119,6 +120,127 @@ function projectFixture() {
   const send = () => env.root.querySelector("form")!.dispatchEvent("submit");
   return { env, transport, user, mount, open, input, type, send };
 }
+
+it("shows one current question in Chat and Play and only sends a newly typed answer on submit", async () => {
+  const { env, transport, open, input, type, send } = projectFixture();
+  const decision = { jobId: "job", baseRevision: 3, kind: "author", status: "waiting",
+    stage: "waiting_decision", lastSeq: 4, question: "Which city?" } as const;
+  const next = { ...decision, lastSeq: 7, question: "Which season?" };
+  vi.mocked(transport.loadWorkspace).mockResolvedValueOnce({ ...workspace(3), activeJob: decision })
+    .mockResolvedValueOnce({ ...workspace(3), activeJob: next });
+  transport.answerDecision = vi.fn().mockResolvedValue({});
+  const view = await open();
+  const edit = vi.spyOn(view.runtime, "submitPrompt");
+  const focus = vi.fn();
+  Object.assign(input(), { focus });
+  const chat = env.root.querySelector(".vs-question")!;
+  const stage = env.root.querySelector(".vs-empty")!;
+  const reply = env.root.querySelector('[data-testid="stage-reply"]')!;
+  const tabs = env.root.querySelector(".vs-tabs")!.querySelectorAll("button");
+  const shell = env.root.querySelector(".vs-shell")!;
+  const zh = createCreateTranslator("zh-CN");
+  expect(chat.parentNode).toBe(env.root.querySelector(".vs-stream"));
+  expect(chat.textContent).toBe(decision.question);
+  expect(stage.getAttribute("data-state")).toBe("waiting_decision");
+  expect(stage.querySelector(".vs-stage-question")!.textContent).toBe(decision.question);
+  expect(input().getAttribute("placeholder")).toBe(zh.t("composer.answer"));
+  expect(reply.textContent).toBe(zh.t("stage.reply"));
+  type("London");
+  tabs[2]!.click();
+  view.setLocale("en-US");
+  expect(shell.getAttribute("data-tab")).toBe("play");
+  expect(reply.textContent).toBe("Reply in chat");
+  expect(input().getAttribute("placeholder")).toBe("Type your answer...");
+  expect(focus).not.toHaveBeenCalled();
+  reply.click();
+  expect(focus).toHaveBeenCalledOnce();
+  expect(shell.getAttribute("data-tab")).toBe("chat");
+  expect(input().value).toBe("London");
+  expect(transport.answerDecision).not.toHaveBeenCalled();
+  tabs[2]!.click();
+  await view.runtime.refreshWorkspace();
+  expect(chat.textContent).toBe(next.question);
+  expect(stage.querySelector(".vs-stage-question")!.textContent).toBe(next.question);
+  expect(focus).toHaveBeenCalledOnce();
+  reply.click();
+  expect(input().value).toBe("London");
+  expect(env.root.querySelector('[data-testid="composer-submit"]')!.disabled).toBe(true);
+  send();
+  expect(transport.answerDecision).not.toHaveBeenCalled();
+  type("Autumn");
+  send();
+  await vi.waitFor(() => expect(input().value).toBe(""));
+  expect(transport.answerDecision).toHaveBeenCalledExactlyOnceWith("job", "Autumn",
+    expect.any(String), expect.any(AbortSignal), next.lastSeq);
+  expect(edit).not.toHaveBeenCalled();
+  expect(stage.getAttribute("data-state")).toBe("idle_no_preview");
+  expect(reply.hasAttribute("hidden")).toBe(true);
+  view.dispose();
+});
+
+it("drops stale questions when live progress advances ahead of the workspace and keeps the draft", async () => {
+  const { env, transport, open, input, type, send } = projectFixture();
+  const decision = { jobId: "job", baseRevision: 3, kind: "author", status: "waiting",
+    stage: "waiting_decision", lastSeq: 4, question: "Which city?" } as const;
+  vi.mocked(transport.loadWorkspace).mockResolvedValueOnce({ ...workspace(3), activeJob: decision });
+  transport.answerDecision = vi.fn();
+  const view = await open();
+  view.setLocale("en-US");
+  const runtime = view.runtime as unknown as { update(patch: Partial<StudioRuntimeSnapshot>): void };
+  const stage = env.root.querySelector(".vs-empty")!;
+  const reply = env.root.querySelector('[data-testid="stage-reply"]')!;
+  const waiting = view.runtime.getSnapshot().activeJob!;
+  type("London");
+  expect(stage.getAttribute("data-state")).toBe("waiting_decision");
+  runtime.update({ activeJob: { ...waiting, lastSeq: 5 } });
+  expect(reply.hasAttribute("hidden")).toBe(true);
+  expect(stage.textContent).not.toContain(decision.question);
+  send();
+  const building = { ...waiting, lastSeq: 6, status: "running", stage: "build", streamMode: "sse" } as const;
+  runtime.update({ activeJob: building });
+  expect(stage.getAttribute("data-state")).toBe("building");
+  expect(stage.querySelector("p")!.textContent).toBe("Building your game");
+  expect(env.root.querySelector(".vs-question")!.textContent).toBe("");
+  expect(input().getAttribute("placeholder")).toBe(CREATE_EN_MESSAGES["composer.placeholder"]);
+  runtime.update({ activeJob: { ...building, streamMode: "reconnecting" } });
+  expect(stage.getAttribute("data-state")).toBe("reconnecting");
+  expect(stage.querySelector("p")!.textContent).toBe(CREATE_EN_MESSAGES["progress.reconnecting"]);
+  expect(env.root.querySelector('[data-testid="progress-stage"]')!.textContent).toBe(stage.querySelector("p")!.textContent);
+  send();
+  runtime.update({ activeJob: { ...building, status: "succeeded" } });
+  send();
+  expect(input().value).toBe("London");
+  expect(transport.answerDecision).not.toHaveBeenCalled();
+  view.dispose();
+});
+
+it("translates thinking depth without changing the pinned model or enabling unavailable choices", () => {
+  const env = createMockDomEnvironment();
+  const runtime = createStudioRuntime({ transport: createCloudStudioTransport(), permittedProviders: ["codex"] });
+  const view = mountCreateWorkbench({ root: env.asRoot, runtime, locale: "en-US" });
+  const field = (id: string) => env.root.querySelector('[data-testid="' + id + '"]')!;
+  const trigger = field("model-selector-btn");
+  trigger.click();
+  expect(field("model-option-claude").disabled).toBe(true);
+  field("model-option-codex").click();
+  trigger.click();
+  expect(field("model-popover").querySelector("h2")!.textContent).toBe("Thinking depth");
+  expect(field("model-effort-xhigh").textContent).toBe("Extra high");
+  field("model-effort-xhigh").click();
+  expect(trigger.textContent).toContain("Extra high");
+  trigger.click();
+  view.setLocale("zh-CN");
+  expect(field("model-popover").querySelector("h2")!.textContent).toBe(createCreateTranslator("zh-CN").t("model.effortLabel"));
+  expect(field("model-effort-xhigh").getAttribute("aria-pressed")).toBe("true");
+  expect(trigger.textContent + field("model-popover").textContent).not.toContain("xhigh");
+  field("model-option-codex").click();
+  view.setLocale("en-US");
+  expect(runtime.getSnapshot().modelChoice).toEqual({
+    mode: "explicit", provider: "codex", model: "gpt-6.2-sol", effort: "xhigh",
+  });
+  expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  view.dispose();
+});
 
 it("isolates in-memory drafts across navigation and account changes and clears a successful edit", async () => {
   const { env, open, input, type, send, user } = projectFixture();

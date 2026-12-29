@@ -15,6 +15,7 @@ import {
 import {
   createCreateTranslator,
   effortLabels,
+  englishEffortLabels,
   providerLabels,
   usageLabels,
   shouldSubmitCreateComposerKeydown,
@@ -53,6 +54,15 @@ export interface CreateWorkbenchHandle {
   dispose(): void;
 }
 
+function activeQuestion(s: StudioRuntimeSnapshot): string {
+  const decision = s.workspace?.activeJob, live = s.activeJob;
+  if (decision?.status !== "waiting" || decision.stage !== "waiting_decision" || !decision.question) return "";
+  // The stream and the workspace can advance independently between refreshes.
+  if (live && (live.jobId !== decision.jobId || live.lastSeq !== decision.lastSeq ||
+    live.status !== decision.status || live.stage !== decision.stage || live.streamMode === "reconnecting")) return "";
+  return decision.question;
+}
+
 function progressLabel(job: NonNullable<StudioRuntimeSnapshot["activeJob"]>): CreateMessageKey {
   switch (job.status) {
     case "succeeded":
@@ -62,6 +72,7 @@ function progressLabel(job: NonNullable<StudioRuntimeSnapshot["activeJob"]>): Cr
     case "cancelled":
       return "progress.cancelled";
   }
+  if (job.streamMode === "reconnecting") return "progress.reconnecting";
   switch (job.stage) {
     case "pending_reconciliation":
       return "progress.reconciliation";
@@ -79,7 +90,6 @@ function progressLabel(job: NonNullable<StudioRuntimeSnapshot["activeJob"]>): Cr
       return "progress.testing";
   }
   if (job.status === "waiting") return "progress.waiting";
-  if (job.streamMode === "reconnecting") return "progress.reconnecting";
   return job.status === "queued" ? "progress.queued" : "progress.running";
 }
 
@@ -183,6 +193,8 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
   const messages = node(doc, "div", "vs-messages"),
     progress = node(doc, "div", "vs-progress");
   const stageLabel = createEl(doc, "span", { "data-testid": "progress-stage" });
+  const question = node(doc, "p", "vs-question");
+  question.setAttribute("role", "status");
   const usage = createEl(doc, "span", { "data-testid": "usage-readout" });
   let cancelling: string | undefined;
   const cancel = button(doc, "", async () => {
@@ -224,8 +236,17 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
     doc,
     "",
     () => {
-      modelPopoverOpen = !modelPopoverOpen;
+      if (modelPopoverOpen) return closeModelPopover();
+      modelPopoverOpen = true;
+      doc.addEventListener("click", dismiss);
+      doc.addEventListener("keydown", dismiss);
+      workspace.addEventListener("scroll", positionModelPopover);
+      win?.addEventListener("resize", positionModelPopover);
+      win?.addEventListener("scroll", positionModelPopover);
+      win?.visualViewport?.addEventListener("resize", positionModelPopover);
+      win?.visualViewport?.addEventListener("scroll", positionModelPopover);
       renderModelPopover(runtime.getSnapshot());
+      modelPopover.scrollTop = 0;
     },
     "vs-model-btn",
     "model-selector-btn",
@@ -254,7 +275,7 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
   const compareSlot = node(doc, "div", "vs-compare");
   stageWrap.appendChild(compareSlot);
   const problem = node(doc, "div", "vs-problem");
-  for (const el of [remixBannerSlot, messages, problem, progress, logsToggleBtn, logsPanel]) stream.appendChild(el);
+  for (const el of [remixBannerSlot, messages, problem, question, progress, logsToggleBtn, logsPanel]) stream.appendChild(el);
   for (const el of [headline, stream, notice, banner, composer]) chat.appendChild(el);
   workspace.appendChild(chat);
   workspace.appendChild(stageWrap);
@@ -327,6 +348,8 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
     report,
     start: flow.selectTemplate,
   });
+  const chatTab = Array.from(shell.querySelector(".vs-tabs")!.querySelectorAll("button"))
+    .find(tab => tab.hasAttribute("aria-pressed"));
   left.appendChild(titleInput);
   left.appendChild(version);
   if (!flow.remix) chat.appendChild(views.gallery);
@@ -497,6 +520,13 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
       composerInput.focus();
     },
     (rev, buildId, blob) => timeline.capture(rev, buildId, blob),
+    () => {
+      const s = runtime.getSnapshot();
+      if (disposed || s.activePreview || !activeQuestion(s)) return;
+      views.chat();
+      question.scrollIntoView?.({ block: "nearest" });
+      composerInput.focus();
+    },
   );
   const timeline = messageList(messages, stream, tr, {
     preview,
@@ -586,8 +616,7 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
     const busy = !!job && ["queued", "running", "waiting"].includes(job.status);
     const locked = writing || flow.locked || (!!options.projectId && !s.projectId) || (!!session && !!s.projectId && !s.workspace);
     // A paused question needs an answer through this same composer.
-    const answering = job?.status === "waiting" && job.stage === "waiting_decision" &&
-      s.workspace?.activeJob?.jobId === job.jobId && !!s.workspace.activeJob.question;
+    const answering = !!activeQuestion(s);
     cancel.disabled = !!cancelling && job?.jobId === cancelling;
     const retry = flow.retry;
     const label = translator.t(retry ? "draft.retry" : s.projectId ? "composer.send" : "entry.startButton");
@@ -608,10 +637,13 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
       visible(repoint, !flow.expired && !flow.uncertain && !busy);
       repoint.textContent = translator.t("moment.repoint");
     }
-    composerInput.setAttribute("placeholder", translator.t(marked ? "moment.prompt" : s.projectId ? "composer.placeholder" : "home.prompt"));
+    composerInput.setAttribute("placeholder", translator.t(answering ? "composer.answer" :
+      marked ? "moment.prompt" : s.projectId ? "composer.placeholder" : "home.prompt"));
     const copy = remixBannerSlot.querySelector<HTMLButtonElement>('[data-testid="remix-fork-btn"]');
     if (copy) copy.disabled = locked || flow.uncertain;
-    sendBtn.disabled = locked || flow.differentVersion || cancel.disabled || (!composerInput.value.trim() && !flow.template) || (busy && !answering);
+    const decisionPending = s.workspace?.activeJob?.stage === "waiting_decision";
+    sendBtn.disabled = locked || flow.differentVersion || cancel.disabled ||
+      (!composerInput.value.trim() && !flow.template) || ((busy || decisionPending) && !answering);
     engine2d.disabled = engine3d.disabled = flow.template || flow.remix;
     publishBtn.disabled = locked || busy;
   }
@@ -744,9 +776,61 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
     }
   }
 
+  function closeModelPopover() {
+    if (!modelPopoverOpen) return;
+    modelPopoverOpen = false;
+    visible(modelPopover, false);
+    modelBtn.setAttribute("aria-expanded", "false");
+    doc.removeEventListener("click", dismiss);
+    doc.removeEventListener("keydown", dismiss);
+    workspace.removeEventListener("scroll", positionModelPopover);
+    win?.removeEventListener("resize", positionModelPopover);
+    win?.removeEventListener("scroll", positionModelPopover);
+    win?.visualViewport?.removeEventListener("resize", positionModelPopover);
+    win?.visualViewport?.removeEventListener("scroll", positionModelPopover);
+  }
+
+  function dismiss(e: Event) {
+    if (e.type === "keydown") {
+      if ((e as KeyboardEvent).key !== "Escape") return;
+      closeModelPopover();
+      modelBtn.focus({ preventScroll: true });
+    } else if (e.target !== modelBtn && !modelPopover.contains(e.target as Node)) {
+      closeModelPopover();
+    }
+  }
+
+  function positionModelPopover() {
+    if (!modelPopoverOpen || !win) return;
+    const rect = modelBtn.getBoundingClientRect(), clip = workspace.getBoundingClientRect();
+    const viewport = win.visualViewport;
+    const left = viewport?.offsetLeft ?? 0, top = viewport?.offsetTop ?? 0;
+    const right = left + (viewport?.width ?? win.innerWidth);
+    const bottom = top + (viewport?.height ?? win.innerHeight);
+    if (rect.bottom <= Math.max(top, clip.top) || rect.top >= Math.min(bottom, clip.bottom) ||
+        rect.right <= Math.max(left, clip.left) || rect.left >= Math.min(right, clip.right)) {
+      closeModelPopover();
+      return;
+    }
+    const margin = 8, gap = 6;
+    const above = rect.top - gap - top - margin, below = bottom - margin - rect.bottom - gap;
+    if (Math.max(above, below) < 44 || right - left < 2 * margin + 44) {
+      closeModelPopover();
+      return;
+    }
+    modelPopover.style.maxWidth = right - left - 2 * margin + "px";
+    // Measure the full list even when the previous orientation constrained its height.
+    const openAbove = below < modelPopover.scrollHeight && above > below;
+    modelPopover.style.maxHeight = (openAbove ? above : below) + "px";
+    const menu = modelPopover.getBoundingClientRect();
+    modelPopover.style.left = Math.max(left + margin, Math.min(rect.left, right - margin - menu.width)) + "px";
+    modelPopover.style.top = (openAbove ? rect.top - gap - menu.height : rect.bottom + gap) + "px";
+  }
+
   function renderModelPopover(snap: StudioRuntimeSnapshot): void {
     const described = describeModelChoice(snap.modelChoice);
-    const effortName = (value: string) => (locale === "zh-CN" ? (effortLabels[value] ?? value) : value);
+    const labels = locale === "zh-CN" ? effortLabels : englishEffortLabels;
+    const effortName = (value: string) => labels[value] ?? value;
     modelBtn.textContent =
       (snap.modelChoice.mode === "auto" ? translator.t("model.auto") : described.title) +
       " · " +
@@ -795,20 +879,21 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
       );
       optBtn.addEventListener("click", () => {
         if (!available) return;
+        closeModelPopover();
         if (!selected || flow.choosingModel) {
           runtime.setModelChoice(preset.choice);
           flow.modelSelected();
         }
         syncControls();
-        modelPopoverOpen = false;
-        renderModelPopover(runtime.getSnapshot());
       });
       modelPopover.appendChild(optBtn);
     }
+    const heading = translator.t("model.effortLabel");
+    modelPopover.appendChild(node(doc, "h2", "vs-effort-heading", heading));
     const row = createEl(doc, "div", {
       class: "vs-model-efforts",
       role: "group",
-      "aria-label": translator.t("model.effortLabel"),
+      "aria-label": heading,
     });
     for (const effort of efforts) {
       const choice = { ...snap.modelChoice, effort };
@@ -826,7 +911,7 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
       button.disabled = !runtime.checkModelChoice(choice).ok;
       button.addEventListener("click", () => {
         if (button.disabled) return;
-        modelPopoverOpen = false;
+        closeModelPopover();
         runtime.setModelChoice(choice);
         flow.modelSelected();
         syncControls();
@@ -834,18 +919,7 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
       row.appendChild(button);
     }
     modelPopover.appendChild(row);
-    const rect = modelBtn.getBoundingClientRect?.();
-    if (rect && win) {
-      modelPopover.style.left =
-        Math.max(8, Math.min(rect.left, win.innerWidth - modelPopover.offsetWidth - 8)) + "px";
-      modelPopover.style.top =
-        Math.max(
-          56,
-          rect.top + modelPopover.offsetHeight + 56 < win.innerHeight
-            ? rect.bottom + 6
-            : rect.top - modelPopover.offsetHeight - 6,
-        ) + "px";
-    }
+    positionModelPopover();
   }
 
   function renderRemixBanner(snap: StudioRuntimeSnapshot): void {
@@ -909,8 +983,6 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
     remixBannerSlot.appendChild(banner);
   }
 
-  const question = node(doc, "p", "vs-question");
-  progress.appendChild(question);
   let previous: StudioRuntimeSnapshot | undefined, oldLocale: StudioLocale | undefined;
   function setLocale(next: StudioLocale) {
     locale = next;
@@ -961,7 +1033,6 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
       visible(version, project && (!session || !!s.workspace));
       visible(publishBtn, project);
       titleInput.disabled = !!session && !s.workspace;
-      composerInput.setAttribute("placeholder", t(project ? "composer.placeholder" : "home.prompt"));
       publishBtn.textContent = t("nav.publish");
     }
     if (changed) {
@@ -996,7 +1067,10 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
     const busy = !!job && ["queued", "running", "waiting"].includes(job.status);
     const messagesChanged = changed || prev?.messages !== s.messages || prev?.workspace !== s.workspace ||
       prev?.activePreview !== s.activePreview || prev?.activeJob?.jobId !== job?.jobId;
-    const progressChanged = changed || prev?.activeJob?.stage !== job?.stage ||
+    const prompt = activeQuestion(s);
+    const progressText = prompt ? t("progress.decision") : job ? t(progressLabel(job)) : "";
+    const progressChanged = changed || prev?.activeJob?.jobId !== job?.jobId ||
+      prev?.activeJob?.stage !== job?.stage || (prev && activeQuestion(prev) !== prompt) ||
       prev?.activeJob?.status !== job?.status || prev?.activeJob?.streamMode !== job?.streamMode ||
       prev?.workspace !== s.workspace;
     // A job can attach after its messages have rendered. Measure before the
@@ -1008,9 +1082,10 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
     if (dock && changed) renderDock();
 
     if (progressChanged) {
-      stageLabel.textContent = job ? t(progressLabel(job)) : "";
+      stageLabel.textContent = progressText;
       visible(cancel, busy);
-      question.textContent = s.workspace?.activeJob?.question ?? "";
+      question.textContent = prompt;
+      visible(question, !!prompt);
       if (prev?.workspace !== s.workspace) flow.render();
     }
     if (changed || prev?.usageByUnit !== s.usageByUnit) {
@@ -1035,10 +1110,11 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
     }
     if (messagesChanged) timeline.update(s, follow);
     else if (tailChanged) timeline.followTail(follow);
-    if (changed || prev?.activePreview !== s.activePreview || prev?.pendingPreview !== s.pendingPreview ||
-        prev?.workspace !== s.workspace) {
+    if (progressChanged || prev?.activePreview !== s.activePreview || prev?.pendingPreview !== s.pendingPreview) {
       if (prev?.activePreview !== s.activePreview) problem.textContent = "";
-      stage.update(s);
+      if (prompt && s.activePreview) chatTab?.setAttribute("aria-description", t("progress.decision"));
+      else chatTab?.removeAttribute("aria-description");
+      stage.update(s, busy || prompt ? progressText : "", prompt);
       if (dock && prev?.activePreview !== s.activePreview) syncComparison();
     }
     if (s.comparison !== prev?.comparison || (changed && s.comparison)) {
@@ -1054,21 +1130,7 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
     }
   };
   const onLanguage = (e: Event) => setLocale((e as CustomEvent).detail);
-  const dismiss = (e: Event) => {
-    if (
-      modelPopoverOpen &&
-      (e.type === "keydown"
-        ? (e as KeyboardEvent).key === "Escape"
-        : e.target !== modelBtn && !modelPopover.contains(e.target as Node))
-    ) {
-      modelPopoverOpen = false;
-      visible(modelPopover, false);
-      modelBtn.setAttribute("aria-expanded", "false");
-    }
-  };
   doc.addEventListener("visibilitychange", onVisibility);
-  doc.addEventListener("click", dismiss);
-  doc.addEventListener("keydown", dismiss);
   win?.addEventListener("vg-locale", onLanguage);
   runtime.setDocumentVisible(!doc.hidden);
   const unsubscribe = runtime.subscribe(render);
@@ -1082,8 +1144,7 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
     publish.dispose();
     win?.removeEventListener("vg-locale", onLanguage);
     doc.removeEventListener("visibilitychange", onVisibility);
-    doc.removeEventListener("click", dismiss);
-    doc.removeEventListener("keydown", dismiss);
+    closeModelPopover();
     for (const el of [left, actions, shell]) el.parentNode?.removeChild(el);
     runtime.dispose();
   }
