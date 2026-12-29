@@ -8,6 +8,7 @@ import { PlaytestEvidenceSchema } from "@pressmake/protocol";
 import { StudioHost } from "../host.js";
 import {
   CasVerificationEvidenceStore,
+  CURRENT_ELECTRON_VERIFICATION_DRIVER_VERSION,
   createTransportBrowserVerificationDriver,
   hasVerifiedSharedShipEvidence,
   SHARED_SHIP_ASSERTION_ID,
@@ -320,7 +321,7 @@ describe("Desktop SharedBrowserVerificationTransport & StudioHost production wir
 
     const transport: SharedBrowserVerificationTransport = {
       driverKind: "browser_electron",
-      driverVersion: "electron-shared-verification@1.0.0",
+      driverVersion: CURRENT_ELECTRON_VERIFICATION_DRIVER_VERSION,
       resolveEnvironmentProfile: resolveEnvSpy,
       runMilestones: runMilestonesSpy,
     };

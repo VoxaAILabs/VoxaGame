@@ -81,7 +81,7 @@ async function createSealedPlayableFixture(store: LocalCasStore): Promise<BuiltA
 
       function applyAction(actionId, sourceDevice) {
         state.lastInputDevice = sourceDevice;
-        state.tick += 1;
+        // Only step() owns the deterministic clock.
         if (actionId === "act") {
           state.score += 20;
           state.events.push({ kind: "core_act_hit", tick: state.tick, channel: "gameplay" });

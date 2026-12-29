@@ -239,6 +239,28 @@ export function computeActionTraceHash(
   );
 }
 
+export function computePreparedActionTraceHash(
+  milestones: readonly VerificationMilestoneSpec[], driverBookmarkDigest?: string, bookmarkDigest?: string,
+): string {
+  return computeActionTraceHash(
+    milestones.map(m => m.actionTrace),
+    sha256Hex(canonicalJson([bookmarkDigest ?? null, driverBookmarkDigest ?? null])),
+  );
+}
+
+// Bump whenever the acceptance rules change, independently of binary and suite versions.
+export const VERIFICATION_JUDGE_RULE_VERSION = "judge-2";
+
+export function computeVerificationTestVersion(input: {
+  readonly suite: SharedVerificationSuite;
+  readonly driverVersion: string;
+  readonly missingCoverage: readonly string[];
+  readonly actionTraceHash: string;
+  readonly viewport: VerificationEnvironmentProfile["viewport"];
+}): string {
+  return `${VERIFICATION_JUDGE_RULE_VERSION}:${sha256Hex(canonicalJson(input))}`;
+}
+
 export function computeVerificationCacheKey(
   rawInput: VerificationCacheKeyInputRaw,
 ): { readonly cacheKey: string; readonly normalizedInput: VerificationCacheKeyInput; readonly canonicalPayload: string } {
@@ -283,6 +305,19 @@ export interface VerificationObservedEvent {
   readonly payload?: Readonly<Record<string, unknown>>;
 }
 
+interface BrowserReplayFrame {
+  readonly tick: number;
+  readonly sceneId?: string;
+  readonly seed?: number;
+  readonly bookmarkId?: string;
+  readonly metrics: Readonly<Record<string, unknown>>;
+}
+
+interface BrowserReplayPass {
+  readonly start: BrowserReplayFrame;
+  readonly end: BrowserReplayFrame;
+}
+
 export interface VerificationMilestoneObservation {
   readonly driverKind: VerificationDriverKind;
   readonly milestone: VerificationMilestoneKind;
@@ -291,6 +326,7 @@ export interface VerificationMilestoneObservation {
   readonly phase?: string;
   readonly metrics: Readonly<Record<string, unknown>>;
   readonly events: readonly VerificationObservedEvent[];
+  readonly replay?: { readonly idle: BrowserReplayPass; readonly active: BrowserReplayPass };
   readonly idleMetrics?: Readonly<Record<string, unknown>>;
   readonly paramValues?: Readonly<Record<string, unknown>>;
   readonly entityProps?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
@@ -302,6 +338,18 @@ export interface VerificationMilestoneObservation {
   readonly mobileObservation?: Omit<VerificationMilestoneObservation, "mobileObservation">;
 }
 
+// Persist the target values and clocks without copying entire game snapshots into the signed record.
+const ReplaySampleSchema = z.object({
+  tick: SafeNonNegativeIntSchema,
+  sceneId: z.string().min(1).max(128),
+  seed: z.number().int().safe(),
+  bookmarkId: z.string().min(1).max(128).optional(),
+  value: z.unknown(),
+}).strict();
+const ReplayPassSchema = z.object({ start: ReplaySampleSchema, end: ReplaySampleSchema }).strict();
+const IdleComparisonSchema = z.object({ idle: ReplayPassSchema, active: ReplayPassSchema }).strict();
+type IdleComparison = z.infer<typeof IdleComparisonSchema>;
+
 export const VerificationAssertionResultSchema = z
   .object({
     assertionId: z.string().trim().min(1).max(128),
@@ -311,6 +359,7 @@ export const VerificationAssertionResultSchema = z
     passed: z.boolean(),
     requirementId: z.string().trim().min(1).max(64).optional(),
     actual: z.unknown().optional(),
+    idleComparison: IdleComparisonSchema.optional(),
     expected: VerificationPrimitiveValueSchema.optional(),
     message: z.string().trim().min(1).max(400),
   })
@@ -498,22 +547,82 @@ export function readObservationMetricPath(
 }
 
 function readIdleMetricPath(
-  observation: VerificationMilestoneObservation,
+  metrics: Readonly<Record<string, unknown>> | undefined,
   metricPath: string,
 ): unknown {
-  if (!observation.idleMetrics) return undefined;
   const normalized = metricPath.startsWith("metrics.") ? metricPath.slice("metrics.".length) : metricPath;
   const segments = normalized.split(".");
   if (segments.length === 0 || segments.some((seg) => !seg || FORBIDDEN_PATH_SEGMENTS.has(seg))) {
     return undefined;
   }
-  let cursor: unknown = observation.idleMetrics;
+  let cursor: unknown = metrics;
   for (const seg of segments) {
     if (cursor === null || cursor === undefined || typeof cursor !== "object") return undefined;
     if (!Object.prototype.hasOwnProperty.call(cursor, seg)) return undefined;
     cursor = (cursor as Record<string, unknown>)[seg];
   }
   return cursor;
+}
+
+// Bound traversal before canonicalization, including on cycles and shared subtrees.
+// Reject invalid values even if a difference was found in an earlier branch.
+function boundedMetric(value: unknown): string | undefined {
+  let remaining = 2048;
+  let chars = 16_384;
+  function visit(node: unknown, depth: number): boolean {
+    if (--remaining < 0 || depth > 32) return false;
+    if (typeof node === "string") return (chars -= node.length) >= 0;
+    if (typeof node === "number") return Number.isFinite(node);
+    if (node === null || typeof node === "boolean") return true;
+    if (typeof node !== "object") return false;
+    const array = Array.isArray(node);
+    if (array && node.length > remaining) return false;
+    if (!array && Object.getPrototypeOf(node) !== Object.prototype && Object.getPrototypeOf(node) !== null) return false;
+    const keys = Object.keys(node);
+    if (keys.length > remaining || (array && keys.length !== node.length)) return false;
+    for (const key of keys) {
+      if ((chars -= key.length) < 0) return false;
+      const property = Object.getOwnPropertyDescriptor(node, key);
+      if (!property || !("value" in property) || !visit(property.value, depth + 1)) return false;
+    }
+    return true;
+  }
+  try {
+    return visit(value, 0) ? canonicalJson(value) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function sampleReplay(replay: NonNullable<VerificationMilestoneObservation["replay"]>, path: string) {
+  function sample(frame: BrowserReplayFrame) {
+    const { tick, sceneId, seed, bookmarkId } = frame;
+    return {
+      tick, sceneId, seed, ...(bookmarkId !== undefined ? { bookmarkId } : {}),
+      value: readIdleMetricPath(frame.metrics, path),
+    };
+  }
+  const pass = ({ start, end }: BrowserReplayPass) => ({ start: sample(start), end: sample(end) });
+  const result = IdleComparisonSchema.safeParse({ idle: pass(replay.idle), active: pass(replay.active) });
+  if (!result.success) return undefined;
+  const { idle, active } = result.data;
+  const idleStart = boundedMetric(idle.start.value);
+  const activeStart = boundedMetric(active.start.value);
+  if (idleStart === undefined || activeStart === undefined) return undefined;
+  return { pair: result.data, sameStart: idleStart === activeStart };
+}
+
+function alignedReplayClock(
+  spec: VerificationMilestoneSpec, pair: IdleComparison, tick: number,
+): boolean {
+  const { idle, active } = pair;
+  const start = idle.start;
+  return start.tick === active.start.tick && start.sceneId === active.start.sceneId &&
+    (!spec.sceneId || start.sceneId === spec.sceneId) &&
+    start.bookmarkId === active.start.bookmarkId && (!spec.bookmarkId || start.bookmarkId === spec.bookmarkId) &&
+    start.seed === spec.actionTrace.seed && active.start.seed === start.seed &&
+    idle.end.seed === start.seed && active.end.seed === start.seed &&
+    idle.end.tick === tick && active.end.tick === tick && tick === start.tick + spec.actionTrace.totalTicks;
 }
 
 /**
@@ -557,7 +666,8 @@ export function evaluateSharedMilestoneAssertions(
 
   const assertionResults: VerificationAssertionResult[] = [];
   for (const assertion of parsedSpec.assertions) {
-    const actual = readObservationMetricPath(observation, assertion.metricPath);
+    let actual = readObservationMetricPath(observation, assertion.metricPath);
+    let idleComparison: IdleComparison | undefined;
     let passed = false;
     let message = "";
 
@@ -631,27 +741,47 @@ export function evaluateSharedMilestoneAssertions(
         break;
       }
       case "changed_from_idle": {
-        const idleVal = readIdleMetricPath(observation, assertion.metricPath);
-        if (idleVal === undefined) {
-          passed = false;
-          message = `${assertion.label}: idle baseline missing for "${assertion.metricPath}"`;
-        } else if (typeof actual === "number" && typeof idleVal === "number") {
-          const minDelta = assertion.tolerance ?? 1e-6;
-          passed = Math.abs(actual - idleVal) > minDelta;
-          message = passed
-            ? `${assertion.label}: diverged from idle (${idleVal} -> ${actual})`
-            : `${assertion.label}: did not diverge from idle (${idleVal} vs ${actual})`;
-        } else {
-          passed = !Object.is(actual, idleVal);
-          message = passed
-            ? `${assertion.label}: changed from idle (${String(idleVal)} -> ${String(actual)})`
-            : `${assertion.label}: unchanged from idle (${String(idleVal)})`;
+        const idleVal = readIdleMetricPath(observation.idleMetrics, assertion.metricPath);
+        const activeKey = boundedMetric(actual);
+        const idleKey = boundedMetric(idleVal);
+        if (activeKey === undefined || idleKey === undefined) {
+          message = `${assertion.label}: missing or invalid observation or idle baseline`;
+          // Non-finite numbers and cyclic values cannot be written to signed evidence.
+          if (activeKey === undefined) actual = undefined;
+          break;
         }
+        if (observation.driverKind !== "simulation") {
+          const samples = observation.replay && sampleReplay(observation.replay, assertion.metricPath);
+          if (!samples || boundedMetric(samples.pair.idle.end.value) !== idleKey ||
+              boundedMetric(samples.pair.active.end.value) !== activeKey) {
+            message = `${assertion.label}: missing or inconsistent replay samples`;
+            hardDefects.push(message);
+            break;
+          }
+          idleComparison = samples.pair;
+          if (!samples.sameStart || !alignedReplayClock(parsedSpec, samples.pair, observation.tick)) {
+            message = `${assertion.label}: idle and active replays are not aligned`;
+            hardDefects.push(message);
+            break;
+          }
+        }
+        if (typeof actual === "number" && typeof idleVal === "number") {
+          passed = Math.abs(actual - idleVal) > (assertion.tolerance ?? 1e-6);
+        } else if (typeof actual === "string" && typeof idleVal === "string" ||
+                   typeof actual === "boolean" && typeof idleVal === "boolean") {
+          passed = actual !== idleVal;
+        } else if (actual !== null && idleVal !== null && typeof actual === "object" &&
+                   typeof idleVal === "object" && Array.isArray(actual) === Array.isArray(idleVal)) {
+          passed = activeKey !== idleKey;
+        }
+        message = passed
+          ? `${assertion.label}: diverged from idle (${idleKey} -> ${activeKey})`
+          : `${assertion.label}: no comparable change from idle (${idleKey} vs ${activeKey})`;
         break;
       }
     }
 
-    if (actual === undefined && assertion.operator !== "contains_event") {
+    if (actual === undefined && assertion.operator !== "contains_event" && assertion.operator !== "changed_from_idle") {
       passed = false;
       message = `${assertion.label}: missing observation for "${assertion.metricPath}"`;
     }
@@ -668,6 +798,7 @@ export function evaluateSharedMilestoneAssertions(
         passed,
         ...(assertion.requirementId ? { requirementId: assertion.requirementId } : {}),
         ...(actual !== undefined ? { actual } : {}),
+        ...(idleComparison ? { idleComparison } : {}),
         ...(assertion.expected !== undefined ? { expected: assertion.expected } : {}),
         message: message.slice(0, 400),
       }),

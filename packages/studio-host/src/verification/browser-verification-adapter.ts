@@ -35,6 +35,7 @@ import {
   sealVerificationEvidence,
 } from "./evidence-auth.js";
 import {
+  VERIFICATION_JUDGE_RULE_VERSION,
   VerificationDriverKindSchema,
   VerificationEnvironmentProfileSchema,
   VerificationEvidenceRecordSchema,
@@ -462,7 +463,8 @@ export class CasVerificationEvidenceStore implements VerificationEvidencePersist
       loadVerifiedByCacheKey: async (key) => {
         const hit = await this.loadVerifiedByCacheKey(key);
         if (!hit.valid && hit.reason !== "not_found") throw new Error("Invalid shared verification cache");
-        return hit.valid && hit.evidence?.passed ? hit : { valid: false, reason: "not_found" };
+        return hit.valid && hit.evidence?.passed && hit.evidence.keyInput.testVersion.startsWith(`${VERIFICATION_JUDGE_RULE_VERSION}:`)
+          ? hit : { valid: false, reason: "not_found" };
       },
     };
   }
@@ -542,7 +544,27 @@ export interface PlaywrightVerificationDriverOptions {
   readonly onPlaytestEvidence?: (evidence: PlaytestEvidence) => void;
 }
 
+export const PLAYWRIGHT_VERIFICATION_DRIVER_VERSION = "playwright-chromium-adapter@3.4.0";
+
+export function computeBrowserBookmarkDigest(
+  artifactDigestHex: string,
+  startSceneId: string,
+  milestones: readonly VerificationMilestoneSpec[],
+  actionBindings?: PlaywrightVerificationDriverOptions["actionBindings"],
+  bookmarks?: PlaywrightVerificationDriverOptions["bookmarksByMilestone"],
+): string {
+  return sha256Hex(canonicalJson({
+    artifactDigestHex,
+    startSceneId,
+    actionBindings: actionBindings ?? null,
+    bookmarks: milestones.map(m => [m.milestone, bookmarks?.[m.milestone] ?? null]),
+  }));
+}
+
 interface InPageObservationPayload {
+  readonly sceneId?: string;
+  readonly seed?: number;
+  readonly bookmarkId?: string;
   readonly tick: number;
   readonly elapsedSec: number;
   readonly phase?: string;
@@ -577,7 +599,6 @@ interface PlaywrightPageLike {
   on(event: string, listener: (...args: unknown[]) => void): void;
   evaluate<T = unknown>(expression: string): Promise<T>;
   goto(url: string, options?: Record<string, unknown>): Promise<unknown>;
-  waitForFunction(fn: (...args: unknown[]) => unknown, arg?: unknown, options?: Record<string, unknown>): Promise<unknown>;
   waitForTimeout(ms: number): Promise<void>;
   evaluate<R, A = undefined>(fn: ((arg: A) => R) | (() => R), arg?: A): Promise<R>;
   keyboard: {
@@ -598,6 +619,7 @@ interface PlaywrightPageLike {
 }
 
 interface PlaytestPackageLike extends PlaywrightModuleLike {
+  waitForPlaytestBootReady(page: PlaywrightPageLike, requireHook: boolean, timeoutMs: number): Promise<void>;
   resolveChromiumBinary(executablePath?: string): Promise<{ executablePath?: string; source: string }>;
   chromiumRenderingArgs(requiresWebGL: boolean, requireHardware3D?: boolean): string[];
   PlaywrightPlaytestRunner: new (opts?: { executablePath?: string; headless?: boolean }) => {
@@ -676,7 +698,11 @@ async function readPageObservation(page: PlaywrightPageLike): Promise<InPageObse
     for (const [k, v] of Object.entries(diag)) {
       if (!(k in metricsBase)) metricsBase[k] = v;
     }
-    const tick = typeof snap.tick === "number" && Number.isFinite(snap.tick) ? Math.max(0, Math.floor(snap.tick)) : 0;
+    if (typeof snap.tick !== "number" || !Number.isSafeInteger(snap.tick) || snap.tick < 0) {
+      throw new Error("Invalid verification tick");
+    }
+    const tick = snap.tick;
+    const sceneId = snap.sceneId ?? snap.scene;
     const elapsedSec =
       typeof snap.elapsedSec === "number" && Number.isFinite(snap.elapsedSec)
         ? Math.max(0, snap.elapsedSec)
@@ -696,6 +722,9 @@ async function readPageObservation(page: PlaywrightPageLike): Promise<InPageObse
     return {
       tick,
       elapsedSec,
+      ...(typeof sceneId === "string" ? { sceneId } : {}),
+      ...(typeof snap.seed === "number" ? { seed: snap.seed } : {}),
+      ...(typeof snap.bookmarkId === "string" ? { bookmarkId: snap.bookmarkId } : {}),
       ...(typeof snap.phase === "string" ? { phase: snap.phase } : {}),
       metrics: metricsBase,
       events,
@@ -913,6 +942,7 @@ export function createPlaywrightVerificationDriver(
         ],
       });
 
+      const launchedBrowser = browser;
       const allowedOrigin = new URL(server.baseUrl).origin;
       const observations: VerificationMilestoneObservation[] = [];
 
@@ -925,42 +955,42 @@ export function createPlaywrightVerificationDriver(
         const missingAssets: string[] = [];
         let offlineBlocked = false;
         let primaryObs: InPageObservationPayload | null = null;
-        let idleMetrics: Record<string, unknown> | undefined;
+        let desktopReplay: VerificationMilestoneObservation["replay"];
         let mobileObservation: VerificationMilestoneObservation | undefined;
         let viewportCountOk = 0;
 
         for (const vp of DUAL_VIEWPORTS) {
-          signal?.throwIfAborted();
-          const context = await browser.newContext({
-            viewport: { width: vp.width, height: vp.height },
-            isMobile: vp.isMobile,
-            hasTouch: vp.hasTouch,
-            deviceScaleFactor: vp.isMobile ? 2 : 1,
-            serviceWorkers: "block",
-          });
-          await context.addInitScript(IN_PAGE_INSTALL_DELIVERY_HEALTH_PROBE_FN);
-          await context.route("**/*", async (route) => {
-            const reqUrl = route.request().url();
-            if (isSameOriginUrl(reqUrl, allowedOrigin)) {
-              await route.continue();
-            } else {
-              offlineBlocked = true;
-              consoleErrors.push(`[${vp.id}] blocked external request: ${reqUrl}`);
-              await route.abort("blockedbyclient");
-            }
-          });
-          if (typeof context.routeWebSocket === "function") {
-            await context.routeWebSocket("**/*", (ws) => {
-              if (!isSameOriginUrl(ws.url(), allowedOrigin)) {
-                offlineBlocked = true;
-                consoleErrors.push(`[${vp.id}] blocked external websocket: ${ws.url()}`);
-                void ws.close().catch(() => {});
-              }
+          // The idle page and all origin storage must be gone before opening the active pass.
+          const runSinglePass = async (replayEvents: boolean) => {
+            signal?.throwIfAborted();
+            const context = await launchedBrowser.newContext({
+              viewport: { width: vp.width, height: vp.height },
+              isMobile: vp.isMobile,
+              hasTouch: vp.hasTouch,
+              deviceScaleFactor: vp.isMobile ? 2 : 1,
+              serviceWorkers: "block",
             });
-          }
-
-          try {
-            const runSinglePass = async (replayEvents: boolean): Promise<InPageObservationPayload> => {
+            try {
+              await context.addInitScript(IN_PAGE_INSTALL_DELIVERY_HEALTH_PROBE_FN);
+              await context.route("**/*", async (route) => {
+                const reqUrl = route.request().url();
+                if (isSameOriginUrl(reqUrl, allowedOrigin)) {
+                  await route.continue();
+                } else {
+                  offlineBlocked = true;
+                  consoleErrors.push(`[${vp.id}] blocked external request: ${reqUrl}`);
+                  await route.abort("blockedbyclient");
+                }
+              });
+              if (typeof context.routeWebSocket === "function") {
+                await context.routeWebSocket("**/*", (ws) => {
+                  if (!isSameOriginUrl(ws.url(), allowedOrigin)) {
+                    offlineBlocked = true;
+                    consoleErrors.push(`[${vp.id}] blocked external websocket: ${ws.url()}`);
+                    void ws.close().catch(() => {});
+                  }
+                });
+              }
               const page = await context.newPage();
               page.on("console", (msg: unknown) => {
                 const m = msg as { type?: () => string; text?: () => string };
@@ -984,19 +1014,8 @@ export function createPlaywrightVerificationDriver(
               const scene = spec.sceneId ?? startSceneId;
               const navUrl = `${server!.baseUrl}/?seed=${seed}&scene=${encodeURIComponent(scene)}`;
               await page.goto(navUrl, { waitUntil: "domcontentloaded", timeout: bootTimeoutMs });
-              await page.waitForFunction(
-                async () => {
-                  const win = globalThis as unknown as {
-                    __PRESSMAKE__?: { isReady?: () => boolean | Promise<boolean>; getSnapshot?: () => unknown };
-                  };
-                  const hook = win.__PRESSMAKE__;
-                  if (!hook || typeof hook.getSnapshot !== "function") return false;
-                  if (typeof hook.isReady === "function" && !(await hook.isReady())) return false;
-                  return true;
-                },
-                undefined,
-                { timeout: bootTimeoutMs },
-              );
+              await playtestMod.waitForPlaytestBootReady(page, true, bootTimeoutMs);
+              signal?.throwIfAborted();
               await page.evaluate(() => {
                 const host = globalThis as unknown as { __PRESSMAKE__?: { beginDeterministicVerification?: () => void } };
                 host.__PRESSMAKE__?.beginDeterministicVerification?.();
@@ -1029,7 +1048,8 @@ export function createPlaywrightVerificationDriver(
                 evaluate: script => page.evaluate(script),
                 ...(signal ? { signal } : {}),
               }) : undefined;
-              const startTick = (await readPageObservation(page)).tick;
+              const initialObs = await readPageObservation(page);
+              const startTick = initialObs.tick;
               const endTick = startTick + spec.actionTrace.totalTicks;
               let currentTick = startTick;
               let inputExercised = false;
@@ -1052,6 +1072,7 @@ export function createPlaywrightVerificationDriver(
                   throw new Error(`Unsupported browser action or action outside replay window: "${ev.actionId}" at tick ${ev.tick}`);
                 }
                 await advanceTo(ev.tick - 1);
+                signal?.throwIfAborted();
                 const binding = options.actionBindings?.[ev.actionId];
                 await dispatchRealBrowserAction({
                   context,
@@ -1065,40 +1086,49 @@ export function createPlaywrightVerificationDriver(
 
               await advanceTo(endTick);
               const final = await readPageObservation(page);
-              if (!uiAudit) return final;
-              await uiAudit.sampleCanvas(inputExercised);
-              return uiAudit.finish(final, pageErrors);
-            };
-
-            const baseline = spec.assertions.some((a) => a.operator === "changed_from_idle") ? await runSinglePass(false) : undefined;
-            const obs = await runSinglePass(true);
-            viewportCountOk += 1;
-            const existingPrimary = primaryObs as InPageObservationPayload | null;
-            if (vp.id === "desktop") {
-              primaryObs = obs;
-              idleMetrics = baseline?.metrics;
-            } else if (existingPrimary) {
-              mobileObservation = { ...obs, driverKind: "browser_playwright", milestone: spec.milestone,
-                ...(baseline ? { idleMetrics: baseline.metrics } : {}) };
-              const hints = rankAndCapUiLayoutFixHints([
-                ...(existingPrimary.metrics.uiLayoutFixHints as UiLayoutAuditIssue[] | undefined ?? []),
-                ...(obs.metrics.uiLayoutFixHints as UiLayoutAuditIssue[] | undefined ?? []),
-              ]);
-              // Record mobile viewport verification metrics alongside desktop observations
-              primaryObs = {
-                ...existingPrimary,
-                metrics: {
-                  ...existingPrimary.metrics,
-                  mobileViewportVerified: true,
-                  mobileTick: obs.tick,
-                  mobileMetrics: obs.metrics,
-                  viewportsVerified: viewportCountOk,
-                  ...(hints.length ? { uiLayoutFixHints: hints, uiLayoutRepairGuidance: UI_LAYOUT_REPAIR_GUARDRAIL } : {}),
-                },
-              };
+              await uiAudit?.sampleCanvas(inputExercised);
+              const end = uiAudit ? await uiAudit.finish(final, pageErrors) : final;
+              const bookmarkId = bookmarkPayload?.bookmarkId;
+              if (typeof bookmarkId === "string") {
+                return {
+                  start: { ...initialObs, bookmarkId: initialObs.bookmarkId ?? bookmarkId },
+                  end: { ...end, bookmarkId: end.bookmarkId ?? bookmarkId },
+                };
+              }
+              return { start: initialObs, end };
+            } finally {
+              await context.close();
             }
-          } finally {
-            await context.close().catch(() => {});
+          };
+
+          const baseline = spec.assertions.some((a) => a.operator === "changed_from_idle") ? await runSinglePass(false) : undefined;
+          const active = await runSinglePass(true);
+          const obs = active.end;
+          const replay = baseline ? { idle: baseline, active } : undefined;
+          viewportCountOk += 1;
+          const existingPrimary = primaryObs as InPageObservationPayload | null;
+          if (vp.id === "desktop") {
+            primaryObs = obs;
+            desktopReplay = replay;
+          } else if (existingPrimary) {
+            mobileObservation = { ...obs, driverKind: "browser_playwright", milestone: spec.milestone,
+              ...(replay ? { replay, idleMetrics: replay.idle.end.metrics } : {}) };
+            const hints = rankAndCapUiLayoutFixHints([
+              ...(existingPrimary.metrics.uiLayoutFixHints as UiLayoutAuditIssue[] | undefined ?? []),
+              ...(obs.metrics.uiLayoutFixHints as UiLayoutAuditIssue[] | undefined ?? []),
+            ]);
+            // Record mobile viewport verification metrics alongside desktop observations
+            primaryObs = {
+              ...existingPrimary,
+              metrics: {
+                ...existingPrimary.metrics,
+                mobileViewportVerified: true,
+                mobileTick: obs.tick,
+                mobileMetrics: obs.metrics,
+                viewportsVerified: viewportCountOk,
+                ...(hints.length ? { uiLayoutFixHints: hints, uiLayoutRepairGuidance: UI_LAYOUT_REPAIR_GUARDRAIL } : {}),
+              },
+            };
           }
         }
 
@@ -1126,7 +1156,7 @@ export function createPlaywrightVerificationDriver(
           elapsedSec: obsData.elapsedSec,
           ...(obsData.phase ? { phase: obsData.phase } : {}),
           metrics: obsData.metrics,
-          ...(idleMetrics ? { idleMetrics } : {}),
+          ...(desktopReplay ? { replay: desktopReplay, idleMetrics: desktopReplay.idle.end.metrics } : {}),
           events: obsData.events,
           ...(obsData.paramValues ? { paramValues: obsData.paramValues } : {}),
           ...(obsData.entityProps ? { entityProps: obsData.entityProps } : {}),
@@ -1139,7 +1169,11 @@ export function createPlaywrightVerificationDriver(
         });
       }
 
+      signal?.throwIfAborted();
       return observations;
+    } catch (err) {
+      signal?.throwIfAborted();
+      throw err;
     } finally {
       signal?.removeEventListener("abort", onAbort);
       await browser?.close().catch(() => {});
@@ -1150,7 +1184,7 @@ export function createPlaywrightVerificationDriver(
   return {
     driverKind: "browser_playwright",
     artifactDigest: options.artifact.artifactDigestHex,
-    driverVersion: options.driverVersion ?? "playwright-chromium-adapter@3.4.0",
+    driverVersion: options.driverVersion ?? PLAYWRIGHT_VERIFICATION_DRIVER_VERSION,
     environmentProfile: envProfile,
     async resolveEnvironmentProfile(signal) {
       const { executablePath, args } = await resolveBinary();
@@ -1162,16 +1196,10 @@ export function createPlaywrightVerificationDriver(
       });
     },
     prepareRun(milestones) {
-      const bmDigest = sha256Hex(
-        canonicalJson({
-          artifactDigestHex: options.artifact.artifactDigestHex,
-          startSceneId,
-          actionBindings: options.actionBindings ?? null,
-          bookmarks: milestones.map((m) => [m.milestone, options.bookmarksByMilestone?.[m.milestone] ?? null]),
-        }),
-      );
       return {
-        bookmarkDigest: bmDigest,
+        bookmarkDigest: computeBrowserBookmarkDigest(
+          options.artifact.artifactDigestHex, startSceneId, milestones, options.actionBindings, options.bookmarksByMilestone,
+        ),
         async runMilestones(input) {
           return executeMilestones(input.milestones, input.seed, input.signal);
         },
