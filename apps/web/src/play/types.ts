@@ -222,6 +222,7 @@ export interface PlayFeedControllerState {
   readonly firstFrameReceived: boolean;
   readonly inputReadyReceived: boolean;
   readonly iframeRevealed: boolean;
+  readonly opening: boolean;
   readonly audioPreferredUnmuted: boolean;
   readonly audioState: PlayAudioState;
   readonly showAudioUnlockPill: boolean;

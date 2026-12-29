@@ -1,5 +1,6 @@
 import { PLAY_ZH } from "../../src/play/play-view.js";
 import { describe, expect, it, vi } from "vitest";
+import { buildPortalCoverUrl } from "@pressmake/cloud-contract";
 import { starterManifests } from "@pressmake/cloud-contract/fixtures/web-studio-fixtures";
 import {
   browserFilters,
@@ -18,6 +19,7 @@ import {
   FakePlayMountFactory,
   flushMicrotasks,
   makeFixtureCard,
+  makeFixtureDeclarations,
   makeSignedCursor,
 } from "./fake-play-harness.js";
 
@@ -226,6 +228,143 @@ function createFakeDom() {
 }
 
 describe("DOM virtualization, external control rail separation, and openPlay routing", () => {
+  it("keeps the server image through ticket refresh and cold activation without claiming readiness", async () => {
+    const { root, doc } = createFakeDom();
+    root.dataset.anonymous = "1";
+    const card = makeFixtureCard(0);
+    const article = doc.createElement("article");
+    const image = doc.createElement("img");
+    image.src = buildPortalCoverUrl(card.releaseId, card.poster);
+    article.append(image);
+    root.append(article);
+    Object.assign(image, { parentElement: article });
+    Object.assign(root, { querySelector: () => image });
+    const client = new FakePlayFeedClient({
+      pages: [{ batchId: "batch", catalogRevision: 1, nextCursor: null, cards: [card, makeFixtureCard(1)] }],
+    });
+    const mounts = new FakePlayMountFactory(new FakePlayClock());
+    const session = openPlay(root, new URL("https://play.bigsmart.cc/play"), {
+      client, mountFactory: mounts, storage: createMemoryStorageAdapter(),
+    });
+    expect(root.contains(article)).toBe(true);
+    expect(await session).toBe(200);
+    expect(root.contains(article)).toBe(false);
+    expect(root.findOne(el => el.className === "voxa-play-poster-img")).toBe(image);
+    expect(mounts.createdMounts).toHaveLength(0);
+    const status = root.findOne(el => el.className === "voxa-play-status-pill")!;
+    expect(status.textContent).toBe("");
+    root.findOne(el => el.dataset.action === "play")!.click();
+    expect(root.contains(image)).toBe(true);
+    await flushMicrotasks(20);
+    expect(root.contains(image)).toBe(true);
+    expect(status.textContent).toBe("");
+    const first = mounts.latestMount!;
+    expect(first.receivedFromHost).toHaveLength(0);
+    first.completeBoot();
+    expect(first.receivedFromHost.filter(m => m.type === "START")).toHaveLength(1);
+    teardownPreviousSession(root);
+  });
+
+  it("keeps early taps swipeable, cancels a pending launch mid-drag and retries only the chosen generation", async () => {
+    vi.useFakeTimers();
+    const { root, doc, win } = createFakeDom();
+    const clock = new FakePlayClock();
+    const client = new FakePlayFeedClient({
+      pages: [{ batchId: "batch", catalogRevision: 1, nextCursor: null, cards: [0,1,2].map(i => makeFixtureCard(i)) }],
+    });
+    const mounts = new FakePlayMountFactory(clock);
+    const controller = new PlayFeedController({ client, mountFactory: mounts, clock });
+    const view = mountPlayFeedView({ root, win, doc, controller });
+    try {
+      await controller.start();
+      const play = root.findOne(el => el.dataset.action === "play")!;
+      const status = root.findOne(el => el.className === "voxa-play-status-pill")!;
+      const next = root.findOne(el => el.tagName === "BUTTON" && el.textContent === "Next" && !el.dataset.action)!;
+      const first = mounts.latestMount!;
+      vi.advanceTimersByTime(16000);
+      expect([play.textContent, status.textContent]).toEqual(["Play", ""]);
+      play.click();
+      play.click();
+      expect(play.disabled).toBe(true);
+      expect(controller.getState().navigationLocked).toBe(false);
+      expect(first.receivedFromHost).toHaveLength(0);
+      vi.advanceTimersByTime(999);
+      expect(play.textContent).toBe("Play");
+      vi.advanceTimersByTime(1);
+      expect([play.textContent, status.textContent]).toEqual(["Opening", ""]);
+      vi.advanceTimersByTime(3000);
+      expect(status.textContent).toBe("Swipe for another");
+      controller.beginDrag();
+      first.completeBoot();
+      expect(controller.getState().navigationLocked).toBe(false);
+      await controller.endDrag(-350, -700, 740);
+      expect(first.receivedFromHost.some(m => m.type === "START")).toBe(false);
+      expect([play.textContent, status.textContent]).toEqual(["Play", ""]);
+      vi.advanceTimersByTime(16000);
+      expect(next.hidden).toBe(true);
+      const second = mounts.latestMount!;
+      play.click();
+      vi.advanceTimersByTime(15000);
+      expect([play.textContent, status.textContent, next.hidden]).toEqual(["Retry", "", false]);
+      expect(controller.getState().activeError).toBeNull();
+      expect(second.closed).toBe(false);
+      play.click();
+      await flushMicrotasks(20);
+      expect(second.closed).toBe(true);
+      const retry = mounts.latestMount!;
+      expect(retry.identity.generation).toBeGreaterThan(second.identity.generation);
+      expect(play.disabled).toBe(true);
+      retry.emitToHost("HELLO", { challenge: retry.config.challenge, declarations: makeFixtureDeclarations() });
+      retry.emitToHost("FIRST_FRAME", { width: 390, height: 844 });
+      expect(retry.receivedFromHost.some(m => m.type === "START")).toBe(false);
+      retry.emitToHost("INPUT_READY", {});
+      retry.emitToHost("INPUT_READY", {});
+      expect(retry.receivedFromHost.filter(m => m.type === "START")).toHaveLength(1);
+      expect(controller.getState().navigationLocked).toBe(true);
+      vi.advanceTimersByTime(16000);
+      expect(next.hidden).toBe(true);
+    } finally {
+      view.destroy();
+      controller.destroy();
+      vi.useRealTimers();
+    }
+  });
+
+  it("never offers a missing neighbor and lets real failures preempt a slow launch", async () => {
+    vi.useFakeTimers();
+    const { root, doc, win } = createFakeDom();
+    const clock = new FakePlayClock();
+    const client = new FakePlayFeedClient({
+      pages: [{ batchId: "batch", catalogRevision: 1, nextCursor: null, cards: [makeFixtureCard(0)] }],
+    });
+    const mounts = new FakePlayMountFactory(clock, { createMountDelayMs: 200 });
+    const controller = new PlayFeedController({ client, mountFactory: mounts, clock });
+    const view = mountPlayFeedView({ root, win, doc, controller });
+    try {
+      const started = controller.start({ includeSeen: true });
+      await flushMicrotasks(20);
+      const play = root.findOne(el => el.dataset.action === "play")!;
+      play.click();
+      expect(controller.getState().phase).toBe("booting");
+      await clock.advanceAndFlush(200);
+      await started;
+      vi.advanceTimersByTime(4000);
+      expect(play.textContent).toBe("Opening");
+      expect(root.findOne(el => el.className === "voxa-play-status-pill")!.textContent).toBe("");
+      vi.advanceTimersByTime(11000);
+      expect(play.textContent).toBe("Retry");
+      expect(root.findOne(el => el.tagName === "BUTTON" && el.textContent === "Next" && !el.dataset.action)!.hidden).toBe(true);
+      mounts.latestMount!.emitToHost("CONTEXT_LOST", { recoverable: true });
+      expect(controller.getState().opening).toBe(false);
+      expect(root.findOne(el => el.className === "voxa-play-sheet")!.hidden).toBe(false);
+      expect(play.textContent).toBe("Play");
+    } finally {
+      view.destroy();
+      controller.destroy();
+      vi.useRealTimers();
+    }
+  });
+
   it("restores keyboard navigation after retrying a failed game and closes the old mount", async () => {
     const { win, doc, root } = createFakeDom();
     const clock = new FakePlayClock();

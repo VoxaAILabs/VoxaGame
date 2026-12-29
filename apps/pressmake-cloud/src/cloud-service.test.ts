@@ -40,7 +40,7 @@ const PORTAL = "https://play.bigsmart.cc";
 
 async function cinemaStyles(h: TestCloudHarness, html: string) {
   const links = [...html.matchAll(/<link rel="stylesheet" href="([^"]+)">/g)];
-  expect(links.map(link => link[1])).toEqual(["/assets/portal-play-v1.css"]);
+  expect(links.map(link => link[1])).toEqual(["/assets/portal-play-v1.css?v=2"]);
   expect(links[0]!.index).toBeLessThan(html.indexOf("</head>"));
   const response = await h.fetch(PORTAL + links[0]![1]);
   expect(response.status).toBe(200);
@@ -2511,7 +2511,7 @@ describe("PressMake Cloud Service (Worker 2A) end-to-end integration", () => {
       expect(playHtml).toContain('id="pm-report-modal"');
       expect(playHtml).toContain('data-popover-toggle="pm-login-pop"');
       expect(playHtml).toContain(`return_to=${encodeURIComponent(playPath)}`);
-      expect(playHtml).toContain('src="/assets/portal-client.js?v=4"');
+      expect(playHtml).toContain('src="/assets/portal-client.js?v=5"');
       expect(playHtml).not.toContain('src="https://challenges.cloudflare.com/turnstile/');
       expect(playHtml).toContain('data-report-turnstile data-sitekey="test-turnstile-site-key"');
       expect(playHtml.match(/<script\b(?![^>]*\bsrc=)/gi)).toBeNull();
@@ -2528,7 +2528,7 @@ describe("PressMake Cloud Service (Worker 2A) end-to-end integration", () => {
     );
 
     // 5. Portal client script parses as valid JS and contains like, view, and #report auto-open wiring
-    const clientJs = await (await h.fetch(`${PORTAL}/assets/portal-client.js?v=4`)).text();
+    const clientJs = await (await h.fetch(`${PORTAL}/assets/portal-client.js?v=5`)).text();
     expect(() => new Function(clientJs)).not.toThrow();
     expect(clientJs).toContain("/like");
     expect(clientJs).toContain("/view");
@@ -2553,6 +2553,126 @@ describe("PressMake Cloud Service (Worker 2A) end-to-end integration", () => {
 });
 
 describe("external portal client", () => {
+  function stage(lang = "en-US") {
+    const origin = "https://g-release0000001.bigsmart.cc";
+    const identity = { version: 1, releaseId: "release0000001", artifactDigest: "a".repeat(64), mountId: "mount1", generation: 1 };
+    const hint = { textContent: "" };
+    const button = Object.assign(new EventTarget(), { hidden: true });
+    const chrome = new EventTarget();
+    const reload = vi.fn();
+    const cover = {
+      dataset: { digest: identity.artifactDigest } as Record<string, string>,
+      querySelector: (selector: string) => selector === "span" ? hint : button,
+    };
+    const frame = Object.assign(new EventTarget(), { src: origin + "/index.html", contentWindow: { postMessage: vi.fn() } });
+    const window = Object.assign(new EventTarget(), { location: { reload } });
+    const document = Object.assign(new EventTarget(), {
+      documentElement: { lang },
+      getElementById: (id: string) => id === "pm-game-iframe" ? frame : null,
+      querySelector: (selector: string) => selector === ".pm-reveal" ? cover :
+        selector === "[data-play-release-id]" ? { getAttribute: () => identity.releaseId } : null,
+      querySelectorAll: (selector: string) => selector === "[data-reload]" ? [chrome, button] : [],
+    });
+    const port = { onmessage: vi.fn(), close: vi.fn(), postMessage: vi.fn() };
+    runInNewContext(PORTAL_CLIENT_JS, {
+      document, window, URL, setTimeout, clearTimeout, fetch: async () => Response.json({}),
+      MessageChannel: class { port1 = port; port2 = {}; },
+    });
+    const hello = (source = frame.contentWindow, sender = origin) => window.dispatchEvent(
+      Object.assign(new Event("message"), { source, origin: sender, data: {
+        ...identity, type: "HELLO", seq: 1, requestId: "hello",
+        payload: { challenge: "x".repeat(32), declarations: { lifecycle: { version: 1 } } },
+      } }),
+    );
+    const send = (type: string, seq: number, payload = {}, generation = 1) =>
+      port.onmessage({ data: { ...identity, type, seq, payload, generation, requestId: "event" } });
+    return { frame, cover, hint, button, chrome, reload, hello, send, port, origin };
+  }
+
+  it.each([true, false])("hands off once to legacy games and clears all wait timers (load event %s)", loaded => {
+    vi.useFakeTimers();
+    try {
+      const { frame, cover, hint, button, chrome, reload, hello } = stage();
+      hello({ postMessage: vi.fn() });
+      hello(frame.contentWindow, "https://example.org");
+      vi.advanceTimersByTime(999);
+      expect(cover.dataset.band).toBeUndefined();
+      vi.advanceTimersByTime(1);
+      expect(cover.dataset.band).toBe("");
+      if (loaded) frame.dispatchEvent(new Event("load"));
+      else {
+        vi.advanceTimersByTime(499);
+        expect(cover.dataset.state).toBeUndefined();
+        vi.advanceTimersByTime(1);
+      }
+      expect(cover.dataset.state).toBe("done");
+      expect(cover.dataset.band).toBeUndefined();
+      expect(vi.getTimerCount()).toBe(0);
+      hello();
+      vi.advanceTimersByTime(16000);
+      expect(frame.contentWindow.postMessage).not.toHaveBeenCalled();
+      expect([hint.textContent, button.hidden]).toEqual(["", true]);
+      chrome.dispatchEvent(new Event("click"));
+      expect(reload).toHaveBeenCalledTimes(1);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("waits only on the bound port, offers manual reload and reveals once both signals arrive", () => {
+    vi.useFakeTimers();
+    try {
+      const { frame, cover, hint, button, reload, hello, send, port, origin } = stage();
+      hello();
+      frame.dispatchEvent(new Event("load"));
+      expect(frame.contentWindow.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: "READY" }), origin, [{}]);
+      send("FIRST_FRAME", 2, { width: 640, height: 360 });
+      send("INPUT_READY", 3, {}, 2);
+      send("INPUT_READY", 2);
+      vi.advanceTimersByTime(3999);
+      expect(hint.textContent).toBe("");
+      vi.advanceTimersByTime(1);
+      expect(hint.textContent).toBe("Opening game");
+      vi.advanceTimersByTime(10999);
+      expect(button.hidden).toBe(true);
+      vi.advanceTimersByTime(1);
+      expect([hint.textContent, button.hidden]).toEqual(["Taking longer than usual", false]);
+      expect(reload).not.toHaveBeenCalled();
+      button.dispatchEvent(new Event("click"));
+      expect(reload).toHaveBeenCalledTimes(1);
+      send("INPUT_READY", 3);
+      send("INPUT_READY", 4);
+      expect(cover.dataset.state).toBe("done");
+      expect(port.postMessage).toHaveBeenCalledTimes(1);
+      expect([hint.textContent, button.hidden]).toEqual(["", true]);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("cancels all hint timers on a fast reveal and still handles a later failure", () => {
+    vi.useFakeTimers();
+    try {
+      const { hello, send, cover, hint, button } = stage();
+      hello();
+      send("FIRST_FRAME", 2, { width: 640, height: 360 });
+      send("INPUT_READY", 3);
+      expect(vi.getTimerCount()).toBe(0);
+      vi.advanceTimersByTime(16000);
+      expect([cover.dataset.state, hint.textContent, button.hidden]).toEqual(["done", "", true]);
+      send("CONTEXT_LOST", 4, { recoverable: true });
+      expect([cover.dataset.state, hint.textContent, button.hidden]).toEqual(["error", "Couldn't open", false]);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each(["ERROR", "CONTEXT_LOST"])("shows an immediate, localized retry on %s", type => {
+    vi.useFakeTimers();
+    try {
+      const { hello, send, hint, button, frame } = stage("zh-CN");
+      hello();
+      send(type, 2, { recoverable: true, ...(type === "ERROR" ? { code: "BOOT_FAILED" } : {}) });
+      frame.dispatchEvent(new Event("load"));
+      vi.advanceTimersByTime(16000);
+      expect([hint.textContent, button.hidden]).toEqual(["没能打开", false]);
+    } finally { vi.useRealTimers(); }
+  });
+
   it("renders live project counters on both the play bar and totals line", async () => {
     const fetch = vi.fn<typeof globalThis.fetch>()
       .mockResolvedValueOnce(Response.json({ ok: true, data: { viewCount: 1, projectTotalViewCount: 22 } }))
@@ -4620,6 +4740,7 @@ describe("PressMake Cloud Phase 2 (Worker 3A): stable projects, fail-closed, SSR
       engineId: "phaser-2d",
       visibility: "public",
       title: "Mobile Shell <Test> & Co",
+      withCover: true,
       description: "Responsive mobile portrait stage test",
       tags: ["mobile", "2d"],
       projectKey: "proj_r6c_mobile_ssr",
@@ -4639,7 +4760,7 @@ describe("PressMake Cloud Phase 2 (Worker 3A): stable projects, fail-closed, SSR
     // Count the external CSS on a cold visit as well as the original R6-C HTML + script metric.
     // The mobile-shell test pins the pre-R6-C baselines at 8,876 and 5,061 gzip bytes.
     const baseline = 8876 + 5061;
-    const client = await h.fetch(PORTAL + "/assets/portal-client.js?v=4");
+    const client = await h.fetch(PORTAL + "/assets/portal-client.js?v=5");
     expect(client.status).toBe(200);
     const clientBytes = gzipSync(await client.text()).byteLength;
     // Both fixed /g/:releaseId and stable /p/:slug share the R6-C mobile play shell
@@ -4651,6 +4772,15 @@ describe("PressMake Cloud Phase 2 (Worker 3A): stable projects, fail-closed, SSR
       expect(html).toContain('content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, viewport-fit=cover"');
       expect(html).toContain('<body class="pm-page-play">');
       expect(html).toContain('id="pm-play-stage"');
+      const reveal = html.match(/<div class="pm-reveal"[^>]*>([\s\S]*?)<\/div>/)?.[1];
+      expect(reveal).toContain("data-reload hidden");
+      expect(html.match(/data-reload/g)).toHaveLength(3);
+      if (playPath.includes(unlisted.releaseId)) expect(reveal).not.toContain("<img");
+      else {
+        expect(reveal).toContain(`src="${pub.coverUrl}"`);
+        expect(reveal).toContain("Mobile Shell &lt;Test&gt; &amp; Co");
+      }
+      expect(html).not.toMatch(/voxa_mount_id|voxa_challenge|#voxaPlay=/);
       expect(html).toContain('data-fullscreen-state="idle"');
       expect(html).toContain('data-expanded-bar="true" hidden');
       expect(html).toContain('data-exit-expanded="true"');
@@ -4664,6 +4794,13 @@ describe("PressMake Cloud Phase 2 (Worker 3A): stable projects, fail-closed, SSR
       expect(htmlBytes).toBeLessThanOrEqual(5 * 1024);
       const css = await cinemaStyles(h, html);
       const coldBytes = htmlBytes + gzipSync(css).byteLength + clientBytes;
+      expect(css).toContain("linear-gradient(transparent 45%,#000b)");
+      expect(css).toContain("height:2px;width:25%");
+      expect(css).toContain("animation:pm-slide");
+      expect(css).toContain("opacity 180ms");
+      expect(css).toContain(".pm-reveal[data-state=error]{transition:none}");
+      expect(css).toContain("animation:pm-dismiss 180ms 1.5s forwards");
+      expect(css).toContain("prefers-reduced-motion:reduce");
       expect(coldBytes - baseline).toBeLessThanOrEqual(5 * 1024);
       expect(css).toContain("100dvh");
       expect(css).toContain("100svh");
@@ -4674,7 +4811,7 @@ describe("PressMake Cloud Phase 2 (Worker 3A): stable projects, fail-closed, SSR
       expect(html.match(/<script\b(?![^>]*\bsrc=)/gi)).toBeNull();
       expect(html.match(/\son[a-z]+\s*=/gi)).toBeNull();
       const scriptSrcs = Array.from(html.matchAll(/<script\b[^>]*\bsrc="([^"]+)"/gi), (m) => m[1]);
-      expect(scriptSrcs).toEqual(["/assets/portal-client.js?v=4"]);
+      expect(scriptSrcs).toEqual(["/assets/portal-client.js?v=5"]);
     }
 
     // Gallery `/` and `/auth/desktop` do NOT receive mobile play shell body class or viewport-fit=cover

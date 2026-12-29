@@ -218,12 +218,13 @@ export async function openPlay(root: HTMLElement, url: URL, options: OpenPlayOpt
   });
 
   const targetReleaseId = url.searchParams.get("releaseId") ?? undefined;
-  const start = () => {
+  const start = (playCandidateId?: string) => {
     inert = false;
     return controller.start({
       ...(firstPage ? {page: firstPage} : {}),
       ...(firstPageIncludeSeen ? { includeSeen: true } : {}),
       resumeFromStorage: true,
+      ...(playCandidateId ? { playCandidateId } : {}),
       ...(targetReleaseId ? { targetReleaseId } : {}),
     });
   };
@@ -268,26 +269,8 @@ export async function openPlay(root: HTMLElement, url: URL, options: OpenPlayOpt
           buildPortalCoverUrl(card.releaseId, card.poster, origins),
           hasNextCard || canRecycleMore,
           async (action) => {
-            if (!(await start()) || lifetime.signal.aborted) return;
-            if (action === "next") {
-              void controller.swipeNext("external_rail");
-              return;
-            }
-            const id = controller.getState().activeMount?.mountId;
-            let remove: (() => void) | undefined;
-            const enter = () => {
-              const state = controller.getState();
-              if (state.activeMount?.mountId !== id || state.activeError) {
-                remove?.();
-                return;
-              }
-              if (state.iframeRevealed) {
-                remove?.();
-                controller.enterPlay();
-              }
-            };
-            if (controller.getState().iframeRevealed) enter();
-            else remove = controller.subscribe(enter);
+            if (!(await start(action === "play" ? card.candidateId : undefined)) || lifetime.signal.aborted) return;
+            if (action === "next") void controller.swipeNext("external_rail");
           },
         );
         return 200;
