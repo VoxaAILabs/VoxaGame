@@ -731,6 +731,35 @@ describe("VoxaPlay teardown disposal and same-frame capture", () => {
     expect(hostReceived).toHaveLength(1);
   });
 
+  it("finishes cleanup and closes the port once even when audio and teardown hooks fail", async () => {
+    const env = makeMockWindow({ parentOrigin: "https://play.bigsmart.cc" });
+    const identity = { buildId: "build_1", artifactDigest: DIGEST_A, mountId: "exit", generation: 1 };
+    const { gamePort, hostPort, hostReceived } = makeMockPortPair();
+    const close = vi.spyOn(gamePort, "close");
+    const audio = createVoxaPlayAudioManager();
+    const teardown = vi.spyOn(audio, "teardown").mockRejectedValue(Error("audio"));
+    const onTeardown = vi.fn(() => { throw Error("game"); });
+    const cleanup = vi.fn();
+    const runtime = createVoxaPlayRuntime({
+      declarations: SAMPLE_DECLARATIONS, identity, challenge: CHALLENGE_1, audio,
+      windowObject: env.win, documentObject: env.doc, hooks: { onTeardown },
+    });
+    runtime.resources.addCleanup(cleanup);
+    env.win.dispatchMessage({
+      origin: "https://play.bigsmart.cc", source: env.parentWin, ports: [gamePort],
+      data: { ...identity, version: 1, seq: 1, requestId: "hs", type: "READY", payload: { challenge: CHALLENGE_1 } },
+    });
+    hostPort.sendToGame({ ...identity, version: 1, seq: 2, requestId: "end", type: "TEARDOWN", payload: {} });
+    runtime.dispose();
+    await new Promise(resolve => setImmediate(resolve));
+    for (const fn of [teardown, onTeardown, cleanup, close]) expect(fn).toHaveBeenCalledTimes(1);
+    expect(gamePort.onmessage).toBeNull();
+    expect(hostReceived).toMatchObject([
+      { type: "ERROR", requestId: "end", payload: { code: "TEARDOWN_FAILED", recoverable: false } },
+      { type: "DISPOSED", requestId: "end" },
+    ]);
+  });
+
   it("cancels managed timers and listeners on disposeAll()", () => {
     const resources = createManagedLifecycleResources();
     const fired = vi.fn();

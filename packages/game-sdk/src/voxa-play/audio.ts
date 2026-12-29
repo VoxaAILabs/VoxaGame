@@ -21,6 +21,7 @@ export interface VoxaPlayUserGestureEventLike {
   readonly isTrusted?: boolean;
 }
 
+/** The SDK cannot undo synchronous third-party effects already performed by an audio hook. */
 export interface VoxaPlayAudioManagerOptions {
   /** Whether the game provides audio at all (default true). False always reports "unavailable" / wire "none". */
   readonly hasAudio?: boolean;
@@ -104,6 +105,8 @@ export function createVoxaPlayAudioManager(options: VoxaPlayAudioManagerOptions 
   let muted = options.initialMuted ?? true;
   let paused = false;
   let disposed = false;
+  let audioEpoch = 0;
+  const silent = () => disposed || paused || muted;
   let hookUnlocked = false;
   let lastStatus: VoxaPlayAudioStatus = hasAudio ? (muted ? "muted" : "blocked") : "unavailable";
   let lastWireState: VoxaPlayAudioWireState = toWireAudioState(lastStatus);
@@ -133,9 +136,11 @@ export function createVoxaPlayAudioManager(options: VoxaPlayAudioManagerOptions 
         }
       }
     };
-    push(options.getAudioContext?.());
-    if (options.getAudioContexts) {
-      for (const ctx of options.getAudioContexts()) push(ctx);
+    try {
+      push(options.getAudioContext?.());
+      for (const ctx of options.getAudioContexts?.() ?? []) push(ctx);
+    } catch {
+      // A game may already have released its graph during teardown.
     }
     return out;
   };
@@ -143,13 +148,15 @@ export function createVoxaPlayAudioManager(options: VoxaPlayAudioManagerOptions 
   const collectMedia = (): VoxaPlayMediaElementLike[] => {
     const out: VoxaPlayMediaElementLike[] = [];
     const seen = new Set<VoxaPlayMediaElementLike>();
-    if (options.getMediaElements) {
-      for (const el of options.getMediaElements()) {
+    try {
+      for (const el of options.getMediaElements?.() ?? []) {
         if (el && !seen.has(el)) {
           seen.add(el);
           out.push(el);
         }
       }
+    } catch {
+      // A detached document may no longer expose its elements.
     }
     return out;
   };
@@ -160,20 +167,27 @@ export function createVoxaPlayAudioManager(options: VoxaPlayAudioManagerOptions 
     lastStatus = nextStatus;
     lastWireState = nextWire;
     if (changed) {
-      options.onStateChange?.(nextWire, nextStatus);
+      try {
+        options.onStateChange?.(nextWire, nextStatus);
+      } catch {
+        // Observers cannot prevent audio shutdown.
+      }
     }
     return nextWire;
   };
 
   const applyHardMute = (shouldMute: boolean): void => {
+    const epoch = audioEpoch;
     try {
       options.onMuteChange?.(shouldMute);
     } catch {
       // Audio hook errors cannot break lifecycle transitions.
     }
     for (const media of collectMedia()) {
+      if (epoch !== audioEpoch) break;
       try {
-        media.muted = shouldMute;
+        if (shouldMute) silenceMedia(media);
+        else media.muted = false;
       } catch {
         // Ignore media element errors.
       }
@@ -208,79 +222,137 @@ export function createVoxaPlayAudioManager(options: VoxaPlayAudioManagerOptions 
     if (contexts.some((ctx) => ctx.state !== "running")) {
       return emitIfChanged("blocked");
     }
-    if (mediaList.some((m) => m.paused)) {
+    if (mediaList.some((m) => m.paused || m.muted)) {
       return emitIfChanged("blocked");
     }
     return emitIfChanged("audible");
   };
 
-  const attemptUnlockInTrustedGesture = async (): Promise<VoxaPlayAudioWireState> => {
-    if (!hasAudio) return emitIfChanged("unavailable");
-    if (disposed || muted || paused) return emitIfChanged("muted");
-
-    applyHardMute(false);
-    let unlocked = true;
+  const silenceMedia = (media: VoxaPlayMediaElementLike): void => {
     try {
-      const hookResult = await options.onUnlockInGesture?.();
-      if (hookResult === false) unlocked = false;
+      media.muted = true;
     } catch {
-      unlocked = false;
+      // Still attempt to pause a read-only media shim.
     }
+    try {
+      media.pause();
+    } catch {
+      // Detached media may no longer accept playback commands.
+    }
+  };
 
-    const contexts = collectContexts();
-    for (const ctx of contexts) {
-      if (ctx.state === "closed") {
-        return emitIfChanged("unavailable");
+  // Native operations cannot be cancelled. Repair each individual completion
+  // immediately, even if another context, element or game hook is still pending.
+  const changeContext = async (
+    ctx: VoxaPlayAudioContextLike,
+    action: "resume" | "suspend" | "close",
+    epoch: number,
+  ): Promise<boolean> => {
+    let ok = true;
+    try {
+      await ctx[action]();
+    } catch {
+      ok = false;
+    }
+    if (epoch !== audioEpoch && ctx.state !== "closed") {
+      if (disposed) return changeContext(ctx, "close", audioEpoch);
+      if (silent() && ctx.state === "running") return changeContext(ctx, "suspend", audioEpoch);
+      // Undo only a stale suspension of an already running context. Ordinary
+      // non-gesture resumes must still verify playback without unlocking it.
+      if (!silent() && action === "suspend" && ctx.state === "suspended") {
+        return changeContext(ctx, "resume", audioEpoch);
       }
-      if (ctx.state !== "running") {
-        try {
-          await ctx.resume();
-        } catch {
-          unlocked = false;
+    }
+    return ok;
+  };
+
+  const playMedia = async (media: VoxaPlayMediaElementLike, epoch: number): Promise<boolean> => {
+    try {
+      media.muted = false;
+      await media.play();
+      return !media.paused;
+    } catch {
+      return false;
+    } finally {
+      if (epoch !== audioEpoch && silent()) silenceMedia(media);
+    }
+  };
+
+  const runHook = async (hook: () => Promise<boolean | void> | boolean | void): Promise<boolean> => {
+    const epoch = audioEpoch;
+    const wasSilent = silent();
+    try {
+      return (await hook()) !== false;
+    } catch {
+      return false;
+    } finally {
+      // A lazy engine may only expose its media or context as the hook settles.
+      if (epoch !== audioEpoch && wasSilent && !silent()) {
+        // A stale engine suspend may have changed the element's mute flag.
+        // Do not initiate playback outside the original trusted event.
+        for (const media of collectMedia()) {
+          if (silent()) break;
+          try {
+            media.muted = false;
+          } catch {
+            // Detached media cannot be restored.
+          }
         }
-      }
-      if (ctx.state !== "running") {
-        unlocked = false;
-      }
-    }
-
-    const mediaList = collectMedia();
-    for (const media of mediaList) {
-      try {
-        media.muted = false;
-        const result = media.play();
-        if (result && typeof (result as Promise<void>).then === "function") {
-          await result;
+      } else if (epoch !== audioEpoch && !wasSilent && silent()) {
+        for (const media of collectMedia()) {
+          if (!media.paused || !media.muted) silenceMedia(media);
         }
-      } catch {
-        unlocked = false;
-      }
-      if (media.paused) {
-        unlocked = false;
+        await Promise.all(collectContexts().map(ctx => {
+          if (ctx.state === "closed") return;
+          if (disposed) return changeContext(ctx, "close", audioEpoch);
+          if (ctx.state === "running") return changeContext(ctx, "suspend", audioEpoch);
+        }));
       }
     }
+  };
 
-    if (disposed || muted || paused) {
-      return emitIfChanged("muted");
-    }
-    if (!unlocked) {
-      hookUnlocked = false;
-      return emitIfChanged("blocked");
-    }
-    if (contexts.length === 0 && mediaList.length === 0) {
-      if (typeof options.onUnlockInGesture === "function") {
-        hookUnlocked = true;
-        return emitIfChanged("audible");
+  const cutOutput = async (epoch: number, suspendGame: boolean): Promise<VoxaPlayAudioWireState> => {
+    hookUnlocked = false;
+    applyHardMute(true);
+    if (disposed || epoch !== audioEpoch) return lastWireState;
+    const pending = collectContexts().filter(ctx => ctx.state === "running")
+      .map(ctx => changeContext(ctx, "suspend", epoch));
+    if (suspendGame && options.onSuspend) pending.push(runHook(options.onSuspend));
+    if (epoch === audioEpoch) evaluateStatus();
+    await Promise.all(pending);
+    if (disposed || epoch !== audioEpoch) return lastWireState;
+    return evaluateStatus();
+  };
+
+  const activate = async (epoch: number, trusted: boolean, resumeGame: boolean): Promise<VoxaPlayAudioWireState> => {
+    applyHardMute(false);
+    const pending: Promise<boolean>[] = [];
+    if (epoch !== audioEpoch || silent()) return lastWireState;
+    if (resumeGame && options.onResume) pending.push(runHook(options.onResume));
+    // Start all gesture-gated work on the event stack. A slow engine callback
+    // or one blocked context must not consume another element's activation.
+    if (trusted && epoch === audioEpoch && !silent()) {
+      if (options.onUnlockInGesture) pending.push(runHook(options.onUnlockInGesture));
+      for (const ctx of collectContexts()) {
+        if (epoch !== audioEpoch || silent()) break;
+        if (ctx.state !== "running" && ctx.state !== "closed") pending.push(changeContext(ctx, "resume", epoch));
       }
-      return emitIfChanged("unavailable");
+      for (const media of collectMedia()) {
+        if (epoch !== audioEpoch || silent()) break;
+        pending.push(playMedia(media, epoch));
+      }
     }
-    return evaluateStatus(false);
+    const results = await Promise.all(pending);
+    if (disposed || epoch !== audioEpoch || silent()) return lastWireState;
+    if (trusted) {
+      hookUnlocked = results.every(Boolean);
+      if (!hookUnlocked) return evaluateStatus(true);
+    }
+    return evaluateStatus();
   };
 
   // Enforce default mute on construction.
-  if (muted) {
-    applyHardMute(true);
-  }
+  if (muted) void cutOutput(audioEpoch, false);
 
   return {
     get muted() {
@@ -302,101 +374,37 @@ export function createVoxaPlayAudioManager(options: VoxaPlayAudioManagerOptions 
       return evaluateStatus();
     },
     async setMuted(nextMuted: boolean, gestureEvent?: VoxaPlayUserGestureEventLike | null) {
+      if (disposed) return lastWireState;
+      const epoch = ++audioEpoch;
       muted = Boolean(nextMuted);
-      if (!hasAudio) {
-        return emitIfChanged("unavailable");
-      }
-      if (disposed) {
-        return emitIfChanged("muted");
-      }
-      if (muted || paused) {
-        applyHardMute(true);
-        return emitIfChanged("muted");
-      }
-      applyHardMute(false);
-      // Only call resume()/play() if this transition occurs inside a real trusted gesture!
-      if (isTrustedUserGesture(gestureEvent, checkActivation)) {
-        return attemptUnlockInTrustedGesture();
-      }
-      // Otherwise verify whether audio is already genuinely running; if suspended, report "blocked".
-      return evaluateStatus();
+      if (!hasAudio) return emitIfChanged("unavailable");
+      if (muted || paused) return cutOutput(epoch, false);
+      return activate(epoch, isTrustedUserGesture(gestureEvent, checkActivation), false);
     },
     async notifyUserGesture(event?: VoxaPlayUserGestureEventLike | null) {
-      if (!hasAudio) return emitIfChanged("unavailable");
-      if (disposed || paused || muted) return emitIfChanged("muted");
-      if (!isTrustedUserGesture(event, checkActivation)) {
-        return evaluateStatus();
-      }
-      return attemptUnlockInTrustedGesture();
+      if (!hasAudio || silent() || !isTrustedUserGesture(event, checkActivation)) return evaluateStatus();
+      return activate(++audioEpoch, true, false);
     },
     async pause() {
+      if (disposed) return lastWireState;
       paused = true;
-      hookUnlocked = false;
-      if (!hasAudio) return emitIfChanged("unavailable");
-      applyHardMute(true);
-      try {
-        await options.onSuspend?.();
-      } catch {
-        // Ignore suspend callback failures.
-      }
-      for (const media of collectMedia()) {
-        try {
-          media.muted = true;
-          media.pause();
-        } catch {
-          // Ignore media pause failures.
-        }
-      }
-      for (const ctx of collectContexts()) {
-        if (ctx.state === "running") {
-          try {
-            await ctx.suspend();
-          } catch {
-            // Ignore AudioContext suspend failures.
-          }
-        }
-      }
-      return emitIfChanged("muted");
+      return cutOutput(++audioEpoch, hasAudio);
     },
     async resume(gestureEvent?: VoxaPlayUserGestureEventLike | null) {
-      if (disposed) return emitIfChanged(hasAudio ? "muted" : "unavailable");
+      if (disposed) return lastWireState;
+      const epoch = ++audioEpoch;
       paused = false;
       if (!hasAudio) return emitIfChanged("unavailable");
-      if (muted) {
-        applyHardMute(true);
-        return emitIfChanged("muted");
-      }
-      applyHardMute(false);
-      try {
-        await options.onResume?.();
-      } catch {
-        // Ignore resume hook errors.
-      }
-      if (isTrustedUserGesture(gestureEvent, checkActivation)) {
-        return attemptUnlockInTrustedGesture();
-      }
-      // Re-confirm actual context state: browsers often require a new gesture after pause/interrupt.
-      return evaluateStatus();
+      if (muted) return cutOutput(epoch, false);
+      return activate(epoch, isTrustedUserGesture(gestureEvent, checkActivation), true);
     },
     async teardown() {
       if (disposed) return;
+      const epoch = ++audioEpoch;
       disposed = true;
       paused = true;
       hookUnlocked = false;
       applyHardMute(true);
-      try {
-        await options.onSuspend?.();
-      } catch {
-        // Ignore suspend errors during teardown.
-      }
-      for (const media of collectMedia()) {
-        try {
-          media.muted = true;
-          media.pause();
-        } catch {
-          // Ignore media teardown errors.
-        }
-      }
       const contexts = new Set([...trackedContexts, ...collectContexts()]);
       for (const [ctx, listener] of contextListeners) {
         try {
@@ -407,21 +415,16 @@ export function createVoxaPlayAudioManager(options: VoxaPlayAudioManagerOptions 
       }
       contextListeners.clear();
       trackedContexts.clear();
-      for (const ctx of contexts) {
-        if (ctx.state !== "closed") {
-          try {
-            await ctx.close();
-          } catch {
-            // Ignore AudioContext close failures.
-          }
-        }
-      }
+      evaluateStatus();
       try {
-        await options.onClose?.();
-      } catch {
-        // Ignore close hook failures.
+        await Promise.all([
+          options.onSuspend && runHook(options.onSuspend),
+          ...Array.from(contexts, ctx => ctx.state === "closed" || changeContext(ctx, "close", epoch)),
+        ]);
+      } finally {
+        // Teardown is terminal. No later intent can reopen the manager.
+        if (options.onClose) await runHook(options.onClose);
       }
-      emitIfChanged(hasAudio ? "muted" : "unavailable");
     },
   };
 }

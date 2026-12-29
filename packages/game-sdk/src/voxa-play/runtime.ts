@@ -70,6 +70,10 @@ export interface VoxaPlayStartResult {
   readonly roundId?: string;
 }
 
+/**
+ * New lifecycle commands invalidate pending SDK work. The SDK cannot roll back
+ * synchronous third-party side effects a game hook performed before cancellation.
+ */
 export interface VoxaPlayLifecycleHooks {
   /** Invoked when host grants input focus (`START`). Return `{ started: true, roundId }` if gameplay started immediately. */
   readonly onStart?: (mode: "title" | "instant") => VoxaPlayStartResult | void | Promise<VoxaPlayStartResult | void>;
@@ -327,7 +331,9 @@ export function createVoxaPlayRuntime(options: CreateVoxaPlayRuntimeOptions): Vo
   let inputOwner = false;
   let roundCounter = 1;
   let currentRoundId = "round1";
-  let pendingStartRequestId: string | null = null;
+  let lifecycleEpoch = 0;
+  let audioEpoch = 0;
+  let pendingStart: ((roundId: string) => void) | null = null;
   let firstFrameSent = false;
   let queuedFirstFrame: { width: number; height: number } | null = null;
   let inputReadySent = false;
@@ -357,8 +363,13 @@ export function createVoxaPlayRuntime(options: CreateVoxaPlayRuntimeOptions): Vo
       ? win?.__VOXA_PRIVATE_PREVIEW__?.(boundIdentity, expectedChallenge, primaryParentOrigin, privateCover)
       : undefined;
 
-  // Idempotent command reply cache keyed by `${type}:${requestId}`.
-  const completedReplies = new Map<string, { type: VoxaPlayMessageType; payload: VoxaPlayPayloadMap[VoxaPlayMessageType] }>();
+  // Reserve before invoking game code. Superseded IDs stay reserved until
+  // teardown so a late retry can neither execute again nor revive an old ACK.
+  interface Command {
+    epoch: number;
+    reply?: { type: VoxaPlayMessageType; payload: VoxaPlayPayloadMap[VoxaPlayMessageType] };
+  }
+  const requests = new Map<string, Command>();
 
   const emitEnvelope = <T extends VoxaPlayMessageType>(
     type: T,
@@ -367,7 +378,7 @@ export function createVoxaPlayRuntime(options: CreateVoxaPlayRuntimeOptions): Vo
     viaWindowOrigin?: string,
   ): VoxaPlayEnvelope | null => {
     if (!boundIdentity) return null;
-    if (disposed && type !== "DISPOSED") return null;
+    if (disposed && type !== "DISPOSED" && !(type === "ERROR" && !disposedAckSent)) return null;
     if (type === "DISPOSED") {
       if (disposedAckSent) return null;
       disposedAckSent = true;
@@ -388,7 +399,11 @@ export function createVoxaPlayRuntime(options: CreateVoxaPlayRuntimeOptions): Vo
         // Ignore closed port errors.
       }
     }
-    options.onEmit?.(envelope);
+    try {
+      options.onEmit?.(envelope);
+    } catch {
+      // An observer cannot interrupt command handling or cleanup.
+    }
     return envelope;
   };
 
@@ -403,8 +418,9 @@ export function createVoxaPlayRuntime(options: CreateVoxaPlayRuntimeOptions): Vo
         hasAudio: audioOpts?.hasAudio ?? (declarations.audio.required || declarations.audio.supportsMute),
         initialMuted: audioOpts?.initialMuted ?? true,
         onStateChange(wireState, status) {
+          const epoch = audioEpoch;
           audioOpts?.onStateChange?.(wireState, status);
-          if (!disposed && !suppressAudioStateEmit && boundIdentity && (port || options.onEmit)) {
+          if (!disposed && epoch === audioEpoch && !suppressAudioStateEmit && boundIdentity && (port || options.onEmit)) {
             emitEnvelope("AUDIO_STATE", { state: wireState }, `audio_${outboundSeq + 1}`);
           }
         },
@@ -429,7 +445,11 @@ export function createVoxaPlayRuntime(options: CreateVoxaPlayRuntimeOptions): Vo
       notifyContextLost(true);
     };
     const onRestored = () => {
-      if (!disposed) hooks.onContextRestored?.();
+      if (disposed) return;
+      const epoch = lifecycleEpoch;
+      void invoke(() => hooks.onContextRestored?.()).catch(() => {
+        if (!disposed && epoch === lifecycleEpoch) notifyError("CONTEXT_RESTORED_FAILED", true);
+      });
     };
     const removeLost = resources.addListener(boundCanvas, "webglcontextlost", onLost);
     const removeRestored = resources.addListener(boundCanvas, "webglcontextrestored", onRestored);
@@ -458,195 +478,181 @@ export function createVoxaPlayRuntime(options: CreateVoxaPlayRuntimeOptions): Vo
     }
   };
 
-  const performTeardown = async (requestId: string): Promise<void> => {
-    if (disposed) {
-      return;
-    }
-    disposed = true;
-    paused = true;
-    inputOwner = false;
+  const beginLifecycle = (type: "START" | "PAUSE" | "RESUME" | "REQUEST_REPLAY" | "CONTEXT_LOST" | "TEARDOWN"): number => {
+    lifecycleEpoch++;
+    pendingStart = null;
+    paused = type === "PAUSE" || type === "CONTEXT_LOST" || type === "TEARDOWN";
+    inputOwner = !paused;
     clockLastMs = null;
+    if (paused || type === "RESUME") {
+      audioEpoch++;
+      suppressAudioStateEmit = false;
+    }
+    return lifecycleEpoch;
+  };
+
+  // Capture synchronous exceptions without deferring a hook to a microtask.
+  const invoke = async <T>(fn: () => T | Promise<T>): Promise<T> => fn();
+
+  const performTeardown = async (requestId: string): Promise<void> => {
+    if (disposed) return;
+    disposed = true;
+    beginLifecycle("TEARDOWN");
+    requests.clear();
 
     try {
-      hooks.onClearInputs?.();
-    } catch {
-      // Ignore input cleanup failures.
-    }
-    privateCover.cancel();
-    privatePreview?.close();
-    capture.dispose();
-    await audio.teardown();
-    try {
-      await hooks.onTeardown?.();
-    } catch {
-      // Ignore teardown callback failures; we still emit DISPOSED and close ports.
-    }
-    resources.disposeAll();
-
-    emitEnvelope("DISPOSED", {}, requestId);
-
-    if (port) {
+      // This transition is terminal. Even a failed adapter must not strand the
+      // game hook, managed resources or port.
+      const results = await Promise.allSettled([
+        invoke(() => audio.teardown()),
+        invoke(() => hooks.onClearInputs?.()),
+        invoke(() => privateCover.cancel()),
+        invoke(() => privatePreview?.close()),
+        invoke(() => capture.dispose()),
+      ]);
+      let failed = results.some(result => result.status === "rejected");
       try {
-        port.onmessage = null;
-        port.close();
+        await hooks.onTeardown?.();
       } catch {
-        // Ignore close errors on already-closed ports.
+        failed = true;
       }
-      port = null;
+      if (failed) emitEnvelope("ERROR", { code: "TEARDOWN_FAILED", recoverable: false }, requestId);
+    } finally {
+      try {
+        resources.disposeAll();
+        emitEnvelope("DISPOSED", {}, requestId);
+      } finally {
+        const closing = port;
+        port = null;
+        if (closing) {
+          try {
+            closing.onmessage = null;
+            closing.close();
+          } catch {
+            // The host may already have closed its port.
+          }
+        }
+      }
     }
   };
 
-  const handleVerifiedEnvelope = (envelope: VoxaPlayEnvelope): void => {
+  const handleVerifiedEnvelope = async (envelope: VoxaPlayEnvelope): Promise<void> => {
     if (disposed) return;
+    const { type, requestId } = envelope;
+    if (type === "TEARDOWN") return performTeardown(requestId);
+    if (type !== "START" && type !== "PAUSE" && type !== "RESUME" &&
+        type !== "REQUEST_REPLAY" && type !== "SET_MUTED") return;
 
-    const replyKey = `${envelope.type}:${envelope.requestId}`;
-    const cached = completedReplies.get(replyKey);
-    if (cached) {
-      emitEnvelope(cached.type, cached.payload as never, envelope.requestId);
+    const key = `${type}:${requestId}`;
+    const isMute = type === "SET_MUTED";
+    const previous = requests.get(key);
+    if (previous) {
+      // Retries share one in-flight reply. Never replay a success across a newer intent.
+      if (previous.reply && previous.epoch === (isMute ? audioEpoch : lifecycleEpoch)) {
+        emitEnvelope(previous.reply.type, previous.reply.payload, requestId);
+      }
       return;
     }
 
-    const recordAndEmit = <T extends VoxaPlayMessageType>(
-      type: T,
-      payload: VoxaPlayPayloadMap[T],
-      requestId: string,
-    ): void => {
-      completedReplies.set(replyKey, { type, payload });
-      emitEnvelope(type, payload, requestId);
+    const epoch = isMute ? ++audioEpoch : beginLifecycle(type);
+    const current = () => !disposed && epoch === (isMute ? audioEpoch : lifecycleEpoch);
+    const request: Command = { epoch };
+    requests.set(key, request);
+    const reply = <T extends VoxaPlayMessageType>(name: T, payload: VoxaPlayPayloadMap[T]): void => {
+      if (!current()) return;
+      request.reply = { type: name, payload };
+      emitEnvelope(name, payload, requestId);
     };
 
-    switch (envelope.type) {
-      case "START": {
-        inputOwner = true;
-        paused = false;
-        clockLastMs = null;
-        pendingStartRequestId = envelope.requestId;
-        const mode = envelope.payload.mode;
-        void Promise.resolve(hooks.onStart?.(mode))
-          .then((result) => {
-            if (disposed) return;
-            if (result && result.started === true && pendingStartRequestId === envelope.requestId) {
-              const roundId = sanitizePlayId(result.roundId ?? currentRoundId, currentRoundId);
-              currentRoundId = roundId;
-              pendingStartRequestId = null;
-              recordAndEmit("STARTED", { roundId }, envelope.requestId);
-            } else if (mode === "instant" && pendingStartRequestId === envelope.requestId) {
-              pendingStartRequestId = null;
-              recordAndEmit("STARTED", { roundId: currentRoundId }, envelope.requestId);
-            }
-          })
-          .catch(() => {
-            if (!disposed) emitEnvelope("ERROR", { code: "START_FAILED", recoverable: true }, envelope.requestId);
-          });
-        break;
-      }
-
-      case "PAUSE": {
-        paused = true;
-        inputOwner = false;
-        clockLastMs = null;
-        void (async () => {
-          try {
-            privateCover.pause();
-            capture.pause();
-            const silence = audio.pause();
-            hooks.onClearInputs?.();
-            // Stop simulation and UI deadlines synchronously, before awaiting
-            // suspension. A failed hook must never become a cached PAUSED.
-            await Promise.all([silence, hooks.onPause?.()]);
-            if (disposed || !paused) return;
-            const pending: Promise<Animation>[] = [];
-            for (const animation of doc?.getAnimations?.() ?? []) {
-              if (animation.playState !== "running") continue;
-              // Commit the final style of input/hover transitions. Freezing a
-              // partially composited transition can repaint on iframe reveal.
-              if (typeof CSSTransition !== "undefined" && animation instanceof CSSTransition) {
-                animation.finish();
-              } else {
-                animation.pause();
-                suspendedAnimations.add(animation);
-                pending.push(animation.ready);
-              }
-            }
-            if (pending.length) await Promise.all(pending);
-            if (!disposed && paused) recordAndEmit("PAUSED", {}, envelope.requestId);
-          } catch {
-            if (!disposed) emitEnvelope("ERROR", { code: "PAUSE_FAILED", recoverable: true }, envelope.requestId);
+    // Invoke hooks on the receiving stack. The try block covers both synchronous
+    // throws and Promise rejections, including reentrant retries from a hook.
+    try {
+      switch (type) {
+        case "START": {
+          pendingStart = roundId => {
+            pendingStart = null;
+            currentRoundId = roundId;
+            reply("STARTED", { roundId });
+          };
+          const result = await hooks.onStart?.(envelope.payload.mode);
+          if (!current()) return;
+          if (audio.paused) await audio.resume();
+          if (!current()) return;
+          if (result?.started || envelope.payload.mode === "instant") {
+            pendingStart?.(sanitizePlayId(result?.roundId ?? currentRoundId, currentRoundId));
           }
-        })();
-        break;
-      }
-
-      case "RESUME": {
-        paused = false;
-        inputOwner = true;
-        // CRITICAL: Discard any elapsed wall-clock background time!
-        clockLastMs = null;
-        capture.resume();
-        for (const animation of suspendedAnimations) {
-          if (animation.playState === "paused") animation.play();
+          break;
         }
-        suspendedAnimations.clear();
-        void (async () => {
-          try {
-            await hooks.onResume?.();
-          } catch {
-            if (!disposed) emitEnvelope("ERROR", { code: "RESUME_FAILED", recoverable: true }, envelope.requestId);
-            return;
+
+        case "PAUSE": {
+          // Stop simulation and UI deadlines before waiting for native suspension.
+          await Promise.all([
+            invoke(() => audio.pause()),
+            invoke(() => privateCover.pause()),
+            invoke(() => capture.pause()),
+            invoke(() => hooks.onClearInputs?.()),
+            invoke(() => current() ? hooks.onPause?.() : undefined),
+          ]);
+          if (!current()) return;
+          const pending: Promise<Animation>[] = [];
+          for (const animation of doc?.getAnimations?.() ?? []) {
+            if (animation.playState !== "running") continue;
+            // Commit hover transitions so iframe reveal does not repaint a partial style.
+            if (typeof CSSTransition !== "undefined" && animation instanceof CSSTransition) {
+              animation.finish();
+            } else {
+              animation.pause();
+              suspendedAnimations.add(animation);
+              pending.push(animation.ready);
+            }
           }
+          if (pending.length) await Promise.all(pending);
+          reply("PAUSED", {});
+          break;
+        }
+
+        case "RESUME": {
+          capture.resume();
+          for (const animation of suspendedAnimations) {
+            if (animation.playState === "paused") animation.play();
+          }
+          suspendedAnimations.clear();
+          await hooks.onResume?.();
+          if (!current()) return;
           await audio.resume();
-          if (!disposed) {
-            recordAndEmit("RESUMED", {}, envelope.requestId);
-          }
-        })();
-        break;
-      }
-
-      case "SET_MUTED": {
-        const wantMuted = envelope.payload.muted;
-        suppressAudioStateEmit = true;
-        void audio.setMuted(wantMuted).then((wireState) => {
-          suppressAudioStateEmit = false;
-          if (!disposed) {
-            recordAndEmit("AUDIO_STATE", { state: wireState }, envelope.requestId);
-          }
-        }, () => {
-          suppressAudioStateEmit = false;
-        });
-        break;
-      }
-
-      case "REQUEST_REPLAY": {
-        const nextRoundId = envelope.payload.roundId;
-        currentRoundId = nextRoundId;
-        paused = false;
-        inputOwner = true;
-        clockLastMs = null;
-        try {
-          hooks.onClearInputs?.();
-        } catch {
-          // Ignore clear errors.
+          reply("RESUMED", {});
+          break;
         }
-        void Promise.resolve(hooks.onReplay?.(nextRoundId))
-          .then(() => {
-            if (!disposed) {
-              recordAndEmit("REPLAYED", { roundId: nextRoundId }, envelope.requestId);
-            }
-          })
-          .catch(() => {
-            if (!disposed) emitEnvelope("ERROR", { code: "REPLAY_FAILED", recoverable: true }, envelope.requestId);
-          });
-        break;
-      }
 
-      case "TEARDOWN": {
-        void performTeardown(envelope.requestId);
-        break;
-      }
+        case "SET_MUTED": {
+          suppressAudioStateEmit = true;
+          const state = await audio.setMuted(envelope.payload.muted);
+          if (!current()) return;
+          suppressAudioStateEmit = false;
+          reply("AUDIO_STATE", { state });
+          break;
+        }
 
-      default:
-        // Reject game-to-host or unexpected types arriving inbound on the gameplay channel.
-        break;
+        case "REQUEST_REPLAY": {
+          const { roundId } = envelope.payload;
+          currentRoundId = roundId;
+          const clearing: unknown = hooks.onClearInputs?.();
+          if (clearing) await clearing;
+          if (!current()) return;
+          await hooks.onReplay?.(roundId);
+          if (!current()) return;
+          if (audio.paused) await audio.resume();
+          reply("REPLAYED", { roundId });
+          break;
+        }
+      }
+    } catch {
+      if (!current() || request.reply) return;
+      requests.delete(key);
+      if (type === "START") pendingStart = null;
+      if (isMute) suppressAudioStateEmit = false;
+      const code = type === "REQUEST_REPLAY" ? "REPLAY_FAILED" : `${type}_FAILED`;
+      emitEnvelope("ERROR", { code, recoverable: true }, requestId);
     }
   };
 
@@ -657,7 +663,7 @@ export function createVoxaPlayRuntime(options: CreateVoxaPlayRuntimeOptions): Vo
     // Reject handshake messages once bound.
     if (accepted.type === "HELLO" || accepted.type === "READY") return;
     lastInboundSeq = accepted.seq;
-    handleVerifiedEnvelope(accepted);
+    void handleVerifiedEnvelope(accepted);
   };
 
   const bindPort = (incomingPort: VoxaPlayMessagePortLike): void => {
@@ -729,9 +735,12 @@ export function createVoxaPlayRuntime(options: CreateVoxaPlayRuntimeOptions): Vo
 
     // Every VoxaPlay mount session starts muted until the host explicitly sends SET_MUTED { muted: false }.
     if (!audio.muted) {
+      const epoch = ++audioEpoch;
       suppressAudioStateEmit = true;
-      void audio.setMuted(true).finally(() => {
-        suppressAudioStateEmit = false;
+      void invoke(() => audio.setMuted(true)).catch(() => {
+        if (!disposed && epoch === audioEpoch) notifyError("SET_MUTED_FAILED", true);
+      }).finally(() => {
+        if (!disposed && epoch === audioEpoch) suppressAudioStateEmit = false;
       });
     }
 
@@ -756,33 +765,41 @@ export function createVoxaPlayRuntime(options: CreateVoxaPlayRuntimeOptions): Vo
   if (options.autoBindUserGestures !== false && win) {
     const onGesture = (ev: unknown) => {
       if (disposed || paused || audio.muted) return;
-      void audio.notifyUserGesture(ev as VoxaPlayUserGestureEventLike);
+      const epoch = audioEpoch;
+      void invoke(() => audio.notifyUserGesture(ev as VoxaPlayUserGestureEventLike)).catch(() => {
+        if (!disposed && epoch === audioEpoch) notifyError("AUDIO_UNLOCK_FAILED", true);
+      });
     };
     resources.addListener(win as unknown as EventTarget, "pointerdown", onGesture, { capture: true, passive: true });
     resources.addListener(win as unknown as EventTarget, "keydown", onGesture, { capture: true, passive: true });
     resources.addListener(win as unknown as EventTarget, "touchend", onGesture, { capture: true, passive: true });
   }
 
+  const notifyError = (code: string, recoverable: boolean): void => {
+    if (disposed) return;
+    const safeCode = sanitizePlayId(code, "RUNTIME_ERROR");
+    privatePreview?.fault(safeCode);
+    if (boundIdentity && (port || options.onEmit)) {
+      emitEnvelope("ERROR", { code: safeCode, recoverable: Boolean(recoverable) }, `err_${outboundSeq + 1}`);
+    }
+  };
+
   const notifyContextLost = (recoverable: boolean): void => {
     if (disposed) return;
-    paused = true;
-    inputOwner = false;
-    clockLastMs = null;
-    try {
-      hooks.onClearInputs?.();
-    } catch {
-      // Ignore input clear errors.
-    }
+    const epoch = beginLifecycle("CONTEXT_LOST");
+    void invoke(() => audio.pause()).catch(() => {
+      if (!disposed && epoch === lifecycleEpoch) notifyError("PAUSE_FAILED", true);
+    });
+    void invoke(() => hooks.onClearInputs?.()).catch(() => {
+      if (!disposed && epoch === lifecycleEpoch) notifyError("CLEAR_INPUTS_FAILED", true);
+    });
     privateCover.pause();
     privatePreview?.fault("CONTEXT_LOST");
     capture.pause();
-    void audio.pause();
-    try {
-      hooks.onContextLost?.(recoverable);
-    } catch {
-      // Ignore consumer callback errors.
-    }
-    if (boundIdentity && (port || options.onEmit)) {
+    void invoke(() => hooks.onContextLost?.(recoverable)).catch(() => {
+      if (!disposed && epoch === lifecycleEpoch) notifyError("CONTEXT_LOST_FAILED", true);
+    });
+    if (!disposed && epoch === lifecycleEpoch && boundIdentity && (port || options.onEmit)) {
       emitEnvelope("CONTEXT_LOST", { recoverable }, `ctx_lost_${outboundSeq + 1}`);
     }
   };
@@ -884,16 +901,16 @@ export function createVoxaPlayRuntime(options: CreateVoxaPlayRuntimeOptions): Vo
       }
     },
     notifyStarted(roundId?: string): void {
-      if (disposed) return;
+      if (disposed || paused) return;
       const resolved = roundId
         ? sanitizePlayId(roundId, `round${roundCounter}`)
         : currentRoundId || `round${roundCounter}`;
       currentRoundId = resolved;
       roundCounter += 1;
-      const reqId = pendingStartRequestId ?? `started_${outboundSeq + 1}`;
-      pendingStartRequestId = null;
-      if (boundIdentity && (port || options.onEmit)) {
-        emitEnvelope("STARTED", { roundId: resolved }, reqId);
+      if (pendingStart) {
+        pendingStart(resolved);
+      } else if (boundIdentity && (port || options.onEmit)) {
+        emitEnvelope("STARTED", { roundId: resolved }, `started_${outboundSeq + 1}`);
       }
     },
     notifyGameOver(roundId?: string): void {
@@ -903,14 +920,7 @@ export function createVoxaPlayRuntime(options: CreateVoxaPlayRuntimeOptions): Vo
         emitEnvelope("GAME_OVER", { roundId: resolved }, `game_over_${outboundSeq + 1}`);
       }
     },
-    notifyError(code: string, recoverable: boolean): void {
-      if (disposed) return;
-      const safeCode = sanitizePlayId(code, "RUNTIME_ERROR");
-      privatePreview?.fault(safeCode);
-      if (boundIdentity && (port || options.onEmit)) {
-        emitEnvelope("ERROR", { code: safeCode, recoverable: Boolean(recoverable) }, `err_${outboundSeq + 1}`);
-      }
-    },
+    notifyError,
     notifyContextLost,
     notifyUserGesture(event?: VoxaPlayUserGestureEventLike | null): Promise<VoxaPlayAudioWireState> {
       return audio.notifyUserGesture(event);
