@@ -4583,6 +4583,14 @@ export function createPreviewStage(context: PreviewStageContext) {
       }
     });
     // Live Runtime Console / JS Error Drawer
+    // The default locale skips the document-wide translation pass at startup.
+    const summary = dom.stageConsoleDrawer.querySelector<HTMLElement>("#console-summary");
+    if (summary) summary.textContent = tt("console.issueSummary");
+    if (consoleDetails) consoleDetails.textContent = tt("console.details");
+    if (consoleClose) consoleClose.textContent = tt("console.close");
+    dom.btnConsoleSendAi.textContent = tt("console.sendToAi");
+    dom.stageConsoleDrawer.setAttribute("aria-label", tt("stage.console"));
+
     function setConsoleOpen(open: boolean): void {
       localState.consoleOpen = open;
       if (open) localState.consoleFilter = "all";

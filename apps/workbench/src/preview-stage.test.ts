@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { tt } from "./i18n/runtime-locale.js";
 import {
   createPreviewStage,
   formatDeferredPreviewFailureMessage,
@@ -1454,6 +1455,10 @@ describe("createPreviewStage draft-safe LAN QR mobile play controller", () => {
       const click = (element: FakeElement) => element.dispatchEvent(new Event("click"));
       click(issues);
       expect(drawer.classList.contains("hidden")).toBe(false);
+      expect(h.extraById.get("console-summary")?.textContent).toBe(tt("console.issueSummary"));
+      expect(details.textContent).toBe(tt("console.details"));
+      expect(h.extraById.get("btn-console-close")?.textContent).toBe(tt("console.close"));
+      expect(send.textContent).toBe(tt("console.sendToAi"));
       expect(details.getAttribute("aria-expanded")).toBe("false");
       click(details);
       expect(details.getAttribute("aria-expanded")).toBe("true");
