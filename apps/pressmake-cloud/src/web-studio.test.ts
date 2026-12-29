@@ -30,14 +30,15 @@ function seed() {
 
 it("applies the workspace, text receipt and read index migrations", () => {
   const db = h.db.sqlite;
-  expect(h.db.appliedMigrations).toHaveLength(13);
-  expect(h.db.appliedMigrations.at(-1)).toBe("0013_d1_read_indexes.sql");
+  expect(h.db.appliedMigrations).toHaveLength(14);
+  expect(h.db.appliedMigrations.at(-1)).toBe("0014_studio_message_milestone_index.sql");
   expect(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all()).toHaveLength(49);
   expect(db.prepare("PRAGMA table_info(studio_text_receipts)").all().map(row => row.name))
     .toEqual(["operation_id", "usage_digest", "reply_digest"]);
   expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
   for (const [name, columns] of [
     ["studio_messages_page", ["project_id", "message_id"]],
+    ["idx_studio_messages_milestone", ["project_id", "revision", "message_id"]],
     ["studio_job_claim", ["status", "claimable_at", "job_id"]],
     ["studio_ledger_operation", ["account_id", "operation_id"]],
     ["play_candidates", ["eligibility", "device_profile", "sort_key", "release_id"]],
