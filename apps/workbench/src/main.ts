@@ -897,13 +897,6 @@ function startWorkbench(): void {
     modal.setAttribute("aria-hidden", "true");
   }
 
-  function toggleShortcutsHelpModal(): void {
-    const modal = getShortcutsHelpModal();
-    if (!modal) return;
-    if (modal.classList.contains("open")) closeShortcutsHelpModal();
-    else openShortcutsHelpModal();
-  }
-
   function hasOpenModal(opts?: { ignoreShortcutsHelp?: boolean }): boolean {
     const modals: Array<HTMLElement | null> = [
       dom.cloudCommunityPlayerModal,

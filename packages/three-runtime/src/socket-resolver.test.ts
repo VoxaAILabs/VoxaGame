@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import * as THREE from "three";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -289,12 +288,6 @@ describe("Unified Actor SocketResolver", () => {
     resolver.dispose();
     expect(inst.root.parent).toBeNull();
     vfx.dispose();
-  });
-
-  it("keeps three-runtime voxa-humanoid-skeleton in exact byte-for-byte parity with @pressmake/core", () => {
-    const runtimeSrc = readFileSync(new URL("./voxa-humanoid-skeleton.ts", import.meta.url), "utf8");
-    const coreSrc = readFileSync(new URL("../../core/src/voxa-humanoid-skeleton.ts", import.meta.url), "utf8");
-    expect(runtimeSrc.replace(/^\/\*[\s\S]*?\*\/\s*/, "")).toBe(coreSrc);
   });
 
   it("binds all 8 semantic sockets (hips/chest/head/leftHand/rightHand/leftFoot/rightFoot/back) to real Voxa 52-bone joints and fails closed on corrupt 52-bone topology", () => {

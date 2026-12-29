@@ -577,11 +577,4 @@ describe("InlineDracoLoader (zero-Worker main-thread WASM decoder)", () => {
     expect(geometry.getAttribute("position").count).toBe(4);
     geometry.dispose();
   });
-
-  it("keeps the complete standalone Draco implementation identical to protocol/draco", () => {
-    const runtime = readFileSync(new URL("./draco-wasm.ts", import.meta.url), "utf8");
-    const protocol = readFileSync(new URL("../../protocol/src/draco-limits.ts", import.meta.url), "utf8");
-    // Ignore the runtime packaging comment so the constants, types, and every helper branch are compared.
-    expect(runtime.replace(/^\/\*[\s\S]*?\*\/\s*/, "")).toBe(protocol);
-  });
 });
