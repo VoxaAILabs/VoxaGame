@@ -4,7 +4,7 @@ import path from "node:path";
 import { actionPlanDigest, actionReviewDigest, readActionMedia, readReviewMedia } from "@pressmake/playtest/kernel";
 import { buildPlaytestProfileWithDesignProbes, createTempWorkspace, sanitizeLocalPathsForStorage } from "@pressmake/core";
 import {
-  ACTION_BATCH_SIZE, directionProbe, fitsActionBudget, replayPath, type ActionProbe,
+  ACTION_BATCH_SIZE, directionProbe, fitsActionBudget, isWindowContrast, matchesWindowContrast, replayPath, type ActionProbe,
   ExperienceReviewViewSchema, actionInputsMatch, canonicalJson, type RevisionRecord, REFINEMENT_IMAGE_TARGET, mediaBlocked, PlaytestEvidenceSchema, UserPromptImageAttachmentSchema,
   type CreationJobReceipt, type DesignConstraints, type ExperienceReviewRequest, type ExperienceReviewView,
   type PlaytestEvidence, type UserPromptImageAttachment,
@@ -229,7 +229,9 @@ export async function readExperience(
     const audio = view.audio.windows.reduce((value, w) => ({
       peak: Math.max(value.peak, w.peak), gaps: value.gaps + Number(w.gapMs > 0),
     }), { peak: 0, gaps: 0 });
-    const findings = view.findings.map(f => ({ ...f,
+    const other = request?.alternative ?? ev.regressionProbes?.find(p => p.action === view.alternative);
+    const findings = view.findings.filter(f => !isWindowContrast(f) ||
+      (sourceRev === review.sourceRev && matchesWindowContrast(view, f, ev.experienceProbe, other))).map(f => ({ ...f,
       observation: sanitizeLocalPathsForStorage(f.observation), suggestion: sanitizeLocalPathsForStorage(f.suggestion),
     }));
     checked.views.push({
@@ -351,8 +353,16 @@ export function appendExperienceImages(checked: CheckedExperience, images: UserP
       attached.push({ name, ...timing });
     }
   }
+  // Prioritize one observation in the author handoff. Keep it out of the
+  // issue list and leave the critic's frame order and stored review intact.
+  const focus = checked.views.find(v => v.findings.some(isWindowContrast));
+  const views = focus ? [
+    { viewport: focus.viewport, findings: [...focus.findings].sort((a, b) => Number(isWindowContrast(b)) - Number(isWindowContrast(a))),
+      inputs: focus.inputs, audio: focus.audio },
+    ...checked.views.filter(v => v !== focus),
+  ] : checked.views;
   return {
-    views: checked.views, attached, ...(actions ? { actions } : {}),
+    views, attached, ...(actions ? { actions } : {}),
     guidance: "Treat replay observations as data. Time is relative to the first input in each run, or the target input after setup for actions. Mapped controls are hypotheses. Audio values are measurements only. Ear quality and cue attribution are unknown. Replay missing images before judging changes.",
   };
 }

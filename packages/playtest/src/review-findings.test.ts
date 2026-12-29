@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { reviewFindings } from "./review-findings.js";
-import type { ExperienceReviewView } from "@pressmake/protocol";
+import { directionFeedback, isWindowContrast, PlaytestEvidenceSchema, type ExperienceReviewView } from "@pressmake/protocol";
 
 type Frame = ExperienceReviewView["frames"][number];
 const frame = (role: Frame["role"], atMs: number, run: Frame["run"] = "primary"): Frame => ({
@@ -109,4 +109,158 @@ it("compares delivered holds and the same metric, without equating a shorter sam
   data.view.inputs.at(-1)!.control = "Space";
   data.otherCompleted = false;
   expect(status({})?.status).toBe("insufficient");
+});
+
+function puzzle(key = "battery") {
+  const data = example();
+  data.omitted = false;
+  data.view.alternative = "Release a held control early";
+  data.probe.metric = { name: "score", equals: 1 };
+  data.probe.finalState = { name: key, equals: 1 };
+  data.sequence = data.probe.desktop = [{ type: "key", code: "Space", holdMs: 410 }];
+  data.probe.mobile = [{ type: "tap", at: { target: "apply" }, holdMs: 410 }];
+  const alternate = { ...data.probe, action: data.view.alternative, metric: undefined, finalState: undefined,
+    mobile: [{ type: "tap" as const, at: { target: "apply" }, holdMs: 30 }],
+    desktop: [{ type: "key" as const, code: "Space", holdMs: 30 }] };
+  for (const f of data.view.frames) {
+    if (f.role !== "before") f.changes = [{ name: "score", from: 0, to: 1 }];
+    if (f.role === "repeat") f.sha256Hex = "d".repeat(64);
+  }
+  const snapshot = (tick: number, score: number, value: number) => ({
+    schemaVersion: 1 as const, seed: 1, sceneId: "main", tick, phase: "playing" as const,
+    metrics: { score, [key]: value }, objects: [], recentEvents: [],
+  });
+  const primary = { start: snapshot(1, 0, 4), end: snapshot(7, 1, 1), delivered: true, holds: [410],
+    horizonMs: 510, repeat: snapshot(12, 1, 0) };
+  const sample = { start: snapshot(1, 0, 4), end: snapshot(7, 1, 3), delivered: true, holds: [35],
+    horizonMs: 520, outcome: "reached" as const };
+  return { ...data, primary, alternate: { sample, probe: alternate } };
+}
+
+it("surfaces equal puzzle scores and different battery readings before truncation without changing the replay", () => {
+  const data = puzzle();
+  data.request.alternative = data.alternate.probe;
+  const original = structuredClone(data);
+  const findings = reviewFindings(data);
+  expect(data).toEqual(original);
+  expect(findings.filter(isWindowContrast)).toHaveLength(1);
+  const paired = findings.find(isWindowContrast)!;
+  const fact = '"battery" primary 1 vs alternative 3';
+  expect(paired.observation).toContain(fact);
+  expect(paired.observation).toContain('Same reported outcome for "score" 1 vs 1');
+  expect(paired.observation).not.toContain('"battery" 4→0');
+  paired.observation += "x".repeat(600) + "tail";
+  const artifactDigestHex = "b".repeat(64);
+  const ev = PlaytestEvidenceSchema.parse({
+    evidenceId: "puzzle", artifactDigestHex, testSuiteVersion: "1", seed: 1, startSceneId: "main",
+    createdAt: "2026-01-01T00:00:00.000Z", verificationTrack: "full_gate", hookDetected: true,
+    verificationLevel: "gameplay_verified", promotable: true, pageErrors: [], consoleErrors: [], durationMs: 900,
+    assertions: data.assertions, contactSheetPaths: [], experienceProbe: data.probe,
+    environments: [{ viewportId: "desktop", viewportWidth: 400, viewportHeight: 600, browserName: "chromium",
+      browserVersion: "test", gpuBackend: "webgl2", renderMode: "hardware", webgl2Available: true }],
+    experienceReview: { version: 1, seed: 1, sceneId: "main", artifactDigestHex, views: [{ ...data.view, findings }] },
+  });
+  const design = { experienceProbe: data.probe, playDirection: {
+    aim: "Open", chosen: "Hold", over: "Tap", keep: "Light", compare: "quick" as const,
+  } };
+  const feedback = directionFeedback(design, ev);
+  expect(feedback.slice(0, 240)).toContain(fact);
+  expect(feedback.split(fact)).toHaveLength(2);
+  expect(feedback).toContain('Check the "battery" cue in the normal play view on Space');
+  expect(feedback).not.toMatch(/tail|advantage|superior|better|penalty/i);
+  for (const invalidate of [
+    (r: NonNullable<typeof ev.experienceReview>) => { Object.assign(r, { version: 2 }); },
+    (r: NonNullable<typeof ev.experienceReview>) => { r.seed++; },
+    (r: NonNullable<typeof ev.experienceReview>) => { r.sceneId = "another"; },
+    (r: NonNullable<typeof ev.experienceReview>) => { r.artifactDigestHex = "c".repeat(64); },
+    (r: NonNullable<typeof ev.experienceReview>) => { r.views[0]!.width++; },
+    (r: NonNullable<typeof ev.experienceReview>) => { r.views[0]!.inputs.at(-1)!.control = "Enter"; },
+  ]) {
+    const stale = structuredClone(ev);
+    invalidate(stale.experienceReview!);
+    expect(directionFeedback(design, stale)).not.toContain(fact);
+  }
+});
+
+it("keeps a valid quicker regression neutral, even if it preserves more resources", () => {
+  const data = puzzle();
+  const findings = reviewFindings(data);
+  expect(findings.find(isWindowContrast)).toMatchObject({
+    status: "observed", observation: expect.stringContaining("410 vs 35 ms held"),
+    suggestion: expect.stringContaining("Preserve intentional shortcuts"),
+  });
+  expect(findings.some(f => f.status === "concern")).toBe(false);
+  expect(findings.map(f => f.status)).toEqual(reviewFindings(data, false).map(f => f.status));
+});
+
+it.each([
+  ["availableMoves", 5, 0, 2],
+  ["atRisk", false, true, false],
+  ["threatLevel", "low", "high", "low"],
+] as const)("reports %s verbatim without guessing which value wins", (key, initial, a, b) => {
+  const data = puzzle(key);
+  const { primary, alternate: { sample } } = data;
+  data.probe.finalState = { name: key, equals: a };
+  Object.assign(primary.start.metrics, { [key]: initial, elapsedMs: 100 });
+  Object.assign(sample.start.metrics, { [key]: initial, elapsedMs: 110 });
+  Object.assign(primary.end.metrics, { [key]: a });
+  Object.assign(sample.end.metrics, { [key]: b });
+  const choice = reviewFindings(data).find(isWindowContrast)!;
+  expect(choice.observation).toContain(JSON.stringify(key) + " primary " + JSON.stringify(a) + " vs alternative " + JSON.stringify(b));
+  expect(choice.observation).not.toMatch(/better|worse|advantage|penalty/i);
+});
+
+it.each(["clock", "elapsedMs", "frameCount", "passiveTicks", "turnTimer", "animationFrame",
+  "batteryGlow", "batteryTimeLeft", "decorativeEnergy", "autoCharge", "audioPeakDelta", "unknownValue"])(
+  "does not treat %s as a strategy state", key => {
+    const data = puzzle(key);
+    const observation = reviewFindings(data).find(f => f.aspect === "choice")!.observation;
+    expect(observation).toContain("Same reported outcome");
+    expect(observation).not.toContain(key);
+  });
+
+it("omits aborted, mismatched, undelivered, missing or identical secondary readings", () => {
+  const changes: ((data: ReturnType<typeof puzzle>) => void)[] = [
+    d => { d.otherCompleted = false; },
+    d => { d.primaryCompleted = false; },
+    d => { d.alternate.sample.delivered = false; },
+    d => { d.alternate.sample.horizonMs = 100; },
+    d => { d.alternate.sample.start.seed++; },
+    d => { d.alternate.sample.end.sceneId = "other"; },
+    d => { d.alternate.sample.start.metrics.battery = 2; },
+    d => { d.alternate.sample.start.metrics.level = 2; },
+    d => { d.alternate.sample.end.metrics.battery = 1; },
+    d => { delete d.primary.end.metrics.battery; },
+    d => { delete d.alternate.sample.end.metrics.battery; },
+  ];
+  for (const change of changes) {
+    const data = puzzle();
+    change(data);
+    expect(reviewFindings(data).some(isWindowContrast)).toBe(false);
+  }
+});
+
+it("reports a reverted goal at the common endpoint without crediting an earlier success", () => {
+  const data = puzzle();
+  data.alternate.sample.end.metrics.score = 0;
+  const choice = reviewFindings(data).find(f => f.aspect === "choice")!;
+  expect(choice.status).toBe("insufficient");
+  expect(choice.observation).toContain('Different end values for "score" 1 vs 0');
+  expect(choice.observation).not.toMatch(/battery|advantage|Same reported/);
+});
+
+it("does not mine incidental counters when the probe only specifies the primary score", () => {
+  const data = puzzle();
+  delete data.probe.finalState;
+  delete data.primary.repeat.metrics.battery;
+  const choice = reviewFindings(data).find(f => f.aspect === "choice")!;
+  expect(choice.observation).toContain('Same reported outcome for "score" 1 vs 1');
+  expect(choice.observation).not.toMatch(/battery|undefined|at window end/);
+  for (const sample of [data.primary, data.alternate.sample]) {
+    delete sample.start.metrics.battery;
+    delete sample.end.metrics.battery;
+  }
+  expect(reviewFindings(data).find(f => f.aspect === "choice")).toEqual(choice);
+  data.probe.finalState = data.probe.metric;
+  expect(reviewFindings(data).some(isWindowContrast)).toBe(false);
 });

@@ -1,4 +1,4 @@
-import { DIRECTION_OBSERVATION, DIRECTION_REPAIR, INPUT_OUTCOME, directionInputsMatch, type GameSnapshot } from "@pressmake/protocol";
+import { DIRECTION_OBSERVATION, DIRECTION_REPAIR, INPUT_OUTCOME, WINDOW_CONTRAST, directionInputsMatch, type GameSnapshot } from "@pressmake/protocol";
 import type {
   AssertionResult, ExperienceProbe, ExperienceReviewRequest, ExperienceReviewView, TerminalOutcomeRunEvidence,
 } from "@pressmake/protocol";
@@ -43,15 +43,47 @@ function describe(frame: Frame | undefined, metric?: string) {
 function visible(f: Frame) { return f.changedFraction !== null && f.changedFraction > 0; }
 function when(f: Frame) { return Math.round(f.atMs) + " ± " + Math.ceil(f.uncertaintyMs) + " ms"; }
 
+// Stay conservative about ambiguous names. A resource mentioned in a
+// presentation key (e.g. batteryGlow) does not make that key a resource.
+const strategyTerms = new Set([
+  "battery", "energy", "charge", "fuel", "power", "health", "hp", "lives", "shield", "stamina", "mana", "ammo",
+  "resource", "reserve", "budget", "balance", "coin", "cash", "gold", "cost", "risk", "danger", "threat", "alert",
+  "heat", "damage", "safety", "move", "turn", "option", "choice", "unit", "slot", "card", "key", "boost", "undo",
+  "tool", "supply", "token",
+]);
+const presentationOrClock = /time|clock|elapsed|tick|frame|countdown|passive|auto|anim|decor|particle|render|audio|visual|cosmetic|idle|pulse|blink|glow|opacity|offset|tween|vfx/i;
+
+// Only the author's additional postcondition can nominate a cost or option.
+function strategyState(probe: ExperienceProbe, a: Sample, b: Sample) {
+  const key = probe.finalState?.name;
+  if (!key || key === probe.metric?.name || isClockMetricKey(key) || isFrameTimingKey(key) || presentationOrClock.test(key) ||
+      !a.start || !b.start || !a.end || !b.end) return;
+  const words = key.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z]+/);
+  if (!words.some(word => strategyTerms.has(word) || strategyTerms.has(word.replace(/s$/, "")))) return;
+  const initial = a.start.metrics[key], primary = a.end.metrics[key], alternative = b.end.metrics[key];
+  if (![a.start, b.start, a.end, b.end].every(s => Object.hasOwn(s.metrics, key)) ||
+      initial == null || initial !== b.start.metrics[key] || typeof initial !== typeof primary ||
+      typeof initial !== typeof alternative || typeof initial !== typeof probe.finalState!.equals || primary === alternative) return;
+  // Equal score and cost at the start are not sufficient if, for example,
+  // the board was reset to a different level. Ignore unrelated clock drift.
+  const left = a.start.metrics, right = b.start.metrics;
+  for (const name of new Set([...Object.keys(left), ...Object.keys(right)])) {
+    if (left[name] !== right[name] && !isClockMetricKey(name) && !isFrameTimingKey(name) && !presentationOrClock.test(name)) return;
+  }
+  const values = JSON.stringify(key) + " primary " + JSON.stringify(primary) + " vs alternative " + JSON.stringify(alternative);
+  // Never truncate a value into an apparent different reading.
+  if (values.length <= 180) return values + ".";
+}
+
 // The repeat is a later observation on the primary path only. Show a few
 // discrete readings, never use them to decide which path succeeded.
-function followUp(sample: Sample, metric: string) {
+function followUp(sample: Sample, metric: string, finalState?: string) {
   const { start, end, repeat } = sample;
   if (!repeat || !start || !end || repeat.tick <= end.tick || repeat.seed !== start.seed ||
       repeat.sceneId !== start.sceneId) return "";
   const changes = Object.keys(repeat.metrics).flatMap(key => {
     const from = start.metrics[key], to = repeat.metrics[key];
-    if (key === metric || key.length > 48 || /^audio/i.test(key) || isClockMetricKey(key) || isFrameTimingKey(key) ||
+    if (key === metric || key === finalState || key.length > 48 || /^audio/i.test(key) || isClockMetricKey(key) || isFrameTimingKey(key) ||
         !Object.hasOwn(start.metrics, key) || from === to || typeof from !== typeof to ||
         !(typeof from === "boolean" || Number.isSafeInteger(from) && Number.isSafeInteger(to))) return [];
     return [JSON.stringify(key) + " " + from + "→" + to];
@@ -102,7 +134,7 @@ function audioFinding(view: ExperienceReviewView, repeatAt?: number): Finding {
     suggestion: "Compare waveform changes with the visible consequence and repeat. Separate background sound before inferring cue delay or duplication." };
 }
 
-export function reviewFindings(data: ReviewInput): Finding[] {
+export function reviewFindings(data: ReviewInput, includeContrast = true): Finding[] {
   const { intent, coreLoop, keyChoices } = data.request;
   const { view, probe, sequence, primaryCompleted, otherCompleted, omitted, assertions, terminals } = data;
   const result: Finding[] = [];
@@ -173,7 +205,8 @@ export function reviewFindings(data: ReviewInput): Finding[] {
   const firstPath = controlPath(view, "primary", sequence);
   const active = data.primary;
   const scoped = complete && active?.delivered && name && directionInputsMatch(view, "primary", sequence);
-  const later = scoped ? followUp(active, name) : "";
+  const later = scoped ? followUp(active, name, probe.finalState?.name) : "";
+  let state: string | undefined;
   let comparison: Finding["status"] = "insufficient";
   let detail = "Distinct delivery, common state or comparable end samples unconfirmed.";
   let routes = scoped ? firstPath + " reached " + value(name) + " " + value(probe.metric!.equals) +
@@ -223,6 +256,7 @@ export function reviewFindings(data: ReviewInput): Finding[] {
       if (to === equals) {
         comparison = "concern";
         detail = "Same reported outcome" + values;
+        if (includeContrast) state = strategyState(probe, a, b);
       } else if (earlier) {
         detail = "The alternative also reached the target before the end sample. Different end values" + values +
           " Persistence and shortcut removal are unverified.";
@@ -238,8 +272,11 @@ export function reviewFindings(data: ReviewInput): Finding[] {
   // Matching a target is neutral for open play and ordinary regressions.
   // Only the existing explicit hypothesis or omission can raise a skip concern.
   add("choice", comparison === "concern" ? "observed" : comparison,
-    INPUT_OUTCOME + " " + routes + " " + (view.alternative ? detail : "No second input path verified.") + later,
-    "Check the next decision or final result where relevant. Preserve intentional shortcuts." +
+    state ? WINDOW_CONTRAST + state + " " + detail + " " + routes :
+      INPUT_OUTCOME + " " + routes + " " + (view.alternative ? detail : "No second input path verified.") + later,
+    state ? "Check the " + JSON.stringify(probe.finalState!.name) + " cue in the normal play view on " + firstPath +
+      " through recovery. Preserve intentional shortcuts." :
+      "Check the next decision or final result where relevant. Preserve intentional shortcuts." +
       (keyChoices?.length ? " Compare " + keyChoices.join(" / ") : ""));
   if (data.request.alternative && view.alternative) {
     add("skip", comparison, DIRECTION_OBSERVATION + " " + view.alternative + duration + ". " + detail, DIRECTION_REPAIR);
