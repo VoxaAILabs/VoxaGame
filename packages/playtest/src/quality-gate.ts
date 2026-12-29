@@ -226,12 +226,29 @@ export interface QualityGateInput extends SceneAuditCameraContext {
   readonly runtime: RuntimeQualitySignal;
 }
 
+interface DecodedFrame {
+  readonly width: number;
+  readonly height: number;
+  readonly channels: number;
+  readonly pixels: ArrayLike<number>;
+}
+
+// Keep native pixels local to one synchronous evaluation. Captures may reuse
+// the same Buffer with different contents on the next call.
+function decodeFramePair(playing: Buffer, action: Buffer): readonly [DecodedFrame, DecodedFrame] {
+  const before = decodeStandardPngRgba(playing);
+  return [before, playing === action ? before : decodeStandardPngRgba(action)];
+}
+
 /**
  * Pure PNG visual analyzer that measures luminance spread, color palette richness (quantized RGB bins),
  * and upper-vs-lower vertical horizon separation — catching blank screens and flat single-color grayboxes.
  */
 export function analyzePngVisualMetrics(png: Buffer): VisualFrameMetrics {
-  const { width, height, pixels, channels } = decodeStandardPngRgba(png);
+  return analyzeVisualMetrics(decodeStandardPngRgba(png));
+}
+
+function analyzeVisualMetrics({ width, height, pixels, channels }: DecodedFrame): VisualFrameMetrics {
   const stepX = Math.max(1, Math.floor(width / 96));
   const stepY = Math.max(1, Math.floor(height / 54));
 
@@ -319,9 +336,9 @@ export function analyzePngVisualMetrics(png: Buffer): VisualFrameMetrics {
  * Computes mean normalized RGB pixel difference between two same-sized PNG captures (0 = frozen identical).
  */
 function measureSampledMotionStats(
-  a: ReturnType<typeof decodeStandardPngRgba>,
-  b: ReturnType<typeof decodeStandardPngRgba>,
-  idle?: ReturnType<typeof decodeStandardPngRgba>,
+  a: DecodedFrame,
+  b: DecodedFrame,
+  idle?: DecodedFrame,
 ): ViewportFrameMotionStats {
   let sumDiff = 0;
   let changedPixels = 0;
@@ -379,8 +396,7 @@ function measureSampledMotionStats(
 }
 
 export function computePngMotionDelta(pngA: Buffer, pngB: Buffer): number {
-  const a = decodeStandardPngRgba(pngA);
-  const b = decodeStandardPngRgba(pngB);
+  const [a, b] = decodeFramePair(pngA, pngB);
   if (a.width !== b.width || a.height !== b.height) throw new Error("Gameplay frames have different dimensions");
   return measureSampledMotionStats(a, b).meanDelta;
 }
@@ -390,16 +406,13 @@ export function computePngMotionDelta(pngA: Buffer, pngB: Buffer): number {
  * tolerating backing-buffer resizes while rejecting frozen screens and faint full-frame noise.
  */
 export function computeViewportFrameMotionStats(pngA: Buffer, pngB: Buffer): ViewportFrameMotionStats {
-  return measureSampledMotionStats(decodeStandardPngRgba(pngA), decodeStandardPngRgba(pngB));
+  return measureSampledMotionStats(...decodeFramePair(pngA, pngB));
 }
 
 // Coarse sampling can skip a whole tile, socket or glyph. Look for a
 // contiguous patch in native pixels that differs from BOTH reference images
 // in the same direction. A cursor speck and scattered noise are insufficient.
-function hasLocalResponse(
-  before: ReturnType<typeof decodeStandardPngRgba>, after: ReturnType<typeof decodeStandardPngRgba>,
-  idle: ReturnType<typeof decodeStandardPngRgba>,
-): boolean {
+function hasLocalResponse(before: DecodedFrame, after: DecodedFrame, idle: DecodedFrame): boolean {
   const columnRuns = new Uint8Array(after.width);
   const component = (frame: typeof after, pixel: number, channel: number) => {
     const offset = pixel * frame.channels;
@@ -424,9 +437,7 @@ function hasLocalResponse(
   return false;
 }
 
-function measureMotionAgainstIdle(playingPng: Buffer, actionPng: Buffer, idlePng: Buffer, nativePatch = false) {
-  const before = decodeStandardPngRgba(playingPng);
-  const after = decodeStandardPngRgba(actionPng);
+function measureMotionAgainstIdle(before: DecodedFrame, after: DecodedFrame, idlePng: Buffer, nativePatch = false) {
   const idle = decodeStandardPngRgba(idlePng);
   if (before.width !== after.width || before.height !== after.height ||
       idle.width !== after.width || idle.height !== after.height) return undefined;
@@ -796,12 +807,13 @@ function evaluateQuality(input: QualityGateInput, requirements: ReturnType<typeo
   } else if (frames.playingPng && frames.actionPng && frames.playingViewport && frames.playingViewport === frames.actionViewport &&
       Number.isSafeInteger(frames.playingTick) && Number.isSafeInteger(frames.actionTick) && frames.actionTick! > frames.playingTick!) {
     try {
+      const [before, after] = decodeFramePair(frames.playingPng, frames.actionPng);
       const controlled = isVisualReviewV2 && frames.idlePng
-        ? measureMotionAgainstIdle(frames.playingPng, frames.actionPng, frames.idlePng, true) : undefined;
+        ? measureMotionAgainstIdle(before, after, frames.idlePng, true) : undefined;
       if (isVisualReviewV2 && frames.idlePng && !controlled) throw new Error("Mismatched idle frame dimensions");
-      const motionStats = controlled ?? computeViewportFrameMotionStats(frames.playingPng, frames.actionPng);
+      const motionStats = controlled ?? measureSampledMotionStats(before, after);
       const motion = motionStats.meanDelta;
-      const metrics = [frames.playingPng, frames.actionPng].map(analyzePngVisualMetrics);
+      const metrics = [analyzeVisualMetrics(before), analyzeVisualMetrics(after)];
       frameEvidence = true;
       const minDistinctColorBins = Math.min(...metrics.map(m => m.distinctColorBins));
       const hasFocusedLocalizedMotion = isFocusedLocalizedInteraction({
@@ -1184,11 +1196,13 @@ function scoreVisualViewport(
     issues.push("missing matching captured frame pair");
   } else {
     try {
-      const [playing, action] = [playingPng, actionPng].map(analyzePngVisualMetrics) as [VisualFrameMetrics, VisualFrameMetrics];
+      const [before, after] = decodeFramePair(playingPng, actionPng);
+      const playing = analyzeVisualMetrics(before);
+      const action = analyzeVisualMetrics(after);
       contrast = Math.min(playing.lumaStdDev, action.lumaStdDev);
       colors = Math.min(playing.distinctColorBins, action.distinctColorBins);
       coverage = Math.min(playing.nonBlackRatio, action.nonBlackRatio);
-      motionStats = computeViewportFrameMotionStats(playingPng, actionPng);
+      motionStats = measureSampledMotionStats(before, after);
       motion = motionStats.meanDelta;
     } catch (err) {
       issues.push(String(err));
@@ -2274,15 +2288,16 @@ export async function collectViewportQuality(options: {
       }
       if (idle && idle.seed === baseline.seed && idle.sceneId === baseline.sceneId && Math.abs(idle.tick - action.tick) <= 5) {
         if (v2) frames.idlePng = idle.png;
-        const motionStats = measureMotionAgainstIdle(first, action.png, idle.png, v2);
+        const [before, after] = decodeFramePair(first, action.png);
+        const motionStats = measureMotionAgainstIdle(before, after, idle.png, v2);
         if (motionStats && (motionStats.localResponse || isFocusedLocalizedInteraction({
           inputExercised: true,
           localizedInteractionVerified: true,
           gameplayMode: profile.gameplayMode,
           motionStats,
           minDistinctColorBins: Math.min(
-            analyzePngVisualMetrics(first).distinctColorBins,
-            analyzePngVisualMetrics(action.png).distinctColorBins,
+            analyzeVisualMetrics(before).distinctColorBins,
+            analyzeVisualMetrics(after).distinctColorBins,
           ),
           allowLowColorPalette: v2,
         }))) {

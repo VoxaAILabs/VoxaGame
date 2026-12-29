@@ -13,6 +13,7 @@ import { sha256Hex } from "@pressmake/protocol/node";
 import { deflateSync } from "node:zlib";
 import { createContext, runInContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
+import * as pngDecoder from "./png.js";
 import type { GameSnapshot, PlaytestProfile, RuntimeEnvironmentInfo } from "@pressmake/protocol";
 import { chromiumPlatformArgs, chromiumRenderingArgs, resolveRunnerWebglPolicy } from "./browser.js";
 import {
@@ -22,7 +23,7 @@ import {
 import {
   IN_PAGE_RUN_UI_LAYOUT_AUDIT_FN,
   analyzePngVisualMetrics, applyHostAudioObservation, applyRepresentativeAudioFallback, assessViewportQuality, collectViewportQuality, computePngMotionDelta, computeViewportFrameMotionStats, evaluateDeliverableQuality, persistViewportQualityFrames,
-  type ViewportQuality,
+  assessVisualCraft, type ViewportQuality,
 } from "./quality-gate.js";
 import type { HostAudioObservation, RepresentativeAudio } from "./representative-audio.js";
 
@@ -369,6 +370,74 @@ it("decodes RGB and RGBA identically and rejects mismatched motion captures", ()
   expect(analyzePngVisualMetrics(rgb)).toMatchObject({ distinctColorBins: 1, lumaStdDev: 0 });
   expect(computePngMotionDelta(rgb, rgba)).toBe(0);
   expect(() => computePngMotionDelta(rgb, encodeSyntheticPng(49, 31, solid))).toThrow(/dimensions/);
+});
+
+it("decodes each native capture once per gate or craft evaluation and revalidates reused buffers", () => {
+  const playingPng = encodeSyntheticPng(233, 117, (x, y) => [x, y, x ^ y], 3);
+  const actionPng = encodeSyntheticPng(237, 123, (x, y) => [y, x, (x + y) % 256]);
+  const frames = { ...pair, playingPng, actionPng };
+  const gate = () => evaluateDeliverableQuality({
+    artifactDigestHex: DIGEST, suiteVersion: "2", archetypeId: "street-racer-3d", frames, runtime: BASE_RUNTIME,
+  });
+  const metrics = [playingPng, actionPng].map(analyzePngVisualMetrics);
+  const motion = computeViewportFrameMotionStats(playingPng, actionPng);
+  const decode = vi.spyOn(pngDecoder, "decodeStandardPngRgba");
+  const expectSinglePair = () => {
+    expect(decode).toHaveBeenCalledTimes(2);
+    expect(decode.mock.calls[0]![0]).toBe(playingPng);
+    expect(decode.mock.calls[1]![0]).toBe(actionPng);
+  };
+  try {
+    const quality = gate();
+    expectSinglePair();
+    expect(quality.checks.find(c => c.id === "visual_non_graybox_variance")?.detail).toBe(
+      `desktop ticks 15/44, motion=${motion.meanDelta}, changed=${motion.changedPixelRatio}, maxDelta=${motion.maxPixelDelta}` +
+      `, color bins=${metrics.map(m => m.distinctColorBins).join("/")}, luminance spread=${metrics.map(m => m.lumaStdDev).join("/")}` +
+      `, rgb spread=${metrics.map(m => m.rgbStdDev).join("/")}, luma range=${metrics.map(m => m.lumaDynamicRange).join("/")}` +
+      `, nonblack=${metrics.map(m => m.nonBlackRatio).join("/")}`,
+    );
+
+    decode.mockClear();
+    const craft = assessVisualCraft({
+      ...BLANK_PROFILE, viewports: BLANK_PROFILE.viewports.slice(0, 1), lookPreset: "standard-pbr",
+    }, quality, [{
+      viewport: "desktop", frames, runtime: BASE_RUNTIME,
+      capturedFrames: {
+        playing: { tick: pair.playingTick, path: "playing.png", sha256Hex: sha256Hex(playingPng) },
+        action: { tick: pair.actionTick, path: "action.png", sha256Hex: sha256Hex(actionPng) },
+      },
+    }]);
+    expect(craft?.subscores.motionEffects).toBe(100);
+    expectSinglePair();
+
+    actionPng[42] = actionPng[42]! ^ 1;
+    expect(gate().checks.find(c => c.id === "visual_non_graybox_variance")).toMatchObject({
+      passed: false, detail: expect.stringContaining("Invalid PNG IDAT checksum"),
+    });
+    playingPng[0] = 0;
+    expect(gate().checks.find(c => c.id === "visual_non_graybox_variance")).toMatchObject({
+      passed: false, detail: expect.stringContaining("Invalid PNG screenshot signature"),
+    });
+  } finally {
+    decode.mockRestore();
+  }
+});
+
+it("decodes three idle-controlled captures once each and rejects invalid idle images", () => {
+  const playingPng = makeRichScenePng(0), actionPng = makeRichScenePng(10);
+  const gate = (idlePng: Buffer) => evaluateDeliverableQuality({
+    artifactDigestHex: DIGEST, suiteVersion: "2", archetypeId: "street-racer-3d",
+    visualGateMode: "visual-review-v2", frames: { ...pair, playingPng, actionPng, idlePng }, runtime: BASE_RUNTIME,
+  }).checks.find(c => c.id === "visual_non_graybox_variance")!.detail;
+  const decode = vi.spyOn(pngDecoder, "decodeStandardPngRgba");
+  try {
+    expect(gate(Buffer.from(playingPng))).toContain("idle-controlled local patch=");
+    expect(decode).toHaveBeenCalledTimes(3);
+    expect(gate(playingPng.subarray(0, -2))).toContain("Truncated PNG");
+    expect(gate(encodeSyntheticPng(95, 54, () => [0, 0, 0]))).toContain("Mismatched idle frame dimensions");
+  } finally {
+    decode.mockRestore();
+  }
 });
 
 it("supports Blank/custom Three.js 3D projects with attachmentErrorMeters and rejects unverified unknown archetypes", () => {
