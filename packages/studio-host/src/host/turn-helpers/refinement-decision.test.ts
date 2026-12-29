@@ -22,6 +22,7 @@ import {
   decideOnVerificationFailure,
   evaluateExplicitFrameRateGaps,
   parseExplicitFrameRateRequirements,
+  resolveActionComparison,
   selectNextRefinementStep,
   type PerformanceEvidence,
 } from "./refinement-decision.js";
@@ -108,6 +109,36 @@ const PASSING_GATES = {
 const PASSING_PERF = assessRefinementPerformance(makePerf(), makePerf(), []);
 
 describe("refinement-decision pure state machine", () => {
+  it("never promotes from a local detail win without the full-frame win, gameplay and independent review", () => {
+    const baseline = makeVerdict({ overallScore: 72 });
+    const patch = {
+      candidateAId: "rev-1", candidateBId: "round-2", presentedOrder: ["B", "A"],
+      winner: "B", scoreDelta: 90, rationale: "Cleaner contact in the native patch.",
+    } satisfies NonNullable<VisualCriticVerdict["pairwise"]>;
+    const primary = { ...patch, scoreDelta: 4, rationale: "Better full-frame readability." };
+    const review = (winner: "A" | "B" | "tie", gameplay = true, score = 88) =>
+      decideAfterCandidateReview({
+        isWorkingHead: true, authorRound: 0, configuredMaxRounds: 1, canInvokeAuthor: false,
+        canRepairBaseline: false, baselineVerdict: baseline, history: [baseline], performance: PASSING_PERF,
+        hardGates: { ...PASSING_GATES, gameplayHardGatePassed: gameplay },
+        candidateVerdict: makeVerdict({
+          artifactDigestHex: "c".repeat(64), overallScore: score,
+          pairwise: resolveActionComparison({
+            ...primary, winner, scoreDelta: winner === "B" ? 4 : winner === "tie" ? 0 : -4,
+          }, patch),
+        }),
+      });
+    expect(review("A").action).toBe("reject_and_stop");
+    expect(review("tie").action).toBe("reject_and_stop");
+    expect(review("B", false).action).toBe("reject_and_stop");
+    expect(review("B", true, 75).action).not.toBe("promote");
+    expect(review("B").action).toBe("promote");
+    expect(resolveActionComparison(primary, patch)).toMatchObject({ winner: "B", scoreDelta: 4 });
+    expect(resolveActionComparison(primary, { ...patch, winner: "A", scoreDelta: -5 })).toMatchObject({
+      winner: "A", scoreDelta: -5,
+    });
+  });
+
   it("retains a measured gameplay repair privately on a visual tie or win without granting publication", () => {
     const baseline = makeVerdict({ overallScore: 87 });
     const candidate = makeVerdict({ artifactDigestHex: "c".repeat(64), overallScore: 87, pairwise: {

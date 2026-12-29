@@ -1,6 +1,7 @@
-import { MAX_VISUAL_REVIEW_BYTES, MAX_VISUAL_REVIEW_FRAMES, PartStudySchema, type PartObservation } from "@pressmake/protocol";
+import { isValidSha256Hex, MAX_VISUAL_REVIEW_BYTES, MAX_VISUAL_REVIEW_FRAMES, PartStudySchema, type PartObservation } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
 import type { CheckedExperience } from "../host/turn-helpers/experience-review.js";
+import { nativeActionPatch } from "./action-patch.js";
 
 export type ActionOutcomeDiagnostic =
   | "confirmed" | "missing" | "preexisting" | "idle_matched"
@@ -51,11 +52,16 @@ export interface CheckedAction {
   diagnostics?: ActionDiagnostics | undefined;
   frames: readonly {
     role: string;
+    phase?: string | undefined;
+    sha256Hex?: string | undefined;
     atMs: number;
     uncertaintyMs: number;
     bytes: Buffer;
     changedFraction?: number | undefined;
-    crop?: { bytes: Buffer; x?: number | undefined; y?: number | undefined; width?: number | undefined; height?: number | undefined } | undefined;
+    crop?: {
+      bytes: Buffer; sha256Hex?: string | undefined;
+      x?: number | undefined; y?: number | undefined; width?: number | undefined; height?: number | undefined;
+    } | undefined;
     partStudy?: unknown;
   }[];
 }
@@ -236,7 +242,8 @@ export const actionRoles = (action: CheckedAction) =>
 function orderedFrames(frames: CheckedAction["frames"]) {
   return frames.every((frame, i) => {
     const previous = frames[i - 1];
-    return Number.isFinite(frame.atMs) && Number.isFinite(frame.uncertaintyMs) && frame.uncertaintyMs >= 0 &&
+    return Buffer.isBuffer(frame.bytes) && frame.bytes.length > 0 &&
+      Number.isFinite(frame.atMs) && Number.isFinite(frame.uncertaintyMs) && frame.uncertaintyMs >= 0 &&
       (!previous || (frame.atMs > previous.atMs &&
         frame.atMs - frame.uncertaintyMs >= previous.atMs + previous.uncertaintyMs - 0.001));
   });
@@ -419,7 +426,7 @@ export interface MatchedActionFramePair {
   viewport: string;
   a: Buffer;
   b: Buffer;
-  scope?: "result_only";
+  scope?: "result_only" | "native_patch";
 }
 
 /** One matched sample per action first, symmetrically prioritizing in-frame
@@ -557,6 +564,8 @@ export function matchedActionFrames(a: CheckedExperience, b: CheckedExperience,
     }
   }
 
+  // Only a second view of an already represented action can yield its slot.
+  let secondarySlot: number | undefined;
   // Pass 1: pair a complementary phase or contact-disparity view when present.
   for (const quote of uniqueQuotes) {
     if (pairs.length >= limit) return pairs;
@@ -567,14 +576,17 @@ export function matchedActionFrames(a: CheckedExperience, b: CheckedExperience,
       const complements = complementsPrimary(primary.left, cand.left) || complementsPrimary(primary.right, cand.right);
       if (!complements) continue;
       const role = cand.left.mode === "discrete" ? "after" : "peak";
-      if (admitRole(cand, role)) break;
+      if (admitRole(cand, role)) {
+        if (quote === pairs[0]!.quote) secondarySlot = pairs.length - 1;
+        break;
+      }
     }
   }
 
   // Pass 2 & 3: secondary phases (after, before) for each primary pair.
   for (const pass of [1, 2]) {
     for (const quote of uniqueQuotes) {
-      if (pairs.length >= limit) return pairs;
+      if (pairs.length >= limit) break;
       const primary = primaryByQuote.get(quote);
       if (!primary) continue;
       const roles = !primary.observed || primary.left.mode === "discrete" ? ["after", "before"] : ["peak", "after", "before"];
@@ -582,5 +594,20 @@ export function matchedActionFrames(a: CheckedExperience, b: CheckedExperience,
       if (role) admitRole(primary, role);
     }
   }
+  // Substitute only after ordinary admission, including both endpoints. Never
+  // fill an unused slot, remove a distinct action or split a result-only clue.
+  const main = pairs[0];
+  if (secondarySlot === undefined || !main || main.scope ||
+      !isValidSha256Hex(a.artifactDigestHex) || !isValidSha256Hex(b.artifactDigestHex) ||
+      a.artifactDigestHex === b.artifactDigestHex) return pairs;
+  const primary = primaryByQuote.get(main.quote);
+  if (!primary || !primary.first.every((x, i) => pairs.some(pair =>
+    pair.quote === main.quote && pair.role === x.role && pair.a === x.bytes && pair.b === primary.second[i]!.bytes))) return pairs;
+  const patch = nativeActionPatch(primary.left, primary.right);
+  const displaced = pairs[secondarySlot]!;
+  if (!patch || patch.a.byteLength + patch.b.byteLength > displaced.a.byteLength + displaced.b.byteLength ||
+      seenA.has(sha256Hex(patch.a)) || seenB.has(sha256Hex(patch.b))) return pairs;
+  pairs.splice(secondarySlot, 1);
+  pairs.splice(1, 0, { ...main, ...patch, scope: "native_patch" });
   return pairs;
 }
