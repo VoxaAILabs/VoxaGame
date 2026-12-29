@@ -20,6 +20,7 @@ const previousWithDirection = [previousHost, observations, PLAY_DIRECTION_GUIDAN
 const host = [hostBase(instructions), observations].join("\n");
 const sourceOnlyHost = [hostBase(sourceOnlyInstructions), observations].join("\n");
 const createHost = [host, playDirectionGuidance("cloud")].join("\n");
+const previousCreateHost = [host, playDirectionGuidance("cloud", "cloud-compact-v2")].join("\n");
 const compactCreateHost = [host, playDirectionGuidance("cloud", "cloud-compact-v1")].join("\n");
 const editHost = [host, "Preserve unrelated playDirection choices. If needed, write_file on design-constraints.json can merge just changed coreLoop or playDirection fields as JSON text."].join("\n");
 const previousVersions = ["cloud-play-direction", "cloud-v0.3.5", "cloud-v0.3.4"] as const;
@@ -27,6 +28,10 @@ const previousVersions = ["cloud-play-direction", "cloud-v0.3.5", "cloud-v0.3.4"
 export function defaultComposeContext(input: Parameters<ComposeContext>[0], pinned?: string) {
   const current = compose(input);
   if (pinned && pinned !== current.policyDigest) {
+    if (input.edit === null && input.hasDesignFile !== false) {
+      const previous = compose(input, undefined, previousCreateHost);
+      if (previous.policyDigest === pinned) return previous;
+    }
     // The first compact prompt also ran on roots without a design. Preserve
     // both its create and repair bytes, including the combined fingerprint.
     if (input.hasDesignFile === false || input.edit === null) {
