@@ -114,27 +114,33 @@ export function buildPlayAssetCacheKey(params: PlayAssetCacheKeyParams): string 
   return `${canonicalUrl}|sha=${sha}|m=${meshopt}|d=${draco}|s=${surface}`;
 }
 
-function collectMaterialTextures(material: THREE.Material, out: Set<THREE.Texture>): void {
-  const record = material as unknown as Record<string, unknown>;
-  for (const val of Object.values(record)) {
-    if (val instanceof THREE.Texture) {
-      out.add(val);
-    } else if (Array.isArray(val)) {
-      for (const item of val) {
-        if (item instanceof THREE.Texture) out.add(item);
+// Index and clone the same set of texture slots. Material.clone() can leave
+// arrays shared, so copy an array before replacing any of its entries.
+function visitMaterialTextures(
+  material: THREE.Material,
+  visit: (texture: THREE.Texture) => THREE.Texture | void,
+): void {
+  function visitSlot<K extends string>(record: Record<K, unknown>, key: K): void {
+    const value = record[key];
+    if (value instanceof THREE.Texture) {
+      const replacement = visit(value);
+      if (replacement) record[key] = replacement;
+    } else if (Array.isArray(value)) {
+      let copy: unknown[] | undefined;
+      for (const [index, item] of value.entries()) {
+        if (!(item instanceof THREE.Texture)) continue;
+        const replacement = visit(item);
+        if (replacement) (copy ??= value.slice())[index] = replacement;
       }
+      if (copy) record[key] = copy;
     }
   }
+
+  const record = material as unknown as Record<string, unknown>;
+  for (const key of Object.keys(record)) visitSlot(record, key);
   if (material instanceof THREE.ShaderMaterial) {
     for (const uniform of Object.values(material.uniforms)) {
-      const uVal = uniform?.value;
-      if (uVal instanceof THREE.Texture) {
-        out.add(uVal);
-      } else if (Array.isArray(uVal)) {
-        for (const item of uVal) {
-          if (item instanceof THREE.Texture) out.add(item);
-        }
-      }
+      if (uniform) visitSlot(uniform, "value");
     }
   }
 }
@@ -177,7 +183,7 @@ function indexParsedTemplate(gltf: GLTF): ParsedTemplate {
           if (!mat) continue;
           if (templateMaterials.has(mat)) continue;
           templateMaterials.add(mat);
-          collectMaterialTextures(mat, sharedTextures);
+          visitMaterialTextures(mat, (texture) => { sharedTextures.add(texture); });
         }
       }
       if ((obj as THREE.SkinnedMesh).isSkinnedMesh && (obj as THREE.SkinnedMesh).skeleton) {
@@ -201,14 +207,15 @@ function indexParsedTemplate(gltf: GLTF): ParsedTemplate {
   };
 }
 
+function safeDispose(item: { dispose(): void }): void {
+  try {
+    item.dispose();
+  } catch {
+    // Continue disposing the remaining resources.
+  }
+}
+
 function disposeParsedTemplate(template: ParsedTemplate): void {
-  const safeDispose = (item: { dispose(): void }) => {
-    try {
-      item.dispose();
-    } catch {
-      // Continue disposing remaining shared GPU resources.
-    }
-  };
   for (const inst of template.templateInstanced) safeDispose(inst);
   for (const skel of template.templateSkeletons) safeDispose(skel);
   for (const geo of template.sharedGeometries) safeDispose(geo);
@@ -240,13 +247,21 @@ function remapClonedAnimations(
   });
 }
 
-function cloneTemplateInstance(template: ParsedTemplate): {
-  scene: THREE.Group;
-  animations: THREE.AnimationClip[];
+interface LeaseResources {
+  textureClones: Map<THREE.Texture, THREE.Texture>;
   ownedMaterials: Set<THREE.Material>;
   ownedSkeletons: Set<THREE.Skeleton>;
   ownedInstanced: Set<THREE.InstancedMesh>;
-} {
+}
+
+function disposeLeaseResources(resources: LeaseResources): void {
+  for (const inst of resources.ownedInstanced) safeDispose(inst);
+  for (const skel of resources.ownedSkeletons) safeDispose(skel);
+  for (const mat of resources.ownedMaterials) safeDispose(mat);
+  for (const texture of resources.textureClones.values()) safeDispose(texture);
+}
+
+function cloneTemplateInstance(template: ParsedTemplate, resources: LeaseResources) {
   const originals: THREE.Object3D[] = [];
   let hasSkinned = false;
   template.scene.traverse((obj) => {
@@ -258,9 +273,7 @@ function cloneTemplateInstance(template: ParsedTemplate): {
 
   const uuidMap = new Map<string, string>();
   const materialCloneMap = new Map<THREE.Material, THREE.Material>();
-  const ownedMaterials = new Set<THREE.Material>();
-  const ownedSkeletons = new Set<THREE.Skeleton>();
-  const ownedInstanced = new Set<THREE.InstancedMesh>();
+  const { textureClones, ownedMaterials, ownedSkeletons, ownedInstanced } = resources;
 
   const cloneMat = (mat: THREE.Material): THREE.Material => {
     let cloned = materialCloneMap.get(mat);
@@ -268,6 +281,15 @@ function cloneTemplateInstance(template: ParsedTemplate): {
       cloned = mat.clone();
       materialCloneMap.set(mat, cloned);
       ownedMaterials.add(cloned);
+      visitMaterialTextures(cloned, (texture) => {
+        const existing = textureClones.get(texture);
+        if (existing) return existing;
+        // ShaderMaterial.clone() already clones scalar texture uniforms.
+        // Ordinary maps need their own UV state but retain the same Source.
+        const wrapper = template.sharedTextures.has(texture) ? texture.clone() : texture;
+        textureClones.set(texture, wrapper);
+        return wrapper;
+      });
     }
     return cloned;
   };
@@ -281,8 +303,6 @@ function cloneTemplateInstance(template: ParsedTemplate): {
     }
     const mesh = node as THREE.Mesh;
     if (mesh.material) {
-      // Material wrappers are cloned per instance so tint/look tweaks stay isolated,
-      // while all heavy GPU Textures & BufferGeometries remain shared!
       if (Array.isArray(mesh.material)) {
         mesh.material = mesh.material.map((m) => (m ? cloneMat(m) : m));
       } else {
@@ -310,9 +330,6 @@ function cloneTemplateInstance(template: ParsedTemplate): {
   return {
     scene: sceneGroup,
     animations: remapClonedAnimations(template.animations, uuidMap),
-    ownedMaterials,
-    ownedSkeletons,
-    ownedInstanced,
   };
 }
 
@@ -342,8 +359,8 @@ function awaitWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<
  *
  * - Coalesces concurrent loads for the same GLB into a single fetch + decode.
  * - Isolates per-caller `AbortSignal` cancellations (underlying fetch aborts only when all waiters cancel).
- * - Shares immutable GPU `BufferGeometry` and `Texture` buffers across instances while giving every
- *   instance its own independent `Bone`s, `Skeleton`, `AnimationClip` tracks, `Material` wrapper, and pose.
+ * - Shares geometry and decoded texture sources while isolating each lease's
+ *   bones, skeletons, animation tracks, materials, texture transforms, and pose.
  * - Disposes shared GPU geometries and textures cleanly as soon as `refCount` hits `0` (e.g. on `TEARDOWN`).
  */
 export function createPlayAssetCache(): PlayAssetCache {
@@ -368,15 +385,25 @@ export function createPlayAssetCache(): PlayAssetCache {
   };
 
   const checkoutLease = (entry: CacheEntry, template: ParsedTemplate, fromCache: boolean, includeScenes?: boolean): GlbAssetLease => {
-    const instance = cloneTemplateInstance(template);
-    const scenes = includeScenes ? template.scenes.map(scene => {
-      if (scene === template.scene) return instance.scene;
-      const extra = cloneTemplateInstance({ ...template, scene, animations: [] });
-      for (const mat of extra.ownedMaterials) instance.ownedMaterials.add(mat);
-      for (const skeleton of extra.ownedSkeletons) instance.ownedSkeletons.add(skeleton);
-      for (const inst of extra.ownedInstanced) instance.ownedInstanced.add(inst);
-      return extra.scene;
-    }) : undefined;
+    const resources: LeaseResources = {
+      textureClones: new Map(),
+      ownedMaterials: new Set(),
+      ownedSkeletons: new Set(),
+      ownedInstanced: new Set(),
+    };
+    let instance: ReturnType<typeof cloneTemplateInstance>;
+    let scenes: THREE.Group[] | undefined;
+    try {
+      instance = cloneTemplateInstance(template, resources);
+      if (includeScenes) {
+        scenes = template.scenes.map(scene => scene === template.scene
+          ? instance.scene
+          : cloneTemplateInstance({ ...template, scene, animations: [] }, resources).scene);
+      }
+    } catch (error) {
+      disposeLeaseResources(resources);
+      throw error;
+    }
     // A failed clone must not pin the template behind a lease that never existed.
     entry.refCount += 1;
     let released = false;
@@ -387,22 +414,13 @@ export function createPlayAssetCache(): PlayAssetCache {
       animations: instance.animations,
       sharedGeometries: template.sharedGeometries,
       sharedTextures: template.sharedTextures,
-      ownedMaterials: instance.ownedMaterials,
-      ownedSkeletons: instance.ownedSkeletons,
+      ownedMaterials: resources.ownedMaterials,
+      ownedSkeletons: resources.ownedSkeletons,
       fromCache,
       release() {
         if (released) return;
         released = true;
-        for (const inst of instance.ownedInstanced) {
-          try { inst.dispose(); } catch { /* ignore */ }
-        }
-        for (const skel of instance.ownedSkeletons) {
-          try { skel.dispose(); } catch { /* ignore */ }
-        }
-        // Only dispose per-instance Material wrappers; shared GPU Textures stay alive until refCount === 0!
-        for (const mat of instance.ownedMaterials) {
-          try { mat.dispose(); } catch { /* ignore */ }
-        }
+        disposeLeaseResources(resources);
         entry.refCount = Math.max(0, entry.refCount - 1);
         disposeEntryIfUnused(entry);
       },

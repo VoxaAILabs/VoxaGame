@@ -180,6 +180,36 @@ describe("@pressmake/game-sdk OfflineGameSdkAdapter", () => {
 });
 
 describe("@pressmake/game-sdk/multiplayer Smoother", () => {
+  it.each(["interpolate", "damped"] as const)("ignores stale %s targets but accepts replacement and reset", (mode) => {
+    const smoother = new Smoother({ mode });
+    smoother.push({ timestampMs: 100, x: 10, y: 0 });
+    smoother.push({ timestampMs: 90, x: 1, y: 0 });
+    expect(smoother.getLatest()).toMatchObject({ timestampMs: 100, x: 10 });
+    expect(smoother.sample(180)?.x).toBe(10);
+    smoother.push({ timestampMs: 100, x: 20, y: 0 });
+    expect(smoother.getLatest()?.x).toBe(20);
+    smoother.reset({ timestampMs: 0, x: 3, y: 0 });
+    expect(smoother.sample(0)?.x).toBe(3);
+  });
+
+  it("consumes each damped time interval only once, even across a backward clock jump and a snap", () => {
+    const smoother = new Smoother({ mode: "damped", halfLifeMs: 80, snapDistance: 20 });
+    smoother.push({ timestampMs: 0, x: 0, y: 0 });
+    smoother.sample(0);
+    smoother.push({ timestampMs: 1, x: 10, y: 0 });
+    const sampleX = (now: number) => smoother.sample(now)?.x;
+    expect([80, 0, 80].map(sampleX)).toEqual([5, 5, 5]);
+    expect(sampleX(160)).toBe(7.5);
+    smoother.push({ timestampMs: 2, x: 50, y: 0 });
+    expect(smoother.sample(10)?.snapped).toBe(true);
+    smoother.push({ timestampMs: 3, x: 60, y: 0 });
+    expect([160, 240].map(sampleX)).toEqual([50, 55]);
+    smoother.reset({ timestampMs: 0, x: 0, y: 0 });
+    smoother.sample(0);
+    smoother.push({ timestampMs: 1, x: 10, y: 0 });
+    expect(sampleX(80)).toBe(5);
+  });
+
   it("interpolates positions and wraps angles across -PI/+PI along shortest arc", () => {
     const smoother = new Smoother({ mode: "interpolate", interpolationDelayMs: 100, snapDistance: 500 });
     smoother.push({ x: 0, y: 0, angle: Math.PI - 0.1, timestampMs: 1000 });
