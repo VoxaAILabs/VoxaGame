@@ -1,7 +1,8 @@
 import { STUDIO_MODEL_PRESETS, StudioTransportError, type StudioRuntimeController } from "@pressmake/studio-ui/runtime";
 import type { PreviewMoment, StudioModelChoice } from "@pressmake/protocol/studio";
 import { localizedTemplate, type OfficialStudioTemplate } from "./templates.js";
-import { creationDrafts, type Engine, type Pending } from "./creation-drafts.js";
+import { creationDrafts, type CreationDraft, type Engine, type Pending } from "./creation-drafts.js";
+import { showDraftChoice } from "./draft-choice.js";
 import { node, button } from "./workspace-view.js";
 import type { CreateTranslator } from "./i18n.js";
 
@@ -29,11 +30,13 @@ export function creationFlow(options: {
   const { root, input, runtime, banner, tr } = options;
   const session = runtime.session;
   const doc = root.ownerDocument;
+  const bar = input.parentNode?.querySelector(".vs-bar");
   const drafts = creationDrafts(root, doc.defaultView);
   let owner: string | null | undefined;
   let project = options.projectId;
   let slot: ReturnType<typeof drafts.open> | undefined;
   let pending: Pending | null = null;
+  let confirmed: { item: Pending; projectId: string } | undefined;
   let replyTo: string | null = null;
   let moment: PreviewMoment | undefined, markedRevision: number | undefined;
   const expired = () => !!markedRevision && (!moment || !options.currentMoment(moment));
@@ -58,13 +61,20 @@ export function creationFlow(options: {
   const templateTitle = (tpl: OfficialStudioTemplate) => localizedTemplate(tpl, options.tr().locale).title;
   const scope = () => project ? "/create/" + project : options.loginTo;
 
-  function save(login = false) {
-    if (!slot || !active()) return;
-    if (!slot.save({ text: input.value, engine: options.engine(), generation, templateId: template,
+  function snapshot(): CreationDraft {
+    return { text: input.value, engine: options.engine(), generation, templateId: template,
       ...(markedRevision ? {markedRevision} : {}),
-      model: unavailable ?? runtime.getSnapshot().modelChoice, pending, replyTo }, login)) stale = true;
+      model: unavailable ?? runtime.getSnapshot().modelChoice, pending, replyTo };
+  }
+  function save(login = false) {
+    if (!slot || slot.incoming || !active()) return;
+    if (!slot.save(snapshot(), login)) stale = true;
   }
   function changed() {
+    if (slot?.incoming) {
+      if (slot.draft) restore(slot.draft);
+      return;
+    }
     touched = true;
     generation = crypto.randomUUID();
     save();
@@ -78,41 +88,72 @@ export function creationFlow(options: {
       (model.mode === "explicit" || (check.choice.mode === "auto" &&
         check.choice.allowedProviders.join() === model.allowedProviders.join()));
   }
+  function restore(draft: CreationDraft) {
+    pending = draft.pending;
+    input.value = draft.text;
+    replyTo = draft.replyTo ?? null;
+    markedRevision = draft.markedRevision;
+    generation = draft.generation;
+    template = draft.templateId;
+    options.select(draft.engine);
+    unavailable = allowed(draft.model) ? undefined : draft.model;
+    if (!unavailable) runtime.setModelChoice(draft.model);
+  }
   function identify(id: string | null) {
     if (owner === id || !active()) return;
     if (owner !== undefined && owner !== null) return;
+    const typed = owner === undefined && touched && id && !project ? snapshot() : undefined;
     owner = id;
-    slot = drafts.open(owner, scope(), project);
-    const prior = slot.draft;
-    if (prior) {
-      pending = prior.pending;
-      if (!touched) {
-        input.value = prior.text;
-        replyTo = prior.replyTo ?? null;
-        markedRevision = prior.markedRevision;
-        generation = prior.generation;
-        template = prior.templateId;
-        options.select(prior.engine);
-        if (allowed(prior.model)) runtime.setModelChoice(prior.model);
-        else unavailable = prior.model;
-      }
-    }
-    if (touched || slot.transfer) save();
+    slot = drafts.open(owner, scope(), project, typed);
+    if (touched && (!id || project)) {
+      pending = slot.draft?.pending ?? null;
+      save();
+    } else if (slot.draft) restore(slot.draft);
+    else if (slot.incoming) stale = true;
     options.sync();
     render();
     if (id && pending) void reconcile(pending).catch(options.report);
   }
   function retryFromComposer() {
-    return !!pending && pending.command.kind !== "fork" && pending.command.kind !== "lookup" && pending.submitted === generation;
+    return !slot?.incoming && !!pending && pending.command.kind !== "fork" && pending.command.kind !== "lookup" && pending.submitted === generation;
   }
   function render() {
     const { t } = tr();
     banner.textContent = "";
+    const incoming = slot?.incoming;
+    input.readOnly = !!incoming;
+    banner.style.paddingInline = incoming ? "0" : "";
+    if (incoming) bar?.setAttribute("inert", "");
+    else bar?.removeAttribute("inert");
     if (stale) {
       banner.appendChild(node(doc, "span", "", t("draft.stale")));
       return;
     }
     if (slot?.redacted) banner.appendChild(node(doc, "span", "", t("draft.sensitive")));
+    if (incoming) {
+      const tpl = templateFor(incoming.templateId);
+      const item = pending;
+      const receipt = item && confirmed?.item === item ? confirmed : undefined;
+      const check = item ? () => {
+        if (slot?.incoming === incoming && pending === item) void reconcile(item).catch(options.report);
+      } : undefined;
+      showDraftChoice(banner, tr(), incoming, tpl ? templateTitle(tpl) : undefined, use => {
+        if (!active() || checking || stale || slot?.incoming !== incoming) return;
+        if (!slot.choose(use) || !slot.draft) stale = true;
+        else {
+          options.notice.textContent = "";
+          restore(slot.draft);
+          if (use) confirmed = undefined;
+          else if (receipt && !slot.incoming) {
+            void recover(receipt.item, receipt.projectId).catch(options.report);
+            return;
+          }
+        }
+        render();
+        options.sync();
+      }, checking ? "checking" : receipt ? "confirmed" : check);
+      return;
+    }
     if (answerChanged()) banner.appendChild(node(doc, "span", "", t("draft.questionChanged")));
     if (unavailable) banner.appendChild(node(doc, "span", "", t("draft.model")));
     if (pending && (!submitting || checking)) {
@@ -152,7 +193,7 @@ export function creationFlow(options: {
     } else if (isRemix() && !source()) banner.appendChild(node(doc, "span", "", t("remix.unavailable")));
   }
   function complete(item: Pending, projectId: string) {
-    if (!active() || pending !== item) return;
+    if (!active() || pending !== item || slot?.incoming) return;
     pending = null;
     if ((item.command.kind === "edit" && item.command.moment) || item.command.kind === "lookup") {
       moment = undefined;
@@ -181,6 +222,12 @@ export function creationFlow(options: {
     render();
     options.sync();
   }
+  async function recover(item: Pending, projectId: string) {
+    const cmd = item.command;
+    confirmed = undefined;
+    complete(item, projectId);
+    await runtime.recoverCommand(projectId, cmd.kind === "remix" || cmd.kind === "fork" || (cmd.kind === "lookup" && cmd.remix));
+  }
   async function reconcile(item: Pending) {
     if (!session?.transport.findCommand || !owner || checking || !active()) return false;
     checking = true;
@@ -200,8 +247,14 @@ export function creationFlow(options: {
       }
       if (job.userId !== owner || job.commandId !== cmd.commandId || (project && project !== job.projectId))
         throw Error("Command scope mismatch");
-      complete(item, job.projectId);
-      await runtime.recoverCommand(job.projectId, cmd.kind === "remix" || cmd.kind === "fork" || (cmd.kind === "lookup" && cmd.remix));
+      if (slot && !slot.current()) {
+        stale = true;
+        return false;
+      }
+      // A successful lookup must not navigate away or consume either draft
+      // while the creator is still deciding which one to use.
+      if (slot?.incoming) confirmed = {item, projectId: job.projectId};
+      else await recover(item, job.projectId);
       return true;
     } finally {
       checking = false;
@@ -249,7 +302,7 @@ export function creationFlow(options: {
 
   async function send(item: Pending) {
     if (item.command.kind === "lookup") return;
-    if (submitting || checking || stale || unavailable || !active()) return;
+    if (slot?.incoming || submitting || checking || stale || unavailable || !active()) return;
     await options.run(async () => {
       submitting = true;
       try {
@@ -318,6 +371,7 @@ export function creationFlow(options: {
     });
   }
   function submit(action: "prompt" | "template" | "fork" = "prompt") {
+    if (slot?.incoming) return;
     if (pending) {
       if (action === "prompt" && retryFromComposer())
         void send(pending);
@@ -376,14 +430,14 @@ export function creationFlow(options: {
     },
     get template() { return !!template && !runtime.getSnapshot().projectId; },
     get remix() { return isRemix(); },
-    get locked() { return (!pending && (expired() || (!!markedRevision && !!question()))) || checking || !!unavailable || stale || answerChanged() ||
+    get locked() { return !!slot?.incoming || (!pending && (expired() || (!!markedRevision && !!question()))) || checking || !!unavailable || stale || answerChanged() ||
       (!!pending && !retryFromComposer()) ||
       (!!template && !templateFor(template)) ||
       (!!session && owner === undefined) || (isRemix() && (!source()?.allowed || !source()?.editableSnapshot)); },
-    saveLogin() { if (owner === null) save(true); },
+    saveLogin() { if (owner === null && (input.value.trim() || (touched && template))) save(true); },
     modelSelected() { unavailable = undefined; changed(); },
     selectTemplate(tpl: OfficialStudioTemplate) {
-      if (isRemix() || submitting || checking) return;
+      if (slot?.incoming || isRemix() || submitting || checking) return;
       if (pending) {
         if (pending.command.kind === "template" && pending.command.templateId === tpl.templateId &&
             retryFromComposer()) void send(pending);
