@@ -29,15 +29,16 @@ export async function revision({ repository }: FeatureServices) {
 
 // A slate fixes order only. Neither a sealed release nor its position in a
 // snapshot grants permission to display a card, mount a game or post a play.
-// SQLite keeps the left side of CROSS JOIN first. Narrow by device or
-// release ID before expanding the public build view for each profile.
-const FROM_ELIGIBLE = `
-  FROM play_profile_checks d
-  JOIN play_profiles f USING(release_id,artifact_digest)
+// Start each slate with a device range. Live requests instead seek by
+// (release_id, device_profile). Keep the joins ordered so older SQLite
+// planners cannot repeat the device range for every public release.
+const fromEligible = (scope: "slate" | "live") => `
+  FROM play_profile_checks d ${scope === "slate" ? "INDEXED BY play_profile_candidates" : ""}
+  CROSS JOIN play_profiles f USING(release_id,artifact_digest)
   CROSS JOIN play_public_builds v USING(release_id,artifact_digest)
-  JOIN releases r ON r.release_id=f.release_id
+  CROSS JOIN releases r ON r.release_id=f.release_id
   LEFT JOIN projects p ON p.author_id=r.author_id AND p.project_key=r.project_key
-  JOIN studio_builds b ON b.build_id=v.build_id
+  CROSS JOIN studio_builds b ON b.build_id=v.build_id
   LEFT JOIN studio_checks c ON c.check_id=d.check_id AND c.artifact_digest=d.artifact_digest AND c.build_id=v.build_id
     AND d.eligibility IN ('eligible','featured')
     AND c.authority='trusted_checker' AND c.result='passed' AND c.device_profile=d.device_profile
@@ -81,7 +82,7 @@ const snapshotKey = (profile: Device, id: string) => PREFIX + profile + "/" + id
 async function buildSlate(ctx: Catalog, profile: Device, current: number): Promise<Slate> {
   const now = ctx.now();
   const rows = await ctx.repository.prepare(`
-    SELECT f.release_id ${FROM_ELIGIBLE}
+    SELECT f.release_id ${fromEligible("slate")}
     ORDER BY (d.eligibility='featured') DESC, d.sort_key DESC, r.published_at DESC, f.release_id DESC
     LIMIT ${MAX_CANDIDATES}`).bind(...await bindings(ctx, profile)).all<{ release_id: string }>();
   const slate: Slate = {
@@ -280,7 +281,7 @@ export async function eligible(
         SELECT v.last_seq FROM play_sessions v WHERE v.session_hash=?7
           AND v.project_identity=COALESCE(p.project_id,r.release_id) AND v.expires_at>?1
       ) END AS last_seq
-    ${FROM_ELIGIBLE}
+    ${fromEligible("live")}
       AND f.release_id IN (SELECT value FROM json_each(?6))
       AND (?8=1 OR NOT EXISTS (SELECT 1 FROM play_sessions v WHERE v.session_hash=?7
         AND v.project_identity=COALESCE(p.project_id,r.release_id) AND v.expires_at>?1))

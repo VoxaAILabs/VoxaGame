@@ -970,7 +970,7 @@ export function registerDesktopIpc(params: {
   handle(IPC_CHANNELS.getSystemLanguage, () => systemUiLocale(app));
 
   handle(IPC_CHANNELS.getDesktopInfo, async (): Promise<DesktopInfo> => ({
-    appVersion: typeof app.getVersion === "function" ? app.getVersion() : "0.3.9",
+    appVersion: typeof app.getVersion === "function" ? app.getVersion() : "0.3.11",
     electronVersion: process.versions.electron || "unknown",
     chromiumVersion: process.versions.chrome || "unknown",
     nodeVersion: process.versions.node,
@@ -2828,7 +2828,7 @@ export function registerDesktopIpc(params: {
   const autoUpdater =
     params.autoUpdater ??
     new DesktopAutoUpdater({
-      currentVersion: typeof app.getVersion === "function" ? app.getVersion() : "0.3.9",
+      currentVersion: typeof app.getVersion === "function" ? app.getVersion() : "0.3.11",
       isPackaged: params.isPackaged,
       settingsFilePath: path.join(userDataDir, UPDATER_SETTINGS_FILENAME),
       ...(params.offlineVerification !== undefined ? { offlineVerification: params.offlineVerification } : {}),
@@ -3008,7 +3008,7 @@ export function registerDesktopIpc(params: {
       local3dLastFailure = null;
     }
     return writeBundle(buildRedactedDiagnosticsZip({
-      appVersion: typeof app.getVersion === "function" ? app.getVersion() : "0.3.9",
+      appVersion: typeof app.getVersion === "function" ? app.getVersion() : "0.3.11",
       isPackaged: params.isPackaged,
       electronVersion: process.versions.electron || "unknown",
       chromiumVersion: process.versions.chrome || "unknown",

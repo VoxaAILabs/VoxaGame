@@ -43,6 +43,24 @@ async function withChromium(test: (browser: Browser) => Promise<void>) {
 
 const readSnapshot = (page: Page) => page.evaluate<GameSnapshot>("window.__PRESSMAKE__.getSnapshot()");
 
+// Mirror packages/ in the URL so the browser can resolve sibling imports
+// before the route translates module URLs to native TypeScript paths.
+function portraitSource(packages: string, pathname: string, paths = path) {
+  if (!/^\/(three-runtime|core|protocol)\/src\/[\w/-]+\.js$/.test(pathname)) {
+    throw new Error("Unexpected portrait module: " + pathname);
+  }
+  return paths.join(packages, pathname.slice(1, -3) + ".ts");
+}
+
+it.each([
+  ["D:\\repo\\packages", path.win32, "D:\\repo\\packages\\core\\src\\voxa-humanoid-skeleton.ts"],
+  ["/repo/packages", path.posix, "/repo/packages/core/src/voxa-humanoid-skeleton.ts"],
+] as const)("resolves the portrait skeleton across packages under %s", (root, paths, expected) => {
+  const runtime = "http://portrait.test/three-runtime/src/voxa-humanoid-skeleton.js";
+  const sibling = new URL("../../core/src/voxa-humanoid-skeleton.js", runtime);
+  expect(portraitSource(root, sibling.pathname, paths)).toBe(expected);
+});
+
 describe("Browser-bound game UI evidence", () => {
   it("measures the SDK's zero-button layouts with trusted native touch at 390×844 and 844×390", async () => withChromium(async browser => {
     const sdk = path.resolve(import.meta.dirname, "../../game-sdk/src");
@@ -593,7 +611,7 @@ describe("Browser-bound game UI evidence", () => {
   }), 120_000);
 
   it("reads a transparent offscreen Three portrait and restores the active cube face and DPR-adjusted viewport", async () => withChromium(async browser => {
-    const root = path.resolve(import.meta.dirname, "../../three-runtime");
+    const packages = path.resolve(import.meta.dirname, "../..");
     const page = await browser.newPage({ viewport: { width: 128, height: 128 } });
     await page.route("http://portrait.test/**", async route => {
       const file = new URL(route.request().url()).pathname;
@@ -602,13 +620,15 @@ describe("Browser-bound game UI evidence", () => {
         return;
       }
       const three = file.startsWith("/three/");
-      const source = await readFile(three ? path.join(root, "node_modules/three/build", path.basename(file)) : path.join(root, "src", file.slice(1).replace(/\.js$/, ".ts")), "utf8");
+      const source = await readFile(three
+        ? path.join(packages, "three-runtime/node_modules/three/build", path.basename(file))
+        : portraitSource(packages, file), "utf8");
       await route.fulfill({ contentType: "application/javascript", body: three ? source : ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText });
     });
     await page.goto("http://portrait.test/");
     const result = await page.evaluate<{ before: Record<string, unknown>; after: Record<string, unknown> }>(`(async () => {
       const THREE = await import('three');
-      const { captureActorPortrait } = await import('/ui-kits/portrait-capture.js');
+      const { captureActorPortrait } = await import('/three-runtime/src/ui-kits/portrait-capture.js');
       const renderer = new THREE.WebGLRenderer({ alpha: true });
       renderer.setPixelRatio(2); renderer.setSize(128, 128);
       document.body.appendChild(renderer.domElement);
