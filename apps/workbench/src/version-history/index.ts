@@ -2,6 +2,7 @@ import type { I18nKey, I18nParams, WorkbenchLocale } from "../i18n.js";
 import type { PressMakeDesktopBridge, RevisionEvidenceResponse, StudioProjectSnapshot, TurnRestoreConflict } from "../types.js";
 import { isSafeImageDataUrl } from "../live-growth/types.js";
 import { tr } from "../i18n/runtime-locale.js";
+import { formatRelativeTime } from "../state.js";
 import {
   createHistorySnapshots, createTurnRedo, readTurnChanges, sameWorkspace,
   type HistoryGeneration, type ReviewedInverse, type TurnChanges, type TurnChangesBridge, type TurnRestore,
@@ -201,6 +202,7 @@ export interface VersionHistoryControllerDeps {
   getLocale(): WorkbenchLocale;
   t(key: I18nKey, params?: I18nParams): string;
   onDiscardUnsavedDraft(snapshot: StudioProjectSnapshot): Promise<void>;
+  refreshVersions(sessionId: string): Promise<StudioProjectSnapshot | null>;
   onRollbackToRevision(targetRevision: number, snapshot: StudioProjectSnapshot): Promise<void>;
   onMountRevision(targetRevision: number, snapshot: StudioProjectSnapshot): Promise<void>;
   onStartAbCompare(revA: number, revB: number): Promise<void>;
@@ -214,6 +216,7 @@ export interface VersionHistoryController {
   positionPopover(): void;
   renderPopover(): void;
   openPopover(): void;
+  rollbackConflictHandler(snapshot: StudioProjectSnapshot): () => boolean;
   openChanges(revision: number, snapshot: StudioProjectSnapshot): void;
   closePopover(opts?: { restoreFocus?: boolean }): void;
   togglePopover(): void;
@@ -227,6 +230,8 @@ export function createVersionHistoryController(
 ): VersionHistoryController {
   let actionInFlight = false;
   let openedSessionId: string | null = null;
+  let popoverGeneration = 0;
+  let recovery: "ver.pop.rollbackConflict" | "ver.pop.refreshFailed" | null = null;
   const redo = createTurnRedo();
   const history = createHistorySnapshots();
   const local = (zh: string, en: string) => tr(zh, en, deps.getLocale());
@@ -241,6 +246,7 @@ export function createVersionHistoryController(
   const getHeaderTitleEl = () => deps.verPopover.querySelector<HTMLElement>("#ver-pop-status-title");
   const getHeaderSubEl = () => deps.verPopover.querySelector<HTMLElement>("#ver-pop-status-sub");
   const getQuickActionsEl = () => deps.verPopover.querySelector<HTMLElement>("#ver-pop-quick-actions");
+  const getRefreshButton = () => getQuickActionsEl()?.querySelector<HTMLButtonElement>('[data-ver-action="refresh-versions"]');
   const getDividerEl = () => deps.verPopover.querySelector<HTMLElement>("#ver-pop-divider");
   const getListLabelEl = () => deps.verPopover.querySelector<HTMLElement>("#ver-pop-list-label");
 
@@ -304,8 +310,55 @@ export function createVersionHistoryController(
   }
 
   function mutationsBlocked(snap: StudioProjectSnapshot): boolean {
-    return actionInFlight || deps.isWriteRunning() || deps.isProjectSwitching() || deps.isSyncPending() ||
+    return !!recovery || actionInFlight || deps.isWriteRunning() || deps.isProjectSwitching() || deps.isSyncPending() ||
       deps.isInAbCompare() || Boolean(snap.needsRepair || snap.busyByOtherProcess || snap.activeTurn || snap.syncState.activeAttemptId);
+  }
+
+  // A keyboard undo can start outside History. Respect a dismissal or project switch while it runs.
+  function rollbackConflictHandler(expected: StudioProjectSnapshot): () => boolean {
+    const generation = popoverGeneration;
+    return () => {
+      const current = deps.getSnapshot();
+      if (deps.isProjectSwitching() || deps.verBtn.disabled ||
+          current?.projectSessionId !== expected.projectSessionId || current.project.projectId !== expected.project.projectId ||
+          current.workspaceDir !== expected.workspaceDir) return false;
+      if (generation !== popoverGeneration) {
+        deps.showToast(deps.t("ver.pop.rollbackConflictDismissed"));
+        return true;
+      }
+      selection = null;
+      recovery = "ver.pop.rollbackConflict";
+      if (!isOpen()) openPopover();
+      else renderPopover();
+      if (!actionInFlight) getRefreshButton()?.focus();
+      return true;
+    };
+  }
+
+  async function refreshVersions(button: HTMLButtonElement, snap: StudioProjectSnapshot): Promise<void> {
+    const current = deps.getSnapshot();
+    if (!recovery || actionInFlight || !isOpen() || !deps.verPopover.contains(button) ||
+        deps.isProjectSwitching() || openedSessionId !== snap.projectSessionId ||
+        current?.projectSessionId !== snap.projectSessionId || current.project.projectId !== snap.project.projectId) return;
+    const generation = popoverGeneration;
+    actionInFlight = true;
+    button.disabled = true;
+    try {
+      const fresh = await deps.refreshVersions(snap.projectSessionId);
+      if (generation !== popoverGeneration) return;
+      recovery = fresh && fresh.projectSessionId === snap.projectSessionId &&
+        fresh.project.projectId === snap.project.projectId && fresh.pointers.casVersion >= snap.pointers.casVersion &&
+        sameWorkspace(fresh, deps.getSnapshot()) ? null : "ver.pop.refreshFailed";
+    } catch {
+      if (generation === popoverGeneration) recovery = "ver.pop.refreshFailed";
+    } finally {
+      actionInFlight = false;
+      syncPill();
+      if (generation === popoverGeneration && isOpen()) {
+        // A repeated Enter must not activate the first rollback after a refresh.
+        (getRefreshButton() ?? deps.verPopover).focus({ preventScroll: true });
+      }
+    }
   }
 
   async function runGuardedAction(
@@ -316,8 +369,10 @@ export function createVersionHistoryController(
     const current = deps.getSnapshot();
     if (!isOpen() || openedSessionId !== expected.projectSessionId || !deps.verPopover.contains(button) ||
         !sameWorkspace(expected, current) || mutationsBlocked(current)) return;
+    const rollback = button.dataset.verAction === "quick-rollback" || button.dataset.verAction === "rollback-row";
+    const generation = popoverGeneration;
     actionInFlight = true;
-    closePopover({ restoreFocus: true });
+    if (!rollback) closePopover({ restoreFocus: true });
     try {
       await fn();
     } catch (error) {
@@ -326,7 +381,11 @@ export function createVersionHistoryController(
       }
     } finally {
       actionInFlight = false;
+      if (rollback && generation === popoverGeneration && !recovery) closePopover({ restoreFocus: true });
       syncPill();
+      if (rollback && generation === popoverGeneration && recovery && isOpen()) {
+        getRefreshButton()?.focus();
+      }
     }
   }
 
@@ -384,7 +443,7 @@ export function createVersionHistoryController(
   function openChanges(revision: number, snap: StudioProjectSnapshot): void {
     const host = deps.changes;
     const live = deps.getSnapshot();
-    if (!host || deps.verBtn.disabled || deps.isProjectSwitching() || !sameWorkspace(snap, live)) return;
+    if (!host || recovery || actionInFlight || deps.verBtn.disabled || deps.isProjectSwitching() || !sameWorkspace(snap, live)) return;
     const generation = history.ingest(live);
     if (!generation) return;
     const request: Selection = { ...generation, revision };
@@ -595,7 +654,26 @@ export function createVersionHistoryController(
       if (editing && restoreIssue) subEl.textContent = restoreIssue;
     }
 
-    if (quickEl) {
+    if (recovery && quickEl && subEl) {
+      deps.rollbackLatencyBadge.textContent = "";
+      subEl.textContent = "";
+      const message = document.createElement("span");
+      message.className = "pm-ver-conflict";
+      message.setAttribute("role", "alert");
+      message.textContent = t(recovery);
+      const refresh = document.createElement("button");
+      refresh.type = "button";
+      refresh.className = "pm-ver-quick-secondary";
+      refresh.dataset.verAction = "refresh-versions";
+      refresh.textContent = t("ver.pop.refreshVersions");
+      refresh.disabled = actionInFlight;
+      refresh.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        void refreshVersions(refresh, snap);
+      });
+      quickEl.classList.remove("hidden");
+      quickEl.replaceChildren(message, refresh);
+    } else if (quickEl) {
       const btnRow = document.createElement("div");
       btnRow.className = "pm-ver-quick-btn-row";
 
@@ -716,8 +794,18 @@ export function createVersionHistoryController(
       const check = revisionCheckLabel(rev, deps.getCachedEvidence?.(snap, rev), deps.getLocale());
       sub.textContent = isCurrentPointer && mountedRev === null && deps.isDraftPreview?.()
         ? `${check} · ${t("ver.pop.readyWhileDraft")}` : check;
-      main.append(titleLine, sub);
-      if (deps.changes) {
+      const meta = document.createElement("div");
+      meta.className = "pm-ver-row-meta";
+      meta.appendChild(sub);
+      const savedAt = formatRelativeTime(rev.createdAt, deps.getLocale());
+      if (savedAt) {
+        const time = document.createElement("time");
+        time.dateTime = rev.createdAt;
+        time.textContent = savedAt;
+        meta.appendChild(time);
+      }
+      main.append(titleLine, meta);
+      if (deps.changes && !recovery) {
         const inspect = document.createElement("button");
         inspect.type = "button";
         inspect.className = "pm-ver-inspect";
@@ -727,6 +815,12 @@ export function createVersionHistoryController(
         inspect.setAttribute("aria-label", inspect.textContent + " · v" + rev.revision);
         inspect.addEventListener("click", () => openChanges(rev.revision, snap));
         main.appendChild(inspect);
+      }
+
+      if (recovery) {
+        row.appendChild(main);
+        deps.verList.appendChild(row);
+        continue;
       }
 
       const actions = document.createElement("div");
@@ -815,6 +909,8 @@ export function createVersionHistoryController(
   }
 
   function closePopover(opts?: { restoreFocus?: boolean }): void {
+    popoverGeneration++;
+    recovery = null;
     selection = null;
     history.ingest(null);
     const wasOpen = isOpen();
@@ -880,6 +976,7 @@ export function createVersionHistoryController(
     syncPill,
     positionPopover,
     renderPopover,
+    rollbackConflictHandler,
     openChanges,
     openPopover,
     closePopover,

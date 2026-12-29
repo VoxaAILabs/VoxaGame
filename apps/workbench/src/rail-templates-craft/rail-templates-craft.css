@@ -1163,8 +1163,8 @@
 #new-project-modal #new-proj-template-grid.template-gallery-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  column-gap: 20px;
-  row-gap: 28px;
+  column-gap: 24px;
+  row-gap: 32px;
   margin-top: 8px;
 }
 

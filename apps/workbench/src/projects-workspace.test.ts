@@ -184,6 +184,10 @@ class FakeNode {
     return true;
   }
 
+  click() {
+    if (!this.disabled) this.dispatchEvent({ type: "click", target: this });
+  }
+
   focus() {}
 
   setSelectionRange(_start: number, _end: number) {}
@@ -599,6 +603,42 @@ describe("projects-workspace — Cut #1 First-Frame Parallelism & Cut #2 Progres
     expect(state.project.managedProjects[0]?.diskBytes).toBe(4_096_000);
     expect(state.project.managedProjects[1]?.diskBytes).toBe(1_024_000);
     expect(dom.hubProjectGrid.children[0]).toBe(card1Ref);
+  });
+
+  it("keeps status off covers and uses the guarded folder picker separately from removing a missing entry", async () => {
+    const snap = makeSnapshot({ projectId: "a", projectSessionId: "s", name: "Current", workspaceDir: "/a" });
+    const { workspace, state, dom, desktop } = createWelcomeHarness({ initialProject: snap });
+    const projects = ["a", "b", "c"].map((id, index): ManagedProjectSummary => ({
+      projectId: id, name: id, engineId: "phaser-2d", skeletonId: "pixel-dash", workspaceDir: "/" + id,
+      updatedAt: new Date(3000 - index).toISOString(), previewRev: 2, revisionCount: 2,
+      isExternal: index > 0, missing: index === 2, coverDataUrl: null,
+    }));
+    state.project.managedProjects = projects;
+    desktop.listManagedProjects = vi.fn(async () => projects);
+    desktop.pickProjectDirectory = vi.fn(async () => ({ canceled: true }));
+    desktop.deleteProject = vi.fn(async () => ({ closedActive: false }));
+    const find = (el: FakeNode, action: string): FakeNode | undefined =>
+      el.dataset.hubAction === action ? el : el.children.map(child => find(child, action)).find(Boolean);
+    workspace.openProjectsHub();
+    await workspace.refreshManagedProjects({ mode: "full", includeDiskBytes: true });
+    expect(dom.hubProjectGrid.children).toHaveLength(3);
+    for (const card of dom.hubProjectGrid.children) {
+      const [cover, body] = card.children;
+      expect(cover!.children.some(child => child.className.includes("badge"))).toBe(false);
+      expect(body!.children[0]!.children[1]!.className).toBe("proj-card-status");
+    }
+    const card = dom.hubProjectGrid.children[2]!;
+    expect(card.children[0]!.children.some(child => child.tagName === "IMG")).toBe(false);
+    expect(find(card, "open")).toBeUndefined();
+    find(card, "open-folder")!.click();
+    await Promise.resolve();
+    expect(desktop.pickProjectDirectory).toHaveBeenCalledOnce();
+    expect(desktop.openProject).not.toHaveBeenCalled();
+    expect(dom.projectsHubModal.classList.contains("open")).toBe(true);
+    find(card, "delete")!.click();
+    expect(desktop.deleteProject).not.toHaveBeenCalled();
+    find(dom.hubProjectGrid.children[2]!, "confirm-delete")!.click();
+    expect(desktop.deleteProject).toHaveBeenCalledWith({ workspaceDir: "/c", projectId: "c", mode: "remove_recent" });
   });
 
   it("renders All Projects Hub with zero Chinese copy in en-US and aligns Move to Trash confirmation", () => {

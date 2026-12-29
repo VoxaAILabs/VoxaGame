@@ -1416,7 +1416,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
   }
 
   function applyHubCardCover(handle: HubCardHandle, proj: ManagedProjectSummary, hubCoverSrc: string | null): void {
-    if (handle.coverSrc === hubCoverSrc) return;
+    if (proj.missing || handle.coverSrc === hubCoverSrc) return;
     if (handle.coverImg) {
       handle.coverImg.remove?.();
       handle.coverImg = null;
@@ -1454,26 +1454,11 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
     const cover = document.createElement("div");
     cover.className = "proj-cover";
     cover.setAttribute("data-engine", proj.engineId);
-    if (proj.missing || isActive || proj.isExternal) {
-      const badges = document.createElement("div");
-      badges.className = "proj-cover-badges";
-      if (proj.missing) {
-        const warn = document.createElement("span");
-        warn.className = "proj-badge warn";
-        warn.textContent = tHub("hub.badgeMissing");
-        badges.appendChild(warn);
-      } else if (isActive) {
-        const cur = document.createElement("span");
-        cur.className = "proj-badge active";
-        cur.textContent = tHub("hub.badgeCurrent");
-        badges.appendChild(cur);
-      } else if (proj.isExternal) {
-        const ext = document.createElement("span");
-        ext.className = "proj-badge";
-        ext.textContent = tHub("hub.badgeExternal");
-        badges.appendChild(ext);
-      }
-      cover.appendChild(badges);
+    if (proj.missing) {
+      cover.classList.add("is-missing");
+      const hint = document.createElement("span");
+      hint.textContent = tHub("hub.chooseMovedFolder");
+      cover.append(createHubIconSvg("reveal"), hint);
     }
     card.appendChild(cover);
 
@@ -1674,7 +1659,16 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
       titleEl.className = "proj-card-title";
       titleEl.textContent = displayName;
       titleEl.title = displayName;
-      body.appendChild(titleEl);
+      const heading = document.createElement("div");
+      heading.className = "proj-card-heading";
+      heading.appendChild(titleEl);
+      if (proj.missing || isActive || proj.isExternal) {
+        const status = document.createElement("span");
+        status.className = "proj-card-status";
+        status.textContent = tHub(proj.missing ? "hub.badgeMissing" : isActive ? "hub.badgeCurrent" : "hub.badgeExternal");
+        heading.appendChild(status);
+      }
+      body.appendChild(heading);
       handle.titleEl = titleEl;
     }
 
@@ -1752,6 +1746,13 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
       const actions = document.createElement("div");
       actions.className = "proj-card-actions";
       if (proj.missing) {
+        const locateBtn = document.createElement("button");
+        locateBtn.type = "button";
+        locateBtn.className = "proj-open-btn";
+        locateBtn.dataset.hubAction = "open-folder";
+        locateBtn.textContent = tHub("welcome.openFolder");
+        // Use the same picker and navigation guards as the hub toolbar.
+        locateBtn.addEventListener("click", () => dom.btnHubOpenFolder.click());
         const removeBtn = document.createElement("button");
         removeBtn.type = "button";
         removeBtn.className = "proj-remove-btn";
@@ -1762,7 +1763,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
           localState.hubConfirmDeleteDir = handle.proj.workspaceDir;
           renderProjectsHubGrid();
         });
-        actions.appendChild(removeBtn);
+        actions.append(locateBtn, removeBtn);
       } else {
         const openBtn = document.createElement("button");
         openBtn.type = "button";

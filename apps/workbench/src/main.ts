@@ -509,6 +509,7 @@ function startWorkbench(): void {
         showToast(settings.t("ver.pop.unsavedDiscarded"));
       }
     },
+    refreshVersions: (sessionId) => projects.refreshSnapshot(sessionId, { skipWhileSwitching: true }),
     onRollbackToRevision: async (targetRevision, snap) => {
       const prevRev = snap.pointers.previewRev;
       const curRecord = snap.revisions.find((r) => r.revision === prevRev);
@@ -516,7 +517,7 @@ function startWorkbench(): void {
         await handleShortcutUndoRevision();
         return;
       }
-      await tuning.handleRollback(targetRevision);
+      await tuning.handleRollback(targetRevision, undefined, undefined, versionHistory.rollbackConflictHandler(snap));
     },
     onMountRevision: async (targetRevision, snap) => {
       await preview.mountPreviewRevision({ projectSessionId: snap.projectSessionId, revision: targetRevision, captureFreeze: true });
@@ -960,7 +961,13 @@ function startWorkbench(): void {
     shortcutRollbackInFlight = true;
     const origSessionId = snap.projectSessionId;
     try {
-      await tuning.handleRollback(parentRev);
+      const recover = versionHistory.rollbackConflictHandler(snap);
+      let conflicted = false;
+      await tuning.handleRollback(parentRev, undefined, undefined, () => {
+        conflicted = true;
+        return shellState.surface === "workspace" && !hasOpenModal() && recover();
+      });
+      if (conflicted) return;
       const after = projectState.snapshot;
       if (
         after &&
