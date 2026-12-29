@@ -3,6 +3,7 @@ import {
   formatExperienceProbeSchemaHint, proceduralAudioBlocked,
   type CreatorMediaPolicy, type ExperienceProbe, type GameConfig, type GameplayRule,
 } from "@pressmake/protocol";
+import { parseRoundCheck, type RoundCheck } from "./round-check.js";
 
 // A config example is source data. Only the values patch is a tool invocation.
 const tuningExample = {
@@ -79,6 +80,15 @@ const sample = {
 } satisfies { experienceProbe: ExperienceProbe; gameplayRule: GameplayRule };
 
 export const gameplayEncoding = "Send gameplayCheck as one JSON string encoding {experienceProbe,gameplayRule}.";
+const sampleRound = {
+  path: "primary",
+  moment: { id: "red-pad", action: "Select left", expected: "The left pad lights up red", mode: "discrete" },
+  terminal: {
+    outcome: "win", action: "Confirm red", expected: "The red gate opens and the round clears",
+    metric: { name: "gatesOpened", equals: 1 },
+    append: { desktop: [{ type: "key", code: "Space" }], mobile: [{ type: "tap", at: { target: "confirm" } }] },
+  },
+} satisfies RoundCheck;
 const wait: ExperienceProbe["desktop"][number] = {
   type: "wait", until: { condition: { operator: "eq", metric: "finished", value: true }, timeoutMs: 10000 },
 };
@@ -101,24 +111,46 @@ const distinctWait = 'omit-first keeps later waits. For success-only waits use p
 
 export function playtestHelp() {
   return {
-    example: { action: "playtest_candidate", gameplayCheck: JSON.stringify(sample) },
+    example: { action: "playtest_candidate", gameplayCheck: JSON.stringify(sample), roundCheck: JSON.stringify(sampleRound) },
     usage: [
       "For a partial check send viewports without gameplayCheck. To save and replay omit viewports.",
       "Adapt example controls and metrics. Copy a short exact quote from creatorRequest.",
+      "Optional roundCheck uses a saved or same-call measured primary or bound contrast. Send as one JSON string or nest the object inside gameplayCheck. No viewports or replaceRule.",
+      "Name the last input and visible consequence in moment. Optional quote must contain action verbatim in creatorRequest. Use motion with optional contact, anchor, peakMs and observeMs, or discrete. End each path on an input.",
+      "Omit terminal for action inspection alone. For win or lose give action, expected and a changing game metric. Restart is checked. Reuse controls, append on every declared device, or give fullPath with explicit waits if the source has settleMs. Optional setup only verifies a prepared state.",
+      "For open play use no terminal or {outcome:'endless',recovery:{id,action,expected,mode,metric,append}} to inspect recovery after the choice. Preserve valid shortcuts. A saved plan does not prove execution.",
       "experienceProbe requires action, expected, desktop and mobile.", replayLimits,
       "Conditional touch example " + JSON.stringify(heldTouch) + ". A key takes code and the same until. For timed chords use holdMs.",
-      "metric is optional for inspection. A contrast needs a changing metric on each path. Optional finalState:{name,equals} protects an outcome.",
+      "roundCheck needs a changing metric on the selected path. A contrast needs one on each path. Optional finalState:{name,equals} protects an outcome.",
       "For repeat or omit-first omit alternative.", distinctWait, observation,
     ].join(" "),
   };
 }
 
 /** Report both paths together. Do not echo raw JSON, unknown fields or nested union internals. */
-export function parseGameplayCheck(raw: unknown, partial: boolean) {
-  if (partial) throw new Error("Omit gameplayCheck for partial viewports. Omit viewports to save and run both paths. Nothing was written.");
+export function parseGameplayCheck(raw: unknown, partial: boolean, standalone?: unknown): {
+  experienceProbe?: ExperienceProbe | undefined; gameplayRule?: GameplayRule; replacement: boolean;
+  roundCheck?: RoundCheck | undefined;
+} {
+  if (partial) throw new Error("Omit gameplayCheck and roundCheck for partial viewports. Omit viewports to save and run both paths. Nothing was written.");
+  let roundCheck: RoundCheck | undefined;
+  if (standalone !== undefined) {
+    const hint = "Send roundCheck as one JSON string of at most 16384 characters.";
+    if (typeof standalone !== "string" || standalone.length > 16_384) throw new Error(hint);
+    let value: unknown;
+    try { value = JSON.parse(standalone); } catch { throw new Error(hint); }
+    roundCheck = parseRoundCheck(value);
+    if (raw === undefined) return { roundCheck, replacement: false };
+  }
   if (typeof raw !== "string" || raw.length > 16_384) throw new Error(gameplayEncoding + " Maximum 16384 characters.");
-  let selection: { experienceProbe?: unknown; gameplayRule?: unknown; replaceRule?: unknown } | null;
+  let selection: { experienceProbe?: unknown; gameplayRule?: unknown; replaceRule?: unknown; roundCheck?: unknown } | null;
   try { selection = JSON.parse(raw); } catch { throw new Error(gameplayEncoding); }
+  if (selection?.roundCheck !== undefined) {
+    if (roundCheck) throw new Error("Supply roundCheck only once.");
+    roundCheck = parseRoundCheck(selection.roundCheck);
+  }
+  if (roundCheck && Object.keys(selection ?? {}).some(k => !["experienceProbe", "gameplayRule", "roundCheck"].includes(k)))
+    throw new Error("Unknown gameplayCheck field or rule replacement. Send roundCheck separately from proposals.");
   const probe = ExperienceProbeSchema.optional().safeParse(selection?.experienceProbe);
   const rule = GameplayRuleSchema.safeParse(selection?.gameplayRule);
   if (!probe.success || !rule.success) {
@@ -144,7 +176,7 @@ export function parseGameplayCheck(raw: unknown, partial: boolean) {
     throw new Error("Invalid gameplayCheck at " + paths.slice(0, 6).join(", ") + ". " +
       (hints.filter(Boolean).join(" ") || "Check the playtest_candidate example in describe_action."));
   }
-  return { experienceProbe: probe.data, gameplayRule: rule.data, replacement: selection?.replaceRule === true };
+  return { experienceProbe: probe.data, gameplayRule: rule.data, replacement: selection?.replaceRule === true, roundCheck };
 }
 
 export function readGameplayDesign(raw: unknown) {

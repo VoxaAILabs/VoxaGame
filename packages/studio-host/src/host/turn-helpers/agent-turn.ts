@@ -1268,7 +1268,7 @@ export async function submitAgentTurnOp(
                 stageInput.userPrompt += "\n" + playDirectionGuidance(toolSurface);
               }
               stageInput.userPrompt += "\n" + TUNING_GUIDANCE + "\n" + GAMEPLAY_RULE_GUIDANCE +
-                "\nOn playtest_candidate you can supply gameplayCheck as a JSON string containing {experienceProbe,gameplayRule}. It records both in the current draft and runs the check.";
+                "\nplaytest_candidate saves and runs gameplayCheck JSON {experienceProbe,gameplayRule}. Optional roundCheck JSON for action frames and ending. See describe_action.";
             }
             if (!isInitialCreate && !input.repairFeedback && ctx.project.engineId !== "godot-4" &&
                 !req.resumeFromCandidateSourceRev && !req.gameplayRepairSourceRev) {

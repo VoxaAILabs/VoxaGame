@@ -911,6 +911,7 @@ function formatOperationValidationHint(
   const unknown = details.unknownKeys ?? [];
   switch (invocation.operationId) {
     case "verify.playtest_candidate":
+      if (details.field === "roundCheck") return "Send roundCheck as one JSON string. See describe_action.";
       return details.field === "gameplayCheck" ? gameplayEncoding : null;
     case "asset.generate_3d_model":
       return formatGenerate3dModelSchemaHint({
@@ -2012,7 +2013,9 @@ export class OperationRegistry {
       : (operation.action ?? operation.operationId);
 
     const rejectUnknownTopLevel =
-      operation.unifiedTool === "pressmake_asset" || operation.unifiedTool === "pressmake_audio";
+      operation.unifiedTool === "pressmake_asset" || operation.unifiedTool === "pressmake_audio" ||
+      (operation.operationId === "verify.playtest_candidate" &&
+        (argsToValidate.roundCheck !== undefined || argsToValidate.gameplayCheck !== undefined));
     const summary = analyzeSchemaViolations(schemaToValidate, argsToValidate, { rejectUnknownTopLevel });
 
     const semanticIssues: string[] = [];
@@ -4024,7 +4027,11 @@ const CANONICAL_CORE_OPERATIONS: readonly CanonicalOperationSpecInput[] = [
         sceneId: { type: "string", description: "Optional target scene ID." },
         gameplayCheck: {
           type: "string",
-          description: "Optional JSON string {experienceProbe?,gameplayRule} to save before replay. Use contrast with exact creator quote, path omit-first/repeat/alternative, expected and metric, or pending/open. Only to propose an explicit creator change to a locked rule, add replaceRule:true with the new quote and both checks. This stages a proposal without replay until confirmed.",
+          description: "JSON string {experienceProbe?,gameplayRule}. Use contrast with exact creator quote, path, expected and metric, or pending/open. Only for explicit creator changes use replaceRule:true with both checks. Confirmation before replay.",
+        },
+        roundCheck: {
+          type: "string",
+          description: "Optional JSON string for action frames and ending. See describe_action.",
         },
         viewports: {
           type: "array",
