@@ -16,7 +16,13 @@ it("rejects excess bytes, unsupported channels and invalid dimensions", () => {
     expect(() => encodeProceduralPng(bad, 1, rgb)).toThrow(/dimensions/i);
     expect(() => encodeProceduralPng(1, bad, rgb)).toThrow(/dimensions/i);
   }
-  expect(() => encodeProceduralPng(Number.MAX_SAFE_INTEGER, 2, rgb)).toThrow(/limit/i);
+  expect(() => encodeProceduralPng(1, 1, new Uint16Array(2) as unknown as Uint8Array, 4)).toThrow(TypeError);
+});
+
+it("counts row filters in the byte limit and rejects unsafe products before allocation", () => {
+  const empty = new Uint8Array();
+  expect(() => encodeProceduralPng(4096, 4096, empty, 4)).toThrow(/limit/i);
+  expect(() => encodeProceduralPng(Number.MAX_SAFE_INTEGER, 2, empty)).toThrow(/limit/i);
 });
 
 it.each([3, 4] as const)("preserves exact bytes in a %i-channel pixel view", (channels) => {
