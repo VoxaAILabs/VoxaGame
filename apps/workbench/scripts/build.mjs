@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { build, context } from "esbuild";
+import { readAppVersion } from "../../../scripts/sync-app-version.mjs";
 
 const scriptPath = fileURLToPath(import.meta.url);
 const pkgDir = path.resolve(path.dirname(scriptPath), "..");
@@ -161,7 +162,7 @@ export function assembleHtmlEntry(
   if (/<!--\s*@include\b/.test(output)) {
     throw new Error(`Unresolved HTML @include directive remained after assembling ${resolvedEntry}`);
   }
-  return output;
+  return output.replaceAll("{{APP_VERSION}}", readAppVersion());
 }
 
 export { assembleHtmlEntry as renderHtmlEntry };
@@ -437,6 +438,7 @@ export async function watchWorkbench({ outDir = distDir, sourcemap = false } = {
     staticWatcher = watchDirectory(srcDir, { recursive: true }, (_event, filename) => {
       // Nested stylesheets are separate static assets and may be replaced via rename.
       const relPath = filename?.replaceAll("\\", "/");
+      if (relPath === "app-version.ts") return scheduleStaticCopy(["index.html"]);
       if (relPath && !staticFiles.includes(relPath)) return;
       scheduleStaticCopy(relPath ? [relPath] : staticFiles);
     });

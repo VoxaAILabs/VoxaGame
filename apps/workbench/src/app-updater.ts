@@ -1,3 +1,4 @@
+import { APP_VERSION_FALLBACK } from "./app-version.js";
 import type { I18nKey, I18nParams, WorkbenchLocale } from "./i18n.js";
 import { formatAbsoluteTimestamp, formatBytes } from "./state.js";
 import type { AppUpdateState, PressMakeDesktopBridge } from "./types.js";
@@ -67,7 +68,7 @@ const ICON_READY_SVG =
   '<path d="M5.6 8.2l1.6 1.6 3.2-3.4" />' +
   "</svg>";
 
-export function createInitialAppUpdateState(currentVersion = "0.3.13"): AppUpdateState {
+export function createInitialAppUpdateState(currentVersion = APP_VERSION_FALLBACK): AppUpdateState {
   return {
     status: "idle",
     currentVersion,
@@ -101,7 +102,7 @@ export function shouldShowUpdateCapsule(
 export function createAppUpdaterController(options: AppUpdaterControllerOptions): AppUpdaterController {
   const { dom, desktop, getLocale, t, showToast } = options;
 
-  let state: AppUpdateState = createInitialAppUpdateState(options.getFallbackVersion?.() ?? "0.3.13");
+  let state: AppUpdateState = createInitialAppUpdateState(options.getFallbackVersion?.() ?? APP_VERSION_FALLBACK);
   let hiddenDownloadingVersion: string | null = null;
   let creationBusyOverride: boolean | null = null;
   let toggleBusy = false;
@@ -198,7 +199,7 @@ export function createAppUpdaterController(options: AppUpdaterControllerOptions)
   function renderSettingsCard(): void {
     const locale = getLocale();
     const busy = isCreationBusy();
-    const currentVersion = state.currentVersion || options.getFallbackVersion?.() || "0.3.13";
+    const currentVersion = state.currentVersion || options.getFallbackVersion?.() || APP_VERSION_FALLBACK;
     dom.versionBadge.textContent = `v${currentVersion}`;
 
     dom.autoCheckInput.checked = state.autoCheckUpdates;

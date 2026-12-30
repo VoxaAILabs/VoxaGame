@@ -3,6 +3,7 @@ import {
   minimumGodotVersionForTemplate,
   type MediaCapabilitiesStatus,
 } from "@pressmake/protocol";
+import { APP_VERSION_FALLBACK } from "../app-version.js";
 import { createGodotStatusRequestGate } from "../godot-status.js";
 import type { I18nKey, I18nParams, WorkbenchI18n } from "../i18n.js";
 import { tr } from "../i18n/runtime-locale.js";
@@ -697,7 +698,7 @@ export function createStudioAndGodotPanelController(
     const rows: Array<[string, string]> = [
       [
         tr("VoxaGame 版本", "VoxaGame Version"),
-        `v${info?.appVersion ?? "0.3.13"}${info?.isPackaged ? tr(" (打包版)", " (Packaged)") : tr(" (开发版)", " (Dev)")}`,
+        `v${info?.appVersion ?? APP_VERSION_FALLBACK}${info?.isPackaged ? tr(" (\u6253\u5305\u7248)", " (Packaged)") : tr(" (\u5f00\u53d1\u7248)", " (Dev)")}`,
       ],
       ["Electron / Chromium", `${info?.electronVersion ?? "--"} / ${info?.chromiumVersion ?? "--"}`],
       [tr("Node.js / 系统架构", "Node.js / OS Arch"), `${info?.nodeVersion ?? "--"} · ${info?.platform ?? "--"} (${info?.arch ?? "--"})`],

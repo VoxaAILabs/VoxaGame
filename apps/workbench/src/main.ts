@@ -2,6 +2,7 @@ import { LiveStageProgressSnapshotSchema, type ByokPresetId } from "@pressmake/p
 import type { ProviderCapabilityFilter } from "./ai-config.js";
 import type { WorkbenchAppContext, WorkbenchShell } from "./app-context.js";
 import { createAppUpdaterController } from "./app-updater.js";
+import { APP_VERSION_FALLBACK } from "./app-version.js";
 import { createAssetsWorkshop } from "./assets-workshop.js";
 import {
   createCloudCommunityGalleryView,
@@ -382,7 +383,7 @@ function startWorkbench(): void {
       Boolean(controllersReady && preview.isStageRecording()),
     showToast,
     copyTextWithToast,
-    getFallbackVersion: () => shellState.desktopInfo?.appVersion ?? "0.3.13",
+    getFallbackVersion: () => shellState.desktopInfo?.appVersion ?? APP_VERSION_FALLBACK,
   });
   const studioUx = createStudioUxCoordinator({
     desktop,

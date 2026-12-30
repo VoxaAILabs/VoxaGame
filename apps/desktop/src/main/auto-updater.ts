@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { APP_VERSION_FALLBACK } from "../shared/app-version.js";
 import {
   DEFAULT_APP_RELEASES_URL,
   type AppUpdateDisabledReason,
@@ -308,7 +309,7 @@ export class DesktopAutoUpdater {
   private boundListeners: Array<{ event: string; fn: (...args: any[]) => void }> = [];
 
   constructor(options: DesktopAutoUpdaterOptions) {
-    this.currentVersion = options.currentVersion.trim() || "0.3.13";
+    this.currentVersion = options.currentVersion.trim() || APP_VERSION_FALLBACK;
     this.settingsFilePath = options.settingsFilePath;
     this.gate = resolveAutoUpdaterGate({
       isPackaged: options.isPackaged,
