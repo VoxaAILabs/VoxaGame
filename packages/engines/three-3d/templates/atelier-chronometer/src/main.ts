@@ -990,6 +990,7 @@ const cleanupBridge = initAtelierPreviewBridge({
     manualDeltaPending = 0;
   },
   suspendAudio: () => audio.suspend(),
+  recordingAudio: audio,
   restartRun: (seed, autoPlay) => restartSession(seed, autoPlay),
   enterCleanCover: () => hud.setCleanCover(true),
   restoreCleanCover: () => hud.setCleanCover(false),

@@ -68,8 +68,10 @@ let automatic = true;
 let accumulator = 0;
 let audio: AudioContext | null = null;
 let audioOutput: AnalyserNode | null = null;
+const recordingEvents = new EventTarget();
 const playingNotes = new Set<OscillatorNode>();
 function silence() {
+  recordingEvents.dispatchEvent(new Event("invalidate"));
   for (const note of playingNotes) {
     note.disconnect();
     note.stop();
@@ -472,6 +474,21 @@ const cleanupBridge = initDormantPreviewBridge({
   applyObjectPatch: (objectId, patch, meta) => view.applyObjectPatch(objectId, patch, meta),
   clearInputs: clearControls,
   suspendAudio: silence,
+  // A desktop preview starts muted and has no VoxaPlay host mute control.
+  togglePreviewMute(event) {
+    if (!externalPaused && !isTornDown && !voxaPlay.identity) {
+      void voxaPlay.audio.setMuted(!audioMuted, event);
+    }
+  },
+  recordingAudio: {
+    isMuted: () => audioMuted,
+    getRecordingTapNode: () => !audioMuted && !externalPaused && !isTornDown && run.phase !== "paused" &&
+      audio?.state === "running" ? audioOutput : null,
+    onRecordingTapInvalidated(listener: () => void) {
+      recordingEvents.addEventListener("invalidate", listener, { once: true });
+      return () => recordingEvents.removeEventListener("invalidate", listener);
+    },
+  },
   restartRun: (seed, autoPlay) => { restart(seed, autoPlay); },
 });
 

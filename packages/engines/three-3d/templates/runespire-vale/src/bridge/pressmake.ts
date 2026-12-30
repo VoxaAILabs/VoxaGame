@@ -3,7 +3,7 @@
  * Dormant Workbench Preview Bridge, Clean-Cover Handshake & Deterministic Capture Hook
  */
 
-import { createStageDirectEditBridge } from "@pressmake/game-sdk";
+import { createStageDirectEditBridge, type StageDirectEditBridge } from "@pressmake/game-sdk";
 import type { RunespireAudioTelemetry } from "../audio/synth.ts";
 import { normalizeLocale, resolveInitialLocale, subscribeLocaleChange } from "../i18n.ts";
 import type {
@@ -120,6 +120,7 @@ export interface PressMakeBridgeDeps {
   readonly enterCleanCover: () => void;
   readonly restoreCleanCover: () => void;
   readonly clearInputs: () => void;
+  readonly recordingAudio: StageDirectEditBridge.RecordingAudioSource;
   readonly suspendAudio: () => void;
   readonly isCleanCoverActive: () => boolean;
   readonly getRenderedHeroModels?: () => ReadonlyArray<{
@@ -133,13 +134,6 @@ export interface PressMakeBridgeDeps {
   };
 }
 
-interface BridgeHandshakeMeta {
-  readonly protocolVersion: 1;
-  readonly nonce: string;
-  readonly parentOrigin: string;
-}
-
-const PROJECTION_INTERVAL_MS = 80;
 const PICK_HIT_PADDING = 0.018;
 const CLEAN_COVER_WATCHDOG_MS = 3200;
 
@@ -323,182 +317,38 @@ export function initDormantPreviewBridge(deps: PressMakeBridgeDeps): () => void 
     return () => {};
   }
 
-  let disposed = false;
-  let activePort: MessagePort | null = null;
-  let projTimer: number | null = null;
-  let meta: BridgeHandshakeMeta | null = null;
-  let selectedObjectId: string | null = null;
-
-  const stopPort = () => {
-    if (projTimer !== null) {
-      window.clearInterval(projTimer);
-      projTimer = null;
-    }
-    if (activePort) {
-      activePort.onmessage = null;
-      activePort.close();
-      activePort = null;
-    }
-  };
-
-  const tuning = createStageDirectEditBridge({
-    getObjects: () => [],
+  const bridge = createStageDirectEditBridge({
+    recordingAudio: deps.recordingAudio,
+    getObjects: () => collectProjectedObjects(deps),
     applyInitialEditableDocument: false,
     tuningSpecs: deps.tuningSpecs,
     getTuning: () => ({ ...deps.getTuning() }),
-    onLiveTuningPatch: (patch) => {
-      deps.applyTuningPatch(patch as Record<string, unknown>);
+    onLiveTuningPatch: patch => { deps.applyTuningPatch(patch as Record<string, unknown>); },
+    isReady: deps.isReady,
+    clearInputs: deps.clearInputs,
+    suspendAudio: deps.suspendAudio,
+    onRestart: (seed, autoPlay) => {
+      deps.restart({ ...(seed !== undefined ? { seed } : {}), autoPlay: autoPlay ?? false, toLobby: false });
+    },
+    getStateSummary: () => {
+      const hud = deps.getHudSnapshot();
+      const mode = deps.getMode();
+      return {
+        phase: mode === "lobby" ? "menu" : mode === "ended" ? "ended" : deps.isPaused() ? "paused" : "playing",
+        tick: deps.getTick(), seed: deps.getSeed(), sceneId: deps.getSceneId(),
+        score: hud.scores[0], hull: Math.round(hud.player.hp), maxHull: Math.round(hud.player.maxHp),
+      };
     },
   });
-
+  const { buildProjection } = bridge;
+  bridge.buildProjection = () => ({ ...buildProjection(), mode: deps.getMode() });
+  bridge.pickAt = (x, y) => hitTestObjects(collectProjectedObjects(deps), x, y);
+  bridge.mountPreviewBridge();
   const cleanup = () => {
-    disposed = true;
-    tuning.dispose();
-    window.removeEventListener("message", onWindowMessage);
+    bridge.dispose();
     window.removeEventListener("pagehide", cleanup);
-    stopPort();
   };
-
-  const buildProjection = () => {
-    const hud = deps.getHudSnapshot();
-    const mode = deps.getMode();
-    return {
-      appliedRevision: tuning.getAppliedRevision(),
-      type: "pm:bridge:projection",
-      protocolVersion: 1,
-      phase: mode === "lobby" ? "menu" : mode === "ended" ? "ended" : deps.isPaused() ? "paused" : "playing",
-      mode,
-      tick: deps.getTick(),
-      seed: deps.getSeed(),
-      sceneId: deps.getSceneId(),
-      score: hud.scores[0],
-      hull: Math.round(hud.player.hp),
-      maxHull: Math.round(hud.player.maxHp),
-      selectedObjectId,
-      viewport: {
-        cssWidth: window.innerWidth,
-        cssHeight: window.innerHeight,
-        dpr: window.devicePixelRatio || 1,
-      },
-      objects: collectProjectedObjects(deps),
-    };
-  };
-
-  const pushProjection = () => {
-    if (!activePort || disposed || !deps.isReady()) return;
-    activePort.postMessage(buildProjection());
-  };
-
-  const handlePortMessage = (ev: MessageEvent) => {
-    if (disposed || !activePort) return;
-    const msg = ev.data as Record<string, unknown> | null;
-    if (!msg || typeof msg !== "object") return;
-    const reqId = typeof msg.reqId === "string" ? msg.reqId : undefined;
-
-    if (tuning.handleTuningMessage(msg, activePort, buildProjection)) return;
-
-    if (msg.type === "pm:bridge:pick") {
-      const normX = typeof msg.normX === "number" ? msg.normX : Number.NaN;
-      const normY = typeof msg.normY === "number" ? msg.normY : Number.NaN;
-      const objects = collectProjectedObjects(deps);
-      const hit = hitTestObjects(objects, normX, normY);
-      selectedObjectId = hit?.objectId ?? null;
-      activePort.postMessage({ type: "pm:bridge:picked", reqId, normX, normY, object: hit });
-      pushProjection();
-    } else if (msg.type === "pm:bridge:select") {
-      const objects = collectProjectedObjects(deps);
-      selectedObjectId =
-        typeof msg.objectId === "string" && objects.some((o) => o.objectId === msg.objectId)
-          ? msg.objectId
-          : null;
-      activePort.postMessage({ type: "pm:bridge:selected", reqId, selectedObjectId });
-      pushProjection();
-    } else if (msg.type === "pm:bridge:restart") {
-      deps.clearInputs();
-      deps.suspendAudio();
-      selectedObjectId = null;
-      const seed = typeof msg.seed === "number" && Number.isSafeInteger(msg.seed) ? msg.seed : undefined;
-      const autoPlay = typeof msg.autoPlay === "boolean" ? msg.autoPlay : false;
-      deps.restart({ ...(seed !== undefined ? { seed } : {}), autoPlay, toLobby: false });
-      activePort.postMessage({
-        type: "pm:bridge:restarted",
-        reqId,
-        seed: deps.getSeed(),
-        sceneId: deps.getSceneId(),
-        phase: "playing",
-        tick: deps.getTick(),
-      });
-      pushProjection();
-    } else if (msg.type === "pm:bridge:request_projection") {
-      pushProjection();
-    } else if (msg.type === "pm:bridge:teardown") {
-      deps.clearInputs();
-      deps.suspendAudio();
-      activePort.postMessage({ type: "pm:bridge:torn_down", reqId });
-      cleanup();
-    }
-  };
-
-  const onWindowMessage = (ev: MessageEvent) => {
-    if (disposed || !meta) return;
-    const payload = ev.data as Record<string, unknown> | null;
-    if (
-      ev.source !== window.parent ||
-      meta.parentOrigin !== TRUSTED_WORKBENCH_ORIGIN ||
-      ev.origin !== meta.parentOrigin ||
-      ev.ports.length !== 1 ||
-      !payload ||
-      payload.type !== "pm:bridge:connect" ||
-      payload.protocolVersion !== 1 ||
-      payload.nonce !== meta.nonce
-    ) {
-      return;
-    }
-    stopPort();
-    const port = ev.ports[0]!;
-    activePort = port;
-    port.onmessage = (portEv) => {
-      if (activePort === port) handlePortMessage(portEv);
-    };
-    port.start();
-    port.postMessage({
-      type: "pm:bridge:ready",
-      protocolVersion: 1,
-      nonce: meta.nonce,
-      sceneId: deps.getSceneId(),
-      seed: deps.getSeed(),
-      phase: deps.getMode() === "lobby" ? "menu" : deps.getMode(),
-      tuningReadback: true,
-      tuning: { ...deps.getTuning() },
-    });
-    pushProjection();
-    projTimer = window.setInterval(pushProjection, PROJECTION_INTERVAL_MS);
-  };
-
-  window.addEventListener("message", onWindowMessage);
   window.addEventListener("pagehide", cleanup, { once: true });
-
-  void (async () => {
-    try {
-      const res = await fetch("./__pm_bridge_nonce", { credentials: "omit", cache: "no-store" });
-      if (!res.ok || disposed) return;
-      const body = (await res.json()) as Partial<BridgeHandshakeMeta>;
-      if (
-        body.protocolVersion !== 1 ||
-        typeof body.nonce !== "string" ||
-        body.nonce.length < 16 ||
-        body.parentOrigin !== TRUSTED_WORKBENCH_ORIGIN
-      ) {
-        return;
-      }
-      if (disposed) return;
-      meta = { protocolVersion: 1, nonce: body.nonce, parentOrigin: body.parentOrigin };
-      window.parent.postMessage({ type: "pm:bridge:available", protocolVersion: 1 }, meta.parentOrigin);
-    } catch {
-      // Dormant when nonce endpoint is absent
-    }
-  })();
-
   return cleanup;
 }
 

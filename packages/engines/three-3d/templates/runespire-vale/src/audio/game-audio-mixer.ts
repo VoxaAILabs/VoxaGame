@@ -375,10 +375,27 @@ export class GameAudioMixer {
     }
   }
 
+  private readonly recordingEvents = new EventTarget();
+
+  public onRecordingTapInvalidated(listener: () => void) {
+    this.recordingEvents.addEventListener("invalidate", listener, { once: true });
+    return () => this.recordingEvents.removeEventListener("invalidate", listener);
+  }
+
+  public invalidateRecordingTap(): void {
+    this.recordingEvents.dispatchEvent(new Event("invalidate"));
+  }
+
+  public getRecordingTapNode() {
+    return !this.disposed && !this.isMuted() && this.ctx?.state === "running" && this.analyser?.context === this.ctx
+      ? this.analyser : null;
+  }
+
   public ensureContext(): AudioContext | null {
     if (this.disposed) return null;
     if (this.ctx && this.ctx.state !== "closed") return this.ctx;
 
+    if (this.ctx) this.invalidateRecordingTap();
     const audio = this.audioContextFactory();
     if (!audio) return null;
 
@@ -480,6 +497,7 @@ export class GameAudioMixer {
   }
 
   public async suspend(): Promise<void> {
+    this.invalidateRecordingTap();
     if (this.bgmDuckTimer !== null) {
       clearTimeout(this.bgmDuckTimer);
       this.bgmDuckTimer = null;
@@ -550,6 +568,7 @@ export class GameAudioMixer {
       masterMuted: patch.masterMuted ?? this.settings.masterMuted,
     };
     this.settings = next;
+    if (this.isMuted()) this.invalidateRecordingTap();
     this.persistSettings();
     this.applyBusGains();
 
@@ -1384,6 +1403,7 @@ export class GameAudioMixer {
   public dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.invalidateRecordingTap();
     this.detachGestureListeners();
     if (this.bgmDuckTimer !== null) {
       clearTimeout(this.bgmDuckTimer);

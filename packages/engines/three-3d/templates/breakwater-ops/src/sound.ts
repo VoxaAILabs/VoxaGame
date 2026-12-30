@@ -2,6 +2,9 @@
 export function fieldAudio(){
  let ctx:AudioContext|undefined,noise:AudioBuffer,master:GainNode,air:BiquadFilterNode,bed:AudioBufferSourceNode
 
+ const recordingEvents=new EventTarget()
+ const invalidateRecording=()=>recordingEvents.dispatchEvent(new Event('invalidate'))
+ let disposed=false
  let hostMuted=false
  let meter:AnalyserNode|undefined,cues=0,peak=0,delta=0,muted=false
  const samples=new Float32Array(4096)
@@ -18,7 +21,7 @@ export function fieldAudio(){
    return {audioMuted:hostMuted||muted,audioUnlocked:ctx?.state==='running',audioContextState:ctx?.state??'suspended',audioCueCount:cues,audioPeakDelta:delta,audioOutputPeak:peak}
  }
  function init(){
-  if(hostMuted)return
+  if(disposed||hostMuted)return
   if(ctx){if(ctx.state==='suspended')ctx.resume();return}
   if(!window.AudioContext)return
   ctx=new AudioContext()
@@ -70,13 +73,38 @@ export function fieldAudio(){
   else if(id==='win'||id==='next'){[555,831,1110].forEach((h,i)=>part(.09*i,id==='win'?1.9:.27,h,.108,0,h))}
   else if(id==='impact')part(0,.18,2500,1.2*a,pan,0,2)
  }
+ const isMuted=()=>hostMuted||muted
+ function reset(){
+   cues=delta=peak=0
+   muted=false
+   const old=ctx
+   ctx=undefined
+   invalidateRecording()
+   if(old){bed.stop();master.disconnect();meter?.disconnect();void old.close()}
+   meter=undefined
+ }
  return {init,play,sample,telemetry,context:()=>ctx,
+ recordingAudio:{
+   isMuted,
+   getRecordingTapNode:()=>!disposed&&!isMuted()&&ctx?.state==='running'?meter??null:null,
+   onRecordingTapInvalidated(listener:()=>void){
+     recordingEvents.addEventListener('invalidate',listener,{once:true})
+     return ()=>recordingEvents.removeEventListener('invalidate',listener)
+   }
+ },
  setMuted(value:boolean){
    hostMuted=value
+   if(value)invalidateRecording()
    if(!ctx)return
    master.gain.cancelScheduledValues(ctx.currentTime)
    master.gain.setValueAtTime(hostMuted||muted?0:.57,ctx.currentTime)
    if(hostMuted)void ctx.suspend()
  },
- reset(){cues=delta=peak=0;muted=false;if(ctx){bed.stop();master.disconnect();meter?.disconnect();ctx.close();ctx=undefined;meter=undefined}},room(inside:any,mute:any){muted=mute;if(ctx){master.gain.setTargetAtTime(hostMuted||mute?0:.57,ctx.currentTime,.04);air.frequency.setTargetAtTime(inside?360:4700,ctx.currentTime,.22)}},dispose(){ctx?.close()}}
+ reset,
+ room(inside:any,mute:boolean){
+   muted=mute
+   if(mute)invalidateRecording()
+   if(ctx){master.gain.setTargetAtTime(hostMuted||mute?0:.57,ctx.currentTime,.04);air.frequency.setTargetAtTime(inside?360:4700,ctx.currentTime,.22)}
+ },
+ dispose(){disposed=true;reset()}}
 }

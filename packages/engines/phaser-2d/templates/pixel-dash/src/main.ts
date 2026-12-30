@@ -701,6 +701,7 @@ resources.addCleanup(initDormantPreviewBridge({
   onObjectPropPatch: (objectId, patch) => phaserScene.applyObjectPropOverride(objectId, patch),
   clearInputs,
   suspendAudio: () => audio.suspendAll(),
+  recordingAudio: audio,
   restartRun: (seed, autoPlay = true) => {
     const evs = sim.restart(seed ?? sim.state.seed, autoPlay);
     phaserScene.handleJuiceEvents(evs);

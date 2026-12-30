@@ -18,7 +18,7 @@ export function hud(
  isHostPaused:()=>boolean=()=>false,
 ){
  let copy=getStrings(initialLocale)
- const a=game.state,node=document.createElement('div'),sfx=motor(initialHostMuted)
+ const a=game.state,node=document.createElement('div'),sfx=motor(initialHostMuted,()=>a.paused||isHostPaused())
  node.id='overlay'
  node.innerHTML=`
  <div class="event"><div class="eventLogo">${flag}</div><div><small id="mode"></small><b id="name">${copy.eventName}</b></div>
@@ -86,7 +86,7 @@ export function hud(
  function reset(){clearInputs();gear=1;gate=0}
  function run(race:boolean,car=a.car){reset();restart();game.reset(a.seed,race,car)}
  function pause(t:boolean){reset();menuOpen=t;a.paused=t;$('panel').hidden=!t
- if(t){$('resume').focus();set('carname',garage[a.car].name)}
+ if(t){sfx.invalidateRecording();$('resume').focus();set('carname',garage[a.car].name)}
  else (document.activeElement as HTMLElement)?.blur()}
  function command(code:string){
  if(isHostPaused())return
@@ -223,6 +223,7 @@ export function hud(
  return {
   node,draw,
   startAudio:sfx.start,
+  recordingAudio:sfx.recordingAudio,
   setMuted,
   audioContext:sfx.context,
   setLocale,

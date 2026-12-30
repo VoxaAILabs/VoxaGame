@@ -1,3 +1,4 @@
+import type { StageDirectEditBridge } from "@pressmake/game-sdk";
 import type { ClutchId, MicrometerStep } from "../types.ts";
 
 /**
@@ -20,7 +21,7 @@ const CARILLON_SCALE_SEMITONES = [
   36, 38, 41, 43,
 ] as const;
 
-export interface HorologyAudioEngine {
+export interface HorologyAudioEngine extends StageDirectEditBridge.RecordingAudioSource {
   unlock(): void;
   setEnabled(enabled: boolean): void;
   isEnabled(): boolean;
@@ -50,7 +51,9 @@ export function createHorologyAudio(): HorologyAudioEngine {
   let noiseBuffer: AudioBuffer | null = null;
   const samples = new Float32Array(512);
 
+  const recordingEvents = new EventTarget();
   let enabled = true;
+  let disposed = false;
   let resonance = 1.0;
   let cueCount = 0;
   let lastTickAt = 0;
@@ -58,7 +61,7 @@ export function createHorologyAudio(): HorologyAudioEngine {
   let lastCombAt = 0;
 
   function ensureContext(): boolean {
-    if (typeof window === "undefined") return false;
+    if (disposed || typeof window === "undefined") return false;
     if (!ctx) {
       const Ctor =
         window.AudioContext ??
@@ -157,12 +160,19 @@ export function createHorologyAudio(): HorologyAudioEngine {
   }
 
   return {
+    isMuted: () => !enabled,
+    getRecordingTapNode: () => !disposed && enabled && ctx?.state === "running" ? analyser : null,
+    onRecordingTapInvalidated(listener: () => void) {
+      recordingEvents.addEventListener("invalidate", listener, { once: true });
+      return () => recordingEvents.removeEventListener("invalidate", listener);
+    },
     unlock() {
       if (!enabled) return;
       ensureContext();
     },
     setEnabled(next: boolean) {
       enabled = next;
+      if (!enabled) recordingEvents.dispatchEvent(new Event("invalidate"));
       if (ctx && masterGain) {
         masterGain.gain.setTargetAtTime(enabled ? 0.56 : 0, ctx.currentTime, 0.03);
       }
@@ -264,9 +274,12 @@ export function createHorologyAudio(): HorologyAudioEngine {
       };
     },
     suspend() {
+      recordingEvents.dispatchEvent(new Event("invalidate"));
       void ctx?.suspend().catch(() => {});
     },
     dispose() {
+      disposed = true;
+      recordingEvents.dispatchEvent(new Event("invalidate"));
       void ctx?.close().catch(() => {});
       ctx = null;
       masterGain = null;
