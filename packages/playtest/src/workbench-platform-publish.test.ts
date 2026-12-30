@@ -1,6 +1,6 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { chromium, type Browser } from "playwright-core";
+import { chromium, type Browser, type Locator } from "playwright-core";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { resolveChromiumBinary } from "./browser.js";
 import { createBuiltWorkbenchDistLoader, createWorkbenchContextOptions, DESKTOP_PREVIEW_ORIGIN } from "./workbench-dist-fixture.js";
@@ -19,6 +19,32 @@ beforeAll(async () => {
   if (evidence) await mkdir(evidence, { recursive: true });
 });
 afterAll(async () => { await browser?.close(); });
+
+async function checkDisclosure(trigger: Locator, keyboard: boolean) {
+  const metrics = await trigger.evaluate(summary => {
+    const panel = summary.closest(".platform-publish")!;
+    const outer = summary.parentElement === panel;
+    const style = getComputedStyle(summary);
+    const bounds = summary.getBoundingClientRect();
+    const ring = style.outlineStyle === "none" ? 0 : parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
+    const above = outer ? panel.getBoundingClientRect().top + parseFloat(getComputedStyle(panel).borderTopWidth)
+      : panel.querySelector('[data-pp-action="download"]')!.getBoundingClientRect().bottom;
+    const below = panel.querySelector(outer ? ".pp-targets" : ".pp-data > :first-child")!.getBoundingClientRect().top;
+    return {
+      focused: document.activeElement === summary, visible: summary.matches(":focus-visible"),
+      outline: style.outlineStyle, ring, radius: style.borderRadius, inset: parseFloat(style.paddingLeft),
+      width: bounds.width, height: bounds.height, trackWidth: panel.clientWidth,
+      gapAbove: bounds.top - ring - above, gapBelow: below - bounds.bottom - ring,
+    };
+  });
+  expect(metrics).toMatchObject({ focused: true, visible: keyboard, outline: keyboard ? "solid" : "none",
+    ring: keyboard ? 4 : 0, radius: "8px" });
+  expect(metrics.inset).toBeGreaterThanOrEqual(8);
+  expect(metrics.width).toBeLessThan(metrics.trackWidth / 2);
+  expect(metrics.height).toBeLessThanOrEqual(32);
+  expect(Math.min(metrics.gapAbove, metrics.gapBelow)).toBeGreaterThanOrEqual(8);
+  return metrics;
+}
 
 for (const locale of ["en-US", "zh-CN"] as const) for (const theme of ["dark", "light"]) {
   for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768 }]) {
@@ -85,6 +111,7 @@ for (const locale of ["en-US", "zh-CN"] as const) for (const theme of ["dark", "
         } });
       }, { theme, locale, play: DESKTOP_PREVIEW_ORIGIN });
       const trace: Record<string, unknown> = {};
+      const disclosures: Record<string, unknown> = {};
       try {
         await page.goto(origin);
         await page.evaluate(() => (window as unknown as Fixture).__PM_WORKBENCH_TEST__.waitForInit());
@@ -98,7 +125,9 @@ for (const locale of ["en-US", "zh-CN"] as const) for (const theme of ["dark", "
         expect(await page.locator(".pm-pub-export-item").count()).toBe(2);
         expect(await calls()).toEqual([]);
         expect(await page.locator("#appWindow").getAttribute("data-theme")).toBe(theme);
-        await panel.locator(":scope > summary").press("Enter");
+        const title = panel.locator(":scope > summary");
+        const details = panel.locator(".pp-more summary").first();
+        await title.click();
         const capture = async (name: string, status: string) => {
           await panel.locator('[data-state="' + status + '"]').waitFor();
           await page.mouse.move(5, 5);
@@ -125,11 +154,14 @@ for (const locale of ["en-US", "zh-CN"] as const) for (const theme of ["dark", "
                 const a = luma(rgb(getComputedStyle(item).color)), b = luma(bg);
                 return (Math.max(a, b) + .05) / (Math.min(a, b) + .05);
               });
-            return { clipped: clipped.map(item => item.textContent), top: rect.top, bottom: rect.bottom,
+            const widths = Array.from(node.querySelectorAll(".pp-targets button"), item => item.getBoundingClientRect().width);
+            return { clipped: clipped.map(item => item.textContent), top: rect.top, bottom: rect.bottom, widths,
               minContrast: Math.min(...ratios) };
           });
           trace[name] = check;
           expect(check.clipped).toEqual([]);
+          expect(check.widths).toHaveLength(3);
+          expect(Math.max(...check.widths) - Math.min(...check.widths)).toBeLessThan(0.1);
           expect(check.minContrast).toBeGreaterThanOrEqual(4.5);
           expect(check.top).toBeGreaterThan(0);
           expect(check.bottom).toBeLessThan(viewport.height);
@@ -137,13 +169,25 @@ for (const locale of ["en-US", "zh-CN"] as const) for (const theme of ["dark", "
           if (evidence) await page.screenshot({ path: path.join(evidence, id + "-" + name + ".png"), animations: "disabled" });
         };
         await capture("taptap", "ready");
+        disclosures.titleClick = await checkDisclosure(title, false);
+        await page.keyboard.press("Tab");
+        await page.keyboard.press("Shift+Tab");
+        disclosures.titleKeyboard = await checkDisclosure(title, true);
         await action("taptap-h5").press("ArrowRight");
         expect(await action("wechat-minigame").evaluate(node => document.activeElement === node)).toBe(true);
-        await panel.locator(".pp-more summary").first().press("Enter");
+        await details.click();
         expect(await action("export").isDisabled()).toBe(true);
         await action("download").waitFor();
         expect(await panel.innerText()).toContain("assets/background.webp");
         await capture("wechat", "needs");
+        disclosures.detailsClick = await checkDisclosure(details, false);
+        await page.keyboard.press("Tab");
+        await page.keyboard.press("Shift+Tab");
+        disclosures.detailsKeyboard = await checkDisclosure(details, true);
+        await page.keyboard.press("Enter");
+        expect(await panel.locator(".pp-data").isVisible()).toBe(false);
+        await page.keyboard.press("Enter");
+        expect(await panel.locator(".pp-data").isVisible()).toBe(true);
         await action("douyin-minigame").click();
         expect(await calls()).toEqual(["inspect/taptap-h5/7", "inspect/wechat-minigame/7", "inspect/douyin-minigame/7"]);
         await action("export").click();
@@ -164,7 +208,8 @@ for (const locale of ["en-US", "zh-CN"] as const) for (const theme of ["dark", "
         expect(requests.filter(url => ![origin, DESKTOP_PREVIEW_ORIGIN].includes(new URL(url).origin))).toEqual([]);
       } finally {
         if (evidence) await writeFile(path.join(evidence, id + ".json"), JSON.stringify({
-          errors, consoleLog, requests, trace, view: await page.locator("#cloud-publish-modal").innerText(), calls: await page.evaluate(() => (window as unknown as Fixture).publishing?.calls),
+          errors, consoleLog, requests, trace, disclosures, view: await page.locator("#cloud-publish-modal").innerText(),
+          calls: await page.evaluate(() => (window as unknown as Fixture).publishing?.calls),
         }, null, 2));
         await page.close();
       }

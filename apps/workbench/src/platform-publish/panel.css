@@ -26,16 +26,21 @@
 }
 .platform-publish summary {
   display: flex;
+  width: fit-content;
+  max-width: 100%;
   align-items: center;
   gap: 7px;
   list-style: none;
-  padding: 7px 0;
+  padding: 4px 8px;
+  line-height: 20px;
+  border-radius: 8px;
   cursor: pointer;
   font-weight: 500;
   color: var(--pp-note);
 }
+.platform-publish summary:focus:not(:focus-visible) { outline: none; }
 .platform-publish summary::-webkit-details-marker { display: none; }
-.platform-publish > summary { color: inherit; padding: 16px 0; font-weight: 600; }
+.platform-publish > summary { color: inherit; margin-block: 14px; font-weight: 600; }
 .platform-publish summary::before {
   content: "";
   width: 6px;
@@ -69,13 +74,13 @@
 }
 .pp-targets {
   display: grid;
-  grid-template-columns: .8fr 1.25fr 1.25fr;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 3px;
   padding: 3px;
   background: var(--pp-muted);
   border-radius: 9px;
 }
-.pp-targets button { background: transparent; padding-inline: 4px; font-size: 12px; color: var(--pp-note); }
+.pp-targets button { background: transparent; padding-inline: 4px; text-align: center; font-size: 12px; color: var(--pp-note); }
 .pp-targets button[aria-pressed="true"], .pp-targets button[aria-pressed="true"]:hover:not(:disabled) {
   background: var(--pp-selected);
   box-shadow: 0 1px 3px rgb(0 0 0 / 14%);
@@ -94,9 +99,11 @@
 .platform-publish p { margin: 4px 0; }
 .pp-info .pp-error { color: var(--pp-error); }
 .pp-info button { background: transparent; padding: 0; color: var(--pp-link); }
-.pp-more { margin-block: 5px; }
-.pp-more details:not([open]) { display: inline-block; margin-right: 20px; }
-.pp-data, .pp-fields { display: grid; gap: 5px; padding: 3px 0 8px 18px; }
+.pp-more { margin-block: 14px 12px; }
+.pp-more details:not([open]) { display: inline-block; margin-right: 12px; }
+.pp-more details:not([open]) + details[open] { margin-top: 12px; }
+.pp-data, .pp-fields { display: grid; gap: 5px; padding: 14px 0 12px 26px; }
+.platform-publish .pp-data p { margin: 0; }
 .pp-line span:last-child { flex: none; }
 .pp-fields :is(input, select) { width: 60%; }
 .pp-fields button { justify-self: end; }
