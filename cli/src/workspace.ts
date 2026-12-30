@@ -4,6 +4,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import {
   buildPlayOriginUrl,
+  isIgnoredSourceEntry,
   PLAYTEST_SUITE_VERSION,
   resolvePromptStart,
   scrubCredentialPatterns,
@@ -27,6 +28,7 @@ import {
   assertLocalNonNetworkRoot,
   assertLocalNonNetworkRootAsync,
   assertNoSymlinkPath,
+  isOutsideRoot,
 } from "@pressmake/core";
 import {
   ByoZipDeployAdapter,
@@ -113,14 +115,19 @@ export async function openLocalProject(targetDir: string, opts?: OpenOptions): P
   return openWithPlaytest(targetDir, new PlaywrightPlaytestRunner(), opts);
 }
 
-async function openWithPlaytest<T extends CliPlaytest>(
-  targetDir: string, playtest: T, opts?: OpenOptions,
-): Promise<LocalProjectContext<T>> {
+async function localWorkspaceDir(targetDir: string): Promise<string> {
   if (!targetDir.trim()) throw new Error("Expected a non-empty project directory");
   const requestedDir = await assertLocalNonNetworkRootAsync(targetDir);
   await assertNoSymlinkPath(requestedDir, { leaf: "directory" });
   const workspaceDir = await realpath(requestedDir);
   assertLocalNonNetworkRoot(workspaceDir);
+  return workspaceDir;
+}
+
+async function openWithPlaytest<T extends CliPlaytest>(
+  targetDir: string, playtest: T, opts?: OpenOptions,
+): Promise<LocalProjectContext<T>> {
+  const workspaceDir = await localWorkspaceDir(targetDir);
   const metaDir = path.join(workspaceDir, META_DIR_NAME);
   const projectJson = path.join(metaDir, PROJECT_JSON);
   await assertNoSymlinkPath(projectJson, { leaf: "file" });
@@ -595,6 +602,7 @@ async function executeCliCommand(
       const requested = rawRevision === undefined ? undefined : parseRevision(rawRevision);
       const out = values.get("--out");
       if (out && !out.toLowerCase().endsWith(".html")) throw new Error("--out must end with .html");
+      const outHtmlPath = out ? await localExportDestination(dir, out) : undefined;
 
       const { StudioHost } = await import("@pressmake/studio-host");
       const host = new StudioHost({ playtest: commandPlaytest() });
@@ -605,7 +613,7 @@ async function executeCliCommand(
         if (revision === null) throw new Error("No committed revision available");
         const target = { projectId: snapshot.project.projectId, projectSessionId: snapshot.projectSessionId, revision };
         if (cmd === "export") {
-          return await exportProject(host, target, snapshot.workspaceDir, out, asJson);
+          return await exportProject(host, target, snapshot.workspaceDir, outHtmlPath, asJson);
         }
         return await verifyRevision(host, target, enabledFlags.has("--skip-if-verified"), asJson, activeSecrets);
       } finally {
@@ -903,6 +911,13 @@ async function executeCliCommand(
           stderr: "Cannot combine --local with --target",
         };
       }
+      let outZipPath: string | undefined;
+      if (parsed.target === "byo-zip") {
+        const out = parsed.out?.trim();
+        if (!out) throw new Error("--out <zipPath> is required for --target byo-zip");
+        if (!out.toLowerCase().endsWith(".zip")) throw new Error("--out must end with .zip for --target byo-zip");
+        outZipPath = await localExportDestination(parsed.dir, out);
+      }
       const ctx = await openProject(parsed.dir);
       try {
         const proj = ctx.ledger.getProject(ctx.project.projectId)!;
@@ -953,11 +968,7 @@ async function executeCliCommand(
         };
 
         let receipt: DeployReceipt;
-        if (target === "byo-zip") {
-          const outZipPath = parsed.out?.trim();
-          if (!outZipPath) {
-            throw new Error("--out <zipPath> is required for --target byo-zip");
-          }
+        if (outZipPath !== undefined) {
           const plannedLiveUrl = parsed.customDomain
             ? normalizeCustomHttpsUrl(parsed.customDomain, "BYO ZIP custom domain")
             : undefined;
@@ -1085,24 +1096,43 @@ async function executeCliCommand(
 
 type RevisionTarget = { projectId: string; projectSessionId: string; revision: number };
 
+// Resolve aliases such as /tmp on macOS even when the export directory doesn't exist yet.
+async function canonicalExportPath(requested: string): Promise<string> {
+  let ancestor = path.dirname(requested);
+  for (;;) {
+    try {
+      return path.join(await realpath(ancestor), path.relative(ancestor, requested));
+    } catch (err) {
+      const parent = path.dirname(ancestor);
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT" || parent === ancestor) throw err;
+      ancestor = parent;
+    }
+  }
+}
+
+async function localExportDestination(dir: string, out: string): Promise<string> {
+  const requested = await assertLocalNonNetworkRootAsync(out);
+  await assertNoSymlinkPath(requested, { leaf: "file", allowMissing: true });
+  const destination = await canonicalExportPath(requested);
+  const parts = destination.toLowerCase().split(path.sep);
+  if (parts.some((part, i) => part.replace(/[. ]+$/, "") === META_DIR_NAME && parts[i + 1] !== "exports")) {
+    throw new Error("Exports inside .pressmake must stay in .pressmake/exports");
+  }
+  // The atomic exporter replaces its destination. Even an uncommitted ZIP can be source.
+  const relative = path.relative(await localWorkspaceDir(dir), destination);
+  if (relative.toLowerCase() === "index.html") throw new Error("Cannot overwrite the project's index.html");
+  if (!isOutsideRoot(relative) && !isIgnoredSourceEntry(relative.split(path.sep)[0]!, 0)) {
+    throw new Error("Cannot export into project source. Use .pressmake/exports or a path outside the project.");
+  }
+  return requested;
+}
+
 async function exportProject(
   host: StudioHost, target: RevisionTarget, workspace: string, out: string | undefined, asJson: boolean,
 ): Promise<CliReceipt> {
-  const outHtmlPath = await assertLocalNonNetworkRootAsync(
-    out ?? path.join(workspace, META_DIR_NAME, "exports", `v${target.revision}.html`),
+  const outHtmlPath = out ?? await localExportDestination(
+    workspace, path.join(workspace, META_DIR_NAME, "exports", `v${target.revision}.html`),
   );
-  // The atomic exporter replaces its destination. Keep it away from project inputs and sealed files.
-  const parts = outHtmlPath.toLowerCase().split(path.sep);
-  if (parts.some((part, i) => part === META_DIR_NAME && parts[i + 1] !== "exports")) {
-    throw new Error("Exports inside .pressmake must stay in .pressmake/exports");
-  }
-  if (parts.at(-1) === "index.html") {
-    await assertNoSymlinkPath(outHtmlPath, { leaf: "file", allowMissing: true });
-    const parent = await realpath(path.dirname(outHtmlPath)).catch((err: NodeJS.ErrnoException) => {
-      if (err.code !== "ENOENT") throw err;
-    });
-    if (parent === workspace) throw new Error("Cannot overwrite the project's index.html");
-  }
   const result = await host.exportSingleFileHtml({ ...target, outHtmlPath });
   return {
     exitCode: 0,
