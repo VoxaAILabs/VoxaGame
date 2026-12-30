@@ -2,6 +2,7 @@ import * as THREE from "three";
 import * as SkeletonUtils from "three/addons/utils/SkeletonUtils.js";
 import { createActorAnimationGraph, type ActorAnimationGraph } from "./animation-graph.js";
 import type { ContactBus, ContactEvent, ContactEventKind, SurfaceMaterial, Vec3Tuple } from "./contact-bus.js";
+import { makeLocomotionInPlace } from "./locomotion-root-motion.js";
 import { PRESSMAKE_HUMANOID_BONES, type HumanoidBoneName } from "./rig-ik.js";
 import { resolveIndexedHumanoid52BonesInObject3D } from "./voxa-humanoid-three.js";
 import {
@@ -157,7 +158,7 @@ export interface CharacterAnimationControllerOptions {
   readonly moveSpeedThreshold?: number;
   readonly runSpeedThreshold?: number;
   readonly defaultFadeSec?: number;
-  /** Strip horizontal XZ root-motion travel from hips/root position tracks while keeping vertical bob (default true). */
+  /** Strip actor-space XZ root-motion travel from hips/root position tracks while keeping vertical bob (default true). */
   readonly stripLocomotionRootMotion?: boolean;
   readonly socketOptions?: ResolveActorSocketsOptions;
 }
@@ -294,7 +295,6 @@ const PROCEDURAL_BONE_ALIASES: Readonly<Record<string, HumanoidBoneName>> = {
   mixamorigrightfoot: "foot_r",
 };
 
-const ROOT_MOTION_NODE_RE = /(?:^|[._:/| -])(hips?|pelvis|root|armature|bip01|mixamorighips)$/i;
 const clonedNodeIds = new WeakMap<THREE.Object3D, ReadonlyMap<string, string>>();
 const controlledVisuals = new WeakSet<THREE.Object3D>();
 
@@ -422,42 +422,6 @@ function bindVisualClips(
     }
   }
   return result;
-}
-
-function makeLocomotionInPlace(
-  clip: THREE.AnimationClip,
-  root: THREE.Object3D,
-  hipsBone?: THREE.Object3D | null,
-): THREE.AnimationClip {
-  let copy: THREE.AnimationClip | undefined;
-  for (const [index, track] of clip.tracks.entries()) {
-    const { nodeName, objectName, propertyName } = THREE.PropertyBinding.parseTrackName(track.name);
-    if (objectName || propertyName !== "position") continue;
-    const node = THREE.PropertyBinding.findNode(root, nodeName);
-    if (!(node instanceof THREE.Object3D) || (node !== root && node !== hipsBone && !ROOT_MOTION_NODE_RE.test(node.name))) continue;
-    // GLTFLoader marks its custom factory, which isn't part of the public KeyframeTrack type.
-    const factory = "createInterpolant" in track ? track.createInterpolant : undefined;
-    const cubic = typeof factory === "function" && "isInterpolantFactoryMethodGLTFCubicSpline" in factory &&
-      factory.isInterpolantFactoryMethodGLTFCubicSpline === true;
-    const stride = cubic ? 9 : 3;
-    if (track.getValueSize() !== stride || track.times.length < 2) continue;
-    const first = cubic ? 3 : 0;
-    const x = track.values[first]!;
-    const z = track.values[first + 2]!;
-    if (!track.times.some((_, i) => Math.abs(track.values[i * stride + first]! - x) > 0.05 ||
-        Math.abs(track.values[i * stride + first + 2]! - z) > 0.05)) continue;
-
-    copy ??= clip.clone();
-    const values = copy.tracks[index]!.values;
-    for (let i = 0; i < values.length; i += stride) {
-      values[i + first] = x;
-      values[i + first + 2] = z;
-      if (cubic) {
-        values[i] = values[i + 2] = values[i + 6] = values[i + 8] = 0;
-      }
-    }
-  }
-  return copy ?? clip;
 }
 
 function sanitizeTiming(
@@ -779,13 +743,21 @@ export function createCharacterAnimationController(
     for (const [slot, clipName] of Object.entries(clipBindings)) {
       if (clipName) graphClipMap[slot] = clipName;
     }
-    const locomotionClips = new Set([clipBindings.move, clipBindings.run]);
-    const hipsBone = rigState.bones.get("hips") ?? null;
-    const preparedClips = stripLocomotionRootMotion
-      ? boundClips.map((clip) => locomotionClips.has(clip.name) ? makeLocomotionInPlace(clip, mixerRoot, hipsBone) : clip)
-      : boundClips;
-    graph = preparedClips.length > 0
-      ? createActorAnimationGraph(mixerRoot, preparedClips, {
+    if (stripLocomotionRootMotion) {
+      for (const name of new Set([clipBindings.move, clipBindings.run])) {
+        const clip = boundClips.find((candidate) => candidate.name === name);
+        if (!clip) continue;
+        const locked = makeLocomotionInPlace(clip, mixerRoot, rigState.bones.get("hips"));
+        if (locked === clip) continue;
+        // A single source can also back an attack. Only locomotion slots use the private copy.
+        locked.name = locked.uuid;
+        boundClips.push(locked);
+        if (clipBindings.move === name) graphClipMap.move = locked.name;
+        if (clipBindings.run === name) graphClipMap.run = locked.name;
+      }
+    }
+    graph = boundClips.length > 0
+      ? createActorAnimationGraph(mixerRoot, boundClips, {
           clipMap: graphClipMap,
           initialState: null,
           defaultFadeSec,

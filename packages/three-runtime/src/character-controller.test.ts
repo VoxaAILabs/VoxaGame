@@ -637,3 +637,216 @@ describe("createCharacterAnimationController", () => {
     fighter.dispose();
   });
 });
+
+describe("actor-space locomotion root motion", () => {
+  function makeRig(angle: number, scale = 1) {
+    const armature = new THREE.Group();
+    armature.name = "Armature";
+    armature.rotation.x = THREE.MathUtils.degToRad(angle);
+    armature.scale.setScalar(scale);
+    const hips = new THREE.Bone();
+    hips.name = "mixamorigHips";
+    armature.add(hips);
+    const local = (y: number, z: number) => new THREE.Vector3(0, y, z)
+      .applyQuaternion(armature.quaternion.clone().invert()).divideScalar(scale).toArray();
+    const run = (travel: number) => new THREE.AnimationClip("Run", 1, [
+      new THREE.VectorKeyframeTrack("mixamorigHips.position", [0, 0.5, 1], [
+        ...local(0.9, 0), ...local(1.05, travel), ...local(0.9, 2 * travel),
+      ]),
+    ]);
+    return { armature, hips, run };
+  }
+
+  function expectPose(actor: THREE.Object3D, hips: THREE.Object3D, x: number, y: number, z: number) {
+    const position = actor.worldToLocal(hips.getWorldPosition(new THREE.Vector3()));
+    expect(Math.hypot(position.x - x, position.z - z)).toBeLessThan(0.001);
+    expect(Math.abs(position.y - y)).toBeLessThan(0.001);
+  }
+
+  it.each([
+    { angle: 0, scale: 1 },
+    { angle: -90, scale: 1 },
+    { angle: 90, scale: 1 },
+    { angle: -90, scale: 0.01 },
+  ])("preserves in-place and traveling runs at keys and midpoints (X=$angle, scale=$scale)", ({ angle, scale }) => {
+    for (const travel of [0, 1.8]) {
+      const { armature, hips, run } = makeRig(angle, scale);
+      const actor = new THREE.Group();
+      actor.position.set(2, 4, -3);
+      actor.rotation.set(0.4, -0.3, 0.2);
+      actor.scale.set(1.2, 0.8, 1);
+      const fighter = createCharacterAnimationController({
+        visualRoot: armature, simulationRoot: actor, clips: [run(travel)], strictClipBinding: true,
+      });
+      fighter.setLocomotion({ speed: 5 });
+      for (let tick = 0; tick <= 12; tick++) {
+        actor.rotation.y += 0.1;
+        const diag = fighter.stepFixed({ tick, dt: tick === 0 ? 0 : 0.25 });
+        expect(diag.activeClipName).toBe("Run");
+        expectPose(actor, hips, 0, [0.9, 0.975, 1.05, 0.975][tick % 4]!, 0);
+      }
+      fighter.dispose();
+    }
+  });
+
+  it.each([0.04, 0.05])("applies the 5 cm travel threshold in actor units to a %s m move", (travel) => {
+    const { armature, hips, run } = makeRig(-90, 0.01);
+    const root = new THREE.Group();
+    root.add(armature);
+    const clip = run(travel / 2);
+    clip.name = "Walk";
+    const fighter = createCharacterAnimationController({ visualRoot: root, clips: [clip], strictClipBinding: true });
+    fighter.setLocomotion({ speed: 1 });
+    expect(fighter.stepFixed({ tick: 0, dt: 0.5 }).activeState).toBe("move");
+    expectPose(root, hips, 0, 1.05, travel < 0.05 ? travel / 2 : 0);
+    fighter.dispose();
+  });
+
+  it("preserves the first key and reprojects the original clip after rebinding a nested rig", () => {
+    const { armature, hips } = makeRig(-90);
+    const track = new THREE.VectorKeyframeTrack("mixamorigHips.position", [0, 0.5, 1], [
+      0.4, -0.2, 0.9, 0.6, -2, 1.05, 0.8, -3.8, 0.9,
+    ]);
+    const clip = new THREE.AnimationClip("Run", 1, [track]);
+    const original = track.values.slice();
+    const actor = new THREE.Group();
+    const fighter = createCharacterAnimationController({
+      visualRoot: armature, simulationRoot: actor, clips: [clip], strictClipBinding: true,
+    });
+    fighter.setLocomotion({ speed: 5 });
+    fighter.stepFixed({ tick: 0, dt: 0.5 });
+    expectPose(actor, hips, 0.4, 1.05, 0.2);
+
+    const next = makeRig(0);
+    next.armature.matrixAutoUpdate = false;
+    next.armature.matrix.makeRotationX(THREE.MathUtils.degToRad(35));
+    const wrapper = new THREE.Group();
+    wrapper.rotation.set(-0.5, 0.6, 0.3);
+    wrapper.position.set(1, 2, 3);
+    wrapper.add(next.armature);
+    fighter.rebindVisual(wrapper, { clips: [clip] });
+    const key = (offset: number) => next.armature.localToWorld(new THREE.Vector3().fromArray(original, offset));
+    const first = key(0);
+    expectPose(actor, next.hips, first.x, first.y, first.z);
+    fighter.stepFixed({ tick: 1, dt: 0.5 });
+    expectPose(actor, next.hips, first.x, key(3).y, first.z);
+    expect(clip.tracks[0]).toBe(track);
+    expect(track.values).toEqual(original);
+    fighter.dispose();
+  });
+
+  it.each([
+    { travel: 1.8, tangent: 2, bob: true, lock: true },
+    { travel: 0, tangent: 2, bob: true, lock: true },
+    { travel: 0, tangent: 2, bob: false, lock: true },
+    { travel: 0, tangent: 0.6, bob: true, lock: false },
+  ])("filters glTF CUBICSPLINE travel=$travel, tangent=$tangent, bob=$bob", async ({ travel, tangent, bob, lock }) => {
+    // Equal horizontal tangents cancel exactly at the midpoint, but not at the quarter points.
+    const times = new Float32Array([0, 0.5, 1]);
+    const values = new Float32Array([
+      0, 0, 0,                    0.4, -0.2, 0.9,                        0, tangent, bob ? 0.8 : 0,
+      0, tangent, bob ? -0.4 : 0, 0.4, -0.2 - travel, bob ? 1.05 : 0.9, 0, 0, 0,
+      0, 0, 0,                    0.4, -0.2, 0.9,                        0, 0, 0,
+    ]);
+    // Use GLTFLoader's actual interpolant, supplying just the two buffer views in memory.
+    const loader = new GLTFLoader().register(() => ({
+      name: "InMemoryAnimation",
+      loadBufferView: async (i) => i === 0 ? times.buffer : values.buffer,
+    }));
+    const gltf = await loader.parseAsync(JSON.stringify({
+      asset: { version: "2.0" },
+      scenes: [{ nodes: [0] }],
+      nodes: [{ name: "mixamorigHips" }],
+      buffers: [{ byteLength: times.byteLength + values.byteLength }],
+      bufferViews: [
+        { buffer: 0, byteLength: times.byteLength },
+        { buffer: 0, byteOffset: times.byteLength, byteLength: values.byteLength },
+      ],
+      accessors: [
+        { bufferView: 0, componentType: 5126, type: "SCALAR", count: 3, min: [0], max: [1] },
+        { bufferView: 1, componentType: 5126, type: "VEC3", count: 9 },
+      ],
+      animations: [{
+        name: "Run",
+        samplers: [{ input: 0, output: 1, interpolation: "CUBICSPLINE" }],
+        channels: [{ sampler: 0, target: { node: 0, path: "translation" } }],
+      }],
+    }), "");
+    const original = values.slice();
+    const { armature, hips } = makeRig(-90);
+    const actor = new THREE.Group();
+    armature.position.set(1, 2, 3);
+    const fighter = createCharacterAnimationController({
+      visualRoot: armature, simulationRoot: actor, clips: gltf.animations, strictClipBinding: true,
+    });
+    fighter.setLocomotion({ speed: 5 });
+    fighter.stepFixed({ tick: 0, dt: 0 });
+    expectPose(actor, hips, 1.4, 2.9, 3.2);
+    fighter.stepFixed({ tick: 1, dt: 0.125 });
+    // For the half-second segment, the Hermite weights at u=1/4 are 54, 9, 10, -3 over 64.
+    expectPose(actor, hips, 1.4, bob ? 2.9890625 : 2.9, lock ? 3.2 : 3.2 - 0.046875 * tangent);
+    fighter.stepFixed({ tick: 2, dt: 0.125 });
+    expectPose(actor, hips, 1.4, bob ? 3.05 : 2.9, 3.2);
+    fighter.stepFixed({ tick: 3, dt: 0.25 });
+    expectPose(actor, hips, 1.4, bob ? 3.05 : 2.9, 3.2);
+    expect(gltf.animations[0]!.tracks[0]!.values).toEqual(original);
+    fighter.dispose();
+  });
+
+  it.each(["animated", "singular", "nonuniform"])("keeps the local-axis fallback for %s parents", (kind) => {
+    const { armature, hips } = makeRig(-90);
+    if (kind === "singular") armature.scale.setScalar(0);
+    if (kind === "nonuniform") armature.scale.set(1, 2, 1);
+    const clip = new THREE.AnimationClip("Run", 1, [
+      new THREE.VectorKeyframeTrack("mixamorigHips.position", [0, 1], [1, 2, 3, 4, 5, 6]),
+    ]);
+    if (kind === "animated") {
+      clip.tracks.push(new THREE.QuaternionKeyframeTrack(
+        `${armature.uuid}.quaternion`, [0, 1], [...armature.quaternion.toArray(), 0, 0, 0, 1],
+      ));
+    }
+    const fighter = createCharacterAnimationController({
+      visualRoot: armature, simulationRoot: new THREE.Group(), clips: [clip], strictClipBinding: true,
+    });
+    fighter.setLocomotion({ speed: 5 });
+    fighter.stepFixed({ tick: 0, dt: 0.5 });
+    expect(hips.position.toArray()).toEqual([1, 3.5, 3]);
+    fighter.dispose();
+  });
+
+  it("respects the explicit opt-out on a rotated armature", () => {
+    const { armature, hips, run } = makeRig(-90);
+    const actor = new THREE.Group();
+    const fighter = createCharacterAnimationController({
+      simulationRoot: actor, visualRoot: armature, clips: [run(1.8)], strictClipBinding: true,
+      stripLocomotionRootMotion: false,
+    });
+    fighter.setLocomotion({ speed: 5 });
+    fighter.stepFixed({ tick: 0, dt: 0.5 });
+    expectPose(actor, hips, 0, 1.05, 1.8);
+    fighter.dispose();
+  });
+
+  it("leaves limb motion and attack travel intact even when the attack shares the run clip", () => {
+    const { armature, hips, run } = makeRig(-90);
+    const hand = new THREE.Bone();
+    hand.name = "hand_r";
+    hips.add(hand);
+    const clip = run(1.8);
+    clip.tracks.push(makeTrack("hand_r", [0, 1], [0, 0.8]));
+    const actor = new THREE.Group();
+    const fighter = createCharacterAnimationController({
+      simulationRoot: actor, visualRoot: armature, clips: [clip], strictClipBinding: true,
+      clipMap: { light: clip.name }, defaultFadeSec: 0,
+    });
+    fighter.setLocomotion({ speed: 5 });
+    fighter.stepFixed({ tick: 0, dt: 0.5 });
+    expectPose(actor, hips, 0, 1.05, 0);
+    expect(hand.position.x).toBeCloseTo(0.4);
+    expect(fighter.playAction({ kind: "light" })).toBe(true);
+    expect(fighter.stepFixed({ tick: 8, dt: 0.1 }).activeState).toBe("light");
+    expectPose(actor, hips, 0, 1.05, 1.8);
+    expect(hand.position.x).toBeCloseTo(0.4);
+    fighter.dispose();
+  });
+});
