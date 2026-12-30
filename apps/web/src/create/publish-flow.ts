@@ -1,4 +1,4 @@
-import { PublishSchema, type Publish, type Published } from "@pressmake/cloud-contract";
+import { PublishSchema, WEB_STUDIO_ROUTES, type Publish, type Published } from "@pressmake/cloud-contract";
 import {
   publicationTarget,
   StudioTransportError,
@@ -88,6 +88,26 @@ export function publishFlow(
   const replace = button(doc, "", () => input.click(), "vs-link-btn"),
     close = button(doc, "", () => closeDialog(dialog), "vs-close");
   const confirm = button(doc, "", () => void submit(), "vs-primary", "publish-confirm-btn");
+  const remixRow = node(doc, "label", "vs-publish-remix");
+  const remixLabel = node(doc, "span");
+  const remixHint = node(doc, "small");
+  const remix = node(doc, "input");
+  remix.type = "checkbox";
+  remix.setAttribute("role", "switch");
+  remix.setAttribute("data-testid", "publish-allow-remix");
+  remix.setAttribute("aria-describedby", "publish-remix-hint");
+  remixHint.id = "publish-remix-hint";
+  const remixCopy = node(doc, "span");
+  remixCopy.appendChild(remixLabel);
+  remixCopy.appendChild(remixHint);
+  remixRow.appendChild(remixCopy);
+  remixRow.appendChild(remix);
+  const optedOut = new Set<string>();
+  remix.addEventListener("change", () => {
+    if (!target || remix.disabled) return;
+    if (remix.checked) optedOut.delete(target.projectId);
+    else optedOut.add(target.projectId);
+  });
   const build = button(
     doc,
     "",
@@ -165,6 +185,7 @@ export function publishFlow(
     charge,
     shareRow,
     feed,
+    remixRow,
     build,
     confirm,
   ])
@@ -172,6 +193,7 @@ export function publishFlow(
   visible(input, false);
   let buildRevision: number | null = null;
   let target: ReturnType<typeof publicationTarget> = null,
+    remixEligible: boolean | null = false,
     busy = false,
     disposed = false,
     manual = false,
@@ -186,6 +208,25 @@ export function publishFlow(
     result: Published | undefined,
     phase: CreateMessageKey = "publish.description";
   const win = doc.defaultView;
+  async function checkRemix(current: NonNullable<typeof target>, signal: AbortSignal) {
+    remixEligible = null;
+    let eligible = false, defaultOn = false;
+    try {
+      const path = WEB_STUDIO_ROUTES.studioApi + "/projects/" + encodeURIComponent(current.projectId);
+      const response = await win?.fetch(path + "/publish?buildId=" + encodeURIComponent(current.buildId), {
+        credentials: "same-origin", cache: "no-store", signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]),
+      });
+      const body = response?.ok && await response.json();
+      eligible = body?.ok === true && body.data?.eligible === true;
+      defaultOn = eligible && body.data.defaultOn === true;
+    } catch {
+      // A missing permission check must never grant access or block sharing.
+    }
+    if (disposed || target !== current || signal.aborted) return;
+    remixEligible = eligible;
+    remix.checked = defaultOn && !optedOut.has(current.projectId);
+    update();
+  }
   function clear() {
     clearTimeout(copyTimer);
     copyState = "publish.copy";
@@ -250,8 +291,13 @@ export function publishFlow(
       share.textContent = link;
     }
     feed.textContent = t("publish.openFeed");
+    remixLabel.textContent = t("publish.remix");
+    remix.setAttribute("aria-label", remixLabel.textContent);
+    remixHint.textContent = t("publish.remixHint");
+    remix.disabled = busy || !!intent || !remixEligible;
+    visible(remixRow, !!target && !!remixEligible && !result && !diagnostic);
     confirm.textContent = intent ? t("publish.resume") : t("publish.action", { rev: rev ?? "–" });
-    confirm.disabled = busy || (!!session && (!matches() || (!intent && !upload)));
+    confirm.disabled = busy || remixEligible === null || (!!session && (!matches() || (!intent && !upload)));
     visible(confirm, !!rev && !result && !diagnostic && (!session || !!target));
     visible(fix, !!diagnostic);
     visible(charge, !!diagnostic);
@@ -301,6 +347,8 @@ export function publishFlow(
     ++epoch;
     clear();
     target = publicationTarget(s);
+    remixEligible = false;
+    remix.checked = false;
     intent = undefined;
     result = undefined;
     diagnostic = "";
@@ -328,16 +376,21 @@ export function publishFlow(
           recovered.data.ifMetadataVersion === lockedVersion
         ) {
           intent = recovered.data;
+          remixEligible = remix.checked = intent.allowRemix === true;
           phase = "publish.resume";
         }
       } catch {}
-      if (!intent) void prepare();
+      if (!intent) {
+        void checkRemix(target, session.signal);
+        void prepare();
+      }
     }
     update();
     showDialog(dialog);
   }
   async function submit() {
-    if (busy || disposed) return;
+    if (busy || disposed || remixEligible === null) return;
+    const allowRemix = remixEligible && remix.checked;
     busy = true;
     phase = "publish.check";
     update();
@@ -379,7 +432,7 @@ export function publishFlow(
           ifMetadataVersion: lockedVersion,
           expectedLatestReleaseId: lockedRelease,
           repairPolicy: "ask",
-          allowRemix: false,
+          allowRemix,
         });
         store();
       }
@@ -420,6 +473,12 @@ export function publishFlow(
     } catch (e) {
       phase = "publish.failed";
       if (e instanceof StudioTransportError) {
+        if (e.code === "REMIX_REVOKED") {
+          phase = "publish.remixRevoked";
+          remixEligible = remix.checked = false;
+          intent = undefined;
+          store();
+        }
         if (e.code === "REVIEW_PENDING") phase = "publish.review";
         if (e.status === 409) phase = "publish.conflict";
         if (e.details?.action === "top_up") phase = "publish.budget";

@@ -3,6 +3,7 @@ import { sha256Hex } from "../auth/pkce.js";
 import type { CloudWorkerEnv } from "../env.js";
 import { featureRequest } from "../feature-routes.js";
 import { jsonFail, jsonOk, readJsonBody } from "../http-utils.js";
+import { approvedLicense, remixSource } from "../play/remix.js";
 import { handleCommitPublishSession, handleCreatePublishSession } from "../services/publish-service.js";
 import { build, buildFileKey, sealedPlay, validateManagedPublish } from "./builds.js";
 import { id, parse, requireStudio, sql, StudioError, type StudioContext } from "./core.js";
@@ -27,6 +28,22 @@ async function execute(params: ParametersForPublish, projectKey: string | undefi
   if (auth.kind !== "authenticated") return jsonFail("UNAUTHORIZED", "Sign in to Studio");
   const ctx: StudioContext = { ...req, adapters, ownerId: auth.session.user.id };
   if (ownerMismatch(req.request, ctx.ownerId)) return studioFailure(new StudioError("PROJECT_FORBIDDEN", 403));
+  if (req.request.method === "GET") {
+    try {
+      const b = await build(ctx, id(req.url.searchParams.get("buildId")));
+      requireStudio(b.projectId === projectKey, "PROJECT_FORBIDDEN", 404);
+      const eligible = b.kind === "formal" && b.status === "verified" && b.policyVersion === params.env.STUDIO_POLICY_VERSION &&
+        !await staticProject(ctx, params.env, projectKey) && !!await approvedLicense(ctx, b.sourceManifestDigest);
+      if (!eligible) return jsonOk({eligible: false, defaultOn: false});
+      // Only a new publication or a still-live grant defaults to sharing a copy.
+      const previous = await sql(ctx, `SELECT release_id FROM releases WHERE author_id=? AND project_key=?
+        AND is_project_latest=1`, ctx.ownerId, projectKey).first<string>("release_id");
+      return jsonOk({eligible, defaultOn: !previous || !!await remixSource(ctx, previous)});
+    } catch (error) {
+      if (error instanceof StudioError) return studioFailure(error);
+      return studioFailure(new StudioError("CHECK_UNAVAILABLE", 503));
+    }
+  }
   const body = await readJsonBody(req.request);
   if (!body.ok) return body.response;
   let replayKey: string | undefined;
@@ -69,6 +86,7 @@ async function execute(params: ParametersForPublish, projectKey: string | undefi
     const binding = { ...b, projectId, revision, checkId: boot?.checkId ?? null,
       ...(staticId ? {staticAttestationId: staticId} : {}) };
     const { manifest, remixedFromReleaseId } = await validateManagedPublish(ctx, binding);
+    if (remixedFromReleaseId) requireStudio(await remixSource(ctx, remixedFromReleaseId), "REMIX_REVOKED", 403);
     const play = await sealedPlay(ctx, b);
     requireStudio(!scanTextForSecrets(JSON.stringify(play)).length);
     const bytes = (file: (typeof manifest.files)[number]) =>
@@ -98,12 +116,8 @@ async function execute(params: ParametersForPublish, projectKey: string | undefi
     requireStudio(!staticId || !input.allowRemix, "REMIX_REVOKED", 403);
     // Opt-in never grants access to the private tenant tree. A separate
     // catalog reviewer must have approved this exact snapshot and license.
-    const license =
-      input.allowRemix === true
-        ? await (await ctx.objects.get("studio/approved/" + b.sourceManifestDigest))?.text()
-        : null;
-    if (input.allowRemix === true)
-      requireStudio(license && /^[a-zA-Z0-9_-]{1,80}$/.test(license), "REMIX_REVOKED", 403);
+    const license = input.allowRemix === true ? await approvedLicense(ctx, b.sourceManifestDigest) : null;
+    if (input.allowRemix === true) requireStudio(license, "REMIX_REVOKED", 403);
     const managed = {
       buildId: b.buildId,
       checkId: binding.checkId,
@@ -235,8 +249,8 @@ async function execute(params: ParametersForPublish, projectKey: string | undefi
       revalidateStudio: async () => {
         if (staticId) await staticProof(ctx, req.config, b, staticId);
         else requireStudio(boot && await latestReceipt(ctx, params.env, b, "boot", boot.checkId), "CHECK_REQUIRED", 403);
-        if (license) requireStudio((await (await ctx.objects.get("studio/approved/" + b.sourceManifestDigest))?.text())
-          === license, "REMIX_REVOKED", 403);
+        if (license) requireStudio(await approvedLicense(ctx, b.sourceManifestDigest) === license, "REMIX_REVOKED", 403);
+        if (remixedFromReleaseId) requireStudio(await remixSource(ctx, remixedFromReleaseId), "REMIX_REVOKED", 403);
         await validateManagedPublish(ctx, binding);
       },
     });

@@ -12,6 +12,7 @@ import { checkerTrust } from "../studio/receipts.js";
 import { eligible, candidateKey, intact } from "../play/catalog.js";
 import { resolveProfile, type Device } from "../play/authority.js";
 import { handlePlayPortal } from "../play/index.js";
+import { remixSource } from "../play/remix.js";
 import { handleCreatePortal, handlePreviewMount } from "../studio/index.js";
 import {
   WEB_STUDIO_ROUTES,
@@ -381,6 +382,29 @@ async function supportsDirectPlay(
   return false;
 }
 
+async function shareOptions(params: Parameters<typeof supportsDirectPlay>[0], row: DbReleaseWithAuthorRow) {
+  const ctx = featureRequest({...params, url: new URL(params.request.url)});
+  const { studioEnabled, playFeedEnabled } = params.config;
+  const [verifiedPlay, source, original] = await Promise.all([
+    supportsDirectPlay(params, row),
+    studioEnabled && playFeedEnabled && row.channel === "signed" && row.allow_remix === 1
+      ? remixSource(ctx, row.release_id).catch(() => null) : null,
+    row.remixed_from_release_id && row.remixed_from_title
+      ? ctx.repository.prepare(`SELECT r.revision_number FROM releases r
+          JOIN users u ON u.id=r.author_id AND u.suspended_at IS NULL
+          LEFT JOIN projects p ON p.author_id=r.author_id AND p.project_key=r.project_key
+          WHERE r.release_id=? AND r.status='active' AND r.visibility='public' AND r.assets_purged=0
+          AND (r.project_key IS NULL OR (p.status='active' AND p.visibility='public'))`)
+          .bind(row.remixed_from_release_id).first<{ revision_number: number | null }>().catch(() => null) : null,
+  ]);
+  return {
+    verifiedPlay,
+    canRemix: !!source,
+    desktopRemix: row.channel === "legacy" && row.visibility === "public" && row.allow_remix === 1,
+    ...(original ? { sourceVersion: original.revision_number ?? 1 } : {}),
+  };
+}
+
 async function handlePlayShellPage(params: {
   readonly request: Request;
   readonly method: string;
@@ -491,7 +515,7 @@ async function handlePlayShellPage(params: {
     ? (await repo.getActiveVersionCounts(viewer.id, [row.release_id])).get(row.release_id)
     : undefined;
   const html = renderPlayShellHtml({
-    verifiedPlay: await supportsDirectPlay(params, row),
+    ...await shareOptions(params, row),
     release,
     activeVersionCount,
     english,
@@ -636,7 +660,7 @@ async function handleProjectPlayShellPage(params: {
     ? (await repo.getActiveVersionCounts(viewer.id, [row.release_id])).get(row.release_id)
     : undefined;
   const html = renderPlayShellHtml({
-    verifiedPlay: await supportsDirectPlay(params, row),
+    ...await shareOptions(params, row),
     release,
     activeVersionCount,
     english,

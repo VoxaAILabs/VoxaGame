@@ -752,7 +752,8 @@ const SHARED_STYLES = BASE_STYLES + `
   transition:background 150ms ease,color 150ms ease;
 }
 .pm-back-link:hover{background:rgba(255,255,255,0.06);color:#fff}
-.pm-play-heading{
+.pm-play-heading{min-width:0}
+.pm-title-row{
   display:flex;
   align-items:baseline;
   gap:9px;
@@ -815,7 +816,7 @@ const SHARED_STYLES = BASE_STYLES + `
 .pm-play-act.pm-like-btn.is-liked{background:rgba(255,69,58,0.14);color:var(--c-rose)}
 .pm-play-act.pm-unpublish{background:transparent;color:var(--c-text-2)}
 .pm-play-act.pm-unpublish:hover{background:rgba(255,69,58,0.12);color:#FF7B73}
-.pm-play-act.pm-play-report{background:transparent;color:var(--c-text-3)}
+.pm-play-act.pm-play-report{background:transparent;color:var(--c-text-2)}
 .pm-play-act.pm-play-report:hover{background:rgba(255,69,58,0.12);color:#FF7B73}
 
 .pm-play-main{
@@ -912,7 +913,6 @@ const SHARED_STYLES = BASE_STYLES + `
   color:var(--c-text-3);
   font-variant-numeric:tabular-nums;
 }
-.pm-cinema-release-id code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;color:rgba(255,255,255,0.46)}
 .pm-rev-pill{
   display:inline-flex;
   align-items:center;
@@ -947,28 +947,6 @@ const SHARED_STYLES = BASE_STYLES + `
   border-radius:50%;
   background:var(--c-green);
   flex-shrink:0;
-}
-.pm-attribution-bar{
-  display:inline-flex;
-  align-items:center;
-  gap:6px;
-  max-width:100%;
-  padding:5px 10px;
-  border-radius:8px;
-  background:rgba(255,255,255,0.04);
-  color:var(--c-text-2);
-  font-size:12px;
-  line-height:1.4;
-  transition:background 150ms ease,color 150ms ease;
-}
-.pm-attribution-bar:hover{
-  background:rgba(255,255,255,0.08);
-  color:var(--c-text);
-}
-.pm-attribution-text{
-  white-space:nowrap;
-  overflow:hidden;
-  text-overflow:ellipsis;
 }
 .pm-card-sub{
   margin-top:4px;
@@ -1133,7 +1111,9 @@ dialog.pm-modal::backdrop{background:rgba(5,6,9,0.72);backdrop-filter:blur(12px)
   box-shadow:inset 0 0 0 1px rgba(255,69,58,0.32);
   color:#FF9C96;
 }
+`;
 
+const AUTH_AND_EMPTY_STYLES = `
 .pm-auth-card{
   max-width:440px;
   margin:56px auto;
@@ -1173,7 +1153,9 @@ dialog.pm-modal::backdrop{background:rgba(5,6,9,0.72);backdrop-filter:blur(12px)
 .pm-empty h2{margin:0;color:var(--c-text);font-size:16px;font-weight:600;letter-spacing:-0.015em}
 .pm-empty p{margin:0;max-width:420px;color:var(--c-text-2);font-size:13.5px;line-height:1.55}
 .pm-empty-actions{display:flex;gap:10px;flex-wrap:wrap;justify-content:center;margin-top:8px}
+`;
 
+const TOAST_STYLES = `
 .pm-toast{
   position:fixed;
   left:50%;
@@ -1197,6 +1179,31 @@ dialog.pm-modal::backdrop{background:rgba(5,6,9,0.72);backdrop-filter:blur(12px)
 `;
 
 const PLAY_SHELL_STYLES = `
+@media(min-width:821px){
+  .pm-play-nav:has(.pm-remix-action,.pm-attribution-bar) .pm-play-nav-in{height:54px}
+}
+.pm-page-play{--c-text-2:#b0b2bc;--c-text-3:#a3a5af}
+.pm-play-nav:has(.pm-remix-action){position:relative;border:0;box-shadow:inset 0 -1px var(--c-line)}
+.pm-play-nav:has(.pm-remix-action,.pm-attribution-bar) .pm-play-by{color:#a9abb2;flex-shrink:1}
+.pm-attribution-bar{
+  display:flex;align-items:center;gap:4px;max-width:100%;width:fit-content;
+  color:#bec1cb;font-size:12px;line-height:1.5;
+}
+.pm-attribution-bar:hover{color:white;text-decoration:underline}
+.pm-attribution-text,.pm-source-author{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pm-source-author{flex-shrink:3}
+.pm-remix-action{
+  display:inline-flex;align-items:center;justify-content:center;gap:6px;
+  height:30px;padding:0 12px;border-radius:999px;background:#f5f5f7;color:#111216;
+  font-size:13px;font-weight:600;white-space:nowrap;touch-action:manipulation;
+}
+.pm-remix-action:hover{background:#dedee3}
+.pm-remix-action:focus-visible{outline:3px solid #75baff;outline-offset:3px}
+@media(max-width:1120px){
+  .pm-play-actions:has(.pm-remix-action) :is(.pm-play-reload,.pm-play-report,.pm-unpublish){display:none}
+  .pm-play-actions:has(.pm-remix-action) .pm-play-more-btn{display:inline-flex}
+  .pm-source-author,.pm-play-nav:has(.pm-remix-action) .pm-play-by{display:none}
+}
 .pm-reveal{
   position:absolute;inset:0;isolation:isolate;z-index:1;
   display:flex;flex-direction:column;justify-content:flex-end;align-items:flex-start;
@@ -1351,6 +1358,7 @@ body.pm-fs-open{position:fixed;inset:0;overflow:hidden;overscroll-behavior:none}
     gap:4px;
   }
   .pm-play-stat{height:44px;padding:0 4px}
+  .pm-remix-action{height:44px;padding:0 14px;font-size:14px}
   .pm-back-link,.pm-signin-btn,.pm-play-act,.pm-play-act.pm-like-btn{
     min-width:44px;
     min-height:44px;
@@ -1382,7 +1390,7 @@ body.pm-fs-open{position:fixed;inset:0;overflow:hidden;overscroll-behavior:none}
   .pm-cinema-creator{flex-wrap:wrap}
   .pm-cinema-meta-right{align-items:flex-start;max-width:100%;min-width:0}
   .pm-quiet-tags,.pm-cinema-links{justify-content:flex-start}
-  .pm-quiet-tag,.pm-inline-copy,.pm-attribution-bar,.pm-stable-slug-link{
+  .pm-quiet-tag,.pm-inline-copy,.pm-stable-slug-link{
     min-height:44px;
     min-width:44px;
     display:inline-flex;
@@ -1400,7 +1408,7 @@ body.pm-fs-open{position:fixed;inset:0;overflow:hidden;overscroll-behavior:none}
     max-width:calc(100% - 24px - env(safe-area-inset-left) - env(safe-area-inset-right));
   }
 
-  /* Compact single-row mobile portrait top bar (~50px) */
+  /* Compact single-row mobile portrait top bar */
   @media (max-width:640px) and (orientation:portrait){
     .pm-play-nav-in{
       display:flex;
@@ -1417,6 +1425,10 @@ body.pm-fs-open{position:fixed;inset:0;overflow:hidden;overscroll-behavior:none}
     .pm-play-fs-btn,.pm-play-more-btn,.pm-play-act.pm-unpublish{padding:0}
     .pm-play-act.pm-unpublish span{display:none}
     .pm-play-more-btn{display:inline-flex}
+    .pm-play-nav-in:has(.pm-remix-action){padding-block:6px}
+    .pm-play-actions:has(.pm-remix-action){gap:8px}
+    .pm-play-actions:has(.pm-remix-action) :is(.pm-like-btn,.pm-play-fs-btn){display:none}
+    .pm-play-nav:has(.pm-remix-action) .pm-play-left{min-width:0;flex:1}
   }
 
   /* Immersive mobile landscape: collapse top nav to reclaim 100% viewport height */
@@ -1487,7 +1499,7 @@ body.pm-fs-open{position:fixed;inset:0;overflow:hidden;overscroll-behavior:none}
 
 // Release and project pages use the cinema header instead of the shared navigation.
 export const cinemaCssPath = "/assets/portal-play-v1.css";
-export const cinemaCss = (SHARED_STYLES + PLAY_SHELL_STYLES)
+export const cinemaCss = (SHARED_STYLES + TOAST_STYLES + PLAY_SHELL_STYLES)
   .replace(/\/\*[\s\S]*?\*\//g, "")
   .replace(/([,;{}])\s*\n\s*/g, "$1");
 
@@ -1642,8 +1654,8 @@ function renderLayout(params: {
 
   const community = !params.renderHeader && params.activeNav !== "other";
   const styles = params.playPage
-    ? `<link rel="stylesheet" href="${cinemaCssPath}?v=3">`
-    : `<style>${SHARED_STYLES}${GALLERY_STYLES}</style>${community ? shellStylesheet : ""}`;
+    ? `<link rel="stylesheet" href="${cinemaCssPath}?v=4">`
+    : `<style>${SHARED_STYLES}${AUTH_AND_EMPTY_STYLES}${TOAST_STYLES}${GALLERY_STYLES}</style>${community ? shellStylesheet : ""}`;
   const headerHtml =
     params.renderHeader?.(authControlHtml) ??
     (params.activeNav === "other" ? "" : renderShell("community", english ? "en-US" : "zh-CN", authControlHtml));
@@ -2028,6 +2040,9 @@ export function renderPlayEmbedHtml(params: {
 }
 
 export function renderPlayShellHtml(params: {
+  readonly canRemix?: boolean;
+  readonly desktopRemix?: boolean;
+  readonly sourceVersion?: number;
   readonly verifiedPlay?: boolean;
   readonly english?: boolean;
   readonly activeVersionCount?: number | undefined;
@@ -2057,12 +2072,22 @@ export function renderPlayShellHtml(params: {
       ? `<span class="pm-rev-pill" data-release-revision="v${release.revisionNumber}">v${release.revisionNumber}</span>`
       : "";
   const remixBadgeHtml =
-    release.allowRemix === true
-      ? `<span class="pm-remix-pill" data-allow-remix="true"><span class="pm-remix-dot" aria-hidden="true"></span><span>${english ? "Remixable" : "可改编 · Remix"}</span></span>`
+    params.desktopRemix
+      ? `<span class="pm-remix-pill" data-allow-remix="true"><span class="pm-remix-dot" aria-hidden="true"></span><span>${english ? "Remixable on desktop" : "可在桌面端改编"}</span></span>`
       : "";
+  const remixAction = params.canRemix
+    ? `<a class="pm-remix-action" href="/create?remix=${encodeURIComponent(release.releaseId)}">
+         <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+           <circle cx="5" cy="4" r="2"/><circle cx="15" cy="4" r="2"/><circle cx="5" cy="16" r="2"/>
+           <path d="M5 6v8m0-1c0-5 10-1 10-7"/>
+         </svg>${english ? "Remix" : "改编同款"}</a>`
+    : "";
   const attributionHtml =
-    release.remixedFromReleaseId && release.remixedFromAuthorHandle && release.remixedFromTitle
-      ? `<a class="pm-attribution-bar" data-remix-attribution="true" href="${escapeHtmlText(CLOUD_API_ROUTES.portalPlay(release.remixedFromReleaseId))}"><span class="pm-attribution-text">${english ? "Remixed from @" : "改编自 @"}${escapeHtmlText(release.remixedFromAuthorHandle)} · ${escapeHtmlText(release.remixedFromTitle)}</span></a>`
+    params.sourceVersion && release.remixedFromReleaseId && release.remixedFromTitle
+      ? `<a class="pm-attribution-bar" data-remix-attribution="true" href="${escapeHtmlText(CLOUD_API_ROUTES.portalPlay(release.remixedFromReleaseId))}">
+           <span class="pm-attribution-text">${english ? "Remixed from" : "改编自"} ${escapeHtmlText(release.remixedFromTitle)} v${params.sourceVersion}</span>
+           ${release.remixedFromAuthorHandle ? `<span class="pm-source-author">· @${escapeHtmlText(release.remixedFromAuthorHandle)}</span>` : ""}
+         </a>`
       : "";
   const stableShareUrl = project?.projectUrl ?? release.projectUrl;
   const stableSlug = project?.slug ?? release.projectSlug;
@@ -2116,9 +2141,12 @@ export function renderPlayShellHtml(params: {
         <a class="pm-back-link" href="/" aria-label="${english ? "Back to Community" : "返回社区"}">${BACK_ARROW_SVG}<span class="pm-back-label">${english ? "Community" : "社区"}</span></a>
         <span class="pm-v-div" aria-hidden="true"></span>
         <div class="pm-play-heading">
-          <h1 class="pm-play-title" title="${escapeHtmlText(release.title)}">${escapeHtmlText(release.title)}</h1>
-          ${revisionBadgeHtml}
-          <span class="pm-play-by">by ${escapeHtmlText(release.author.displayName)} · ${engineLabel}${visibilityNote}</span>
+          <div class="pm-title-row">
+            <h1 class="pm-play-title" title="${escapeHtmlText(release.title)}">${escapeHtmlText(release.title)}</h1>
+            ${revisionBadgeHtml}
+            <span class="pm-play-by">${english ? "by " : ""}${escapeHtmlText(release.author.displayName)} · ${engineLabel}${visibilityNote}</span>
+          </div>
+          ${attributionHtml}
         </div>
       </div>
       <div class="pm-play-actions">
@@ -2129,6 +2157,7 @@ export function renderPlayShellHtml(params: {
         <button class="pm-play-act pm-play-fs-btn" type="button" data-fullscreen-target="pm-game-iframe" aria-controls="pm-play-stage" aria-pressed="false" aria-label="${english ? "Fullscreen" : "全屏"}">${FULLSCREEN_ICON_SVG}<span data-fullscreen-label="true">${english ? "Fullscreen" : "全屏"}</span></button>
         ${owns ? unpublishButton(release, params.activeVersionCount ?? 1, labels, "detail") : ""}
         <button class="pm-play-act pm-play-report" type="button" data-open-report="true">${english ? "Report" : "举报"}</button>
+        ${remixAction}
         <button class="pm-play-act pm-play-more-btn" type="button" data-popover-toggle="pm-play-menu" aria-haspopup="menu" aria-expanded="false" aria-controls="pm-play-menu" aria-label="${english ? "More actions" : "更多操作"}">${MORE_DOTS_SVG}</button>
       </div>
       ${authControlHtml ? `<div class="pm-play-auth">${authControlHtml}</div>` : ""}
@@ -2154,7 +2183,7 @@ export function renderPlayShellHtml(params: {
     <div class="pm-popover pm-play-menu-pop" id="pm-play-menu" role="menu" hidden>
       <div class="pm-pop-head">
         <div class="pm-pop-name">${escapeHtmlText(release.title)}</div>
-        <div class="pm-pop-sub">by ${escapeHtmlText(release.author.displayName)} · ${engineLabel}${visibilityNote}</div>
+        <div class="pm-pop-sub">${english ? "by " : ""}${escapeHtmlText(release.author.displayName)} · ${engineLabel}${visibilityNote}</div>
       </div>
       <a class="pm-pop-item" role="menuitem" href="/">${BACK_ARROW_SVG}<span>${english ? "Back to Community" : "返回社区"}</span></a>
       ${renderLikeButtonHtml({ releaseId: release.releaseId, likeCount, liked, extraClass: "pm-pop-item", label: english ? "Like" : "点赞", english })}
@@ -2226,14 +2255,12 @@ export function renderPlayShellHtml(params: {
             ${revisionBadgeHtml}
             ${remixBadgeHtml}
           </div>
-          ${attributionHtml}
           ${release.description ? `<p class="pm-cinema-desc">${escapeHtmlText(release.description)}</p>` : ""}
         </div>
         <div class="pm-cinema-meta-right">
           ${tagsHtml ? `<div class="pm-quiet-tags">${tagsHtml}</div>` : ""}
           ${stableLinksMetaHtml}
           ${projectTotalsHtml}
-          <span class="pm-cinema-release-id">${english ? "Isolated sandbox" : "隔离沙箱"} · <code>${escapeHtmlText(release.releaseId)}</code></span>
         </div>
       </section>
     </div>

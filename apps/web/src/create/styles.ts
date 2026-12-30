@@ -193,7 +193,18 @@ body{margin:0;background:var(--vs-bg);color:var(--vs-text);font:14px var(--vs-fo
 .vs-dialog .vs-link-btn:hover{text-decoration:underline}
 .vs-dialog .vs-primary:focus-visible,.vs-dialog .vs-close:focus-visible{outline:2px solid var(--vs-muted)}
 .vs-publish img{width:100%;object-fit:cover;aspect-ratio:16/9;display:block;border-radius:10px}
-.vs-publish .vs-primary{width:100%;margin-top:12px}
+.vs-publish .vs-primary{width:100%;margin-top:12px;min-height:44px}
+.vs-publish-remix{display:flex;align-items:center;justify-content:space-between;gap:18px;min-height:44px;padding:10px 0;cursor:pointer;font-weight:600}
+.vs-publish-remix small{margin-top:3px;line-height:1.45;color:color-mix(in srgb,var(--vs-muted) 70%,var(--vs-text))}
+.vs-publish-remix input{appearance:none;flex:none;margin:0;width:46px;height:44px;border:0;background:none;cursor:pointer;padding:8px 0}
+.vs-publish-remix input:before,.vs-publish-remix input:after{content:"";display:block;border-radius:20px}
+.vs-publish-remix input:before{height:28px;background:#717178}
+.vs-publish-remix input:after{width:22px;height:22px;margin:-25px 3px 0;background:white;box-shadow:0 1px 4px #0003}
+.vs-publish-remix input:checked:before{background:#30b75a}
+.vs-publish-remix input:checked:after{transform:translateX(18px)}
+@media(prefers-reduced-motion:no-preference){
+  .vs-publish-remix input:after{transition:transform .16s ease-out}
+}
 @media(max-width:1100px){
   .vs-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
   .vs-left .vs-title-input{max-width:115px}
