@@ -9,6 +9,7 @@ import { runInNewContext } from "node:vm";
 import { gzipSync } from "node:zlib";
 import {
   CLOUD_COOKIE_NAMES,
+  CLOUD_LIMITS,
   CLOUD_UPLOAD_HEADERS,
   validateRemixBundleManifest,
   type CloudApiFailure,
@@ -30,6 +31,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { computePkceS256Challenge, sha256Hex } from "./auth/pkce.js";
 import { verifyTurnstileServerSide } from "./auth/turnstile.js";
 import { resolveCloudConfig, resolveDefaultRuntimeDeps } from "./env.js";
+import { rebuildCommunityFeedSnapshot } from "./services/feed-service.js";
+import { CloudD1Repo, encodeReleaseFeedCursor } from "./storage/d1-repo.js";
+import { CloudR2Store, FEED_SNAPSHOT_R2_KEY } from "./storage/r2-store.js";
 import {
   createTestCloudHarness,
   type TestCloudHarness,
@@ -935,6 +939,180 @@ describe("PressMake Cloud Service (Worker 2A) end-to-end integration", () => {
     expect((await refreshed.json() as CloudCommunityFeedSnapshot).items.map((i) => i.releaseId))
       .not.toContain(pub3.releaseId);
     expect((await h.fetch(`${PORTAL}/g/${pub3.releaseId}`)).headers.get("x-robots-tag")).toBe("noindex, nofollow");
+  });
+
+  describe("community snapshot I/O", () => {
+    const snapshotPath = "/cdn/feed/snapshot.json";
+
+    afterEach(() => vi.restoreAllMocks());
+
+    it.each([
+      { fault: "cache match", cold: false, queries: 0, spy: (h: TestCloudHarness) => vi.spyOn(h.cache, "match") },
+      { fault: "cache put", cold: false, queries: 0, spy: (h: TestCloudHarness) => vi.spyOn(h.cache, "put") },
+      { fault: "R2 get", cold: false, queries: 1, spy: (h: TestCloudHarness) => vi.spyOn(h.bucket, "get") },
+      { fault: "cold R2 put", cold: true, queries: 1, spy: (h: TestCloudHarness) => vi.spyOn(h.bucket, "put") },
+      { fault: "cold purge", cold: true, queries: 1, spy: (h: TestCloudHarness) => vi.spyOn(h.cache, "delete") },
+      { fault: "cold cache put", cold: true, queries: 1, spy: (h: TestCloudHarness) => vi.spyOn(h.cache, "put") },
+    ])("keeps public pages and query bounds on a failed $fault", async ({ fault, cold, queries, spy }) => {
+      const h = makeHarness({
+        envOverrides: { QUOTA_DAILY_PUBLISHES_PER_ACCOUNT: "50", QUOTA_DAILY_PUBLISHES_PER_IP: "50" },
+      });
+      const { accessToken } = await signInDesktopViaEmailOtp(h, "pages@example.com");
+      const releases: CloudPublishedRelease[] = [];
+      for (let i = 0; i <= CLOUD_LIMITS.defaultFeedPageSize; i++) {
+        releases.unshift(await publishSimpleGame(h, { accessToken, title: `Game ${i}` }));
+        h.clock.advanceSeconds(1);
+      }
+      const hidden = await publishSimpleGame(h, { accessToken, visibility: "unlisted", title: "Private preview" });
+      const failure = spy(h).mockRejectedValue(new Error(fault));
+      const query = vi.spyOn(CloudD1Repo.prototype, "queryPublicFeed");
+      const revision = vi.spyOn(CloudD1Repo.prototype, "getCommunityFeedRevision");
+      for (const path of ["/", "/api/v1/feed", snapshotPath, "/api/v1/feed?limit=3"]) {
+        // Force the failing operation on every snapshot route, even after a successful fill.
+        h.cache.store.clear();
+        if (cold) h.bucket.objects.delete(FEED_SNAPSHOT_R2_KEY);
+        failure.mockClear();
+        query.mockClear();
+        revision.mockClear();
+        const direct = path === "/api/v1/feed?limit=3";
+        const limit = direct ? 3 : CLOUD_LIMITS.defaultFeedPageSize;
+        const last = releases[limit - 1]!;
+        const ids = releases.slice(0, limit).map(item => item.releaseId);
+        const cursor = encodeReleaseFeedCursor({ p: last.publishedAt, id: last.releaseId });
+        const response = await h.fetch(PORTAL + path);
+        expect(response.status, path).toBe(200);
+        expect(failure.mock.calls.length > 0, path).toBe(!direct);
+        expect(revision, path).toHaveBeenCalledTimes(direct ? 0 : 2);
+        expect(query, path).toHaveBeenCalledTimes(direct ? 1 : queries);
+        if (query.mock.calls.length) {
+          expect(query.mock.calls[0]![0].limit).toBe(limit);
+        }
+        const body = await response.text();
+        expect(body).not.toContain(hidden.releaseId);
+        expect(body).not.toContain(hidden.title);
+        if (path === "/") {
+          expect(Array.from(body.matchAll(/data-release-id="([^"]+)"/g), match => match[1])).toEqual(ids);
+          expect(body).toContain(`cursor=${encodeURIComponent(cursor)}"`);
+        } else {
+          const page = path === snapshotPath
+            ? JSON.parse(body) as CloudCommunityFeedSnapshot
+            : (JSON.parse(body) as CloudApiSuccess<CloudFeedResponse>).data;
+          expect(page.items.map(item => item.releaseId)).toEqual(ids);
+          expect(page.nextCursor).toBe(cursor);
+          if (path !== snapshotPath) {
+            expect(page).toHaveProperty("source", direct || queries === 1 ? "d1" : "snapshot");
+          }
+        }
+      }
+    });
+
+    it("discards a delayed cache hit if the author unpublishes the release during the read", async () => {
+      const h = makeHarness();
+      const { accessToken } = await signInDesktopViaEmailOtp(h, "withdraw@example.com");
+      const { releaseId } = await publishSimpleGame(h, { accessToken });
+      const url = PORTAL + snapshotPath;
+      await h.fetch(url);
+      const stale = await h.cache.match(url);
+      expect(await stale!.clone().json()).toMatchObject({ items: [{ releaseId }] });
+      let unpublishStatus: number | undefined;
+      vi.spyOn(h.cache, "match").mockImplementationOnce(async () => {
+        const revoked = await h.fetch(`${PORTAL}/api/v1/releases/${releaseId}`, {
+          method: "DELETE",
+          headers: { authorization: `Bearer ${accessToken}` },
+        });
+        unpublishStatus = revoked.status;
+        return stale;
+      });
+      const response = await h.fetch(url);
+      expect(unpublishStatus).toBe(200);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ items: [], nextCursor: null });
+    });
+
+    it.each(["cache", "R2"])("rechecks visibility when a delayed %s fill fails", async layer => {
+      const h = makeHarness();
+      const { accessToken } = await signInDesktopViaEmailOtp(h, "visibility@example.com");
+      const keep = await publishSimpleGame(h, { accessToken, title: "Still visible" });
+      const hide = await publishSimpleGame(h, { accessToken, title: "Withdrawn" });
+      let patchStatus: number | undefined;
+      const unlistDuringFill = async () => {
+        const changed = await h.fetch(`${PORTAL}/api/v1/releases/${hide.releaseId}`, {
+          method: "PATCH",
+          headers: { authorization: `Bearer ${accessToken}` },
+          body: JSON.stringify({ visibility: "unlisted" }),
+        });
+        patchStatus = changed.status;
+        throw new Error("Fill failed after visibility changed");
+      };
+      if (layer === "cache") {
+        vi.spyOn(h.cache, "put").mockImplementationOnce(unlistDuringFill);
+      } else {
+        h.bucket.objects.delete(FEED_SNAPSHOT_R2_KEY);
+        vi.spyOn(h.bucket, "put").mockImplementationOnce(unlistDuringFill);
+      }
+      const response = await h.fetch(`${PORTAL}/api/v1/feed`);
+      expect(patchStatus).toBe(200);
+      expect(response.status).toBe(200);
+      const { data } = await response.json() as CloudApiSuccess<CloudFeedResponse>;
+      expect(data.source).toBe("d1");
+      expect(data.items.map(item => item.releaseId)).toEqual([keep.releaseId]);
+    });
+
+    it("overlays likes and owner counts only after filling public snapshots on an R2 read failure", async () => {
+      const h = makeHarness();
+      const { accessToken } = await signInDesktopViaEmailOtp(h, "owner@example.com");
+      const { releaseId } = await publishSimpleGame(h, { accessToken });
+      const headers = { authorization: `Bearer ${accessToken}` };
+      expect((await h.fetch(`${PORTAL}/api/v1/releases/${releaseId}/like`, { method: "POST", headers })).status).toBe(200);
+      vi.spyOn(h.bucket, "get").mockRejectedValueOnce(new Error("Snapshot unavailable"));
+      const viewer = await h.fetch(`${PORTAL}/api/v1/feed`, { headers });
+      expect(await viewer.json()).toMatchObject({
+        data: { source: "d1", items: [{ releaseId, viewerHasLiked: true, activeVersionCount: 1 }] },
+      });
+
+      const r2 = await h.bucket.get(FEED_SNAPSHOT_R2_KEY);
+      const edge = await h.cache.match(PORTAL + snapshotPath);
+      const shared = await (await h.fetch(PORTAL + snapshotPath, { headers })).json() as CloudCommunityFeedSnapshot;
+      expect(await r2!.json()).toEqual(shared);
+      expect(await edge!.json()).toEqual(shared);
+      expect(shared.items.map(item => item.releaseId)).toEqual([releaseId]);
+      expect(JSON.stringify(shared)).not.toMatch(/"viewerHasLiked"|"viewerLikeAttributedToRelease"|"activeVersionCount"/);
+    });
+
+    it.each(["releases", "sessions"])("propagates D1 failures reading %s", async table => {
+      const h = makeHarness();
+      const { accessToken } = await signInDesktopViaEmailOtp(h, "failure@example.com");
+      await publishSimpleGame(h, { accessToken });
+      h.bucket.objects.delete(FEED_SNAPSHOT_R2_KEY);
+      h.db.sqlite.exec(`ALTER TABLE ${table} RENAME TO unavailable`);
+      const response = await h.fetch(`${PORTAL}/api/v1/feed`, { headers: { authorization: `Bearer ${accessToken}` } });
+      expect(response.status).toBe(500);
+      expect(await response.json()).toMatchObject({ ok: false, error: { code: "INTERNAL_ERROR" } });
+    });
+
+    it("fails closed if the final revision check fails after a failed cache fill", async () => {
+      const h = makeHarness();
+      const { accessToken } = await signInDesktopViaEmailOtp(h, "revision@example.com");
+      await publishSimpleGame(h, { accessToken });
+      vi.spyOn(h.cache, "put").mockImplementationOnce(async () => {
+        h.db.sqlite.exec("DELETE FROM community_feed_revision");
+        throw new Error("Cache unavailable");
+      });
+      const response = await h.fetch(PORTAL + snapshotPath);
+      expect(response.status).toBe(500);
+    });
+
+    it("still rejects failed mutation-side snapshot writes and purges", async () => {
+      const h = makeHarness();
+      const rebuild = () => rebuildCommunityFeedSnapshot({
+        repo: new CloudD1Repo(h.db), r2: new CloudR2Store(h.bucket), cache: h.cache,
+        origins: resolveCloudConfig(h.env).origins, now: h.clock.now(),
+      });
+      vi.spyOn(h.bucket, "put").mockRejectedValueOnce(new Error("Write failed"));
+      await expect(rebuild()).rejects.toThrow("Write failed");
+      vi.spyOn(h.cache, "delete").mockRejectedValueOnce(new Error("Purge failed"));
+      await expect(rebuild()).rejects.toThrow("Purge failed");
+    });
   });
 
   it("handles abuse reports on unlisted/public games, deduplication, auto-hide, admin takedown with cache/R2 purge & audit logs, restore, and author unpublish", async () => {
