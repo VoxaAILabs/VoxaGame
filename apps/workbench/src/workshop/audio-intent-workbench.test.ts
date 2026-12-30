@@ -1,5 +1,9 @@
-import { describe, expect, it, vi } from "vitest";
+import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+import { build } from "esbuild";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { MediaCapabilitiesStatusSchema, type MediaCapabilitiesStatus } from "@pressmake/protocol";
+import type { WorkspaceMediaAssetPreview } from "../types.js";
 import { createAudioWaveformStageController } from "./audio-waveform-stage.js";
 import {
   classifyWorkshopAudioFailure,
@@ -11,6 +15,7 @@ import {
 } from "./media-tasks-and-ai-gen.js";
 import {
   formatAudioStageProvenanceBadge,
+  mediaCacheKey,
   type AssetsWorkshopContext,
   type AssetsWorkshopLocalState,
   type AudioStageItem,
@@ -90,6 +95,10 @@ class FakeElement {
 
   getAttribute(name: string): string | null {
     return this.attributes.get(name) ?? null;
+  }
+
+  querySelector(): null {
+    return null;
   }
 
   appendChild<T extends FakeElement>(child: T): T {
@@ -392,6 +401,7 @@ function makeWorkshopAudioHarness(opts?: {
 
   return {
     controller,
+    reg,
     container,
     localState,
     loadedStageItems,
@@ -421,6 +431,341 @@ function makeWorkshopAudioHarness(opts?: {
     },
   };
 }
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+}
+
+const first = { path: "assets/audio/jump-default.wav", kind: "audio", bytes: 1, editable: false } as const;
+const second = { ...first, path: "assets/audio/second.wav" };
+const preview = (file: { path: string }, data = "AQ=="): WorkspaceMediaAssetPreview => ({
+  path: file.path, kind: "audio", bytes: 1, dataUrl: `data:audio/wav;base64,${data}`,
+});
+const decoded = {
+  duration: 1, numberOfChannels: 1, sampleRate: 44100,
+  getChannelData: () => new Float32Array(256),
+};
+
+function makeWaveformHarness() {
+  const h = makeWorkshopAudioHarness();
+  onTestFinished(() => { vi.unstubAllGlobals(); h.cleanup(); });
+  const play = h.reg("button", "btn-audio-wave-play");
+  const use = h.reg("button", "btn-audio-stage-to-chat");
+  const loop = h.reg("button", "btn-audio-wave-loop");
+  const title = h.reg("strong", "audio-stage-title");
+  const fallbackWrap = h.reg("div", "audio-waveform-fallback");
+  const fallback = Object.assign(h.reg("audio", "audio-stage-fallback-audio"), {
+    paused: true, pause() { this.paused = true; }, load() {}, removeAttribute() { fallback.src = ""; },
+  });
+  const stop = vi.fn();
+  const decode = vi.fn(async (_bytes: ArrayBuffer) => decoded);
+  Object.assign(window, {
+    AudioContext: class {
+      currentTime = 0;
+      decodeAudioData = decode;
+      createBufferSource() { return { start: vi.fn(), stop, connect: vi.fn(), disconnect: vi.fn() }; }
+    },
+  });
+  vi.stubGlobal("requestAnimationFrame", () => 1);
+  vi.stubGlobal("cancelAnimationFrame", vi.fn());
+  const read = vi.fn(async ({ relPath }: { relPath: string }) => preview({ path: relPath }));
+  const insert = vi.fn();
+  const refreshSnapshot = vi.fn();
+  const project = {
+    projectSwitching: false,
+    snapshot: { projectSessionId: "S", project: { projectId: "P" }, pointers: { previewRev: 1, casVersion: 1 } },
+  };
+  const local = h.localState;
+  local.mediaPreviewCache = new Map();
+  local.audioStageLoadSeq = 0;
+  const stage = createAudioWaveformStageController({
+    dom: {}, projects: { refreshSnapshot },
+    desktop: {
+      readWorkspaceMediaAsset: read,
+      synthesizeProceduralAudio: async ({ adoptIntoProject }: { adoptIntoProject: boolean }) => ({
+        preset: "jump", wavDataUrl: preview(first, "Aw==").dataUrl, sampleRate: 44100, bytes: 1, durationSec: 1,
+        committed: adoptIntoProject, outputPath: "assets/audio/saved.wav",
+      }),
+    },
+    state: { project, settings: {}, turn: {} },
+    shell: {
+      showToast: vi.fn(),
+      isAnyWriteRunning: () => false,
+      isCurrentWorkspaceRevision: (snap: typeof project.snapshot) => !project.projectSwitching &&
+        snap.projectSessionId === project.snapshot.projectSessionId &&
+        snap.pointers.previewRev === project.snapshot.pointers.previewRev &&
+        snap.pointers.casVersion === project.snapshot.pointers.casVersion,
+    },
+  } as unknown as AssetsWorkshopContext, local, {
+    insertInstructionIntoComposer: insert, readProjectMediaTasks: () => [], isDeveloperMode: () => false,
+    collectExistingWorkspacePaths: () => new Set(), handleAiAudio: vi.fn(), renderMediaCapabilitiesUi: vi.fn(),
+    resetWorkspaceMedia: vi.fn(), renderAssetsPanel: vi.fn(), refreshWorkspaceMediaSection: vi.fn(),
+  });
+  return { ...stage, select: stage.selectWorkspaceAudioFile, local, project, refreshSnapshot, read, decode, stop, insert,
+    play, use, loop, title, fallback, fallbackWrap };
+}
+
+describe("Audio Workshop selection", () => {
+  it("enables Play after a real shelf reselect during native WAV decode in offline Chromium", async () => {
+    const { chromium, resolveChromiumBinary } = await import("../../../../packages/playtest/dist/browser.js");
+    const wav = await readFile(new URL("../../../../packages/engines/phaser-2d/templates/pixel-dash/assets/audio/jump-default.wav", import.meta.url));
+    const pane = await readFile(new URL("../partials/stage-pane.html", import.meta.url), "utf8");
+    const bundle = await build({
+      entryPoints: [fileURLToPath(new URL("./audio-waveform-stage.ts", import.meta.url))],
+      bundle: true, write: false, format: "iife", globalName: "Wave", loader: { ".css": "binary" },
+    });
+    const { executablePath } = await resolveChromiumBinary();
+    const browser = await chromium.launch({ chromiumSandbox: true, ...(executablePath ? { executablePath } : {}) });
+    try {
+      const page = await browser.newPage({ offline: true });
+      await page.setContent(pane.slice(pane.indexOf('<div class="audio-studio-shelf-list"'), pane.indexOf('<div class="audio-studio-dock"')));
+      await page.addScriptTag({ content: bundle.outputFiles[0]!.text });
+      const result = await page.evaluate(async ({ file, dataUrl }) => {
+        const { Wave } = window as unknown as { Wave: typeof import("./audio-waveform-stage.js") };
+        const snap = { project: { projectId: "P" }, projectSessionId: "S", pointers: { previewRev: 1, casVersion: 1 } };
+        const stage = Wave.createAudioWaveformStageController({
+          dom: { appWindow: document.body }, state: { project: { snapshot: snap } },
+          desktop: { readWorkspaceMediaAsset: async () => ({ ...file, dataUrl }) },
+          shell: { isCurrentWorkspaceRevision: () => true },
+        } as unknown as AssetsWorkshopContext, {
+          workspaceAudioFiles: [file], audioStageLoadSeq: 0, mediaPreviewCache: new Map(),
+        } as unknown as AssetsWorkshopLocalState, {
+          readProjectMediaTasks: () => [],
+        } as unknown as Parameters<typeof createAudioWaveformStageController>[2]);
+        const original = AudioContext.prototype.decodeAudioData;
+        let decodes = 0;
+        let pending: Promise<AudioBuffer> | undefined;
+        AudioContext.prototype.decodeAudioData = function (bytes) {
+          decodes++;
+          return pending = original.call(this, bytes);
+        };
+        const play = document.querySelector<HTMLButtonElement>("#btn-audio-wave-play")!;
+        await stage.selectWorkspaceAudioFile(file);
+        const before = play.disabled && !stage.getAudioStageDebugState().hasBuffer;
+        document.querySelector<HTMLButtonElement>("#audio-studio-shelf-list button[data-rel-path]")!.click();
+        await pending;
+        return { before, decodes, hasBuffer: stage.getAudioStageDebugState().hasBuffer, playDisabled: play.disabled };
+      }, { file: { ...first, bytes: wav.length }, dataUrl: `data:audio/wav;base64,${wav.toString("base64")}` });
+      expect(result).toEqual({ before: true, decodes: 1, hasBuffer: true, playDisabled: false });
+    } finally {
+      await browser.close();
+    }
+  }, 30_000);
+
+  it("shares one read and decode across shelf reselects and a refresh that clears the cache", async () => {
+    const h = makeWaveformHarness();
+    const read = deferred<WorkspaceMediaAssetPreview>();
+    const decode = deferred<typeof decoded>();
+    h.read.mockReturnValueOnce(read.promise);
+    h.decode.mockReturnValueOnce(decode.promise);
+    const load = h.select(first);
+    const repeat = h.select({ ...first });
+    expect(h.read).toHaveBeenCalledOnce();
+    read.resolve(preview(first));
+    await Promise.all([load, repeat]);
+    await h.select(first);
+    expect(h.decode).toHaveBeenCalledOnce();
+    h.local.mediaPreviewCache.clear();
+    h.stopAudioStagePlayback(false);
+    await h.select({ ...first });
+    expect(h.use.disabled).toBe(true);
+    expect(h.play.disabled).toBe(true);
+    decode.resolve(decoded);
+    await decode.promise;
+    await h.select(first);
+    expect(h.decode).toHaveBeenCalledOnce();
+    expect(h.getAudioStageDebugState().hasBuffer).toBe(true);
+    expect(h.play.disabled).toBe(false);
+    expect(h.use.disabled).toBe(false);
+  });
+
+  it("stops A and disarms both the controls and handler throughout B's read and decode", async () => {
+    const h = makeWaveformHarness();
+    await h.select(first);
+    h.toggleAudioStagePlayback();
+    expect(h.getAudioStageDebugState().playing).toBe(true);
+    const read = deferred<WorkspaceMediaAssetPreview>();
+    const decode = deferred<typeof decoded>();
+    h.read.mockReturnValueOnce(read.promise);
+    h.decode.mockReturnValueOnce(decode.promise);
+    const load = h.select(second);
+    expect(h.stop).toHaveBeenCalledOnce();
+    expect(h.title.title).toBe(second.path);
+    expect(h.getAudioStageDebugState()).toMatchObject({ playing: false, hasBuffer: false, hasActiveRaf: false });
+    expect(h.play.disabled).toBe(true);
+    expect(h.loop.disabled).toBe(true);
+    expect(h.use.disabled).toBe(true);
+    h.handleAudioStageToChat();
+    h.toggleAudioStagePlayback();
+    expect(h.getAudioStageDebugState().playing).toBe(false);
+    read.resolve(preview(second));
+    await load;
+    h.syncAudioStageControls();
+    expect(h.use.disabled).toBe(true);
+    h.handleAudioStageToChat();
+    expect(h.insert).not.toHaveBeenCalled();
+    decode.resolve(decoded);
+    await decode.promise;
+    expect(h.use.disabled).toBe(false);
+    h.handleAudioStageToChat();
+    expect(h.insert).toHaveBeenCalledWith(expect.stringContaining(second.path), second.path);
+    h.local.audioStageSelectedKey = `file:${first.path}`;
+    h.handleAudioStageToChat();
+    expect(h.insert).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the last A in A-B-A when the first decode and B read settle late", async () => {
+    const h = makeWaveformHarness();
+    const staleDecode = deferred<typeof decoded>();
+    const staleRead = deferred<WorkspaceMediaAssetPreview>();
+    h.decode.mockReturnValueOnce(staleDecode.promise);
+    await h.select(first);
+    h.read.mockReturnValueOnce(staleRead.promise);
+    const b = h.select(second);
+    await h.select(first);
+    expect(h.decode).toHaveBeenCalledTimes(2);
+    staleDecode.reject(new Error("old decode"));
+    staleRead.resolve(preview(second));
+    await b;
+    expect(h.local.mediaPreviewCache.size).toBe(1);
+    expect(h.getAudioStageDebugState()).toMatchObject({ hasBuffer: true, currentItemKey: `file:${first.path}` });
+    expect(h.play.disabled).toBe(false);
+    h.handleAudioStageToChat();
+    expect(h.insert).toHaveBeenCalledWith(expect.any(String), first.path);
+  });
+
+  it("invalidates the same path on revision, payload or project changes", async () => {
+    const h = makeWaveformHarness();
+    await h.select(first);
+    h.toggleAudioStagePlayback();
+    const prior = h.project.snapshot;
+    h.project.snapshot = { ...prior, pointers: { previewRev: 2, casVersion: 2 } };
+    h.handleAudioStageToChat();
+    h.syncAudioStageControls();
+    expect(h.stop).toHaveBeenCalledOnce();
+    expect(h.use.disabled).toBe(true);
+    const pending = deferred<WorkspaceMediaAssetPreview>();
+    h.read.mockReturnValueOnce(pending.promise);
+    const refresh = h.select(first);
+    expect(h.stop).toHaveBeenCalledOnce();
+    expect(h.use.disabled).toBe(true);
+    pending.resolve(preview(first));
+    await refresh;
+    expect(h.decode).toHaveBeenCalledTimes(2);
+    const replaced = deferred<typeof decoded>();
+    h.decode.mockReturnValueOnce(replaced.promise);
+    const key = mediaCacheKey(h.project.snapshot as Parameters<typeof mediaCacheKey>[0], first.path);
+    h.local.mediaPreviewCache.set(key, preview(first, "Ag=="));
+    await h.select(first);
+    expect(h.decode).toHaveBeenCalledTimes(3);
+    expect(h.play.disabled).toBe(true);
+    h.project.projectSwitching = true;
+    h.handleAudioStageToChat();
+    h.project.snapshot = { ...h.project.snapshot, projectSessionId: "S2", project: { projectId: "P2" } };
+    h.project.projectSwitching = false;
+    const next = deferred<WorkspaceMediaAssetPreview>();
+    h.read.mockReturnValueOnce(next.promise);
+    const load = h.select(first);
+    replaced.resolve(decoded);
+    await replaced.promise;
+    expect(h.getAudioStageDebugState().hasBuffer).toBe(false);
+    h.handleAudioStageToChat();
+    expect(h.insert).not.toHaveBeenCalled();
+    next.resolve(preview(first));
+    await load;
+    expect(h.play.disabled).toBe(false);
+    h.handleAudioStageToChat();
+    expect(h.insert).toHaveBeenCalledOnce();
+  });
+
+  it("lets a cancelled read fail late without clearing a retried selection", async () => {
+    const h = makeWaveformHarness();
+    const read = deferred<WorkspaceMediaAssetPreview>();
+    h.read.mockReturnValueOnce(read.promise);
+    const cancelled = h.select(first);
+    h.clearAudioWaveformStage();
+    await h.select(first);
+    read.reject(new Error("cancelled"));
+    await cancelled;
+    expect(h.play.disabled).toBe(false);
+    h.handleAudioStageToChat();
+    expect(h.insert).toHaveBeenCalledWith(expect.any(String), first.path);
+  });
+
+  it("retries a decode ignored during a switch and a fallback that lost its source", async () => {
+    const h = makeWaveformHarness();
+    const interrupted = deferred<typeof decoded>();
+    h.decode.mockReturnValueOnce(interrupted.promise).mockRejectedValueOnce(new Error("no decoder"));
+    await h.select(first);
+    h.project.projectSwitching = true;
+    interrupted.resolve(decoded);
+    await interrupted.promise;
+    h.project.projectSwitching = false;
+    expect(h.getAudioStageDebugState().hasBuffer).toBe(false);
+    await h.select(first);
+    expect(h.fallback.src).toBe(preview(first).dataUrl);
+    h.fallback.removeAttribute();
+    h.handleAudioStageToChat();
+    expect(h.insert).not.toHaveBeenCalled();
+    await h.select(first);
+    expect(h.decode).toHaveBeenCalledTimes(3);
+    expect(h.play.disabled).toBe(false);
+  });
+
+  it("restores the original on audition cancellation and accepts the revision saved by adoption", async () => {
+    const h = makeWaveformHarness();
+    await h.select(first);
+    rememberAudioRegenMeta(h.local, `file:${first.path}`, {
+      sourceKind: "sfx", preset: "jump", durationSec: 1, frequencyHz: 440, volume: 0.5, seed: 1,
+    });
+    expect((await h.handleRegenerateCurrentAudio()).ok).toBe(true);
+    const decode = deferred<typeof decoded>();
+    h.decode.mockReturnValueOnce(decode.promise);
+    const audition = h.toggleRegenCandidateAudition();
+    expect(h.getAudioStageDebugState().auditioningCandidate).toBe(true);
+    h.dismissRegenCandidate();
+    decode.resolve(decoded);
+    await audition;
+    expect(h.getAudioStageDebugState()).toMatchObject({
+      hasPendingCandidate: false, playing: false, hasBuffer: true, currentItemKey: `file:${first.path}`,
+    });
+    expect((await h.handleRegenerateCurrentAudio()).ok).toBe(true);
+    await h.toggleRegenCandidateAudition();
+    expect(h.getAudioStageDebugState().playing).toBe(true);
+    h.refreshSnapshot.mockImplementationOnce(async () => {
+      h.project.snapshot = { ...h.project.snapshot, pointers: { previewRev: 2, casVersion: 2 } };
+      h.stopAudioStagePlayback(false);
+    });
+    expect(await h.adoptRegenCandidate()).toBe(true);
+    expect(h.insert).toHaveBeenCalledWith(expect.any(String), "assets/audio/saved.wav");
+  });
+
+  it("retries failed and empty reads, reuses a valid native fallback and clears it on switch", async () => {
+    const h = makeWaveformHarness();
+    h.read.mockRejectedValueOnce(new Error("read failed")).mockResolvedValueOnce({ ...first });
+    await h.select(first);
+    await h.select(first);
+    expect(h.use.disabled).toBe(true);
+    h.decode.mockRejectedValueOnce(new Error("decode failed"));
+    await h.select(first);
+    await h.select(first);
+    expect(h.read).toHaveBeenCalledTimes(3);
+    expect(h.decode).toHaveBeenCalledOnce();
+    expect(h.fallbackWrap.classList.contains("hidden")).toBe(false);
+    expect(h.fallback.src).toBe(preview(first).dataUrl);
+    expect(h.use.disabled).toBe(false);
+    h.fallback.paused = false;
+    const load = h.select(second);
+    expect(h.fallback.paused).toBe(true);
+    expect(h.fallback.src).toBe("");
+    expect(h.fallbackWrap.classList.contains("hidden")).toBe(true);
+    await load;
+    expect(h.play.disabled).toBe(false);
+  });
+});
 
 describe("Item 68 · Workbench Audio Intent, Separate Preview & Turn Notice Redaction", () => {
   it("promotes save only for the current preview and leaves direct save available", () => {
