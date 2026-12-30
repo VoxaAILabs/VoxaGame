@@ -417,6 +417,33 @@ export interface ArcadeCarInput {
   readonly nitro: boolean;
 }
 
+/** Continuous world-space accelerations (m/s²), independent of the car's heading. */
+export interface ArcadeCarExternalForces {
+  readonly fx?: number;
+  readonly fz?: number;
+  readonly radial?: {
+    readonly x: number;
+    readonly z: number;
+    readonly radius: number;
+    /** Inward acceleration falls linearly to zero at the radius. */
+    readonly acceleration: number;
+    /** Launch once per entry into the unshielded inner radius. */
+    readonly lift?: { readonly radius: number; readonly seconds: number };
+  };
+}
+
+export interface ArcadeCarWorldImpulse {
+  /** Total additive world-space velocity change (m/s), independent of steering and nitro. */
+  readonly dvx: number;
+  readonly dvz: number;
+  /** Distribute the kick evenly over this interval. Zero or omitted delivers it on the next step. */
+  readonly durationSeconds?: number;
+  /** Suppress radial pull and new radial launches only. Overlapping windows keep the later expiry. */
+  readonly suctionImmunitySeconds?: number;
+  /** Start a ballistic hop if grounded. Steering and nitro remain available in the air. */
+  readonly airborneSeconds?: number;
+}
+
 export interface ArcadeCarState {
   tick: number;
   time: number;
@@ -433,6 +460,7 @@ export interface ArcadeCarState {
   speed: number;
   speedKmh: number;
   carveAngle: number;
+  /** True while the tires are in contact with the road. */
   grounded: boolean;
   drifting: boolean;
   driftChargeRate: number;
@@ -452,6 +480,87 @@ export interface ArcadeCarState {
   cumulativeYawDelta: number;
 }
 
+// Snap roundoff at an exact step boundary without losing the last fractional step.
+function remainingSeconds(seconds: number, dt: number): number {
+  return seconds - dt < 1e-10 ? 0 : seconds - dt;
+}
+
+/** Allocated only for cars that opt into external motion. */
+class ExternalMotion {
+  forces: ArcadeCarExternalForces | undefined;
+  private inLiftZone = false;
+  readonly impulses: Array<{ dvx: number; dvz: number; duration: number; remaining: number }> = [];
+  immunity = 0;
+  airRemaining = 0;
+  private airDuration = 0;
+  altitude = 0;
+  dvx = 0;
+  dvz = 0;
+
+  launch(seconds: number): void {
+    if (seconds > 0 && this.airRemaining === 0) this.airDuration = this.airRemaining = seconds;
+  }
+
+  /** Accumulate velocity deltas and return the part of this step without tire contact. */
+  sample(s: ArcadeCarState, dt: number): number {
+    let flightDt = dt;
+    this.dvx = (this.forces?.fx ?? 0) * dt;
+    this.dvz = (this.forces?.fz ?? 0) * dt;
+    const radial = this.forces?.radial;
+    const exposed = remainingSeconds(dt, this.immunity);
+    this.immunity = remainingSeconds(this.immunity, dt);
+    let inside = false;
+    if (radial && exposed > 0) {
+      const dx = radial.x - s.x;
+      const dz = radial.z - s.z;
+      const distance = Math.hypot(dx, dz);
+      if (distance > 0 && distance < radial.radius) {
+        const pull = radial.acceleration * (1 - distance / radial.radius) * exposed;
+        this.dvx += dx / distance * pull;
+        this.dvz += dz / distance * pull;
+      }
+      if (radial.lift && distance < radial.lift.radius) {
+        inside = true;
+        if (!this.inLiftZone && this.airRemaining === 0) {
+          this.launch(radial.lift.seconds);
+          flightDt = exposed;
+        }
+      }
+    }
+    this.inLiftZone = inside;
+
+    for (let i = this.impulses.length - 1; i >= 0; i--) {
+      const kick = this.impulses[i]!;
+      const next = remainingSeconds(kick.remaining, dt);
+      const fraction = kick.duration === 0 ? 1 : (kick.remaining - next) / kick.duration;
+      this.dvx += kick.dvx * fraction;
+      this.dvz += kick.dvz * fraction;
+      kick.remaining = next;
+      if (next === 0) this.impulses.splice(i, 1);
+    }
+    return Math.min(flightDt, this.airRemaining);
+  }
+
+  updateFlight(s: ArcadeCarState, dt: number, bus: ContactBus): void {
+    const wasGrounded = s.grounded;
+    this.airRemaining = remainingSeconds(this.airRemaining, dt);
+    const elapsed = this.airDuration - this.airRemaining;
+    // A gravity arc relative to the sampled deck also lands cleanly on banks and hills.
+    this.altitude = 0.5 * 9.81 * elapsed * this.airRemaining;
+    s.grounded = this.airRemaining === 0;
+    s.y += this.altitude;
+    s.vy = s.grounded ? 0 : 0.5 * 9.81 * (this.airRemaining - elapsed);
+    if (wasGrounded !== s.grounded) {
+      bus.emit({
+        kind: s.grounded ? "land" : "air_takeoff",
+        tick: s.tick, position: [s.x, s.y, s.z], normal: s.normal,
+        velocity: [s.vx, s.vy, s.vz], speed: s.speed, surface: s.surface,
+        intensity: clamp(this.airDuration, 0.25, 1.5),
+      });
+    }
+  }
+}
+
 /**
  * Need-for-Speed-style arcade street drift & nitro vehicle physics controller.
  * Features controlled rear-slip drift initiation (building nitro continuously from slip × speed),
@@ -468,6 +577,7 @@ export class ArcadeCarController {
   private spawnS: number;
   private spawnLateral: number;
   private unwrappedTrackS: number;
+  private motion: ExternalMotion | undefined;
 
   constructor(opts: {
     track: SplineRoadTrack;
@@ -523,7 +633,7 @@ export class ArcadeCarController {
     if (this.track === track) return;
     this.track = track;
     const s = this.state;
-    const road = track.projectPoint(s.x, s.z, undefined, s.y);
+    const road = track.projectPoint(s.x, s.z, undefined, s.y - (this.motion?.altitude ?? 0));
     if (!track.closed) s.lap = 1;
     s.trackS = road.s;
     s.lapProgress = road.s / track.totalLength;
@@ -545,11 +655,56 @@ export class ArcadeCarController {
     return { ...this.tuning };
   }
 
+  /** Replace the field (e.g. each step for a moving center). Omit to clear it without cancelling kicks. */
+  setExternalForces(forces?: ArcadeCarExternalForces): void {
+    const { fx = 0, fz = 0, radial } = forces ?? {};
+    if (!Number.isFinite(fx) || !Number.isFinite(fz)) throw new RangeError("Expected finite world accelerations");
+    if (fx === 0 && fz === 0 && !radial) {
+      if (this.motion) this.motion.forces = undefined;
+      return;
+    }
+    let field: ArcadeCarExternalForces = { fx, fz };
+    if (radial) {
+      const { x, z, radius, acceleration, lift } = radial;
+      if (![x, z, radius, acceleration].every(Number.isFinite) || radius <= 0 || acceleration < 0) {
+        throw new RangeError("Expected a finite center, positive radius and non-negative radial acceleration");
+      }
+      if (lift && (!Number.isFinite(lift.radius) || lift.radius <= 0 || lift.radius > radius ||
+          !Number.isFinite(lift.seconds) || lift.seconds <= 0)) {
+        throw new RangeError("Expected a positive lift duration and an inner radius within the field");
+      }
+      field = { fx, fz, radial: lift ? { ...radial, lift: { ...lift } } : { ...radial } };
+    }
+    (this.motion ??= new ExternalMotion()).forces = field;
+  }
+
+  /** Queue an additive kick. It can overlap other kicks, continuous forces and normal driving. */
+  applyWorldImpulse(impulse: ArcadeCarWorldImpulse): void {
+    const { dvx, dvz, durationSeconds: duration = 0, suctionImmunitySeconds = 0, airborneSeconds = 0 } = impulse;
+    if (![dvx, dvz, duration, suctionImmunitySeconds, airborneSeconds].every(Number.isFinite) ||
+        duration < 0 || suctionImmunitySeconds < 0 || airborneSeconds < 0) {
+      throw new RangeError("Expected a finite world impulse and non-negative durations");
+    }
+    const motion = this.motion ??= new ExternalMotion();
+    motion.impulses.push({ dvx, dvz, duration, remaining: duration });
+    motion.immunity = Math.max(motion.immunity, suctionImmunitySeconds);
+    motion.launch(airborneSeconds);
+  }
+
+  get suctionImmunitySecondsRemaining(): number {
+    return this.motion?.immunity ?? 0;
+  }
+
+  get airborneSecondsRemaining(): number {
+    return this.motion?.airRemaining ?? 0;
+  }
+
   reset(opts?: { spawnS?: number; spawnLateral?: number }): void {
     if (opts?.spawnS !== undefined) this.spawnS = opts.spawnS;
     if (opts?.spawnLateral !== undefined) this.spawnLateral = opts.spawnLateral;
     this.prevNitro = false;
     this.nitroLocked = false;
+    this.motion = undefined;
     const r0 = this.track.sampleAtS(this.spawnS, this.spawnLateral);
     this.unwrappedTrackS = r0.s;
     Object.assign(this.state, {
@@ -596,6 +751,10 @@ export class ArcadeCarController {
     s.time += dt;
     if (s.wallHitCooldown > 0) s.wallHitCooldown = Math.max(0, s.wallHitCooldown - dt);
 
+    const motion = this.motion;
+    const airDt = motion?.sample(s, dt) ?? 0;
+    const tireDt = airDt > 0 ? remainingSeconds(dt, airDt) : dt;
+
     const steer = clamp(input.steer, -1, 1);
     const throttle = clamp(input.throttle, 0, 1);
     const brake = clamp(input.brake, 0, 1);
@@ -610,7 +769,8 @@ export class ArcadeCarController {
     // Arcade drift initiates cleanly at speed when holding drift + steering, or strong cornering
     const speedFactor = clamp(s.speed / 28, 0, 1.3);
     const driftRequested = input.drift && s.speed > 10 && Math.abs(steer) > 0.1;
-    s.drifting = driftRequested || (Math.abs(s.visualSlipAngle) > 0.22 && s.speed > 12 && Math.abs(steer) > 0.15);
+    s.drifting = airDt === 0 && (driftRequested ||
+      (Math.abs(s.visualSlipAngle) > 0.22 && s.speed > 12 && Math.abs(steer) > 0.15));
 
     const baseSteerRate = (1.58 + (s.drifting ? 0.56 : 0)) * (0.65 + 0.35 * t.driftGrip);
     const speedSteerScale = clamp(0.42 + s.speed / 16, 0.35, 1.15);
@@ -634,6 +794,7 @@ export class ArcadeCarController {
     const activeMaxSpeed = canNitro ? nitroMaxSpeed : baseMaxSpeed;
 
     let accel = (22 * throttle + 6.5) * t.accelRate * t.topSpeed;
+    if (airDt > 0) accel *= tireDt / dt;
     if (canNitro) {
       accel += 28 * t.nitroThrust;
       s.nitro = clamp(s.nitro - dt * 0.32, 0, 1);
@@ -666,15 +827,22 @@ export class ArcadeCarController {
     s.vz += fwdZ * accel * dt;
 
     // Decompose into forward & lateral tire grip (lower lateral grip while drifting = juicy power slide!)
-    const vFwd = s.vx * fwdX + s.vz * fwdZ;
     const vLat = s.vx * rightX + s.vz * rightZ;
-    const latDampRate = (s.drifting ? 2.15 : 7.8) * t.driftGrip;
-    const nextLat = vLat * Math.exp(-latDampRate * dt);
-    const dragRate = 0.24 + brake * 3.4 + (s.drifting ? 0.22 : 0);
-    const nextFwd = clamp(vFwd * Math.exp(-dragRate * dt), -10, activeMaxSpeed);
+    if (tireDt > 0) {
+      const vFwd = s.vx * fwdX + s.vz * fwdZ;
+      const latDampRate = (s.drifting ? 2.15 : 7.8) * t.driftGrip;
+      const nextLat = vLat * Math.exp(-latDampRate * tireDt);
+      const dragRate = 0.24 + brake * 3.4 + (s.drifting ? 0.22 : 0);
+      const nextFwd = clamp(vFwd * Math.exp(-dragRate * tireDt), -10, activeMaxSpeed);
 
-    s.vx = fwdX * nextFwd + rightX * nextLat;
-    s.vz = fwdZ * nextFwd + rightZ * nextLat;
+      s.vx = fwdX * nextFwd + rightX * nextLat;
+      s.vz = fwdZ * nextFwd + rightZ * nextLat;
+    }
+    // Apply in world axes after tire damping/speed limits, before collision resolution.
+    if (motion) {
+      s.vx += motion.dvx;
+      s.vz += motion.dvz;
+    }
 
     // Drift earns Nitro & drift points!
     if (s.drifting && s.speed > 12) {
@@ -701,7 +869,7 @@ export class ArcadeCarController {
       if (!canNitro) {
         s.nitro = clamp(s.nitro + dt * 0.045, 0, 1);
       }
-      if (s.speed > 16 && Math.abs(steer) > 0.35 && s.tick % 4 === 0) {
+      if (airDt === 0 && s.speed > 16 && Math.abs(steer) > 0.35 && s.tick % 4 === 0) {
         this.bus.emit({
           kind: "ground_carve",
           tick: s.tick,
@@ -724,7 +892,7 @@ export class ArcadeCarController {
     const projectedZ = s.z;
 
     // Project onto spline road & smoothly guide along guardrails on contact
-    let road = this.track.projectPoint(s.x, s.z, prevS, s.y);
+    let road = this.track.projectPoint(s.x, s.z, prevS, motion ? s.y - motion.altitude : s.y);
     const maxLat = Math.max(0, this.track.roadHalfWidth - 1.35);
     if (Math.abs(road.lateral) > maxLat) {
       const sign = Math.sign(road.lateral);
@@ -791,7 +959,11 @@ export class ArcadeCarController {
     s.speedKmh = Math.round(s.speed * 4.8);
     s.distance += Math.hypot(s.x - prevX, s.z - prevZ);
     s.wheelSpin += (s.speed / 0.36) * dt;
-    s.grounded = true;
+    if (motion && airDt > 0) motion.updateFlight(s, airDt, this.bus);
+    else s.grounded = true;
+    if (motion && !motion.forces && !motion.airRemaining && !motion.immunity && !motion.impulses.length) {
+      this.motion = undefined;
+    }
 
     const targetRoll = road.bank - s.carveAngle * 0.065;
     const targetPitch = (canNitro ? 0.045 : 0) - brake * 0.045;
