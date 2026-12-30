@@ -64,7 +64,7 @@ p{font-size:14px;color:#b9cfdd;margin-bottom:28px}
 #three-root #btn-hud-restart{position:fixed!important;left:auto!important;right:24px!important;top:22px!important;width:44px!important;height:44px!important;min-width:44px!important;padding:0!important;min-height:44px!important;margin:0!important;background:#0a1e3077!important;box-shadow:none!important;border:1px solid #c0dcec66!important;border-radius:50%!important;font-size:0!important;pointer-events:auto}
 #btn-hud-restart::after{content:"↻";font:24px Arial;color:white}
 #three-root:has(+*) #btn-hud-restart:hover{border-color:#ffc264!important}
-@media(max-width:900px),(pointer:coarse){#three-root #btn-hud-restart{right:14px!important;top:14px!important}}
+@media(max-width:900px),(pointer:coarse){#three-root #btn-hud-restart{right:calc(14px + var(--bay-right,0px))!important;top:14px!important}}
 @media(max-width:640px){#three-root .launch{margin-bottom:74px!important}}
 #result #retry{background:#ffc263;color:#101922;border-color:#ffc263}
 #quick{pointer-events:auto;position:absolute;cursor:pointer;right:76px;top:22px;min-width:44px;min-height:44px;font:900 15px Arial;border:1px solid #bddeff80;background:#08192cbd;color:#fff}
@@ -80,7 +80,7 @@ p{font-size:14px;color:#b9cfdd;margin-bottom:28px}
 #result h1{font-style:italic}
 #result button{background:#13243aa8;border:1px solid #7192bf;transform:skew(-7deg);font-style:italic}
 #result #retry,#result button:hover{background:linear-gradient(110deg,#fa5328,#e42425);color:white;border-color:#ff9e65}
-@media(max-width:900px),(pointer:coarse){#quick{right:67px;top:14px}#quick.alternate{right:14px}}
+@media(max-width:900px),(pointer:coarse){#quick{right:calc(67px + var(--bay-right,0px));top:14px}#quick.alternate{right:calc(14px + var(--bay-right,0px))}}
 @media(max-width:640px){#quick,#quick.alternate,#three-root #btn-hud-restart{top:68px!important}#three-root .launch{margin-bottom:76px!important}}
 @media(max-height:500px){#result h1{font-size:27px;margin:7px 0}#result p{margin-bottom:8px}#result button{height:44px;margin-top:7px}#three-root .launch{margin-bottom:0!important}}
 #three-root #btn-start:hover{background:linear-gradient(105deg,#fe6935,#ea2928)!important;filter:none}
@@ -111,6 +111,16 @@ p{font-size:14px;color:#b9cfdd;margin-bottom:28px}
 
 #three-root canvas.mobile-scene{width:100%!important;height:100%!important}
 
+@media(orientation:landscape){
+ #game-shell{
+  --bay-left:max(env(safe-area-inset-left,0px),var(--pm-safe-area-inset-left,0px));
+  --bay-right:max(env(safe-area-inset-right,0px),var(--pm-safe-area-inset-right,0px));
+  --bay-bottom:max(env(safe-area-inset-bottom,0px),var(--pm-safe-area-inset-bottom,0px));
+ }
+ /* Inset the pad separately so the canvas reticle stays on the camera axis. */
+ #operation>div:has(>#stick){position:absolute;inset:0 var(--bay-right) var(--bay-bottom) var(--bay-left)}
+}
+
 @media(orientation:portrait){
  #shoot{right:max(9px,4vw);bottom:calc(20.4% - 36px);width:72px;height:72px}
  #ads{right:max(9px,3vw);bottom:max(calc(29.6% - 25px),calc(20.4% + 43px))}
@@ -131,7 +141,7 @@ p{font-size:14px;color:#b9cfdd;margin-bottom:28px}
 }
 #bay-cover:not([hidden])~#operation canvas{display:none}
 #game-shell:has(>#bay-cover:not([hidden])){
-  --anchor:max(13vw,calc(env(safe-area-inset-left) + var(--row) / 2 + 12px));
+  --anchor:max(13vw,calc(var(--bay-left,0px) + var(--row) / 2 + 12px));
   --mark:min(20vw,52dvh);
   --row:max(310px,var(--mark));
   --gap:clamp(8px,.8vw,17px);
@@ -194,7 +204,7 @@ p{font-size:14px;color:#b9cfdd;margin-bottom:28px}
   #bay-cover{background-image:url("./images/cover-standard.jpg");background-position:52% 50%}
   #game-shell:has(>#bay-cover:not([hidden])){
     --mark:min(30vw,61dvh);--title-bottom:44%;
-    --anchor:max(20vw,calc(env(safe-area-inset-left) + var(--row) / 2 + 12px));
+    --anchor:max(20vw,calc(var(--bay-left,0px) + var(--row) / 2 + 12px));
   }
 }
 @media (max-aspect-ratio: 6/5){

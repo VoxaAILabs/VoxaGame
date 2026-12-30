@@ -298,3 +298,14 @@ section {
     radial-gradient(ellipse 30% 13% at 100% 0%, #04101e74, transparent),
     linear-gradient(#06131524, transparent 12%, transparent 93%, #0613154a);
 }
+@media (orientation: landscape) {
+  section {
+    /* Inset absolute controls while keeping the HUD gradients full bleed. */
+    background-origin: border-box;
+    border: solid transparent;
+    border-width: 0
+      max(env(safe-area-inset-right, 0px), var(--pm-safe-area-inset-right, 0px))
+      max(env(safe-area-inset-bottom, 0px), var(--pm-safe-area-inset-bottom, 0px))
+      max(env(safe-area-inset-left, 0px), var(--pm-safe-area-inset-left, 0px));
+  }
+}
