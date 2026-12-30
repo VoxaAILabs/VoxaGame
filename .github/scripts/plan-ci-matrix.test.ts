@@ -3,6 +3,7 @@ import { globSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync }
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { BaseSequencer, createVitest, parseCLI } from "vitest/node";
 import {
   classifyChangedFile,
   detectChangedFilesFromGit,
@@ -64,6 +65,87 @@ afterEach(() => {
 });
 
 describe("plan-ci-matrix", () => {
+  it.each([
+    ["targeted", "packages/engines/three-3d/skills/three-3d-creator/SKILL.md", false],
+    ["light-unit", "website/app.js", false],
+    ["targeted", "apps/workbench/src/main.ts", true],
+  ] as const)("splits Linux %s push units for %s without changing build consumers", (tier, file, shared) => {
+    const plan = planCiMatrix({ eventName: "push", ref: "refs/heads/main", changedFiles: [file] });
+    expect(plan.tier).toBe(tier);
+    expect(plan.platforms).toEqual([LINUX_X64]);
+    expect(plan.unit_shards).toEqual([
+      { ...LINUX_X64, shard: "1/2", displayName: "Linux x64 · 1/2" },
+      { ...LINUX_X64, shard: "2/2", displayName: "Linux x64 · 2/2" },
+    ]);
+    expect(sharedBuildPlatforms(plan)).toEqual(shared ? [LINUX_X64] : []);
+    expect(plan.run_unit_and_typecheck).toBe(true);
+    expect(plan.run_browser_gates).toBe(shared);
+    expect(plan.run_package_and_smoke).toBe(false);
+  });
+
+  it("keeps one unit per logical platform outside targeted and light pushes", () => {
+    const changedFiles = ["packages/engines/three-3d/skills/three-3d-creator/SKILL.md"];
+    const pr = planCiMatrix({ eventName: "pull_request", changedFiles });
+    expect(pr.unit_shards).toEqual([WINDOWS_X64]);
+    for (const plan of [
+      planCiMatrix({ eventName: "workflow_dispatch", changedFiles }),
+      planCiMatrix({ eventName: "workflow_dispatch", inputs: { run_all_platforms: true } }),
+      planCiMatrix({ eventName: "schedule", changedFiles }),
+      planCiMatrix({ eventName: "push", ref: "refs/tags/v1", changedFiles }),
+      planCiMatrix({ eventName: "push", changedFiles: ["README.md"] }),
+      planCiMatrix({ eventName: "push", changedFiles: [".github/workflows/ci.yml"] }),
+    ]) expect(plan.unit_shards).toEqual(plan.platforms);
+    for (const files of [null, [], ["unknown/path.xyz"]]) {
+      const plan = planCiMatrix({ eventName: "push", changedFiles: files });
+      expect(plan.tier).toBe("full");
+      expect(plan.unit_shards).toEqual([WINDOWS_X64]);
+      expect(plan.run_package_and_smoke).toBe(!files?.length);
+    }
+  });
+
+  it("partitions actual unit discovery exactly once, including a new test specification", async () => {
+    const { scripts } = JSON.parse(readFileSync("package.json", "utf8"));
+    const { filter, options: { exclude, ...options } } = parseCLI(scripts["test:unit:vitest"]);
+    const ctx = await createVitest("test", { ...options, cliExclude: exclude, watch: false });
+    try {
+      const discovered = await ctx.getRelevantTestSpecifications(filter);
+      const added = ctx.getRootProject().createSpecification(path.join(ctx.config.root, "apps/new-unit.test.ts"));
+      expect(discovered.length).toBeGreaterThan(1);
+      expect(ctx.config.sequence.sequencer).toBe(BaseSequencer);
+      for (const specs of [discovered, [...discovered, added]]) {
+        const halves = [];
+        for (const index of [1, 2]) {
+          ctx.config.shard = { index, count: 2 };
+          const selected = await new BaseSequencer(ctx).shard(specs);
+          halves.push(selected.map((spec) => spec.moduleId));
+        }
+        expect(halves.flat().sort()).toEqual(specs.map((spec) => spec.moduleId).sort());
+        expect(new Set(halves.flat()).size).toBe(specs.length);
+      }
+    } finally {
+      await ctx.close();
+    }
+  });
+
+  it("keeps Chrome on both blocking jobs and runs the serial and script checks only once", () => {
+    const { scripts } = JSON.parse(readFileSync("package.json", "utf8"));
+    const tail = "pnpm test:node && node scripts/web-studio/check-owners.mjs --verify-manifest";
+    expect(scripts["test:unit"]).toBe(`pnpm test:unit:vitest && ${tail}`);
+    expect(scripts["test:unit:vitest"]).not.toContain("&&");
+    const workflow = readFileSync(".github/workflows/ci.yml", "utf8");
+    const unit = workflow.slice(workflow.indexOf("  unit-and-typecheck:"), workflow.indexOf("  blender-seatbelt:"));
+    expect(workflow).toContain("unit_shards: ${{ steps.matrix.outputs.unit_shards }}");
+    expect(unit).toContain("include: ${{ fromJSON(needs.plan.outputs.unit_shards) }}");
+    expect(unit).toContain("fail-fast: false");
+    expect(unit).not.toContain("continue-on-error");
+    expect(unit).toMatch(/Provision Chrome on Linux x64\s+if: runner.os == 'Linux'/);
+    expect(unit).toMatch(/Verify native Chromium WebGL2.*\s+if: "!matrix.shard \|\| matrix.shard == '1\/2'"/);
+    expect(unit).toContain('PRESSMAKE_VITEST_MAX_WORKERS: "2"');
+    expect(unit).toContain("matrix.shard && format('test:unit:vitest --shard={0}', matrix.shard) || 'test:unit'");
+    expect(unit).toContain("!cancelled() && matrix.shard == '1/2' && steps.unit.outcome == 'success'");
+    expect(unit.split(tail)).toHaveLength(2);
+  });
+
   it("only elides typechecks actually performed by the matching workspace build", () => {
     const { scripts } = JSON.parse(readFileSync("package.json", "utf8"));
     const filters = new Set(scripts["typecheck:after-build"].split(" "));
@@ -678,6 +760,7 @@ describe("plan-ci-matrix", () => {
     expect(out).toContain("run_browser_gates=false\n");
     expect(out).toContain("run_package_and_smoke=false\n");
     expect(out).toContain(`platforms=${JSON.stringify([WINDOWS_X64])}\n`);
+    expect(out).toContain(`unit_shards=${JSON.stringify([WINDOWS_X64])}\n`);
     expect(out).toContain("browser_shards=[]\n");
 
     const summary = readFileSync(summaryFile, "utf8");
