@@ -1788,6 +1788,7 @@ function makeR5AHarness(opts?: {
   };
 
   let currentPreview: PreviewSessionInfo | null = null;
+  const refreshChatHistory = vi.fn(async (_snap: StudioProjectSnapshot) => {});
   const setComposerPromptStyleSpy = vi.fn();
   const openAiSettingsSpy = vi.fn(async () => {});
   const workspace = createProjectsWorkspace({
@@ -1895,7 +1896,7 @@ function makeR5AHarness(opts?: {
       clearNotes: vi.fn(),
       showWorkspaceRecoveryBackup: vi.fn(),
       renderStream: vi.fn(),
-      refreshChatHistory: vi.fn(async () => {}),
+      refreshChatHistory,
       addNote: vi.fn(),
     } as never,
     tuning: {
@@ -1941,6 +1942,8 @@ function makeR5AHarness(opts?: {
     planCalls,
     ensureV1Calls,
     mountCalls,
+    getCurrentPreview: () => currentPreview,
+    refreshChatHistory,
     composerSubmitSpy,
     setComposerPromptStyleSpy,
     openAiSettingsSpy,
@@ -1979,6 +1982,126 @@ function makeR5AHarness(opts?: {
     },
   };
 }
+
+describe("Continue after a desktop worker restart", () => {
+  const a1 = makeSnapshot({
+    projectId: "proj-a", projectSessionId: "sess-a-1", name: "Project A", workspaceDir: "/tmp/proj-a",
+  });
+  const a2 = { ...a1, projectSessionId: "sess-a-2" };
+  const b = makeSnapshot({
+    projectId: "proj-b", projectSessionId: "sess-b-1", name: "Project B", workspaceDir: "/tmp/proj-b",
+  });
+  const resume = { resumeIfCurrent: true } as const;
+
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  async function openA(replacement: StudioProjectSnapshot = a2) {
+    let first = true;
+    const h = makeR5AHarness({
+      openImpl: async ({ projectDir }) => {
+        if (projectDir === b.workspaceDir) return b;
+        if (!first) return replacement;
+        first = false;
+        return a1;
+      },
+    });
+    await h.workspace.openProjectByPath(a1.workspaceDir, resume);
+    h.dom.welcomeOverlay.classList.remove("hidden");
+    return h;
+  }
+
+  it("keeps a live preview, then replaces the lost session once without submitting the draft", async () => {
+    const h = await openA();
+    const text = "  Keep this line\n\nand the trailing space \n";
+    const images = [
+      { id: "front", mediaType: "image/png" as const, dataUrl: "data:image/png;base64,AQ==" },
+      { id: "side", mediaType: "image/png" as const, dataUrl: "data:image/png;base64,Ag==" },
+    ];
+    h.dom.composerInput.value = text;
+    h.state.project.drafts.workspace.replace(images);
+    const again = () => h.workspace.openProjectByPath(a1.workspaceDir + "/", resume);
+    await Promise.all([again(), again()]);
+    expect(h.desktop.getProjectState).toHaveBeenCalledOnce();
+    expect(h.dom.welcomeOverlay.classList.contains("hidden")).toBe(true);
+    expect(h.openCalls).toHaveLength(1);
+    expect(h.mountCalls.map(call => call.projectSessionId)).toEqual([a1.projectSessionId]);
+
+    h.dom.welcomeOverlay.classList.remove("hidden");
+    h.desktop.getProjectState = vi.fn().mockRejectedValue(new Error("No active project"));
+    h.desktop.getHostStatus = vi.fn(async () => ({ hasActiveProject: false }));
+    await Promise.all([again(), again(), again()]);
+    expect(h.desktop.getProjectState).toHaveBeenCalledOnce();
+    expect(h.desktop.getHostStatus).toHaveBeenCalledOnce();
+    const request = { projectDir: a1.workspaceDir, autoBootstrapV1: false };
+    expect(h.openCalls).toEqual([request, request]);
+    expect(h.dom.welcomeOverlay.classList.contains("hidden")).toBe(true);
+    expect(h.state.project.snapshot).toBe(a2);
+    expect(h.getCurrentPreview()?.projectSessionId).toBe(a2.projectSessionId);
+    expect(h.mountCalls.map(call => call.projectSessionId)).toEqual([a1.projectSessionId, a2.projectSessionId]);
+    expect(h.refreshChatHistory.mock.calls.map(([snap]) => snap.projectSessionId))
+      .toEqual([a1.projectSessionId, a2.projectSessionId]);
+    expect(h.dom.composerInput.value).toBe(text);
+    expect(h.state.project.drafts.workspace.attachments).toEqual(images);
+    expect(h.composerSubmitSpy).not.toHaveBeenCalled();
+    expect(h.ensureV1Calls).toEqual([]);
+    expect(h.createCalls).toEqual([]);
+  });
+
+  it("never reopens or mounts A when B wins during the host read", async () => {
+    const h = await openA();
+    const read = deferred<StudioProjectSnapshot>();
+    h.desktop.getProjectState = vi.fn(() => read.promise);
+    h.desktop.getHostStatus = vi.fn(async () => ({ hasActiveProject: false }));
+    const pending = h.workspace.openProjectByPath(a1.workspaceDir, resume);
+    await h.workspace.openProjectByPath(b.workspaceDir, resume);
+    read.reject(new Error("Worker exited"));
+    await pending;
+    expect(h.desktop.getHostStatus).not.toHaveBeenCalled();
+    expect(h.state.project.snapshot).toBe(b);
+    expect(h.getCurrentPreview()?.projectSessionId).toBe(b.projectSessionId);
+    expect(h.openCalls.map(call => call.projectDir)).toEqual([a1.workspaceDir, b.workspaceDir]);
+    expect(h.mountCalls.map(call => call.projectSessionId)).toEqual([a1.projectSessionId, b.projectSessionId]);
+  });
+
+  it.each([a1, b])("refuses a stale or unrelated replacement $projectSessionId", async (replacement) => {
+    const h = await openA(replacement);
+    h.desktop.getProjectState = vi.fn().mockRejectedValue(new Error("Worker exited"));
+    h.desktop.getHostStatus = vi.fn(async () => ({ hasActiveProject: false }));
+    await h.workspace.openProjectByPath(a1.workspaceDir, resume);
+    expect(h.openCalls).toHaveLength(2);
+    expect(h.dom.welcomeOverlay.classList.contains("hidden")).toBe(false);
+    expect(h.mountCalls).toHaveLength(1);
+    expect(h.state.project.snapshot).toBe(a1);
+  });
+
+  it("keeps the snapshot and never retries a failed replacement open", async () => {
+    const h = await openA();
+    h.desktop.getProjectState = vi.fn().mockRejectedValue(new Error("Worker exited"));
+    h.desktop.getHostStatus = vi.fn(async () => ({ hasActiveProject: false }));
+    h.desktop.openProject = vi.fn().mockRejectedValue(new Error("Unavailable"));
+    await h.workspace.openProjectByPath(a1.workspaceDir, resume);
+    expect(h.desktop.openProject).toHaveBeenCalledOnce();
+    expect(h.desktop.getProjectState).toHaveBeenCalledOnce();
+    expect(h.state.project.snapshot).toBe(a1);
+    expect(h.mountCalls).toHaveLength(1);
+    expect(h.composerSubmitSpy).not.toHaveBeenCalled();
+  });
+
+  it("does not replay an unfinished pilot build when the worker is replaced", async () => {
+    const pilot = makePilotSnapshot({
+      projectId: "pilot", projectSessionId: "p1", name: "Pilot", workspaceDir: "/tmp/pilot", previewRev: null,
+    });
+    const h = makeR5AHarness({ initialProject: pilot });
+    h.desktop.getProjectState = vi.fn().mockRejectedValue(new Error("Worker exited"));
+    h.desktop.getHostStatus = vi.fn(async () => ({ hasActiveProject: false }));
+    await h.workspace.openProjectByPath(pilot.workspaceDir, resume);
+    h.workspace.resumeWorkspaceStage();
+    expect(h.state.project.snapshot?.projectSessionId).toBe("p1-open");
+    expect(h.ensureV1Calls).toEqual([]);
+    expect(h.mountCalls).toEqual([]);
+    expect(h.composerSubmitSpy).not.toHaveBeenCalled();
+  });
+});
 
 describe("Lane R5-A: Welcome Original Immediate Feedback, True Cancel & Epoch Fencing, and Disk-Verified Stage Recovery", () => {
   beforeAll(async () => {
