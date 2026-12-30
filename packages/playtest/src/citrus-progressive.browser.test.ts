@@ -309,9 +309,8 @@ async function dispose(game: Visit) {
   return stats;
 }
 
-// Windows SwiftShader took up to 116 s for a single fallback grid. Budget
-// the three drives and the two 20-frame collision runs by workload, keeping
-// the individual asset, control and teardown deadlines independent.
+// Linux SwiftShader can spend nearly four minutes on the three drives alone
+// with full driver models. Reserve the separate final GPU fence budget too.
 const driveTimeout = 240_000;
 it.each([...assets, "stalled", "corrupt"])("drives from the real title with %s unavailable", async fault => {
   const game = await openGame();
@@ -340,7 +339,7 @@ it.each([...assets, "stalled", "corrupt"])("drives from the real title with %s u
   const final = await dispose(game);
   if (fault === "stalled") expect(final.aborted).toBe(6);
   await game.close();
-}, driveTimeout);
+}, driveTimeout + 60_000);
 
 const full = { drivers: 4, terrain: 2048, rock: 2048, wall: 2048, pine: 1024 };
 
@@ -364,7 +363,17 @@ it("stages the full upgrade during PAUSE, then preserves paint, pose and the rac
   expect(paused).toMatchObject({ phase: "paused", metrics: { steering: false } });
   const fallback = await game.scan();
   expect(fallback).toMatchObject({ drivers: 0, terrain: 128, rock: 128, wall: 128, pine: 128 });
-  const pixels = await page.screenshot();
+  // PAUSED stops submissions, but the last SwiftShader frame can still be
+  // in flight. Wait for GPU completion and a stable compositor image while
+  // every upgrade request is held. Never retry the comparison after release.
+  await waitForRenderedFrame(game.child);
+  let pixels = await page.screenshot();
+  await expect.poll(async () => {
+    const next = await page.screenshot();
+    const stable = next.equals(pixels);
+    pixels = next;
+    return stable;
+  }, { timeout: renderTimeout(input) }).toBe(true);
   await Promise.all(assets.map(name => game.reply(name)));
   await expect.poll(async () => (await game.stats()).decoded, { timeout: 15_000 }).toBe(5);
   await page.clock.fastForward(1_000);
