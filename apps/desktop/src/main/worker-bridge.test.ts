@@ -1430,11 +1430,21 @@ async function driveBackgroundReview(scenario: typeof reviewScenarios[number] | 
         return output;
       };
       const main = path.join(workspaceDir, "src/main.ts");
-      const source = await readFile(main, "utf8");
       let previous: string | undefined;
       for (const red of [30, 210]) {
-        await writeFile(main, source + '\nconst marker = document.createElement("div");' +
-          `marker.style.cssText = "position:fixed;inset:0;z-index:2147483647;pointer-events:none;background:rgb(${red},40,50)";document.body.append(marker);\n`);
+        // Refresh opens the replacement before retiring the previous browser.
+        // Draw on input so two continuous render loops never compete on SwiftShader.
+        await writeFile(main, `
+          import { WebGLRenderer } from "three";
+          const renderer = new WebGLRenderer({ preserveDrawingBuffer: true });
+          renderer.setSize(320, 180);
+          document.getElementById("three-root")!.append(renderer.domElement);
+          window.addEventListener("keydown", event => {
+            if (event.code !== "ArrowRight") return;
+            renderer.setClearColor("rgb(${red},40,50)");
+            renderer.clear();
+          });
+        `);
         const digest = await store.computeSourceDigest(workspaceDir);
         let sessionId: string;
         if (previous) {

@@ -35,16 +35,13 @@ import type { PortalCard } from "../services/feed-service.js";
 const BASE_STYLES = `
 :root{
   --c-bg:#0B0C0F;
-  --c-surface:var(--vg-surface,#13151A);
   --c-bar:rgba(14,15,19,0.86);
   --c-glass:rgba(28,30,38,0.86);
   --c-text:rgba(255,255,255,0.93);
   --c-text-2:rgba(255,255,255,0.54);
   --c-text-3:rgba(255,255,255,0.34);
   --c-line:rgba(255,255,255,0.065);
-  --c-line-strong:rgba(255,255,255,0.12);
   --c-rose:#FF453A;
-  --c-blue:#0A84FF;
   --c-green:#30D158;
   --c-ease:cubic-bezier(0.22,1,0.36,1);
 }
@@ -64,7 +61,6 @@ a{color:inherit;text-decoration:none}
 button,input,select,textarea{font:inherit;color:inherit}
 [hidden]{display:none !important}
 .pm-wrap{max-width:1400px;margin:0 auto;padding:0 32px}
-.pm-tabular{font-variant-numeric:tabular-nums}
 
 /* Minimalist 52px Apple Craft Top Bar */
 .pm-nav{
@@ -156,12 +152,6 @@ button,input,select,textarea{font:inherit;color:inherit}
   z-index:45;
   transform-origin:top right;
 }
-.pm-popover.pm-popover-left{
-  right:auto;
-  left:0;
-  min-width:152px;
-  transform-origin:top left;
-}
 .pm-pop-head{
   padding:8px 10px 9px;
   border-bottom:1px solid rgba(255,255,255,0.07);
@@ -202,11 +192,9 @@ button,input,select,textarea{font:inherit;color:inherit}
   transition:background 140ms ease,color 140ms ease;
 }
 .pm-pop-item:hover{background:rgba(255,255,255,0.09);color:#fff}
-.pm-pop-item.is-active{background:rgba(10,132,255,0.18);color:#64B5FF}
 .pm-pop-sep{height:1px;background:rgba(255,255,255,0.07);margin:4px 6px}
 .pm-pop-muted{color:rgba(255,255,255,0.52)}
 .pm-pop-muted:hover{color:rgba(255,255,255,0.9)}
-.pm-pop-check{font-size:11px;opacity:0.95}
 .pm-pop-cta{
   width:100%;
   display:flex;
@@ -242,6 +230,16 @@ button,input,select,textarea{font:inherit;color:inherit}
 `;
 
 const GALLERY_STYLES = `
+:root{--c-line-strong:rgba(255,255,255,0.12)}
+.pm-tabular{font-variant-numeric:tabular-nums}
+.pm-popover.pm-popover-left{
+  right:auto;
+  left:0;
+  min-width:152px;
+  transform-origin:top left;
+}
+.pm-pop-item.is-active{background:rgba(10,132,255,0.18);color:#64B5FF}
+.pm-pop-check{font-size:11px;opacity:0.95}
 .pm-load-more{display:flex;justify-content:center;padding-top:6px}
 .pm-gallery-footer{
   margin-top:auto;
@@ -570,6 +568,29 @@ const GALLERY_STYLES = `
   min-width:0;
 }
 .pm-g-title a:hover{color:#fff}
+.pm-card-sub{
+  margin-top:4px;
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  font-size:11px;
+  color:var(--c-text-3);
+  min-width:0;
+}
+.pm-card-remix-src{
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  min-width:0;
+}
+.pm-card-remixable{
+  display:inline-flex;
+  align-items:center;
+  gap:4px;
+  color:rgba(255,255,255,0.52);
+  flex-shrink:0;
+}
 .pm-g-dim{
   font-size:10.5px;
   font-weight:500;
@@ -946,29 +967,6 @@ const SHARED_STYLES = BASE_STYLES + `
   height:5px;
   border-radius:50%;
   background:var(--c-green);
-  flex-shrink:0;
-}
-.pm-card-sub{
-  margin-top:4px;
-  display:flex;
-  align-items:center;
-  justify-content:space-between;
-  gap:8px;
-  font-size:11px;
-  color:var(--c-text-3);
-  min-width:0;
-}
-.pm-card-remix-src{
-  white-space:nowrap;
-  overflow:hidden;
-  text-overflow:ellipsis;
-  min-width:0;
-}
-.pm-card-remixable{
-  display:inline-flex;
-  align-items:center;
-  gap:4px;
-  color:rgba(255,255,255,0.52);
   flex-shrink:0;
 }
 .pm-cinema-links{
@@ -1501,7 +1499,8 @@ body.pm-fs-open{position:fixed;inset:0;overflow:hidden;overscroll-behavior:none}
 export const cinemaCssPath = "/assets/portal-play-v1.css";
 export const cinemaCss = (SHARED_STYLES + TOAST_STYLES + PLAY_SHELL_STYLES)
   .replace(/\/\*[\s\S]*?\*\//g, "")
-  .replace(/([,;{}])\s*\n\s*/g, "$1");
+  .replace(/([,;{}])\s*\n\s*/g, "$1")
+  .replace(/;}/g, "}");
 
 const BRAND_PLAY_SVG = `<svg width="17" height="17" viewBox="0 0 20 20" fill="none" aria-hidden="true"><rect x="1.5" y="1.5" width="17" height="17" rx="5.2" stroke="currentColor" stroke-width="1.5" stroke-opacity="0.92"/><path d="M8.1 6.75L13.75 10L8.1 13.25V6.75Z" fill="currentColor"/></svg>`;
 
