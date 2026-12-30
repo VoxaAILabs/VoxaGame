@@ -97,7 +97,8 @@ type Delivery = { code: string } | {
 // Serialized host code. Retain element identities across the gesture, including
 // implicit touch capture where the pointerup target remains the source element.
 function observeDelivery(token: string, expected: Delivery) {
-  if (!document.hasFocus() || ("code" in expected &&
+  const focused = () => document.hasFocus() && document.visibilityState === "visible";
+  if (!focused() || ("code" in expected &&
       document.activeElement?.matches("input,textarea,select,[contenteditable=true]"))) throw Error("Lost replay focus");
   const hit = ({ x, y }: Pixel) => {
     const [el, ...behind] = document.elementsFromPoint(x, y);
@@ -113,7 +114,9 @@ function observeDelivery(token: string, expected: Delivery) {
   const controller = new AbortController();
   const options = { capture: true, signal: controller.signal };
   let valid = true, down = false, up = false;
-  window.addEventListener("blur", () => { valid = false; }, options);
+  // Capture sees non-bubbling blur from buttons that clear their own focus.
+  window.addEventListener("blur", e => { if (e.target === window) valid = false; }, options);
+  document.addEventListener("visibilitychange", () => { if (!focused()) valid = false; }, options);
   if ("code" in expected) {
     window.addEventListener("keydown", e => {
       if (!e.isTrusted || e.repeat) return;
@@ -157,7 +160,7 @@ function observeDelivery(token: string, expected: Delivery) {
   Object.defineProperty(window, token, { configurable: true, value: () => {
     controller.abort();
     Reflect.deleteProperty(window, token);
-    if (!valid || !document.hasFocus() || !("code" in expected ? up : contacts.every(c => c.released)))
+    if (!valid || !focused() || !("code" in expected ? up : contacts.every(c => c.released)))
       throw Error("Missing trusted input or release on the intended target");
   } });
 }

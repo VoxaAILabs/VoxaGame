@@ -150,7 +150,7 @@ function driver(crossesGate: boolean) {
 
 describe("bounded native-input replay", () => {
   it("does not infer a transition from absent starting values or wall-clock telemetry", async () => {
-    for (const name of ["newMetric", "frameMs", "timer", "audioRms"]) {
+    for (const name of ["newMetric", "frameMs", "drawCalls", "triangles", "timer", "audioRms"]) {
       const run = driver(true);
       const check = { ...probe, metric: { name, equals: 1 } };
       await expect(replayExperience(check, view, { ...run, readSnapshot: async () => {

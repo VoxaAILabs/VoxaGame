@@ -7,6 +7,9 @@ import {
   PLAYTEST_SUITE_VERSION,
   resolvePromptStart,
   QualityTierSchema,
+  STUDIO_ENGINE_CATALOG,
+  resolveVisualDeliveryStatus,
+  type StudioEngineId,
   type CodingSession,
   type EngineAdapter,
   type ProjectMeta,
@@ -74,6 +77,7 @@ const PROJECT_JSON = "project.json";
 export async function initLocalProject(params: {
   targetDir: string;
   name: string;
+  engineId?: StudioEngineId;
   skeletonId?: string;
   initialPrompt?: string;
 }): Promise<{ project: ProjectMeta; workspaceDir: string }> {
@@ -82,6 +86,10 @@ export async function initLocalProject(params: {
   if (skeletonId === "") throw new Error("--skeleton requires a non-empty template ID");
   if (skeletonId && skeletonId !== "blank" && !findStudioTemplate(skeletonId)) {
     throw new Error('Unknown skeleton "' + skeletonId + '". Run pressmake --help for available templates.');
+  }
+  const template = findStudioTemplate(skeletonId);
+  if (template && params.engineId && template.engineId !== params.engineId) {
+    throw new Error(`--skeleton ${skeletonId} requires --engine ${template.engineId}, received ${params.engineId}.`);
   }
   const { initStudioProject } = await import("@pressmake/studio-host");
   return initStudioProject({
@@ -269,11 +277,11 @@ async function executeCliCommand(
     return {
       exitCode: 0,
       stdout: [
-        "Press Make CLI (Stage 1 — Local-First Zero-Cloud-Compute Game Studio)",
+        "VoxaGame CLI (formerly Press Make CLI)",
         "",
         "Commands:",
         `  pressmake init <dir> [--name <title>] [--skeleton ${[...STUDIO_TEMPLATE_CATALOG.map((template) => template.skeletonId), "blank"].join("|")}]`,
-        "  pressmake init <dir> [--name <title>] [--prompt <idea>] [--skeleton ...]",
+        "  pressmake init <dir> [--name <title>] [--engine three-3d|phaser-2d|godot-4] [--prompt <idea>] [--skeleton ...]",
         "  pressmake status [dir]",
         "  pressmake build [dir]",
         "  pressmake playtest [dir] [--seed 42] [--json] [--measure-frame-cadence] [--require-quality deliverable|playable_needs_polish]",
@@ -294,23 +302,30 @@ async function executeCliCommand(
 
   try {
     if (cmd === "init") {
-      const { dir: targetDir, values } = parseProjectArgs(rest, ["--skeleton", "--prompt", "--name"]);
+      const { dir: targetDir, values } = parseProjectArgs(rest, ["--skeleton", "--prompt", "--name", "--engine"]);
+      const engineFlag = values.get("--engine");
+      const engine = STUDIO_ENGINE_CATALOG.find(item => item.engineId === engineFlag);
+      if (engineFlag && !engine) {
+        throw new Error(`Unknown --engine "${engineFlag}". Expected ${STUDIO_ENGINE_CATALOG.map(item => item.engineId).join(", ")}.`);
+      }
       const explicitSkeleton = values.get("--skeleton");
       const promptArg = values.get("--prompt");
-      const route = !explicitSkeleton && promptArg ? resolvePromptStart(promptArg) : null;
+      const route = !explicitSkeleton && promptArg ? resolvePromptStart(promptArg, engine?.engineId) : null;
       const skeletonId = explicitSkeleton ?? route?.skeletonId;
       const templateMeta = findStudioTemplate(skeletonId);
-      const name = values.get("--name") ?? templateMeta?.name ?? (promptArg ? "Original Game" : "Pixel Dash");
+      const name = values.get("--name") ?? templateMeta?.name ??
+        (promptArg ? "Original Game" : explicitSkeleton === "blank" ? engine?.blankProjectName : engine?.defaultProjectName) ?? "Pixel Dash";
       const { project, workspaceDir } = await initLocalProject({
         targetDir,
         name,
+        ...(engine ? { engineId: engine.engineId } : {}),
         ...(explicitSkeleton ? { skeletonId: explicitSkeleton } : {}),
         ...(promptArg ? { initialPrompt: promptArg } : {}),
       });
       return {
         exitCode: 0,
         stdout: [
-          `Initialized Press Make project "${project.name}" (${project.projectId}) at ${workspaceDir}`,
+          `Initialized VoxaGame project "${project.name}" (${project.projectId}) at ${workspaceDir}`,
           `Engine: ${project.engineId} | Skeleton: ${project.skeletonId}`,
           ...(project.archetypeId ? [`Routed archetype: ${project.archetypeId}`] : []),
         ].join("\n"),
@@ -354,7 +369,10 @@ async function executeCliCommand(
             return {
               exitCode: 1,
               stdout: "",
-              stderr: `Validation failed:\n${val.issues.map((i) => `- [${i.code}] ${i.message}`).join("\n")}`,
+              stderr: `Validation failed:\n${val.issues.map(i => {
+                const location = i.file ? [i.file, i.line, i.column].filter(value => value !== undefined).join(":") + " " : "";
+                return `- [${i.code}] ${location}${i.message}`;
+              }).join("\n")}`,
             };
           }
           const raw = await ctx.engine.build(staging.stagingWorkspace, staging.stagingOutDir, {
@@ -452,8 +470,9 @@ async function executeCliCommand(
         const policy = ctx.ledger.getProjectPolicy(ctx.project.projectId);
         if (!policy) throw new Error("Project has no trusted playtest policy");
         const needs3DQuality = minimumTier !== undefined &&
-          (policy.profile.engineId === "three-3d" || policy.profile.skeletonId === "puzzle-room-3d" ||
-            (policy.profile.engineId === "godot-4" && policy.profile.defaultSceneId === "puzzle-room-main"));
+          (policy.profile.engineId === "three-3d" || policy.profile.archetypeId === "custom-3d-runtime" ||
+            policy.profile.skeletonId === "puzzle-room-3d" || policy.profile.skeletonId === "forward-plus-3d" ||
+            (policy.profile.engineId === "godot-4" && ["puzzle-room-main", "forward-plus-main"].includes(policy.profile.defaultSceneId)));
         const design = await readDesignConstraintsFromSourceRev(ctx.store, sourceRev);
         const profile = buildPlaytestProfileWithDesignProbes(
           { ...policy.profile, ...(needs3DQuality ? { requireHardware3D: true } : {}) },
@@ -471,9 +490,28 @@ async function executeCliCommand(
         });
         const passed = evidence.assertions.filter((a) => a.passed).length;
         const qa = evidence.qualityAssessment;
-        const qualityOk = minimumTier === undefined ||
-          (qa !== undefined && QualityTierSchema.options.indexOf(qa.tier) <= QualityTierSchema.options.indexOf(minimumTier));
+        const visualDeliveryStatus = resolveVisualDeliveryStatus(evidence, profile);
+        const pendingReview = minimumTier === "deliverable" && visualDeliveryStatus === "pending_visual_review";
+        const qualityOk = minimumTier === undefined || (!pendingReview && qa !== undefined &&
+          QualityTierSchema.options.indexOf(qa.tier) <= QualityTierSchema.options.indexOf(minimumTier));
         const ok = evidence.promotable && qualityOk;
+        const failures = evidence.assertions.filter(a => !a.passed).map(a => ({
+          device: a.viewportId, id: a.id,
+          action: redactSecrets(a.id === "representative_action_replayed" ? evidence.experienceProbe?.action ?? a.name : a.name, activeSecrets),
+          error: redactSecrets(a.message || a.name, activeSecrets),
+        }));
+        const rejectionReasons = ok ? [] : (qa?.rejectionReasons ?? [])
+          .filter(reason => reason.trim()).map(reason => redactSecrets(reason, activeSecrets));
+        if (pendingReview && !rejectionReasons.some(reason => reason.includes("pending_visual_review") && reason.includes("visual_passed"))) {
+          rejectionReasons.push("pending_visual_review: Review the gameplay frames in the evidence directory and obtain visual_passed for this artifact before delivery.");
+        }
+        if (!ok) {
+          rejectionReasons.push(...[...evidence.pageErrors, ...evidence.consoleErrors].map(error => redactSecrets(error, activeSecrets)));
+          if (!rejectionReasons.length) rejectionReasons.push(...failures.map(f => `${f.device} [${f.action}] ${f.error}`));
+          if (!rejectionReasons.length) rejectionReasons.push(
+            `Verification ${evidence.verificationLevel}, quality ${qa?.tier ?? "missing"}. Inspect ${evDir} and rerun playtest after resolving the failed checks.`,
+          );
+        }
         if (asJson) {
           return {
             exitCode: ok ? 0 : 1,
@@ -485,7 +523,10 @@ async function executeCliCommand(
                 artifactLabel: sealed.artifactDigestLabel,
                 assertionsPassed: passed,
                 assertionsTotal: evidence.assertions.length,
-                qualityAssessment: qa ?? null,
+                visualDeliveryStatus,
+                rejectionReasons,
+                failures,
+                qualityAssessment: qa && !ok ? { ...qa, rejectionReasons } : qa ?? null,
                 experienceProbe: evidence.experienceProbe ?? null,
                 evidenceDir: evDir,
                 ...(measureFrameCadence ? { frameCadence: evidence.environments.map(e => ({
@@ -517,12 +558,8 @@ async function executeCliCommand(
               return `  cadence [${e.viewportId}]: idle-playing ${format(e.frameCadence)}; representative action ${format(e.actionFrameCadence)}`;
             }) : []),
             `  frames:        ${evidence.contactSheetPaths.length} PNG(s) in ${evDir}/frames`,
-            ...evidence.assertions
-              .filter((a) => !a.passed)
-              .map((a) => `  FAIL [${a.viewportId}:${a.id}] ${a.message ?? a.name}`),
-            ...(!ok && qa?.rejectionReasons.length
-              ? qa.rejectionReasons.map((r) => `  FAIL [quality] ${r}`)
-              : []),
+            ...failures.map(f => `  FAIL [${f.device}:${f.id}] ${f.action}: ${f.error}`),
+            ...rejectionReasons.map(reason => `  FAIL [quality] ${reason}`),
             ...(!qualityOk
               ? [`  FAIL [quality-gate] required=${minimumTier}, actual=${qa?.tier ?? "missing"}`]
               : []),
@@ -995,7 +1032,7 @@ async function executeCliCommand(
     const message = redactSecrets(err instanceof Error ? err.message : String(err), activeSecrets);
     return {
       exitCode: 1,
-      stdout: playtestJson ? JSON.stringify({ ok: false, error: message }) : "",
+      stdout: playtestJson ? JSON.stringify({ ok: false, error: message, rejectionReasons: [message] }) : "",
       stderr: message,
     };
   }

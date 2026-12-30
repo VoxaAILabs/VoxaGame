@@ -4,6 +4,7 @@ import {
   ACTION_CONTROL_END_TICK,
   SANDBOX_CONTROL_END_TICK,
   actionRecordingEndTick,
+  describeInteractiveSnapshotDiff,
   describeMetricsDiff,
   IN_PAGE_ARM_RESTART_FN,
   IN_PAGE_DRAIN_RECORDER_FN,
@@ -195,6 +196,22 @@ describe("core-assertions determinism diffing & overflow diagnostics", () => {
     for (const key of ["frameMsScore", "hitFrameMs", "actionTimeMs", "cooldownMs", "renderCount", "score"]) {
       expect(describeMetricsDiff(makeSnapshot({ [key]: 1 }), makeSnapshot({ [key]: 2 }))).toHaveLength(1);
     }
+  });
+
+  it("keeps gameplay strict when renderer workload and timing change at the same tick", () => {
+    const state = { playerX: 10, playerY: 11, hp: 2, round: 3, score: 7, inputDown: true };
+    const before = makeSnapshot({ ...state, drawCalls: 23, triangles: 8120, frameTimeP95Ms: 17 });
+    const after = makeSnapshot({ ...state, drawCalls: 25, triangles: 7900, frameTimeP95Ms: 32 });
+    expect(describeInteractiveSnapshotDiff(before, after)).toEqual([]);
+    for (const [key, value] of Object.entries(state)) {
+      const changed = makeSnapshot({ ...after.metrics, [key]: typeof value === "number" ? value + 0.001 : !value });
+      expect(describeInteractiveSnapshotDiff(before, changed)).toEqual([expect.stringContaining("metric." + key)]);
+    }
+    expect(describeInteractiveSnapshotDiff(before, { ...after, phase: "menu" })).toHaveLength(1);
+    for (const value of [false, -1, 0.5, NaN, "broken"]) {
+      expect(describeMetricsDiff(before, makeSnapshot({ ...after.metrics, drawCalls: value }))).toHaveLength(1);
+    }
+    expect(describeMetricsDiff(makeSnapshot({ trianglesCollected: 0 }), makeSnapshot({ trianglesCollected: 1 }))).toHaveLength(1);
   });
 
   it("ignores real-time hardware audio amplitude jitter in describeMetricsDiff while strictly catching deterministic state divergence", () => {

@@ -9,9 +9,11 @@ export const checkPolicies = {
 } as const;
 export type CheckPolicy = keyof typeof checkPolicies;
 export type ProbeTarget = { x: number; y: number };
-export type ProbeAction = ProbeTarget & {
+// Marker values, never arbitrary CSS or instructions from the game.
+type ProbeContact = ProbeTarget & { control?: string };
+export type ProbeAction = ProbeContact & {
   dragTo?: ProbeTarget | undefined;
-  second?: ProbeTarget | undefined;
+  second?: ProbeContact | undefined;
   secondTo?: ProbeTarget | undefined;
   holdMs?: number | undefined;
   key?: string | undefined;
@@ -59,7 +61,8 @@ export function checkCapabilities(input: ProbeInput) {
   const { strokes } = probePlan(input);
   const dual = strokes.some(s => s.second);
   const keyboard = strokes.some(s => s.keys?.length);
-  const drag = strokes.some(s => s.primary?.to || s.primary?.offset);
+  const drag = strokes.some(s => [s.primary, s.second].some(c => c?.offset ||
+    (c?.from && c.to && (c.from.x !== c.to.x || c.from.y !== c.to.y))));
   const hold = strokes.some(s => s.primary && s.ms >= 160);
   const pinch = strokes.some(({ primary: a, second: b }) => {
     if (!a?.from || !b?.from || !a.to || !b.to) return false;

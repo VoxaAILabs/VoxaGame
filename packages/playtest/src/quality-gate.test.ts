@@ -21,7 +21,7 @@ import {
   inPageQualityInputTarget, withQualityGameplayInput,
 } from "./core-assertions.js";
 import {
-  IN_PAGE_RUN_UI_LAYOUT_AUDIT_FN,
+  IN_PAGE_RUN_UI_LAYOUT_AUDIT_FN, createEmptySceneAuditReport,
   analyzePngVisualMetrics, applyHostAudioObservation, applyRepresentativeAudioFallback, assessViewportQuality, collectViewportQuality, computePngMotionDelta, computeViewportFrameMotionStats, evaluateDeliverableQuality, persistViewportQualityFrames,
   assessVisualCraft, type ViewportQuality,
 } from "./quality-gate.js";
@@ -208,6 +208,7 @@ const environments: RuntimeEnvironmentInfo[] = BLANK_PROFILE.viewports.map(vp =>
   viewportWidth: vp.width, viewportHeight: vp.height,
 }));
 const BASE_RUNTIME = {
+  heroAssetKind: "glb", iblLoaded: true,
   rendererBackend: "webgpu", renderMode: "hardware", gpuRenderer: "Apple GPU",
   audioUnlocked: true, audioContextState: "running", audioCueCount: 2, audioPeakDelta: .12,
   tuningDeltas: { carveSpeed: 6, turnGrip: 20, kiteLift: 3, vfxIntensity: 20, reducedMotion: 2 },
@@ -1967,6 +1968,7 @@ describe("Visual Craft Pipeline Gate & Authoritative VisualAssessment in finaliz
               schemaVersion: 2,
               viewportId: id,
               actionFrame: { tick: richFrames.actionTick, sha256Hex: sha256Hex(richFrames.actionPng) },
+              environmentActive: true,
               probeDetected: true,
               shadowMapEnabled: true,
               activeShadowLightCount: 1,
@@ -2421,6 +2423,58 @@ describe("Wave 1B — visual-review-v2 Honest Gate (No Fake-100 Visual Ship, No 
     { id: "restart_resets_state_cleanly", viewportId: "desktop" as const, name: "Restart", mandatory: true, passed: true },
   ];
 
+  it("caps every device with a primitive or unlit world, including when other devices are healthy", () => {
+    const actionPng = makeRichScenePng(10);
+    const frames = { ...pair, playingPng: makeRichScenePng(0), actionPng };
+    const sceneAudit: ReturnType<typeof createEmptySceneAuditReport> = {
+      ...createEmptySceneAuditReport("desktop"), probeDetected: true, worldLuminanceSpreadP95P10: 0.4,
+      actionFrame: { tick: pair.actionTick, sha256Hex: sha256Hex(actionPng) },
+      visibleModelHashes: [DIGEST], environmentActive: true, texturedWorldSurfaceCount: 3,
+    };
+    const healthy = { ...BASE_RUNTIME, rendererBackend: "webgl2", sceneAudit };
+    const evaluate = (patch: Partial<typeof sceneAudit>, craftExemption?: "pure-procedural" | "minimalist") =>
+      evaluateDeliverableQuality({
+        artifactDigestHex: DIGEST, suiteVersion: "2", archetypeId: "custom-3d-runtime",
+        visualGateMode: "visual-review-v2", lookPreset: "standard-pbr", frames,
+        ...(craftExemption ? { craftExemption } : {}), runtime: { ...healthy, sceneAudit: { ...sceneAudit, ...patch } },
+      });
+    expect(evaluate({}).score0to10).toBe(10);
+    const spam = { repeatedPrimitiveDressingInstances: 48 };
+    const unlit = { unlitOpaqueWorldTriangleRatio: 0.8 };
+    const bare = { visibleModelHashes: [], environmentActive: false, rivalGlbCount: 2 };
+    for (const patch of [spam, unlit, bare]) expect(evaluate(patch).score0to10).toBeLessThan(10);
+    const toy = { ...spam, ...unlit, ...bare };
+    const result = evaluate(toy);
+    expect(result.score0to10).toBeLessThanOrEqual(5.5);
+    expect(result.tier).toBe("graybox_rejected");
+    for (const code of ["PRIMITIVE_WORLD_GEOMETRY", "PRIMITIVE_DRESSING_SPAM", "UNLIT_WORLD_MATERIALS",
+      "MISSING_3D_GLB_ASSETS", "MISSING_PBR_IBL_ENVIRONMENT"]) expect(result.rejectionReasons.join(" ")).toContain(code);
+    expect(evaluate(toy, "pure-procedural").score0to10).toBe(10);
+    expect(evaluate({ ...toy, artStyle: "minimalist-geometric" }).score0to10).toBe(10);
+    expect(evaluate({ ...toy, artStyle: "cel-cartoon" }).score0to10).toBeLessThanOrEqual(5.5);
+    expect(evaluate({ ...toy, artStyle: "minimalist-geometric",
+      actionFrame: { tick: pair.actionTick - 1, sha256Hex: sha256Hex(actionPng) } }).score0to10).toBeLessThanOrEqual(5.5);
+    const profile = { ...v2Profile, viewports: BLANK_PROFILE.viewports };
+    const mixed = assessViewportQuality(DIGEST, "2", profile,
+      environments.map(env => ({ ...env, gameplayCanvasBackend: "webgl2" })), [
+        { viewport: "desktop", frames, runtime: healthy },
+        { viewport: "mobile", frames: { ...frames, playingViewport: "mobile", actionViewport: "mobile" },
+          runtime: { ...healthy, sceneAudit: { ...sceneAudit, ...toy, viewportId: "mobile" } } },
+      ], true);
+    expect(mixed.score0to10).toBeLessThanOrEqual(5.5);
+    expect(mixed.rejectionReasons.join(" ")).toContain("mobile: visual_craft_pipeline");
+    const evidence = finalizeGatedEvidence({
+      evidenceId: "greybox", artifactDigestHex: DIGEST, suiteVersion: "2", profile: v2Profile,
+      seed: 42, startSceneId: "main", environments: hwEnv, assertions: passingAssertions,
+      contactSheetPaths: ["frames/02-desktop-playing.png", "frames/03-desktop-action.png"],
+      tracePath: "trace.json", consoleErrors: [], waivedConsoleErrors: [], pageErrors: [],
+      allViewportsDetectedHook: true, durationMs: 100,
+      qualityRuns: [{ viewport: "desktop", frames, runtime: { ...healthy, sceneAudit: { ...sceneAudit, ...toy } } }],
+    });
+    expect(evidence.promotable).toBe(false);
+    expect(evidence.qualityAssessment?.score0to10).toBeLessThanOrEqual(5.5);
+  });
+
   it("1-point rainbow-stripe + 8-sided-cylinder sample gets playabilityStatus=verified under visual-review-v2, NEVER visual_passed or verdict=ship", () => {
     const p1 = mkRainbowStripePng(0);
     const p2 = mkRainbowStripePng(3);
@@ -2466,6 +2520,7 @@ describe("Wave 1B — visual-review-v2 Honest Gate (No Fake-100 Visual Ship, No 
           repeatedPrimitiveDressingInstances: 0,
           texturedWorldSurfaceCount: 19,
           focalGeometry: "detailed",
+          visibleModelHashes: [DIGEST], environmentActive: true,
           foregroundBoxScreenCoverage: 0.0013,
           heroClipped: false,
           heroViewportWidthRatio: 0.24,
@@ -2586,12 +2641,32 @@ describe("Wave 1B — visual-review-v2 Honest Gate (No Fake-100 Visual Ship, No 
         replayRepresentativeAction: async declared => {
           expect(declared).toEqual(probe);
           replays++;
-          if (outcome === "failed") throw Error("No state transition");
+          if (outcome === "failed") throw Error("Missing trusted input or release");
           if (outcome === "reset") seed++;
           acted = true;
           tick = 140;
         },
       });
+      if (outcome === "failed") {
+        expect(run.runtime.replayFailure).toEqual({
+          viewportId: viewport, action: probe.action, error: "Error: Missing trusted input or release",
+        });
+        const evidence = finalizeGatedEvidence({
+          evidenceId: "failed-replay", artifactDigestHex: DIGEST, suiteVersion: "2",
+          profile: { ...BLANK_PROFILE, viewports: BLANK_PROFILE.viewports.filter(v => v.id === viewport),
+            visualGateMode: "visual-review-v2", experienceProbe: probe },
+          seed, startSceneId: "main", environments: environments.filter(env => env.viewportId === viewport), assertions: [],
+          contactSheetPaths: ["frame.png"], tracePath: "trace.json", consoleErrors: [], waivedConsoleErrors: [],
+          pageErrors: [], allViewportsDetectedHook: true, durationMs: 100, qualityRuns: [run],
+        });
+        expect(evidence.promotable).toBe(false);
+        expect(evidence.assertions).toContainEqual(expect.objectContaining({
+          id: "quality_action_replayed", viewportId: viewport, name: probe.action,
+          passed: false, message: "Error: Missing trusted input or release",
+        }));
+        expect(evidence.qualityAssessment?.rejectionReasons.join(" ")).toContain(
+          'Replay failed on ' + viewport + ' for "Shape the clay": Error: Missing trusted input or release');
+      }
       if (outcome === "no probe") {
         expect([generic, replays]).toEqual([1, 0]);
         expect(run.frames.actionPng).toBe(ambient);
@@ -2715,7 +2790,7 @@ describe("Wave 1B — visual-review-v2 Honest Gate (No Fake-100 Visual Ship, No 
       frames: { ...pair, playingPng: mono1, actionPng: mono2 },
       runtime: { ...BASE_RUNTIME, rendererBackend: "canvas2d" },
     });
-    expect(monoEval.rejectionReasons).toEqual([]);
+    expect(monoEval.rejectionReasons).toEqual([expect.stringContaining("pending_visual_review")]);
     expect(monoEval.tier).not.toBe("graybox_rejected");
 
     // 2. Dark nocturnal scene (very low nonBlackRatio ~0.04, 3 color bins, NO special nocturnal policy required!)
@@ -2732,16 +2807,19 @@ describe("Wave 1B — visual-review-v2 Honest Gate (No Fake-100 Visual Ship, No 
       requireHardwareBackend: true,
       requireAudioResponse: true,
       frames: { ...pair, playingPng: night1, actionPng: night2 },
-      runtime: { ...BASE_RUNTIME, rendererBackend: "webgl2" },
+      runtime: { ...BASE_RUNTIME, rendererBackend: "webgl2", sceneAudit: {
+        ...createEmptySceneAuditReport("desktop"), probeDetected: true, environmentActive: true,
+        actionFrame: { tick: pair.actionTick, sha256Hex: sha256Hex(night2) }, worldLuminanceSpreadP95P10: 0.1,
+      } },
     });
-    expect(nightEval.rejectionReasons).toEqual([]);
+    expect(nightEval.rejectionReasons).toEqual([expect.stringContaining("pending_visual_review")]);
     expect(nightEval.tier).not.toBe("graybox_rejected");
 
     // 3. Voxel / box-architecture aesthetic (high foregroundBoxScreenCoverage=0.9, 120 primitive instances, plain-box focal)
     const voxelAction = makeRichScenePng(10);
     const voxelRun: ViewportQuality = {
       viewport: "desktop",
-      frames: { ...pair, playingPng: makeRichScenePng(0), actionPng: voxelAction },
+      frames: { ...pair, playingTick: 2, actionTick: 18, playingPng: makeRichScenePng(0), actionPng: voxelAction },
       capturedFrames: {
         playing: { path: "frames/quality-desktop-playing.png", sha256Hex: sha256Hex(makeRichScenePng(0)), tick: 2 },
         action: { path: "frames/quality-desktop-action.png", sha256Hex: sha256Hex(voxelAction), tick: 18 },
@@ -2756,6 +2834,7 @@ describe("Wave 1B — visual-review-v2 Honest Gate (No Fake-100 Visual Ship, No 
         sceneAudit: {
           schemaVersion: 2,
           viewportId: "desktop",
+          artStyle: "voxel",
           actionFrame: { tick: 18, sha256Hex: sha256Hex(voxelAction) },
           probeDetected: true,
           shadowMapEnabled: false,
@@ -2798,7 +2877,7 @@ describe("Wave 1B — visual-review-v2 Honest Gate (No Fake-100 Visual Ship, No 
     expect(voxelEvidence.sceneAudit?.passed).toBe(true);
     expect(voxelEvidence.sceneAudit?.blockingDefectCodes).toEqual([]);
     expect(voxelEvidence.visualAssessment?.blockingIssues).toEqual([]);
-    expect(voxelEvidence.qualityAssessment?.rejectionReasons).toEqual([]);
+    expect(voxelEvidence.qualityAssessment?.rejectionReasons).toEqual([expect.stringContaining("pending_visual_review")]);
     // Zero anti-box repair directives in rejectionReasons or blockingIssues
     expect(JSON.stringify(voxelEvidence.qualityAssessment?.rejectionReasons)).not.toMatch(/foregroundBox|primitive-box|plain box/i);
   });
