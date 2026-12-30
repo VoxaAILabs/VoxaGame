@@ -131,7 +131,8 @@ export interface RawUiLayoutClippedRecord {
   readonly target?: string;
   readonly rectCss?: CssRectTuple;
   readonly reason: string;
-  readonly kind?: "text" | "offscreen" | "ancestor";
+  readonly kind?: "text" | "offscreen" | "ancestor" | "overlap";
+  readonly blocker?: string;
   readonly explicit?: boolean;
   readonly completelyOffscreen?: boolean;
 }
@@ -329,6 +330,7 @@ const UI_LAYOUT_HINTS: Readonly<Record<UiAuditIssueCode, string>> = {
 const CANVAS_GRID_W = 16;
 const CANVAS_GRID_H = 9;
 const MIN_CANVAS_SAMPLES = 3;
+const HUD_OVERLAP_HINT = "HUD text overlap. Separate the two labels and reserve space for changing values and badges.";
 const CLEARED_CANVAS_HINT = "The 3D canvas was repeatedly cleared to black after drawing. Start buttons and HUD can still appear. Check the scene and camera used in the final render pass.";
 
 export function sanitizeDomToken(raw: unknown, fallback = "element"): string {
@@ -899,6 +901,13 @@ function compareUiLayoutIssues(a: UiLayoutAuditIssue, b: UiLayoutAuditIssue): nu
 // Reconstruct dynamic diagnostics from bounded facts. Never pass an arbitrary
 // hint supplied by the page back to the author.
 function rankedLayoutHint(item: Partial<UiLayoutAuditIssue>, code: UiAuditIssueCode): string {
+  if (code === "TEXT_OVERFLOW_CLIPPED" && item.blocker) return HUD_OVERLAP_HINT;
+  if (code === "SAFE_AREA_VIOLATION" && item.viewport === "mobile-landscape") {
+    const [x, y, w, h] = normalizeRectTuple(item.rectCss);
+    const [left, top, width, height] = normalizeRectTuple(item.safeRectCss);
+    const delta = Math.max(left - x, top - y, x + w - left - width, y + h - top - height);
+    return `In mobile-landscape, move the element${delta > 0 ? ` ${delta}px` : ""} inside the safe rectangle. Apply each edge's own inset.`;
+  }
   if (code === "CANVAS_BLACK_OR_FROZEN" && item.hint === CLEARED_CANVAS_HINT) return CLEARED_CANVAS_HINT;
   if (code === "MOBILE_BUTTON_CAP_EXCEEDED") {
     const numbers = /^Buttons (\d{1,4}), max (\d{1,3}), blocking above (\d{1,3})\./.exec(String(item.hint));
@@ -1054,6 +1063,17 @@ export function evaluateUiLayoutAudit(
 
   for (const clip of parsedRaw?.clippedHudElements ?? []) {
     const target = sanitizeDomToken(clip.target ?? clip.label, "hud-text");
+    if (clip.kind === "overlap" && clip.blocker && clip.rectCss) {
+      findings.push({
+        ...baseIssueFields,
+        code: "TEXT_OVERFLOW_CLIPPED",
+        severity: layoutStable ? "blocking" : "warning",
+        confidence: "confirmed",
+        target, blocker: clip.blocker, rectCss: clip.rectCss,
+        hint: HUD_OVERLAP_HINT,
+      });
+      continue;
+    }
     const reason = sanitizeDiagnosticText(clip.reason, UI_LAYOUT_AUDIT_DEFAULTS.maxReasonLength);
     if ((clip.kind === "offscreen" || /outside viewport/i.test(reason)) && offscreenSeen.has(target)) {
       continue;
@@ -1698,7 +1718,8 @@ function parseRawUiLayoutAuditSnapshot(raw: unknown): RawUiLayoutAuditSnapshot |
           ...(typeof x.target === "string" ? { target: sanitizeDomToken(x.target, "hud") } : {}),
           ...(x.rectCss ? { rectCss: normalizeRectTuple(x.rectCss) } : {}),
           reason: sanitizeDiagnosticText(x.reason, UI_LAYOUT_AUDIT_DEFAULTS.maxReasonLength),
-          ...(x.kind === "text" || x.kind === "offscreen" || x.kind === "ancestor" ? { kind: x.kind } : {}),
+          ...(x.kind === "text" || x.kind === "offscreen" || x.kind === "ancestor" || x.kind === "overlap" ? { kind: x.kind } : {}),
+          ...(typeof x.blocker === "string" ? { blocker: sanitizeDomToken(x.blocker, "hud") } : {}),
           ...(typeof x.explicit === "boolean" ? { explicit: x.explicit } : {}),
           ...(typeof x.completelyOffscreen === "boolean" ? { completelyOffscreen: x.completelyOffscreen } : {}),
         }))
@@ -2140,7 +2161,8 @@ export async function findDomMobileGesture(
  * Browser-evaluated DOM layout, hit-occlusion (`elementsFromPoint`), offscreen HUD/control,
  * mobile touch-target, and safe-area collector for all viewports (Desktop 1280x720 + Mobile 390x844).
  */
-export const IN_PAGE_COLLECT_UI_LAYOUT_FN = String.raw`((testInsets, readSnapshot = () => globalThis.__PRESSMAKE__?.getSnapshot?.()) => {
+export const IN_PAGE_COLLECT_UI_LAYOUT_FN = String.raw`(function collectLayout(testInsets,
+    readSnapshot = () => globalThis.__PRESSMAKE__?.getSnapshot?.(), view = globalThis, priorPairs) {
   const empty = () => ({
     probeDetected: false,
     clientWidth: 0,
@@ -2159,16 +2181,17 @@ export const IN_PAGE_COLLECT_UI_LAYOUT_FN = String.raw`((testInsets, readSnapsho
     passed: true,
   });
   const previousSafeAreaCssVars = [];
+  const restoreEnv = [];
   let rootStyle;
   let initiallyUnstyledRoot;
   try {
-    const doc = typeof document !== "undefined" ? document : null;
+    const doc = view.document;
     if (!doc || typeof doc.querySelectorAll !== "function") return empty();
     const docEl = doc.documentElement;
     const body = doc.body;
-    const clientWidth = Math.max(0, Math.round((docEl && docEl.clientWidth) || (typeof innerWidth === "number" ? innerWidth : 0)));
-    const clientHeight = Math.max(0, Math.round((docEl && docEl.clientHeight) || (typeof innerHeight === "number" ? innerHeight : 0)));
-    const vv = typeof visualViewport !== "undefined" && visualViewport ? visualViewport : null;
+    const clientWidth = Math.max(0, Math.round(docEl?.clientWidth || view.innerWidth || 0));
+    const clientHeight = Math.max(0, Math.round(docEl?.clientHeight || view.innerHeight || 0));
+    const vv = view.visualViewport;
     const vpLeft = vv && typeof vv.offsetLeft === "number" && Number.isFinite(vv.offsetLeft) ? Math.round(vv.offsetLeft) : 0;
     const vpTop = vv && typeof vv.offsetTop === "number" && Number.isFinite(vv.offsetTop) ? Math.round(vv.offsetTop) : 0;
     const vpWidth = vv && typeof vv.width === "number" && vv.width > 0 ? Math.round(vv.width) : clientWidth;
@@ -2180,7 +2203,7 @@ export const IN_PAGE_COLLECT_UI_LAYOUT_FN = String.raw`((testInsets, readSnapsho
     const issues = [];
     let horizontalOverflowConfirmed = false;
 
-    const styleOf = typeof getComputedStyle === "function" ? getComputedStyle : null;
+    const styleOf = view.getComputedStyle?.bind(view);
     const getAttr = (el, name) => (el && typeof el.getAttribute === "function" ? el.getAttribute(name) : null);
     const hasAttr = (el, name) => Boolean(el && typeof el.hasAttribute === "function" && el.hasAttribute(name));
 
@@ -2248,6 +2271,28 @@ export const IN_PAGE_COLLECT_UI_LAYOUT_FN = String.raw`((testInsets, readSnapsho
     ];
 
     if (hasInjected && typeof docEl?.style?.setProperty === "function") {
+      // Chromium's zero-valued native env() ignores its fallback. Resolve
+      // inset uses through the same verifier variables for this layout read.
+      const bindInsets = (style, el) => {
+        const original = style.cssText;
+        const bound = original.replace(/env\(\s*safe-area-inset-(top|right|bottom|left)\b/g, "var(--pm-safe-area-inset-$1");
+        if (bound === original) return;
+        const inline = el?.getAttribute("style");
+        restoreEnv.push(() => { if (el) el.setAttribute("style", inline); else style.cssText = original; });
+        style.cssText = bound;
+      };
+      const visitRules = rules => {
+        for (const rule of rules) {
+          if (rule.style) bindInsets(rule.style);
+          if (rule.cssRules) visitRules(rule.cssRules);
+        }
+      };
+      for (const sheet of [...(doc.styleSheets || []), ...(doc.adoptedStyleSheets || [])]) {
+        try { visitRules(sheet.cssRules); } catch {} // Cross-origin sheets are not readable.
+      }
+      for (const el of doc.querySelectorAll('[style*="safe-area-inset-"]')) {
+        if (el.style?.cssText) bindInsets(el.style, el);
+      }
       rootStyle = docEl.style;
       if (!hasAttr(docEl, "style")) initiallyUnstyledRoot = docEl;
       const inlineProperties = new Set(Array.from(rootStyle));
@@ -2504,6 +2549,42 @@ export const IN_PAGE_COLLECT_UI_LAYOUT_FN = String.raw`((testInsets, readSnapsho
     const controlRects = [];
     const hudRects = [];
     const declaredGestureRegions = [];
+    const textRuns = [];
+    // Only the standalone audit can wait for confirmation. The synchronous
+    // play-session snapshot collector must stay on its original simulation tick.
+    const checkText = priorPairs !== undefined && fontsReady && typeof doc.createRange === "function";
+    const hudText = "[data-pm-hud],[data-pm-counter],[data-pm-badge],[role=status],#hud,.hud," +
+      "[class*='-hud'],[class*='hud-'],[id^='hud-'],[class*='-badge'],[class*='-counter']," +
+      ".counter,.badge,.combo,.score,#score,#combo,#counter,#badge";
+    const collectText = (el, target, st) => {
+      if (textRuns.length >= 128 || !el.closest(hudText) || !isElementVisible(el) ||
+          el.closest("button,[role=button],[data-pm-control],[data-pm-allow-overlap],[data-pm-transition],[data-pm-shadow],[data-pm-stroke]") ||
+          isTransparentColor(st.webkitTextFillColor || st.color)) return;
+      let left = vpLeft, top = vpTop, right = vpRight, bottom = vpBottom;
+      for (let node = el; node && node !== body; node = node.parentElement) {
+        if (/(?:^|[-_\s])(shadow|stroke|outline|decoration|transition)(?:$|[-_\s])/i.test(node.id + " " + node.className)) return;
+        if (node.getAnimations?.().some(a => a.playState === "running" && a.effect?.getTiming().iterations !== Infinity)) return;
+        const s = computed(node);
+        if (s.clipPath === "inset(50%)" || s.clip === "rect(0px, 0px, 0px, 0px)") return;
+        if (s.overflowX === "visible" && s.overflowY === "visible") continue;
+        const box = node.getBoundingClientRect();
+        if (s.overflowX !== "visible") { left = Math.max(left, box.left); right = Math.min(right, box.right); }
+        if (s.overflowY !== "visible") { top = Math.max(top, box.top); bottom = Math.min(bottom, box.bottom); }
+      }
+      // Select direct text only. Padding, empty space on wrapped lines, CSS
+      // shadows and the bounds of nested containers are not painted labels.
+      const range = doc.createRange();
+      for (const node of el.childNodes) {
+        if (node.nodeType !== 3 || !node.data.trim()) continue;
+        range.setStart(node, node.data.length - node.data.trimStart().length);
+        range.setEnd(node, node.data.trimEnd().length);
+        for (const rect of range.getClientRects()) {
+          if (textRuns.length >= 128) return;
+          textRuns.push({ el, target, left: Math.max(left, rect.left), right: Math.min(right, rect.right),
+            top: Math.max(top, rect.top), bottom: Math.min(bottom, rect.bottom) });
+        }
+      }
+    };
     let hasExplicitAuditMarkers = false;
 
     const SKIP_TAGS = new Set(["HTML", "BODY", "SCRIPT", "STYLE", "LINK", "META", "NOSCRIPT", "PATH", "BR"]);
@@ -2595,6 +2676,7 @@ export const IN_PAGE_COLLECT_UI_LAYOUT_FN = String.raw`((testInsets, readSnapsho
       const hasDirectText = hasOwnText(el);
       const isTextLeaf = (!el.children || el.children.length === 0) && String(el.textContent || "").trim().length > 0;
       const hasText = hasDirectText || isTextLeaf;
+      if (checkText && hasDirectText && !isControl) collectText(el, target, st);
       const isHudCandidate = explicitHud || (hasText && rect.width >= 2 && rect.height >= 2);
       const isFullScreenBox = vpWidth > 0 && vpHeight > 0 && rect.width >= vpWidth * 0.9 && rect.height >= vpHeight * 0.9;
       // The DOM scan includes descendants in document order. Keep the original wrapper
@@ -2681,7 +2763,7 @@ export const IN_PAGE_COLLECT_UI_LAYOUT_FN = String.raw`((testInsets, readSnapsho
 
     // Optional runtime-registered canvas HUD entries (for DOM-less canvas HUD/controls)
     try {
-      const g = typeof globalThis !== "undefined" ? globalThis : null;
+      const g = view;
       const runtimeEntries =
         (g && Array.isArray(g.__PRESSMAKE_UI_LAYOUT__) && g.__PRESSMAKE_UI_LAYOUT__) ||
         (g && g.__PRESSMAKE__ && typeof g.__PRESSMAKE__.getUiLayout === "function" ? g.__PRESSMAKE__.getUiLayout() : null);
@@ -2763,6 +2845,26 @@ export const IN_PAGE_COLLECT_UI_LAYOUT_FN = String.raw`((testInsets, readSnapsho
       if (aEl === bEl) return true;
       return Boolean((typeof aEl.contains === "function" && aEl.contains(bEl)) || (typeof bEl.contains === "function" && bEl.contains(aEl)));
     };
+
+    const pairs = [];
+    for (let i = 0; i < textRuns.length && pairs.length < 32; i++) {
+      const a = textRuns[i];
+      for (let j = i + 1; j < textRuns.length && pairs.length < 32; j++) {
+        const b = textRuns[j];
+        const x = Math.max(a.left, b.left), y = Math.max(a.top, b.top);
+        const w = Math.min(a.right, b.right) - x, h = Math.min(a.bottom, b.bottom) - y;
+        // Allow font leading and subpixel contact between tightly stacked lines.
+        if (w < 3 || h < Math.max(3, 0.35 * Math.min(a.bottom - a.top, b.bottom - b.top)) ||
+            isRelated(a.el, b.el) || closestModal(a.el) !== closestModal(b.el)) continue;
+        const matches = ([first, second]) => first === a.el && second === b.el;
+        if (pairs.some(matches)) continue;
+        pairs.push([a.el, b.el]);
+        if (priorPairs?.some(matches)) {
+          clippedHudElements.push({ kind: "overlap", label: a.target, target: a.target, blocker: b.target,
+            rectCss: [x, y, w, h], reason: "HUD text overlap with " + b.target + " (" + w.toFixed(1) + "x" + h.toFixed(1) + "px)" });
+        }
+      }
+    }
     const isExemptBlocker = (blockerEl, targetEntry) => {
       if (!blockerEl || !targetEntry.el) return true;
       if (isRelated(blockerEl, targetEntry.el)) return true;
@@ -2975,7 +3077,7 @@ export const IN_PAGE_COLLECT_UI_LAYOUT_FN = String.raw`((testInsets, readSnapsho
 
     let snapshot;
     try { snapshot = readSnapshot(); } catch {}
-    return {
+    const result = {
       probeDetected: true,
       clientWidth,
       clientHeight,
@@ -3006,6 +3108,20 @@ export const IN_PAGE_COLLECT_UI_LAYOUT_FN = String.raw`((testInsets, readSnapsho
       issues,
       passed: issues.length === 0,
     };
+    if (priorPairs === null && pairs.length && view.requestAnimationFrame) {
+      // Re-read styles and ranges on a later paint. A suspended page cannot
+      // confirm an overlap and must not hold the rest of the audit open.
+      return new Promise(resolve => {
+        let pending = true;
+        const timer = view.setTimeout(() => { pending = false; resolve(result); }, 250);
+        view.requestAnimationFrame(() => view.requestAnimationFrame(() => {
+          if (!pending) return;
+          view.clearTimeout(timer);
+          resolve(collectLayout(testInsets, readSnapshot, view, pairs));
+        }));
+      });
+    }
+    return result;
   } catch {
     return empty();
   } finally {
@@ -3021,20 +3137,89 @@ export const IN_PAGE_COLLECT_UI_LAYOUT_FN = String.raw`((testInsets, readSnapsho
         if (initiallyUnstyledRoot.getAttribute("style") === "") initiallyUnstyledRoot.removeAttribute("style");
       } catch {}
     }
+    for (const restore of restoreEnv) {
+      try { restore(); } catch {}
+    }
   }
 })`;
 
-export const IN_PAGE_RUN_UI_LAYOUT_AUDIT_FN = IN_PAGE_COLLECT_UI_LAYOUT_FN + "()";
+export const IN_PAGE_RUN_UI_LAYOUT_AUDIT_FN = IN_PAGE_COLLECT_UI_LAYOUT_FN + "(undefined, undefined, globalThis, null)";
 
 /**
  * Passes verifier-owned test insets without reading or modifying page-authored globals.
  */
-export function buildInPageUiLayoutAuditScript(injectedSafeAreaInsets?: SafeAreaInsets): string {
-  if (!injectedSafeAreaInsets || !hasAnySafeInset(normalizeSafeAreaInsets(injectedSafeAreaInsets))) {
-    return IN_PAGE_RUN_UI_LAYOUT_AUDIT_FN;
-  }
-  return IN_PAGE_COLLECT_UI_LAYOUT_FN + `(${JSON.stringify(normalizeSafeAreaInsets(injectedSafeAreaInsets))})`;
+export function buildInPageUiLayoutAuditScript(
+  injectedSafeAreaInsets?: SafeAreaInsets,
+  landscape?: { width: number; height: number; insets: readonly SafeAreaInsets[]; current: boolean },
+): string {
+  const normalized = normalizeSafeAreaInsets(injectedSafeAreaInsets);
+  const insets = hasAnySafeInset(normalized) ? JSON.stringify(normalized) : "undefined";
+  const args = `(${insets}, undefined, globalThis, null)`;
+  if (!landscape) return IN_PAGE_COLLECT_UI_LAYOUT_FN + args;
+  // Keep both layouts on the same gameplay tick, including when the HUD
+  // needs a second paint for confirmation. Preserve the primary audit on error.
+  return `(async (collect, reflow) => {
+    const primary = await collect${args};
+    try { primary.landscape = reflow(collect, primary, ${JSON.stringify(landscape)}); } catch {}
+    return primary;
+  })(${IN_PAGE_COLLECT_UI_LAYOUT_FN}, ${IN_PAGE_LANDSCAPE_SAFE_AREA_FN})`;
 }
+
+/**
+ * Reflow the current playing DOM without restarting the game or changing the
+ * runner's input coordinates. Only CSS layout is measured here. Canvas and
+ * runtime-registered rectangles still belong to the original viewport.
+ */
+const IN_PAGE_LANDSCAPE_SAFE_AREA_FN = String.raw`((collect, snapshot, { width, height, insets, current }) => {
+    const root = document.documentElement;
+    const mode = ["pressmake-viewport-mode", "pressmake-orientation"]
+      .flatMap(name => [root.getAttribute("data-" + name), document.querySelector('meta[name="' + name + '" i]')?.content])
+      .map(value => value?.trim().toLowerCase()).find(value => ["responsive", "portrait", "landscape"].includes(value));
+    if (mode && mode !== "responsive") return;
+    const sheets = [...document.styleSheets, ...document.adoptedStyleSheets].filter(sheet => !sheet.disabled);
+    // Some standalone exports only register the SDK mode on feed launch.
+    // Accept explicit CSS for both orientations, or responsive breakpoints
+    // paired with a declared in-game touch action.
+    if (!mode) {
+      const media = sheets.flatMap(sheet => Array.from(sheet.cssRules, rule => rule.media?.mediaText || "")).join(" ");
+      const rotations = /orientation:\s*landscape/i.test(media) && /(orientation:\s*portrait|max-aspect-ratio:)/i.test(media);
+      const responsiveControls = /min-width:/i.test(media) && /max-width:/i.test(media) &&
+        document.querySelector("[data-voxa-action][data-pm-control]");
+      if (!/pointer:\s*coarse/i.test(media) || !(rotations || responsiveControls)) return;
+    }
+    if (current) return insets.map(inset => collect(inset, () => snapshot));
+    const frame = document.createElement("iframe");
+    frame.setAttribute("aria-hidden", "true");
+    frame.style.cssText = "all:initial!important;position:fixed!important;opacity:0!important;pointer-events:none!important;" +
+      "width:" + width + "px!important;height:" + height + "px!important;border:none!important;inset:0 auto auto 0!important";
+    // Import into an inert document before attaching anything. No second
+    // game instance, scripts, embedded documents or navigation in the probe.
+    const copy = document.implementation.createHTMLDocument().importNode(root, true);
+    for (const el of copy.querySelectorAll("script,iframe,frame,object,embed,meta,base,link,style,audio,video")) el.remove();
+    for (const el of [copy, ...copy.querySelectorAll("*")]) {
+      for (const name of el.getAttributeNames()) if (/^on/i.test(name) || name === "autofocus") el.removeAttribute(name);
+    }
+    const css = copy.ownerDocument.createElement("style");
+    css.textContent = sheets.map(sheet => {
+      const rules = Array.from(sheet.cssRules, rule => rule.cssText).join("\n");
+      return sheet.media.mediaText ? "@media " + sheet.media.mediaText + "{" + rules + "}" : rules;
+    }).join("\n") + "\n* {transition:none!important;animation:none!important}";
+    copy.querySelector("head").append(css);
+    try {
+      document.body.append(frame);
+      const doc = frame.contentDocument;
+      // Apply after the browser driver's document-start probes have run,
+      // before importing any game markup. Keep the parent CSP intact.
+      const policy = doc.createElement("meta");
+      policy.httpEquiv = "Content-Security-Policy";
+      policy.content = "script-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'";
+      doc.head.append(policy);
+      doc.replaceChild(copy, doc.documentElement);
+      return insets.map(inset => collect(inset, () => snapshot, frame.contentWindow));
+    } finally {
+      frame.remove();
+    }
+  })`;
 
 /** Shared by the Electron and Playwright milestone drivers. Only replay passes collect gate evidence. */
 export function createReplayUiLayoutAudit(options: {
