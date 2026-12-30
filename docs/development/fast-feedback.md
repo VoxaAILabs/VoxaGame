@@ -17,11 +17,13 @@ Use `--base HEAD` for current uncommitted changes, or the agreed base commit for
 
 ## Check the built Workbench
 
-From the root, install dependencies with `pnpm install --frozen-lockfile` and Chromium with `pnpm --filter @pressmake/playtest exec playwright-core install chromium`. For the gallery and creator journey, run the short check below. Check the Vitest summary for the five gallery tests and both browser tests. A name filter can skip tests after a rename.
+From the root, install dependencies with `pnpm install --frozen-lockfile` and Chromium with `pnpm --filter @pressmake/playtest exec playwright-core install chromium`. For the gallery and creator journey, run the short check below.
 
 ```sh
-pnpm check:workbench -t "Welcome Remix-First Playable Gallery|completes a creator journey|renders borderless"
+pnpm check:workbench -t "Home showcase|completes a creator journey|renders borderless"
 ```
+
+Expect **five passes** across three files. Look for two `Home showcase` unit tests in `apps/workbench/src/welcome-remix.test.ts` and three Chromium tests covering the creator journey, local drafts and references, and borderless galleries. The drafts test also matches `Home showcase`, so a green browser run alone can hide a renamed unit suite.
 
 Run `pnpm check:workbench` without the filter for all Workbench browser files and the gallery unit suite. Both commands rebuild the pnpm dependency graph rooted at `@pressmake/workbench`, then verify the source cover hashes and test the resulting renderer. The browser tests intercept desktop IPC and preview routes. They exercise real Chromium, including image decoding. The tests for the complete template wall keep checking covers even when a template leaves the four featured slots.
 
