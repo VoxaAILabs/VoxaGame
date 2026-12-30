@@ -3272,8 +3272,9 @@ describe("G2 replay: refinement adoption, honest coverage merge, and single-roun
           expect(input.systemPrompt).toContain("three-3d-creator/references/live-growth-workflow.md");
           expect(input.systemPrompt).not.toContain("Use one Three core. For native WebGPU");
           const skill = input.skills?.find(s => s.slug === "three-3d-creator");
-          expect(skill?.description).toContain("articulated skinning");
+          expect(skill?.description).toContain("articulated motion and contact");
           expect(skill?.body).toContain("syncSkinnedMeshWorld");
+          expect(skill?.references?.find(r => r.slug === "live-growth-workflow")?.body).toContain("THREE.SkinnedMesh");
           for (const slug of ["live-growth-workflow", "three-runtime-api"]) {
             expect(skill?.references?.find(r => r.slug === slug)?.body).toContain("syncSkinnedMeshWorld");
           }
