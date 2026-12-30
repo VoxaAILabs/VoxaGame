@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { calibratedPbr, recordFallbackMaterial, sceneHasActiveEnvironment } from "./pending-ibl.js";
 import { bindVerifiedInstance } from "./model-surfaces.js";
 import { createPlayAssetCache, buildPlayAssetCacheKey, type GlbAssetLease } from "./play-resources/asset-cache.js";
 import { createConfiguredGltfLoader, loadConfiguredGlb } from "./actor-loader.js";
@@ -110,19 +111,9 @@ function findAncestorScene(obj: THREE.Object3D | null | undefined): THREE.Scene 
   return null;
 }
 
-function sceneHasActiveEnvironment(scene: THREE.Scene | null | undefined): boolean {
-  if (!scene?.environment) return false;
-  const intensity = (scene as THREE.Scene & { environmentIntensity?: number }).environmentIntensity;
-  return intensity === undefined || (Number.isFinite(intensity) && intensity > 0);
-}
-
-function clampUnitBound(value: number | undefined, fallback: number): number {
-  return typeof value === "number" && Number.isFinite(value)
-    ? THREE.MathUtils.clamp(value, 0, 1)
-    : fallback;
-}
-
 interface CalibrateMeshContext {
+  readonly scene: THREE.Scene | null;
+  readonly calibratePbr: boolean;
   readonly sceneHasIbl: boolean;
   readonly hasEnvironment?: boolean | undefined;
   readonly disableAntiDarkClamp: boolean;
@@ -138,66 +129,23 @@ function calibrateMeshMaterials(
     if (!mat) continue;
     const std = mat as THREE.MeshStandardMaterial;
     if (std.isMeshStandardMaterial || (std as THREE.MeshPhysicalMaterial).isMeshPhysicalMaterial) {
-      const hasMaterialEnvMap = Boolean(std.envMap);
-      const hasIbl = hasMaterialEnvMap || (context.hasEnvironment ?? context.sceneHasIbl);
-      const skipAntiDarkClamp =
+      if (!context.calibratePbr) {
+        if (context.scene) recordFallbackMaterial(context.scene, mesh, std, undefined, pbr);
+        continue;
+      }
+      const hasIbl = Boolean(std.envMap) || (context.hasEnvironment ?? context.sceneHasIbl);
+      const optOut =
         context.disableAntiDarkClamp ||
-        hasIbl ||
         mesh.userData?.disableAntiDarkClamp === true ||
         mat.userData?.disableAntiDarkClamp === true;
 
-      if (skipAntiDarkClamp) {
-        const maxMetalness = pbr?.maxMetalness !== undefined ? clampUnitBound(pbr.maxMetalness, 1) : 1;
-        const minRoughness = pbr?.minRoughness !== undefined ? clampUnitBound(pbr.minRoughness, 0.04) : 0.04;
-        const maxRoughness = Math.max(
-          minRoughness,
-          pbr?.maxRoughness !== undefined ? clampUnitBound(pbr.maxRoughness, 1) : 1,
-        );
-        if (typeof std.metalness === "number") {
-          std.metalness = Number.isFinite(std.metalness)
-            ? THREE.MathUtils.clamp(std.metalness, 0, maxMetalness)
-            : 0;
-        }
-        if (typeof std.roughness === "number") {
-          std.roughness = Number.isFinite(std.roughness)
-            ? THREE.MathUtils.clamp(std.roughness, minRoughness, maxRoughness)
-            : 0.5;
-        }
-        const explicitEnvFloor =
-          typeof pbr?.minEnvMapIntensity === "number" && Number.isFinite(pbr.minEnvMapIntensity)
-            ? Math.max(0, pbr.minEnvMapIntensity)
-            : undefined;
-        if (typeof std.envMapIntensity !== "number" || !Number.isFinite(std.envMapIntensity) || std.envMapIntensity < 0) {
-          std.envMapIntensity = explicitEnvFloor ?? 1;
-        } else if (explicitEnvFloor !== undefined) {
-          std.envMapIntensity = Math.max(std.envMapIntensity, explicitEnvFloor);
-        } else if (hasIbl && std.envMapIntensity === 0) {
-          std.envMapIntensity = 1;
-        }
-      } else {
-        const maxMetalness = clampUnitBound(pbr?.maxMetalness, 0.7);
-        const minRoughness = clampUnitBound(pbr?.minRoughness, 0.25);
-        const maxRoughness = Math.max(minRoughness, clampUnitBound(pbr?.maxRoughness, 0.92));
-        const minEnvMapIntensity =
-          typeof pbr?.minEnvMapIntensity === "number" && Number.isFinite(pbr.minEnvMapIntensity)
-            ? Math.max(0, pbr.minEnvMapIntensity)
-            : 1.05;
-        if (typeof std.metalness === "number") {
-          std.metalness = Number.isFinite(std.metalness)
-            ? THREE.MathUtils.clamp(std.metalness, 0, maxMetalness)
-            : 0;
-        }
-        if (typeof std.roughness === "number") {
-          std.roughness = Number.isFinite(std.roughness)
-            ? THREE.MathUtils.clamp(std.roughness, minRoughness, maxRoughness)
-            : maxRoughness;
-        }
-        if (typeof std.envMapIntensity === "number" && Number.isFinite(std.envMapIntensity)) {
-          std.envMapIntensity = Math.max(std.envMapIntensity, minEnvMapIntensity);
-        } else {
-          std.envMapIntensity = minEnvMapIntensity;
-        }
+      const mode = hasIbl ? "lit" : optOut ? "opt-out" : "fallback";
+      const factors = calibratedPbr(std, pbr, mode);
+      if (context.scene) {
+        const automatic = mode === "fallback" && context.hasEnvironment === undefined;
+        recordFallbackMaterial(context.scene, mesh, std, automatic ? factors : undefined, pbr);
       }
+      Object.assign(std, factors);
       if (std.map && std.map.colorSpace === THREE.NoColorSpace) {
         std.map.colorSpace = THREE.SRGBColorSpace;
       }
@@ -237,6 +185,8 @@ export function fitGlbToSlot(
     options.pbrCalibration?.disableAntiDarkClamp === true ||
     object.userData?.disableAntiDarkClamp === true;
   const calibrateContext: CalibrateMeshContext = {
+    scene: resolvedScene,
+    calibratePbr,
     sceneHasIbl: sceneHasActiveEnvironment(resolvedScene),
     hasEnvironment: explicitHasEnvironment,
     disableAntiDarkClamp,
@@ -292,7 +242,7 @@ export function fitGlbToSlot(
         meshCount += 1;
         mesh.castShadow = castShadow;
         mesh.receiveShadow = receiveShadow;
-        if (calibratePbr) calibrateMeshMaterials(mesh, options.pbrCalibration, calibrateContext);
+        calibrateMeshMaterials(mesh, options.pbrCalibration, calibrateContext);
       }
     });
 

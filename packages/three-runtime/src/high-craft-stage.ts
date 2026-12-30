@@ -1,6 +1,7 @@
 import * as THREE from "three";
 // In Three r180 RGBELoader is a deprecated wrapper around HDRLoader.
 import { HDRLoader } from "three/addons/loaders/HDRLoader.js";
+import { beginPendingIbl, cancelPendingIbl, completePendingIbl, ownsPendingIbl } from "./pending-ibl.js";
 import { validateGeometryCount } from "./physics.js";
 import { createDualTireSkidSystem } from "./street-track.js";
 
@@ -111,6 +112,7 @@ export function applyArtKitEnvironment(
 
   let target: THREE.WebGLRenderTarget | undefined;
   let disposed = false;
+  const owner = beginPendingIbl(scene);
   async function bake(): Promise<"hdr" | "procedural" | "disposed"> {
     const url = options.hdrUrl ?? "./assets/art-kit/hdri/" + p.hdr + ".hdr";
     let source: THREE.DataTexture | undefined;
@@ -120,14 +122,16 @@ export function applyArtKitEnvironment(
     }
     let pmrem: THREE.PMREMGenerator | undefined;
     try {
-      if (disposed) return "disposed";
+      if (disposed || !ownsPendingIbl(scene, owner)) return "disposed";
       pmrem = new THREE.PMREMGenerator(renderer);
       target = source ? pmrem.fromEquirectangular(source) : bakeSky(pmrem, mood);
       scene.environment = target.texture;
       scene.environmentIntensity = p.ibl;
       if (options.background !== false) scene.background = target.texture;
+      completePendingIbl(scene, owner);
       return source ? "hdr" : "procedural";
     } finally {
+      cancelPendingIbl(scene, owner);
       pmrem?.dispose();
       source?.dispose();
     }
@@ -137,6 +141,7 @@ export function applyArtKitEnvironment(
     dispose() {
       if (disposed) return;
       disposed = true;
+      cancelPendingIbl(scene, owner);
       stages.delete(scene);
       lights.removeFromParent();
       lights.traverse(node => { if (node instanceof THREE.Light) node.dispose(); });
