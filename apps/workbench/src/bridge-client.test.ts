@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from "vitest";
+import { getEventListeners } from "node:events";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createStageDirectEditBridge,
   type StageDirectEditBridgeOptions,
@@ -6,6 +7,7 @@ import {
 } from "../../../packages/game-sdk/dist/stage-bridge.js";
 import { hasCompleteStageObjectList, parseProjectedStageObject, parseStageProjectionSnapshot, PreviewBridgeClient } from "./bridge-client.js";
 import { MAX_INSPECT_OBJECTS } from "./scene-inspector.js";
+import type { RecordingAudioBinding } from "./stage-recording-audio.js";
 
 const actor: StageDirectEditObject = {
   objectId: "hero",
@@ -132,5 +134,107 @@ describe("Preview bridge object identity and layers", () => {
       bridge.disconnectImmediate();
       runtime.dispose();
     }
+  });
+});
+
+describe("local recording audio negotiation", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  async function connect(
+    bridge: PreviewBridgeClient,
+    echo: (binding: RecordingAudioBinding) => unknown = binding => binding,
+    targetOrigin = "http://127.0.0.1:4242",
+  ) {
+    const port = Object.assign(new EventTarget(), {
+      start() {}, close: vi.fn(), postMessage: vi.fn(),
+      onmessage: null as ((event: MessageEvent) => void) | null,
+    });
+    vi.stubGlobal("MessageChannel", class { port1 = port; port2 = {}; });
+    vi.stubGlobal("AudioContext", class { close = async () => {}; });
+    let request!: RecordingAudioBinding;
+    const targetWindow = {
+      postMessage(data: { nonce: string; recordingAudio: RecordingAudioBinding }) {
+        request = data.recordingAudio;
+        const reply = (nonce: string, recordingAudio: unknown) => port.onmessage!(new MessageEvent("message", {
+          data: { type: "pm:bridge:ready", protocolVersion: 1, nonce, recordingAudio },
+        }));
+        reply("stale nonce", request);
+        reply(data.nonce, echo(request));
+      },
+    } as unknown as Window;
+    expect(await bridge.connect({ targetWindow, targetOrigin, nonce: "local-preview-nonce" }))
+      .toMatchObject({ mode: "connected" });
+    return { request, port };
+  }
+
+  it("requires exact current echo and never offers recording to a private cloud preview", async () => {
+    const bridge = new PreviewBridgeClient();
+    bridge.setRecordingAudioEpochSource(() => 19);
+    for (const echo of [
+      () => undefined,
+      (id: RecordingAudioBinding) => ({ ...id, sessionId: "stale" }),
+      (id: RecordingAudioBinding) => ({ ...id, epoch: 18 }),
+    ]) {
+      const { request } = await connect(bridge, echo);
+      expect(request.epoch).toBe(19);
+      expect(request.sessionId.trim().length).toBeGreaterThan(0);
+      expect(request.sessionId.length).toBeLessThanOrEqual(128);
+      expect(bridge.startRecordingAudio(() => true)).toBeNull();
+    }
+    const cloud = await connect(bridge, () => ({ sessionId: "cloud", epoch: 19 }),
+      "https://d-0123456789abcdef0123456789abcdef.preview.example.org");
+    expect(cloud.request).toBeUndefined();
+    expect(bridge.startRecordingAudio(() => true)).toBeNull();
+    bridge.disconnectImmediate();
+  });
+
+  it("sends one heartbeat per second, strictly increases ids and fences the mount epoch", async () => {
+    vi.useFakeTimers();
+    const bridge = new PreviewBridgeClient();
+    let epoch = 5;
+    bridge.setRecordingAudioEpochSource(() => epoch);
+    const { port, request } = await connect(bridge);
+    expect(bridge.startRecordingAudio(() => false)).toBeNull();
+    const audio = bridge.startRecordingAudio(() => true)!;
+    vi.advanceTimersByTime(999);
+    expect(port.postMessage).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(1001);
+    audio.stop();
+    expect(port.postMessage.mock.calls).toEqual(["start", "heartbeat", "heartbeat", "stop"].map(action =>
+      [{ type: "pm:bridge:recording_audio", ...request, recordingId: 1, action }]));
+    const second = bridge.startRecordingAudio(() => true)!;
+    expect(port.postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ recordingId: 2, action: "start" }));
+    epoch++;
+    vi.advanceTimersByTime(1000);
+    expect(await second.ready).toBeNull();
+    expect(bridge.startRecordingAudio(() => true)).toBeNull();
+    expect(port.postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ recordingId: 2, action: "cancel" }));
+    expect(vi.getTimerCount()).toBe(0);
+    bridge.disconnectImmediate();
+  });
+
+  it("cancels the old tap before port replacement and detaches even on immediate disconnect", async () => {
+    const bridge = new PreviewBridgeClient();
+    const first = await connect(bridge);
+    const audio = bridge.startRecordingAudio(() => true)!;
+    const oldListener = getEventListeners(first.port, "message")[0]!;
+    const next = await connect(bridge);
+    expect(await audio.ready).toBeNull();
+    expect(next.request.sessionId).not.toBe(first.request.sessionId);
+    expect(first.port.postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ action: "cancel" }));
+    expect(first.port.close).toHaveBeenCalledOnce();
+    expect(getEventListeners(first.port, "message")).toHaveLength(0);
+    const fresh = bridge.startRecordingAudio(() => true)!;
+    oldListener(new MessageEvent("message", { data: {
+      type: "pm:bridge:recording_audio_status", ...next.request, recordingId: 2, status: "muted",
+    } }));
+    expect(next.port.postMessage).toHaveBeenCalledOnce();
+    bridge.disconnectImmediate();
+    expect(await fresh.ready).toBeNull();
+    expect(getEventListeners(next.port, "message")).toHaveLength(0);
+    expect(next.port.postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ action: "cancel" }));
   });
 });

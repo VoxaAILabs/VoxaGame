@@ -1,3 +1,4 @@
+import { getEventListeners } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { tt } from "./i18n/runtime-locale.js";
 import {
@@ -358,6 +359,7 @@ function createPreviewStageHarness() {
     },
     creatorSession: {
       isSupported: () => true,
+      getSnapshot: () => null,
       subscribe: () => () => {},
       replayDraftStateToStage,
       syncStageProjection: vi.fn(async () => {}),
@@ -387,6 +389,138 @@ function createPreviewStageHarness() {
     setActiveTab: context.shell.setActiveTab,
   };
 }
+
+describe("stage recording from the Play tab", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  async function recordingHarness(response = "started") {
+    const h = createPreviewStageHarness();
+    const video = { kind: "video", stop: vi.fn() };
+    const clone = { kind: "audio", stop: vi.fn() };
+    const track = { readyState: "live", clone: vi.fn(() => clone), stop: vi.fn() };
+    const close = vi.fn(async () => {});
+    vi.stubGlobal("AudioContext", class {
+      state = "running";
+      currentTime = 0;
+      close = close;
+      createMediaStreamDestination() {
+        return { stream: { getTracks: () => [track], getAudioTracks: () => [track] }, disconnect() {} };
+      }
+    });
+    Object.assign(window, { setInterval, clearInterval });
+    Object.assign(document, {
+      getElementById: () => new FakeElement(),
+      createElement: () => ({
+        getContext: () => ({ drawImage() {} }),
+        captureStream: () => ({ getTracks: () => [video] }),
+      }),
+    });
+    vi.stubGlobal("Image", class {
+      naturalWidth = 640;
+      naturalHeight = 360;
+      onload: (() => void) | null = null;
+      set src(_url: string) { this.onload?.(); }
+    });
+    vi.stubGlobal("MediaStream", class {
+      constructor(private readonly tracks: unknown[]) {}
+      getTracks() { return this.tracks; }
+    });
+    const streams: MediaStream[] = [];
+    vi.stubGlobal("MediaRecorder", class {
+      static isTypeSupported() { return true; }
+      state = "inactive";
+      onstop: (() => void) | null = null;
+      constructor(stream: MediaStream) { streams.push(stream); }
+      start() { this.state = "recording"; }
+      stop() { this.state = "inactive"; this.onstop?.(); }
+    });
+    const actions: string[] = [];
+    let game!: MessagePort;
+    vi.mocked(h.stage.bridge.connect).mockRestore();
+    Object.assign(h.dom.stageFrame.contentWindow, {
+      postMessage(data: { type: string; nonce: string; recordingAudio: unknown }, _origin: string, ports: MessagePort[]) {
+        if (data.type !== "pm:bridge:connect") return;
+        game = ports[0]!;
+        game.postMessage({ type: "pm:bridge:ready", protocolVersion: 1, nonce: data.nonce,
+          recordingAudio: response === "legacy" ? undefined : data.recordingAudio });
+        game.onmessage = ({ data }) => {
+          if (data.type === "pm:bridge:teardown") {
+            game.postMessage({ type: "pm:bridge:torn_down", reqId: data.reqId });
+          }
+          if (data.type !== "pm:bridge:recording_audio") return;
+          actions.push(data.action);
+          if (data.action === "start" && response !== "pending") {
+            game.postMessage({ ...data, type: "pm:bridge:recording_audio_status", status: response });
+          }
+        };
+      },
+    });
+    const frame = h.dom.stageFrame as unknown as HTMLIFrameElement;
+    await h.stage.mount(frame, { preview: h.formalPreview, muted: response === "preview-muted" });
+    h.previewStage.bindEvents();
+    const button = (h.dom as unknown as { btnRecordClip: FakeElement }).btnRecordClip;
+    const click = () => button.dispatchEvent(new Event("click"));
+    const cleanup = () => {
+      h.previewStage.cancelStageRecording();
+      h.stage.dispose();
+      game.close();
+    };
+    return { ...h, click, streams, track, clone, video, close, actions, cleanup, frame };
+  }
+
+  it("clones only the live recording track and stops both owners on save", async () => {
+    const h = await recordingHarness();
+    try {
+      h.click();
+      await vi.waitFor(() => expect(h.streams).toHaveLength(1));
+      expect(h.streams[0]!.getTracks()).toEqual([h.video, h.clone]);
+      expect(h.track.clone).toHaveBeenCalledOnce();
+      h.click();
+      await vi.waitFor(() => expect(h.actions).toEqual(["start", "stop"]));
+      expect(h.close).toHaveBeenCalledOnce();
+      expect(h.track.stop).toHaveBeenCalledOnce();
+      expect(h.clone.stop).toHaveBeenCalledOnce();
+      expect(getEventListeners(window, "pagehide")).toHaveLength(0);
+    } finally { h.cleanup(); }
+  });
+
+  it.each(["legacy", "muted", "unsupported", "preview-muted"])("records video alone for %s", async status => {
+    const h = await recordingHarness(status);
+    try {
+      h.click();
+      await vi.waitFor(() => expect(h.streams).toHaveLength(1));
+      expect(h.streams[0]!.getTracks()).toEqual([h.video]);
+      expect(h.track.clone).not.toHaveBeenCalled();
+      if (status === "legacy" || status === "preview-muted") expect(h.actions).toEqual([]);
+      else expect(h.close).toHaveBeenCalledOnce();
+    } finally { h.cleanup(); }
+  });
+
+  it.each(["cancel", "revision", "pagehide", "project"])("cleans up on %s including pending start", async reason => {
+    const h = await recordingHarness(reason === "project" ? "pending" : "started");
+    try {
+      h.click();
+      await vi.waitFor(() => expect(h.actions).toEqual(["start"]));
+      if (reason !== "project") await vi.waitFor(() => expect(h.streams).toHaveLength(1));
+      if (reason === "project") {
+        h.state.project.snapshot = makeSnapshot("replacement");
+        h.previewStage.resetWave3Tools();
+      } else if (reason === "revision") {
+        await h.stage.mount(h.frame, { preview: makePreview({ revision: 2 }) });
+      } else if (reason === "pagehide") window.dispatchEvent(new Event("pagehide"));
+      else h.previewStage.cancelStageRecording();
+      await vi.waitFor(() => expect(h.actions).toEqual(["start", "cancel"]));
+      expect(h.previewStage.isStageRecording()).toBe(false);
+      expect(h.close).toHaveBeenCalledOnce();
+      expect(getEventListeners(window, "pagehide")).toHaveLength(0);
+      if (reason === "project") expect(h.streams).toHaveLength(0);
+      else expect(h.clone.stop).toHaveBeenCalledOnce();
+    } finally { h.cleanup(); }
+  });
+});
 
 function draftCandidate(base: PreviewSessionInfo, candidateId: string, draftGeneration: number) {
   const origin = `http://127.0.0.1:${44120 + draftGeneration}`;

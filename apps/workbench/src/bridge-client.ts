@@ -29,6 +29,7 @@ import {
   parseStageObjectId,
 } from "./scene-inspector.js";
 import { isComposerImeActive } from "./workshop-helpers.js";
+import { startStageRecordingAudio, type RecordingAudioBinding, type StageRecordingAudio } from "./stage-recording-audio.js";
 
 export type BridgeMode = "disconnected" | "connecting" | "connected" | "legacy";
 
@@ -446,6 +447,10 @@ export class PreviewBridgeClient {
   private objectListIncomplete = false;
   private supportsPointEditFrame = false;
   private tuningReadback = false;
+  private recordingEpoch = () => this.connectSeq;
+  private recordingBinding: RecordingAudioBinding | null = null;
+  private recordingId = 0;
+  private audio: StageRecordingAudio | null = null;
   private playListener?: ((gesture: Pick<PlayMoment, "action" | "from" | "to">,
     before: StageProjectionSnapshot, after: StageProjectionSnapshot, duration: number, elapsed: number,
     startValues?: (number | boolean | null)[], endValues?: (number | boolean | null)[]) => void) | undefined;
@@ -463,6 +468,29 @@ export class PreviewBridgeClient {
   }
 
   supportsTuningReadback() { return this.tuningReadback; }
+
+  setRecordingAudioEpochSource(readEpoch: () => number): void {
+    this.clearRecordingAudio();
+    this.recordingEpoch = readEpoch;
+  }
+
+  startRecordingAudio(canRecord: () => boolean): StageRecordingAudio | null {
+    const port = this.port;
+    const binding = this.recordingBinding;
+    if (!port || !binding || this.mode !== "connected" || this.activeOriginKind !== "desktop_local" ||
+        this.audio || this.recordingId >= Number.MAX_SAFE_INTEGER) return null;
+    const current = () => port === this.port && binding === this.recordingBinding &&
+      binding.epoch === this.recordingEpoch() && canRecord();
+    if (!current()) return null;
+    this.audio = startStageRecordingAudio(port, { ...binding, recordingId: ++this.recordingId },
+      current, () => { this.audio = null; });
+    return this.audio;
+  }
+
+  private clearRecordingAudio() {
+    this.recordingBinding = null;
+    this.audio?.dispose();
+  }
 
   async readTuning() {
     if (!this.tuningReadback) return null;
@@ -598,6 +626,10 @@ export class PreviewBridgeClient {
   ): Promise<BridgeConnectResult | null> {
     return new Promise((resolve) => {
       const channel = new MessageChannel();
+      const epoch = this.recordingEpoch();
+      const recordingAudio = originKind === "desktop_local" && nonce.trim() &&
+        Number.isSafeInteger(epoch) && epoch >= 0 && typeof globalThis.crypto?.randomUUID === "function"
+        ? { sessionId: crypto.randomUUID(), epoch } : null;
       let settled = false;
       const closeChannel = () => {
         try {
@@ -631,10 +663,15 @@ export class PreviewBridgeClient {
             return;
           }
           this.port = channel.port1;
+          const echo = msg.recordingAudio as Partial<RecordingAudioBinding> | undefined;
+          if (recordingAudio && echo && !Array.isArray(echo) && echo.sessionId === recordingAudio.sessionId &&
+              echo.epoch === recordingAudio.epoch && this.recordingEpoch() === recordingAudio.epoch) {
+            this.recordingBinding = recordingAudio;
+          }
           this.supportsPointEditFrame = msg.pointEditFrame === true;
           this.tuningReadback = msg.tuningReadback === true;
           channel.port1.onmessage = (portEv: MessageEvent) => {
-            if (mySeq !== this.connectSeq) {
+            if (mySeq !== this.connectSeq || channel.port1 !== this.port) {
               closeChannel();
               return;
             }
@@ -654,9 +691,7 @@ export class PreviewBridgeClient {
           });
           return;
         }
-        if (settled) {
-          this.handlePortMessage(ev);
-        }
+        if (settled && this.port === channel.port1) this.handlePortMessage(ev);
       };
 
       channel.port1.start();
@@ -666,6 +701,7 @@ export class PreviewBridgeClient {
             type: "pm:bridge:connect",
             protocolVersion: 1,
             nonce,
+            ...(recordingAudio ? { recordingAudio } : {}),
           },
           targetOrigin,
           [channel.port2],
@@ -680,6 +716,8 @@ export class PreviewBridgeClient {
   private handlePortMessage(ev: MessageEvent): void {
     const msg = ev.data as Record<string, unknown> | null;
     if (!msg || typeof msg !== "object" || Array.isArray(msg)) return;
+    // Only the recording-scoped listener may consume these, never an RPC.
+    if (msg.type === "pm:bridge:recording_audio_pcm" || msg.type === "pm:bridge:recording_audio_status") return;
 
     if (msg.type === "pm:bridge:play_action" && this.playListener) {
       const action = PlayActionSchema.safeParse(msg.gesture);
@@ -936,6 +974,7 @@ export class PreviewBridgeClient {
   }
 
   async teardown(): Promise<void> {
+    this.clearRecordingAudio();
     // Keep current `connectSeq` active while awaiting `pm:bridge:torn_down` so the immediate reply is NOT dropped!
     const mySeq = this.connectSeq;
     if (this.port && this.mode === "connected") {
@@ -954,6 +993,7 @@ export class PreviewBridgeClient {
   }
 
   private clearActivePort(): void {
+    this.clearRecordingAudio();
     this.cancelConnectWait?.();
     if (this.playListener && this.port) {
       this.port.postMessage({ type: "pm:bridge:observe_play", enabled: false });
