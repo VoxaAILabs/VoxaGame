@@ -22,7 +22,7 @@ import { createProjectsWorkspace } from "./projects-workspace.js";
 import { runWorkbenchStartupHydration } from "./rail-projects-cache.js";
 import { createSettingsModal, type LegacySettingsModalTarget } from "./settings-modal.js";
 import { CreatorSessionClient } from "./session/creator-session-client.js";
-import { StageObjectInspectorPanel } from "./session/object-inspector.js";
+import { ObjectInspector } from "./object-inspector/index.js";
 import { createSkillsStudio } from "./skills-studio.js";
 import { SingleStageController } from "./stage-controller.js";
 import { createWorkbenchState, engineDisplayName, isBlankUninitializedProject, readWorkbenchTheme, rememberManualTheme } from "./state.js";
@@ -242,7 +242,7 @@ function startWorkbench(): void {
       !isSyncPendingSnapshot(projectState.snapshot) && Boolean(projectState.snapshot && isCurrentWorkspaceRevision(projectState.snapshot)) &&
       (!stage.getCurrentPreview() || (!stage.getCurrentPreview()?.isDraft && stage.getCurrentPreview()?.revision === projectState.snapshot?.pointers.previewRev)),
   });
-  const objectInspector = new StageObjectInspectorPanel({
+  const objectInspector = new ObjectInspector(context, {
     container: document.getElementById("stage-object-inspector"),
     creatorSession,
     onStatusChange: () => {
@@ -547,6 +547,7 @@ function startWorkbench(): void {
   // A direct stage swap or failed mount can settle without a workspace
   // update. Refresh the pill and its stream observers from the actual frame.
   stage.onPreviewTransition(changing => {
+    if (changing) objectInspector.dismiss();
     if (!changing && controllersReady && !projectState.projectSwitching) versionHistory.syncPill();
   });
   const liveTools = el("live-growth-tools");
@@ -577,7 +578,7 @@ function startWorkbench(): void {
     isStageRecording: () => controllersReady && preview.isStageRecording(),
     isAbComparing: () => Boolean(stage.getAbState()?.active),
     isTuningActive: () => shellState.activeTab === "tuning" || tuningState.dirtyKeys.size > 0,
-    isPickModeActive: () => controllersReady && (preview.isPickModeActive() || preview.isPointEditActive()),
+    isPickModeActive: () => controllersReady && (preview.isPickModeActive() || objectInspector.isOpen() || preview.isPointEditActive()),
     isProjectSwitching: () => projectState.projectSwitching,
     setPreviewMuted: (muted) => stage.setPreviewMuted(muted),
     isPreviewMuted: () => stage.isPreviewMuted(),
@@ -1088,6 +1089,7 @@ function startWorkbench(): void {
     syncTopbarTabChrome();
     const isWorkspaceForeground = shellState.surface === "workspace";
     if (controllersReady) {
+      objectInspector.refresh();
       assets.setTabActive(isWorkspaceForeground && tab === "assets");
       if (tab === "assets") {
         preview.setPickMode(false);
@@ -1250,6 +1252,7 @@ function startWorkbench(): void {
     preview.renderRecordingControl(currentPreview);
     preview.renderWave3StageChrome(currentPreview);
     dom.btnPickMode.disabled = shellState.activeTab === "assets" || !currentPreview || bridgeMode !== "connected" || projectState.projectSwitching;
+    if (controllersReady) objectInspector.refresh();
     dom.btnExportZip.disabled =
       !hasProject || isAnyWriteRunning() || projectState.projectSwitching || syncPending || Boolean(snap?.needsRepair);
     if (dom.cloudPublishModal.classList.contains("open")) {
@@ -1857,6 +1860,7 @@ function startWorkbench(): void {
       window.removeEventListener("focus", refreshLanguage);
       uiMode.dispose();
       appUpdater.dispose();
+      objectInspector.dismiss();
       turns.disposePromptQueueAndRetry();
       settings.stopGodotInstallPolling();
       preview.cancelStageRecording();
@@ -2191,6 +2195,7 @@ function startWorkbench(): void {
     projects.bindEvents();
     settings.bindEvents();
     preview.bindEvents();
+    objectInspector.bind();
     tuning.bindEvents();
     revisions.bindEvents();
     assets.bindEvents();
