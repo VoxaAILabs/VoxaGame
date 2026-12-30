@@ -100,4 +100,5 @@ export {
 } from "./host/turn-helpers/agent-turn.js";
 export * from "./share/index.js";
 export * from "./host.js";
+export { miniAdapters, wechatMiniGameAdapter, douyinMiniGameAdapter } from "./platform-mini/index.js";
 export { renameInactiveProjectAtDirOp } from "./host/project-helpers.js";
