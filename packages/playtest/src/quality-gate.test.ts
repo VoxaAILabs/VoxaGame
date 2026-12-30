@@ -15,7 +15,7 @@ import { createContext, runInContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 import * as pngDecoder from "./png.js";
 import type { GameSnapshot, PlaytestProfile, RuntimeEnvironmentInfo } from "@pressmake/protocol";
-import { chromiumPlatformArgs, chromiumRenderingArgs, resolveRunnerWebglPolicy } from "./browser.js";
+import { chromium, chromiumPlatformArgs, chromiumRenderingArgs, resolveChromiumBinary, resolveRunnerWebglPolicy } from "./browser.js";
 import {
   ACTION_CONTROL_END_TICK, actionRecordingEndTick, finalizeGatedEvidence, navigationFailure,
   inPageQualityInputTarget, withQualityGameplayInput,
@@ -207,6 +207,94 @@ const environments: RuntimeEnvironmentInfo[] = BLANK_PROFILE.viewports.map(vp =>
   webgl2Available: true, gameplayCanvasBackend: "webgpu", viewportId: vp.id,
   viewportWidth: vp.width, viewportHeight: vp.height,
 }));
+
+it("checks responsive touch layouts at 844x390 in full quality collection and preserves the runner evidence binding", async () => {
+  const { executablePath } = await resolveChromiumBinary();
+  const browser = await chromium.launch({ headless: true, chromiumSandbox: true, ...(executablePath ? { executablePath } : {}) });
+  try {
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    const errors: string[] = [];
+    page.on("console", msg => { if (msg.type() === "error") errors.push(msg.text()); });
+    await page.setContent(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
+      <meta name="pressmake-viewport-mode" content="responsive">
+      <style>
+        #mute { position:fixed; top:60px; right:15px; width:44px; height:44px }
+        @media (orientation:landscape) and (width:844px) and (height:390px) {
+          #mute { right:max(25px,env(safe-area-inset-left)) }
+          #mute.safe { right:var(--pm-safe-area-inset-right, 0px) }
+        }
+      </style><button id="mute" data-pm-control="mute">M</button>
+      <script>
+        let tick = 1;
+        window.__PRESSMAKE__ = { getSnapshot: () => ({
+          schemaVersion:1, seed:42, sceneId:"main", phase:"playing", tick:tick++, metrics:{}, objects:[], recentEvents:[]
+        }), step: n => { tick += n } };
+      </script>`);
+    const profile: PlaytestProfile = { ...BLANK_PROFILE, engineId: "phaser-2d", requireAudioResponse: false };
+    const run = (p = profile, viewport: "desktop" | "mobile" = "mobile", hasTouch = viewport === "mobile") =>
+      collectViewportQuality({
+        viewport, hasTouch, profile: p, seed: 42, artifactDigestHex: DIGEST,
+        evaluate: script => page.evaluate(script), capture: async () => undefined,
+      });
+    const failed = await run();
+    expect(failed.landscapeSafeArea).toMatchObject([
+      { safeRectCss: [47, 0, 750, 369], safeAreaViolations: [] },
+      { safeRectCss: [0, 0, 797, 369], safeAreaViolations: [{ target: "mute", edge: "right", overlapPx: 22 }] },
+      { safeRectCss: [47, 0, 797, 369], safeAreaViolations: [] },
+    ]);
+    expect(failed.uiLayoutAudit).toMatchObject({
+      passed: false, viewport: "mobile", dimensions: { safeArea: "failed" },
+      findings: [{ code: "SAFE_AREA_VIOLATION", viewport: "mobile-landscape", target: "mute", severity: "blocking" }],
+    });
+    expect(failed.uiLayoutAudit?.findings?.[0]?.tick).toEqual(failed.uiLayoutAudit?.tick);
+    const evidence = finalizeGatedEvidence({
+      evidenceId: "ev-landscape", artifactDigestHex: DIGEST, suiteVersion: "2.0.0", profile,
+      seed: 42, startSceneId: "main", environments, assertions: [], qualityRuns: [failed],
+      contactSheetPaths: ["frames/desktop.png", "frames/mobile.png"], tracePath: "trace.json", durationMs: 500,
+      consoleErrors: [], waivedConsoleErrors: [], pageErrors: [], allViewportsDetectedHook: true,
+    });
+    expect(evidence.promotable).toBe(false);
+    expect(evidence.assertions).toContainEqual(expect.objectContaining({
+      id: "ui_layout_audit", mandatory: true, passed: false, message: expect.stringContaining("mobile-landscape"),
+    }));
+    expect(evidence.qualityAssessment?.uiLayoutFixHints).toMatchObject([
+      { viewport: "mobile", code: "SAFE_AREA_VIOLATION", target: "mute", safeRectCss: [0, 0, 797, 369],
+        hint: expect.stringContaining("22px") },
+    ]);
+    await page.locator("#mute").evaluate(el => el.classList.add("safe"));
+    const clean = await run();
+    expect(clean.landscapeSafeArea).toHaveLength(3);
+    expect(clean.uiLayoutAudit).toMatchObject({ passed: true, findings: [] });
+    expect(await page.locator("iframe").count()).toBe(0);
+    expect(await page.evaluate(() => [innerWidth, innerHeight, document.documentElement.getAttribute("style")])).toEqual([390, 844, null]);
+    await page.locator("#mute").evaluate(el => el.classList.remove("safe"));
+    for (const exempt of [
+      await run({ ...profile, viewports: profile.viewports.slice(0, 1) }, "desktop"),
+      await run(profile, "mobile", false),
+      await run({ ...profile, mobileControlProfile: { paradigm: "direct-manipulation", orientation: "portrait" } }),
+    ]) expect(exempt.landscapeSafeArea).toBeUndefined();
+    await page.evaluate(() => document.documentElement.setAttribute("data-pressmake-viewport-mode", "portrait"));
+    expect((await run()).landscapeSafeArea).toBeUndefined();
+    await page.evaluate(() => {
+      document.documentElement.removeAttribute("data-pressmake-viewport-mode");
+      document.querySelector('meta[name="pressmake-viewport-mode"]')?.remove();
+    });
+    expect((await run()).landscapeSafeArea).toBeUndefined();
+    await page.addStyleTag({ content: "@media (pointer:coarse) { #mute { color:navy } } @media (orientation:portrait) { #mute { top:60px } }" });
+    expect((await run()).uiLayoutAudit?.passed).toBe(false);
+    await page.evaluate(() => document.documentElement.setAttribute("data-pressmake-orientation", "portrait"));
+    expect((await run()).landscapeSafeArea).toBeUndefined();
+    await page.evaluate(() => {
+      document.documentElement.removeAttribute("data-pressmake-orientation");
+      document.querySelector("style:last-of-type")?.remove();
+      document.querySelector("#mute")?.setAttribute("data-voxa-action", "mute");
+    });
+    await page.addStyleTag({ content: "@media (pointer:coarse), (max-width:800px) { #mute { top:60px } } @media (min-width:801px) { #mute { color:red } }" });
+    expect((await run()).landscapeSafeArea).toHaveLength(3);
+    expect(errors).toEqual([]);
+  } finally { await browser.close(); }
+}, 15000);
+
 const BASE_RUNTIME = {
   heroAssetKind: "glb", iblLoaded: true,
   rendererBackend: "webgpu", renderMode: "hardware", gpuRenderer: "Apple GPU",

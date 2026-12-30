@@ -2,7 +2,7 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { sha256Hex } from "@pressmake/protocol/node";
 import {
-  CANONICAL_TEMPLATE_CATALOG, findThreeRuntimeArchetype, GameSnapshotSchema, QualityAssessmentSchema,
+  CANONICAL_TEMPLATE_CATALOG, findThreeRuntimeArchetype, GameSnapshotSchema, MOBILE_LANDSCAPE_VIEWPORT_PRESET, QualityAssessmentSchema,
   SCENE_AUDIT_THRESHOLDS, VISUAL_CRAFT_POLICY, checkVisualCraftTelemetry, evaluateSceneAuditFindings, normalizeSceneAuditViewportReport,
   requiresVisualCraft, sceneAuditCameraContextForProfile, sceneAuditContrast, sceneAuditMatchesFrame, summarizeSceneAudits,
   type ExperienceProbe, type GameSnapshot, type LookPresetId, type PlaytestProfile, type RuntimeEnvironmentInfo,
@@ -973,7 +973,10 @@ function evaluateQuality(input: QualityGateInput, requirements: ReturnType<typeo
   const uiLayoutBlockingFindings = (uiLayout?.findings ?? []).filter((f) => f.severity === "blocking");
   const uiLayoutFailed = uiLayoutDetected && (uiLayout?.passed === false || uiLayoutBlockingFindings.length > 0);
   const uiLayoutIssueDetails = uiLayoutBlockingFindings.length > 0
-    ? uiLayoutBlockingFindings.slice(0, 5).map((f) => `${f.code} (${f.target}${f.blocker ? `<-${f.blocker}` : ""}): ${f.hint}`)
+    ? uiLayoutBlockingFindings.slice(0, 5).map((f) => {
+      const prefix = f.viewport === "mobile-landscape" ? "mobile-landscape " : "";
+      return `${prefix}${f.code} (${f.target}${f.blocker ? `<-${f.blocker}` : ""}): ${f.hint}`;
+    })
     : [...(uiLayout?.issues ?? [])];
   const uiLayoutFixHints = rankAndCapUiLayoutFixHints(
     uiLayout?.fixHints ?? uiLayout?.findings ?? [],
@@ -1134,6 +1137,8 @@ export interface ViewportQuality {
   runtime: RuntimeQualitySignal;
   capturedFrames?: Pick<VisualViewportEvidence, "playing" | "action">;
   uiLayoutAudit?: UiLayoutAuditReport;
+  /** Supplemental CSS measurements, never additional gameplay or frame evidence. */
+  landscapeSafeArea?: readonly LandscapeSafeAreaSample[];
   uiLayoutFixHints?: readonly UiLayoutAuditIssue[];
   uiCraftViewport?: UiCraftViewportInput;
   uiCraftViewports?: readonly UiCraftViewportInput[];
@@ -1204,7 +1209,7 @@ export async function persistViewportQualityFrames(
   if (run.uiLayoutAudit || run.runtime.uiLayoutAudit) {
     const attachRef = (list: readonly UiLayoutAuditIssue[]): UiLayoutAuditIssue[] =>
       list.map((item) => {
-        if (item.screenshotRef || item.tick === undefined) return item;
+        if (item.viewport !== run.viewport || item.screenshotRef || item.tick === undefined) return item;
         const needsDom = item.code !== "CANVAS_BLACK_OR_FROZEN" && item.code !== "CANVAS_OVEREXPOSED";
         for (const kind of ["action", "playing"] as const) {
           if (run.frames[`${kind}FrameIncludesDom`] !== needsDom) continue;
@@ -1680,7 +1685,12 @@ export function assessViewportQuality(digest: string, suite: string, profile: Pl
   const score0to10 = required.length > 0
     ? Number((10 * required.reduce((sum,c) => sum + c.score, 0) / required.length).toFixed(2))
     : 0;
-  const combinedHints = rankAndCapUiLayoutFixHints(assessments.flatMap((a) => a.uiLayoutFixHints ?? []));
+  // Evidence hints must reference an actual runner environment. Keep the
+  // measured landscape geometry and explicit orientation in the repair hint.
+  const supplemental = runs.some(run => run.viewport === "mobile" && run.landscapeSafeArea?.length);
+  const combinedHints = rankAndCapUiLayoutFixHints(assessments.flatMap((a) => a.uiLayoutFixHints ?? []))
+    .map(h => supplemental && h.viewport === "mobile-landscape" && h.code === "SAFE_AREA_VIOLATION"
+      ? { ...h, viewport: "mobile" as const } : h);
   return {
     ...worst,
     ...(typeof gameplay !== "boolean" && !gameplay.complete ? { tier: "unverified" as const } : {}),
@@ -1816,6 +1826,60 @@ function summarizeQualityWindow(
   };
 }
 
+type LandscapeSafeAreaSample = Required<Pick<UiLayoutAuditReport, "safeRectCss" | "safeAreaInsets" | "safeAreaViolations" | "findings">>;
+
+function landscapeAuditPlan(options: Parameters<typeof collectViewportQuality>[0]) {
+  const { viewport, profile } = options;
+  const preset = profile.viewports.find(vp => vp.id === viewport);
+  const landscape = MOBILE_LANDSCAPE_VIEWPORT_PRESET;
+  if (viewport === "desktop" || !preset?.isMobile || !preset.hasTouch || options.hasTouch === false ||
+      (viewport === landscape.id && options.injectedSafeAreaInsets) ||
+      profile.mobileControlProfile?.orientation ||
+      (viewport === "mobile" && profile.viewports.some(vp => vp.id === landscape.id))) return undefined;
+
+  // Equal left and right values alone would let a right-aligned control
+  // incorrectly using only the left env() pass on both rotations.
+  const both = UI_LAYOUT_AUDIT_DEFAULTS.iphoneLandscapeSafeAreaInsets;
+  const insets = [...(viewport === "mobile" ? [both] : []), { ...both, left: 0 }, { ...both, right: 0 }];
+  return { width: landscape.width, height: landscape.height, insets, current: viewport === landscape.id };
+}
+
+function evaluateLandscapeSafeArea(
+  snapshot: unknown, plan: ReturnType<typeof landscapeAuditPlan>, artifactDigestHex?: string,
+): LandscapeSafeAreaSample[] {
+  const raw = (snapshot as { landscape?: unknown } | null)?.landscape;
+  if (!plan || !Array.isArray(raw)) return [];
+  return plan.insets.flatMap((injectedSafeAreaInsets, i) => {
+    const audit = evaluateUiLayoutAudit(raw[i], {
+      viewport: "mobile-landscape", hasTouch: true, injectedSafeAreaInsets,
+      ...(artifactDigestHex ? { artifactDigestHex } : {}),
+    });
+    if (!audit?.probeDetected || !audit.safeRectCss || !audit.safeAreaInsets ||
+        audit.visualViewport?.width !== plan.width || audit.visualViewport.height !== plan.height) return [];
+    return [{
+      safeRectCss: audit.safeRectCss, safeAreaInsets: audit.safeAreaInsets,
+      safeAreaViolations: audit.safeAreaViolations ?? [],
+      findings: (audit.findings ?? []).filter(f => f.code === "SAFE_AREA_VIOLATION"),
+    }];
+  });
+}
+
+function withLandscapeSafeArea(audit: UiLayoutAuditReport, samples: readonly LandscapeSafeAreaSample[]): UiLayoutAuditReport {
+  const extra = samples.flatMap(sample => sample.findings.filter(f => f.severity === "blocking"));
+  if (!extra.length) return audit;
+  const findings = [...(audit.findings ?? [])];
+  const issues = [...audit.issues];
+  for (const item of extra) {
+    if (findings.some(f => f.viewport === item.viewport && f.code === item.code && f.target === item.target && f.severity === item.severity)) continue;
+    findings.push(item);
+    issues.push(`[mobile-landscape] [${item.code}] ${item.hint}`);
+  }
+  return {
+    ...audit, issues, findings, passed: false, fixHints: rankAndCapUiLayoutFixHints(findings),
+    ...(audit.dimensions ? { dimensions: { ...audit.dimensions, safeArea: "failed" } } : {}),
+  };
+}
+
 /** Captures both gameplay frames, audio changes, pure-canvas credibility, UI layout audit, and paired tuning trials in one live page. */
 export async function collectViewportQuality(options: {
   viewport: ViewportId; profile: PlaytestProfile; seed: number;
@@ -1876,6 +1940,7 @@ export async function collectViewportQuality(options: {
   let canvasRun: Pick<GameSnapshot, "seed" | "sceneId"> | undefined;
   let rawUiAuditSnapshot: unknown = null;
   let uiLayoutAudit: UiLayoutAuditReport | undefined;
+  let landscapeSafeArea: LandscapeSafeAreaSample[] = [];
   let uiLayoutFixHints: UiLayoutAuditIssue[] = [];
   const effectiveInjectedSafeArea =
     options.injectedSafeAreaInsets ??
@@ -2137,9 +2202,9 @@ export async function collectViewportQuality(options: {
           : {}),
       });
       if (evaluated?.probeDetected) {
-        uiLayoutAudit = evaluated;
-        uiLayoutFixHints = [...(evaluated.fixHints ?? [])];
-        runtime.uiLayoutAudit = evaluated;
+        uiLayoutAudit = withLandscapeSafeArea(evaluated, landscapeSafeArea);
+        uiLayoutFixHints = [...(uiLayoutAudit.fixHints ?? [])];
+        runtime.uiLayoutAudit = uiLayoutAudit;
       }
     };
 
@@ -2271,12 +2336,14 @@ export async function collectViewportQuality(options: {
           if (options.signal?.aborted || (err as Error).name === "AbortError") throw err;
         });
       }
+      const landscapePlan = landscapeAuditPlan(options);
       rawUiAuditSnapshot = await evaluate(
-        buildInPageUiLayoutAuditScript(effectiveInjectedSafeArea),
+        buildInPageUiLayoutAuditScript(effectiveInjectedSafeArea, landscapePlan),
       ).catch(err => {
         if (options.signal?.aborted || (err as Error).name === "AbortError") throw err;
         return null;
       });
+      landscapeSafeArea = evaluateLandscapeSafeArea(rawUiAuditSnapshot, landscapePlan, options.artifactDigestHex);
       refreshUiLayoutAudit();
       const confirmed = erased[2];
       if (before && after && confirmed && confirmed.tick > after.tick &&
@@ -2424,6 +2491,7 @@ export async function collectViewportQuality(options: {
     frames,
     runtime,
     ...(uiLayoutAudit ? { uiLayoutAudit } : {}),
+    ...(landscapeSafeArea.length ? { landscapeSafeArea } : {}),
     ...(uiLayoutFixHints.length > 0 ? { uiLayoutFixHints } : {}),
     ...(craft ? { uiCraftViewports: craft.viewports, uiCraftFrames: craft.frames } : cardEvidence()),
     ...(options.gestureProbeEvidence ? { gestureProbeEvidence: options.gestureProbeEvidence } : {}),

@@ -283,6 +283,89 @@ function makeSolidColorPng(r: number, g: number, b: number, a = 255): Buffer {
   return encodeSyntheticPng(96, 54, () => [r, g, b, a]);
 }
 
+describe("Live HUD text ranges and landscape insets", () => {
+  it("confirms a dynamic combo collision across paints, excluding containers, decoration and transient text", async () => {
+    const { executablePath } = await resolveChromiumBinary();
+    const browser = await chromium.launch({ headless: true, chromiumSandbox: true, ...(executablePath ? { executablePath } : {}) });
+    try {
+      const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+      await page.setContent(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
+        <style>
+          #hud { pointer-events:none; font:14px/14px monospace; text-shadow:0 2px 4px black }
+          #hud span { position:absolute; left:18px; top:82px; width:45.828125px; height:14px }
+          #hud #combo { width:100px; top:110px }
+          #hud b { position:absolute; inset:0 }
+          #hud .shadow { text-shadow:1px 1px black }
+        </style>
+        <div id="hud"><div><span id="counter">12345</span></div>
+          <span style="top:180px">Parent<b>child</b></span>
+          <span id="combo"></span>
+          <span class="shadow">12345</span><span data-pm-decorative="true">stroke</span>
+          <span data-pm-allow-overlap>glow</span><span data-pm-transition>fade</span>
+          <div style="opacity:0"><span>ghost</span></div><span style="visibility:hidden">hide</span>
+          <span style="color:transparent">clear</span><span aria-hidden="true">copy</span>
+        </div>`);
+      const script = buildInPageUiLayoutAuditScript();
+      const audit = async () => evaluateUiLayoutAudit(await page.evaluate(script), { viewport: "mobile" });
+      expect(await audit()).toMatchObject({ passed: true, findings: [] });
+      const combo = page.locator("#combo");
+      await combo.evaluate(el => { el.textContent = "Combo 2x"; });
+      expect(await audit()).toMatchObject({ passed: true, findings: [] });
+      const transient = await page.evaluate(`(() => {
+        const badge = document.getElementById("combo");
+        badge.style.top = "82px";
+        requestAnimationFrame(() => badge.style.removeProperty("top"));
+        return ${script};
+      })()`);
+      expect(evaluateUiLayoutAudit(transient, { viewport: "mobile" })).toMatchObject({ passed: true, findings: [] });
+      await combo.evaluate(el => { el.style.top = "82px"; });
+      const a = (await page.locator("#counter").boundingBox())!;
+      const b = (await combo.boundingBox())!;
+      expect([Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x),
+        Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y)]).toEqual([45.828125, 14]);
+      const failed = await audit();
+      expect(failed).toMatchObject({
+        passed: false, overlappingControls: [], dimensions: { geometryAndClipping: "failed" },
+        fixHints: [expect.objectContaining({ code: "TEXT_OVERFLOW_CLIPPED", severity: "blocking",
+          target: "counter", blocker: "combo", hint: expect.stringContaining("HUD text overlap") })],
+      });
+      expect(failed?.issues.join(" ")).toContain("HUD text overlap");
+      // The boxes still intersect here, but text at the far end of the badge does not.
+      await combo.evaluate(el => { el.textContent = "2x"; el.style.textAlign = "right"; });
+      expect(await audit()).toMatchObject({ passed: true, findings: [] });
+    } finally { await browser.close(); }
+  });
+
+  it("measures a 22px cutout intrusion and resolves both native env() and host insets without leaking styles", async () => {
+    const { executablePath } = await resolveChromiumBinary();
+    const browser = await chromium.launch({ headless: true, chromiumSandbox: true, ...(executablePath ? { executablePath } : {}) });
+    try {
+      const page = await browser.newPage({ viewport: { width: 844, height: 390 }, isMobile: true, hasTouch: true });
+      await page.setContent(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
+        <style>
+          button { position:fixed; width:44px; height:44px; top:16px }
+          #mute { right:25px }
+          @media (orientation: landscape) { #mute.safe { right:max(16px,env(safe-area-inset-right, 0px)) } }
+          #stick { left:var(--pm-safe-area-inset-left, 0px); top:auto; bottom:env(safe-area-inset-bottom) }
+        </style><button id="mute" data-pm-control="mute">M</button><button id="stick" data-pm-control="stick">L</button>`);
+      const injectedSafeAreaInsets = UI_LAYOUT_AUDIT_DEFAULTS.iphoneLandscapeSafeAreaInsets;
+      const audit = async () => evaluateUiLayoutAudit(await page.evaluate(buildInPageUiLayoutAuditScript(injectedSafeAreaInsets)),
+        { viewport: "mobile-landscape", injectedSafeAreaInsets });
+      expect(await audit()).toMatchObject({
+        passed: false, safeRectCss: [47, 0, 750, 369], safeAreaViolations: [
+          { target: "mute", edge: "right", overlapPx: 22, rectCss: [775, 16, 44, 44] },
+        ],
+      });
+      await page.locator("#mute").evaluate(el => el.classList.add("safe"));
+      const styles = () => page.evaluate(() => [document.documentElement.getAttribute("style"),
+        Array.from(document.styleSheets[0]!.cssRules, rule => rule.cssText)]);
+      const before = await styles();
+      expect(await audit()).toMatchObject({ passed: true, findings: [], dimensions: { safeArea: "passed" } });
+      expect(await styles()).toEqual(before);
+    } finally { await browser.close(); }
+  });
+});
+
 describe("Batch 2B Item 62 — Dual-viewport UI layout, touch safe-area & pure canvas credibility audit", () => {
   it("reaches a pure DOM gesture surface with native touch and rejects a covered surface", async () => {
     const { executablePath } = await resolveChromiumBinary();
