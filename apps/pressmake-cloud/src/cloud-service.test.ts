@@ -40,7 +40,7 @@ const PORTAL = "https://play.bigsmart.cc";
 
 async function cinemaStyles(h: TestCloudHarness, html: string) {
   const links = [...html.matchAll(/<link rel="stylesheet" href="([^"]+)">/g)];
-  expect(links.map(link => link[1])).toEqual(["/assets/portal-play-v1.css?v=3"]);
+  expect(links.map(link => link[1])).toEqual(["/assets/portal-play-v1.css?v=4"]);
   expect(links[0]!.index).toBeLessThan(html.indexOf("</head>"));
   const response = await h.fetch(PORTAL + links[0]![1]);
   expect(response.status).toBe(200);
@@ -4381,7 +4381,13 @@ describe("PressMake Cloud Phase 2 (Worker 3A): stable projects, fail-closed, SSR
     expect(openPlayHtml).not.toContain("全屏");
     const zhOpenPlayHtml = await (await h.fetch(`${PORTAL}/p/alice-open-3d?lang=zh`)).text();
     expect(zhOpenPlayHtml).toContain('<html lang="zh-CN">');
-    expect(zhOpenPlayHtml).toContain("可改编 · Remix");
+    expect(zhOpenPlayHtml).toContain("可在桌面端改编");
+    Object.assign(h.env, {STUDIO_ENABLED: "1", PLAY_FEED_ENABLED: "1"});
+    for (const path of ["/p/alice-open-3d", "/g/" + openGame.releaseId]) {
+      expect(await (await h.fetch(PORTAL + path)).text()).not.toContain("/create?remix=");
+    }
+    const webSource = await h.fetch(PORTAL + "/api/v1/play/releases/" + openGame.releaseId + "/remix");
+    expect(await webSource.json()).toEqual({ok: true, data: {allowed: false, editableSnapshot: false}});
     expect(zhOpenPlayHtml).toContain(`src="${openGame.sandboxOrigin}/index.html?lang=zh-CN"`);
 
     // 3. GET /remix-bundle filters out .wasm/.hdr/.bin into omittedPaths and passes contract validator
@@ -4515,14 +4521,16 @@ describe("PressMake Cloud Phase 2 (Worker 3A): stable projects, fail-closed, SSR
     // Bob's play page displays escaped attribution bar in English by default and Chinese on ?lang=zh
     const bobPlayHtml = await (await h.fetch(`${PORTAL}/p/bob-turbo-remix`)).text();
     expect(bobPlayHtml).toContain('data-remix-attribution="true"');
+    expect(bobPlayHtml).toContain(`@${openGame.author.handle}`);
     expect(bobPlayHtml).toContain(
-      `Remixed from @${openGame.author.handle} · Alice&#39;s &lt;3D&gt; Sandbox`,
+      `Remixed from Alice&#39;s &lt;3D&gt; Sandbox v1`,
     );
     expect(bobPlayHtml).not.toContain("FORGED FAKE TITLE");
     expect(bobPlayHtml).not.toContain("forged-hacker");
     const bobPlayZhHtml = await (await h.fetch(`${PORTAL}/p/bob-turbo-remix?lang=zh`)).text();
+    expect(bobPlayZhHtml).toContain(`@${openGame.author.handle}`);
     expect(bobPlayZhHtml).toContain(
-      `改编自 @${openGame.author.handle} · Alice&#39;s &lt;3D&gt; Sandbox`,
+      `改编自 Alice&#39;s &lt;3D&gt; Sandbox v1`,
     );
 
     // PATCH allowRemix toggle on lockedGame immediately enables and disables Remix

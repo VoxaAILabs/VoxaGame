@@ -421,6 +421,77 @@ it("uses creator-facing labels and handles one or many changed files", () => {
   }
 });
 
+it.each(["default", "off", "previously off", "ineligible", "unavailable", "revoked"])(
+  "submits only the reviewed remix setting for the mounted publication (%s)", async mode => {
+    const { publishFlow } = await import("../../src/create/publish-flow.js");
+    const env = createMockDomEnvironment();
+    const api = createCloudStudioTransport();
+    const runtime = createStudioRuntime({transport: api, workspace: true});
+    const artifactDigest = "a".repeat(64);
+    const identity = {buildId: "b3", artifactDigest};
+    const state = {...runtime.getSnapshot(), projectId: "draft", title: "Example", workspace: workspace(3),
+      revisions: {3: {revision: 3, ...identity}}, activePreviewBuildId: "b3",
+      activePreview: {revision: 3, mount: {identity},
+        build: {...identity, projectId: "draft", revision: 3, kind: "formal", status: "verified"}}};
+    vi.spyOn(runtime, "getSnapshot").mockReturnValue(state as unknown as StudioRuntimeSnapshot);
+    const eligible = !["ineligible", "unavailable"].includes(mode);
+    const check = vi.fn(async () => {
+      if (mode === "unavailable") throw new TypeError("Network unavailable");
+      return Response.json({ok: true, data: {eligible, defaultOn: eligible && mode !== "previously off"}});
+    });
+    Object.assign(env.doc, {defaultView: {fetch: check}});
+    const create = env.doc.createElement.bind(env.doc);
+    const cover = new Blob(["image"], {type: "image/png"});
+    vi.spyOn(env.doc, "createElement").mockImplementation(tag => {
+      const element = create(tag);
+      if (tag === "canvas") Object.assign(element, {
+        getContext: () => ({drawImage() {}, getImageData: () => ({data: [...Array(404).fill(0), 200, 200, 200]})}),
+        toBlob: (done: (blob: Blob) => void) => done(cover),
+      });
+      return element;
+    });
+    vi.stubGlobal("createImageBitmap", async () => ({width: 1280, height: 720, close() {}}));
+    api.uploadCover = vi.fn().mockResolvedValue("f".repeat(64));
+    const publish = vi.fn().mockRejectedValue(new StudioTransportError("revoked", {code: "REMIX_REVOKED", status: 403}));
+    api.publishProject = publish;
+    const flow = publishFlow(env.asRoot, runtime, () => createCreateTranslator("en-US"),
+      async () => cover, vi.fn(), vi.fn());
+    try {
+      flow.open();
+      const confirm = env.root.querySelector('[data-testid="publish-confirm-btn"]')!;
+      const toggle = env.root.querySelector('[data-testid="publish-allow-remix"]')!;
+      expect(confirm.disabled).toBe(true);
+      await vi.waitFor(() => expect(confirm.disabled).toBe(false));
+      expect(check).toHaveBeenCalledWith("/api/v1/studio/projects/draft/publish?buildId=b3",
+        expect.objectContaining({cache: "no-store"}));
+      expect(toggle.parentNode!.hasAttribute("hidden")).toBe(!eligible);
+      expect(toggle.disabled).toBe(!eligible);
+      expect(toggle).toMatchObject({checked: eligible && mode !== "previously off"});
+      if (mode === "off") {
+        Object.assign(toggle, {checked: false});
+        toggle.dispatchEvent("change");
+        flow.open();
+        await vi.waitFor(() => expect(confirm.disabled).toBe(false));
+        expect(toggle).toMatchObject({checked: false});
+      }
+      confirm.click();
+      await vi.waitFor(() => expect(publish).toHaveBeenCalledTimes(1));
+      expect(publish.mock.calls[0]![1]).toMatchObject({allowRemix: mode === "default" || mode === "revoked"});
+      if (mode === "revoked") {
+        expect(toggle.parentNode!.hasAttribute("hidden")).toBe(true);
+        expect(env.root.textContent).toContain(createCreateTranslator("en-US").t("publish.remixRevoked"));
+        confirm.click();
+        await vi.waitFor(() => expect(publish).toHaveBeenCalledTimes(2));
+        expect(publish.mock.calls[1]![1].allowRemix).toBe(false);
+        expect(publish.mock.calls[1]![1].commandId).not.toBe(publish.mock.calls[0]![1].commandId);
+      }
+    } finally {
+      flow.dispose();
+      runtime.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
 it("resumes only an explicitly confirmed intent, reusing command and cover after a check", async () => {
   const { publishFlow } = await import("../../src/create/publish-flow.js");
   const { createCreateTranslator } = await import("../../src/create/i18n.js");

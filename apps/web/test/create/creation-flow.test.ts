@@ -3,6 +3,7 @@ import { StudioTransportError, createCloudStudioTransport, createStudioRuntime, 
 import type { Workspace, StudioJob } from "@pressmake/cloud-contract";
 import { createMockDomEnvironment } from "./dom-harness.js";
 import { mountCreateWorkbench } from "../../src/create/workbench-view.js";
+import { openCreate, type CreateWorkbenchHandle } from "../../src/create/index.js";
 import { creationDrafts, type CreationDraft } from "../../src/create/creation-drafts.js";
 import { checkDetails, checkFeedback, currentRepair, diagnosticLifetime } from "../../src/create/check-feedback.js";
 import { createCreateTranslator } from "../../src/create/i18n.js";
@@ -422,6 +423,44 @@ it("refreshes an obsolete decision and never rebinds a saved answer to a new que
   await vi.waitFor(() => expect(transport.answerDecision).toHaveBeenLastCalledWith(
     "job", "No", expect.any(String), expect.any(AbortSignal), 6));
   next.dispose();
+});
+
+it("keeps the release, guest idea and explicit submission across a remix sign-in", async () => {
+  const {env, transport, type, find, send} = setup();
+  const releaseId = "game00000001", expectedManifestDigest = "a".repeat(64);
+  const route = "/create?remix=" + releaseId;
+  const url = new URL(route, "https://play.bigsmart.cc");
+  const loginUrl = "/login?return_to=" + encodeURIComponent(route);
+  const link = Object.assign(env.doc.createElement("a"), {href: ""});
+  Object.assign(env.doc, {querySelector: (selector: string) => selector === ".vg-login" ? link : null});
+  vi.mocked(transport.fetchMe).mockResolvedValueOnce({authenticated: false, user: null, loginUrl, balances: []});
+  transport.fetchRemixProvenance = vi.fn().mockResolvedValue({
+    releaseId, expectedManifestDigest, title: "Moon", engine: "phaser-2d", allowed: true, editableSnapshot: true,
+  });
+  transport.fork = vi.fn();
+  const open = async () => {
+    let handle!: CreateWorkbenchHandle;
+    expect(await openCreate(env.asRoot, url, {transport, onMounted: view => {handle = view;}})).toBe(200);
+    return handle;
+  };
+  const guest = await open();
+  await vi.waitFor(() => expect(link.href).toBe(loginUrl));
+  expect(transport.fetchMe).toHaveBeenCalledWith(expect.any(AbortSignal), route);
+  type("  Add a second moon  ");
+  link.click();
+  guest.dispose();
+  const signed = await open();
+  await vi.waitFor(() => expect(transport.listProjects).toHaveBeenCalled());
+  expect(find("composer-input").value).toBe("  Add a second moon  ");
+  expect(transport.fetchRemixProvenance).toHaveBeenCalledTimes(2);
+  expect(transport.start).not.toHaveBeenCalled();
+  expect(transport.fork).not.toHaveBeenCalled();
+  send();
+  await vi.waitFor(() => expect(transport.start).toHaveBeenCalledOnce());
+  expect(vi.mocked(transport.start).mock.calls[0]![0]).toMatchObject({
+    kind: "remix", releaseId, expectedManifestDigest, prompt: "Add a second moon",
+  });
+  signed.dispose();
 });
 
 it("does not turn a revoked or unknown remix into a blank start", async () => {

@@ -3,6 +3,7 @@ import {
 } from "@pressmake/cloud-contract";
 import { jsonFail, jsonOk, readJsonBody } from "../http-utils.js";
 import { unavailable, type FeatureRequest } from "../feature-routes.js";
+import { remixSource } from "../play/remix.js";
 import { StudioDiagnosticReceiptSchema, StudioFrameCaptureSchema } from "./wire.js";
 import { archiveFilter, id, job, parse, project, projectColumns, projectRow, record, requireStudio, revision, sql, StudioError,
   type StudioContext } from "./core.js";
@@ -126,7 +127,14 @@ async function route(ctx: StudioContext, req: FeatureRequest) {
     const body = await readJsonBody(request, {allowEmpty: true, maxBytes: 4 * 1024 * 1024});
     if (!body.ok) return body.response;
     const input = binding(body.value);
-    if (path === "/projects" || path === "/start") return jsonOk(await start(ctx, input));
+    const creating = path === "/projects" || path === "/start";
+    if (path === "/forks" || (creating && input.kind === "remix")) {
+      // Recheck the live catalog even if a visitor retained an older link.
+      // The command still checks the digest and grant atomically on write.
+      const source = typeof input.releaseId === "string" && await remixSource(ctx, input.releaseId);
+      requireStudio(source && source.expectedManifestDigest === input.expectedManifestDigest, "REMIX_REVOKED", 410);
+    }
+    if (creating) return jsonOk(await start(ctx, input));
     if (path === "/forks") return jsonOk(await fork(ctx, parse(StudioForkRequestSchema, input)));
     if (path === "/jobs" || path === "/commands" || path === "/edit") return jsonOk(await edit(ctx, input));
     if (resource === "projects" && key && (sub === "commands" || sub === "jobs") && !item) {

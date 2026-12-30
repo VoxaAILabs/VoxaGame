@@ -2,17 +2,19 @@ import { readFileSync } from "node:fs";
 import type { webcrypto } from "node:crypto";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
-  OFFICIAL_CERT_DOMAIN, CheckingSchema, PublishedSchema, PlayRenewalClaimSchema, type PlayRenewalClaim, STUDIO_V2_ACCEPT, type StudioBuild,
+  OFFICIAL_CERT_DOMAIN, STATIC_DOMAIN, STATIC_SCANNER, CheckingSchema, PublishedSchema, PlayRenewalClaimSchema, type PlayRenewalClaim, STUDIO_V2_ACCEPT, type StudioBuild,
 } from "@pressmake/cloud-contract";
 import { starterManifests } from "@pressmake/cloud-contract/fixtures/web-studio-fixtures";
 import { declaredRule } from "@pressmake/cloud-contract/studio/device-rule";
 import * as protocol from "@pressmake/protocol";
 import { bytesToBase64Url, sha256Hex } from "../../src/auth/pkce.js";
 import { CloudD1Repo } from "../../src/storage/d1-repo.js";
-import { commit } from "../../src/studio/index.js";
+import { claim, commit } from "../../src/studio/index.js";
+import { resolveCloudConfig } from "../../src/env.js";
+import { recordStatic, staticChallenge } from "../../src/studio/static.js";
 import { digest, encode } from "../../src/studio/core.js";
 import { store, storeJson, tenant } from "../../src/studio/sources.js";
-import { api, artifact, check, context, data, encoder, harness, hex, owner, portal, sealed, template, viewer } from "./harness.js";
+import { api, artifact, check, context, data, encoder, harness, hex, owner, portal, sealed, source, template, viewer } from "./harness.js";
 
 let h: Awaited<ReturnType<typeof harness>>;
 const token = "s".repeat(40);
@@ -295,6 +297,166 @@ it("prioritizes authors, backs off transient faults, warns before expiry and fen
   expect(db.prepare("SELECT * FROM play_profile_checks WHERE eligibility='revoked' AND lease_owner IS NULL").all())
     .toHaveLength(2);
 });
+
+const remixInfo = (id: string) => data(h.fetch(portal + "/api/v1/play/releases/" + id + "/remix"));
+const sharePaths = (id: string) => {
+  const project = h.db.sqlite.prepare("SELECT project_slug FROM releases WHERE release_id=?").get(id);
+  return ["/g/" + id, "/p/" + project!.project_slug];
+};
+
+async function checkShare(path: string, id: string | null, lang = "en") {
+  const response = await h.fetch(portal + path + "?lang=" + lang);
+  expect(response.status).toBe(200);
+  const html = await response.text();
+  expect(html.match(/href="\/create\?remix=[^"]+"/g) ?? []).toEqual(id ? ['href="/create?remix=' + id + '"'] : []);
+  if (id) expect(html).toContain(lang === "zh" ? "改编同款" : "Remix");
+  expect(html).not.toMatch(/studio\/remix|tenant\/|sourceManifestDigest/);
+  return html;
+}
+
+it("keeps live static shares unlisted and uneditable even with an approved digest", async () => {
+  h.clock.set(new Date());
+  const {b, ctx, lease, play} = await privateBuild();
+  Object.assign(h.env, {PLAY_FEED_ENABLED: "1", UGC_STATIC_PUBLISH_ENABLED: "1",
+    UGC_SANDBOX_HOST_PATTERN: "g-{releaseId}.ugc.example", UGC_STATIC_KID: "scanner",
+    UGC_STATIC_PUBLIC_KEY: h.env.STUDIO_CHECK_PUBLIC_KEY, STUDIO_CHECK_PUBLIC_KEY: "",
+    UGC_BUILD_TOOLCHAIN: b.compilerDigest, UGC_REVIEW_VERSION: "review",
+    UGC_MODERATION: {fetch: async (request: Request) => Response.json({state: "approved",
+      digest: await sha256Hex(Buffer.from(request.headers.get("x-review-input")!, "base64url"))})}});
+  await h.bucket.put("studio/approved/" + b.sourceManifestDigest, "v1");
+  const manifestDigest = await digest(play);
+  const claims = {ownerId: owner, projectId: b.projectId, revision: b.revision, studioBuildId: b.buildId,
+    sourceDigest: b.sourceManifestDigest, artifactDigest: b.artifactDigest, manifestDigest,
+    compilerDigest: b.compilerDigest, dependencyLock: b.dependencyLock, overlayDigest: b.overlayDigest,
+    publishConfigDigest: b.publishConfigDigest, sdkVersion: b.runtimeVersion, scannerVersion: STATIC_SCANNER,
+    policyVersion: b.policyVersion, issuerKid: "scanner", checkedAt: h.clock.now().toISOString(), result: "passed",
+    challengeDigest: await sha256Hex(await staticChallenge(lease, b, manifestDigest))};
+  const message = encoder.encode(STATIC_DOMAIN + encode(claims));
+  await recordStatic(ctx, resolveCloudConfig(h.env), lease, {claims, signatureDigest: await sha256Hex(message),
+    signature: bytesToBase64Url(new Uint8Array(await crypto.subtle.sign("Ed25519", keys.privateKey, message)))});
+  await commit(ctx, lease, {buildId: b.buildId});
+  const path = "/projects/" + b.projectId;
+  const cover = readFileSync(new URL("../../../../website/assets/covers/pixel-dash.webp", import.meta.url));
+  const {coverId} = await data(api(h, path + "/covers?revision=1&buildId=" + b.buildId, undefined, owner, {
+    method: "POST", body: cover, headers: {"content-type": "image/webp"},
+  }));
+  const input = {revision: 1, buildId: b.buildId, title: "Static", coverId, ifMetadataVersion: 0, expectedLatestReleaseId: null};
+  expect((await api(h, path + "/publish", {...input, commandId: "bad", allowRemix: true})).status).toBe(403);
+  const release = await data(api(h, path + "/publish", {...input, commandId: "good", allowRemix: false}));
+  expect(release.channel).toBe("static");
+  for (const url of sharePaths(release.releaseId)) await checkShare(url, null);
+  expect(await remixInfo(release.releaseId)).toEqual({allowed: false, editableSnapshot: false});
+});
+
+it("only offers the owner an approved signed build and never upgrades a previous opt-out", async () => {
+  Object.assign(h.env, {PLAY_FEED_ENABLED: "1"});
+  const {b, input, path} = await project();
+  const options = path + "/publish?buildId=" + b.buildId;
+  const grant = "studio/approved/" + b.sourceManifestDigest;
+  expect((await api(h, options, undefined, viewer)).status).toBe(404);
+  expect(await data(api(h, options))).toEqual({eligible: false, defaultOn: false});
+  expect((await api(h, path + "/publish", {...input, commandId: "forged", allowRemix: true})).status).toBe(403);
+  await h.bucket.put(grant, "v1");
+  Object.assign(h.env, {UGC_STATIC_PUBLISH_ENABLED: "1"});
+  expect(await data(api(h, options))).toEqual({eligible: false, defaultOn: false});
+  Object.assign(h.env, {UGC_STATIC_PUBLISH_ENABLED: "0"});
+  const response = await api(h, options);
+  expect(response.headers.get("cache-control")).toContain("no-store");
+  expect(await response.json()).toEqual({ok: true, data: {eligible: true, defaultOn: true}});
+  const {releaseId} = await data(api(h, path + "/publish", {...input, allowRemix: false}));
+  expect(await data(api(h, options))).toEqual({eligible: true, defaultOn: false});
+  expect(await remixInfo(releaseId)).toMatchObject({allowed: false, editableSnapshot: false});
+  for (const url of sharePaths(releaseId)) await checkShare(url, null);
+  expect([...h.bucket.objects.keys()].some(key => key.startsWith("studio/remix/"))).toBe(false);
+});
+
+it("pins every shared remix to its signed release and credits the exact original after republishing", async () => {
+  Object.assign(h.env, {PLAY_FEED_ENABLED: "1"});
+  const {b, input, path, play} = await project();
+  await h.bucket.put("studio/approved/" + b.sourceManifestDigest, "v1");
+  const publish = (commandId: string, title: string, expectedLatestReleaseId: string | null, allowRemix = true) =>
+    data(api(h, path + "/publish", {...input, commandId, title, expectedLatestReleaseId, allowRemix}));
+  const first = await publish("one", "First", null);
+  const second = await publish("two", "Fox & Moon", first.releaseId);
+  const [fixed, stable] = sharePaths(second.releaseId);
+  for (const lang of ["en", "zh"]) {
+    await checkShare(fixed!, second.releaseId, lang);
+    await checkShare(stable!, second.releaseId, lang);
+  }
+  expect(await (await h.fetch(portal + fixed + "?embed=1")).text()).not.toContain("/create?remix=");
+  const info = await remixInfo(second.releaseId);
+  expect(info).toMatchObject({allowed: true, editableSnapshot: true, title: "Fox & Moon", releaseId: second.releaseId});
+  expect(JSON.stringify(info)).not.toContain(b.sourceManifestDigest);
+  const fork = await data(api(h, "/forks", {commandId: "copy", releaseId: second.releaseId,
+    expectedManifestDigest: info.expectedManifestDigest}));
+  const job = await data(api(h, "/projects/" + fork.projectId));
+  const ctx = context(h);
+  const lease = await claim(ctx, job.writerJobId, "builder");
+  const next = await sealed(h, lease, await source());
+  const hash = await storeJson(ctx, {...play, projectId: fork.projectId});
+  await store(ctx, tenant(ctx) + "/build/" + next.buildId + "/play", hash, await sha256Hex(hash));
+  await receipt(next, lease, "boot2");
+  await commit(ctx, lease, {buildId: next.buildId});
+  const child = await data(api(h, "/projects/" + fork.projectId + "/publish",
+    {...input, buildId: next.buildId, commandId: "child", title: "New moon", allowRemix: true}));
+  for (const url of sharePaths(child.releaseId)) {
+    for (const lang of ["en", "zh"]) {
+      const page = await checkShare(url, child.releaseId, lang);
+      expect(page).toContain((lang === "zh" ? "改编自" : "Remixed from") + " Fox &amp; Moon v2");
+      expect(page).toContain('href="/g/' + second.releaseId + '"');
+      expect(page).not.toContain(fork.projectId);
+    }
+  }
+  const third = await publish("three", "Third", second.releaseId);
+  // Advancing the project pointer revokes the prior profile in migration 0009.
+  expect(await checkShare(fixed!, null)).toContain('data-play-release-id="' + second.releaseId + '"');
+  expect(await remixInfo(second.releaseId)).toEqual({allowed: false, editableSnapshot: false});
+  await checkShare(stable!, third.releaseId);
+  expect(info.expectedManifestDigest).not.toBe((await remixInfo(third.releaseId)).expectedManifestDigest);
+  for (const url of sharePaths(child.releaseId))
+    expect(await checkShare(url, child.releaseId)).toContain("Remixed from Fox &amp; Moon v2");
+  await publish("four", "Fourth", third.releaseId, false);
+  await checkShare(stable!, null);
+  h.db.sqlite.prepare("UPDATE projects SET visibility='unlisted' WHERE project_key=?").run(b.projectId);
+  for (const url of sharePaths(child.releaseId))
+    expect(await checkShare(url, child.releaseId)).not.toContain("Fox &amp; Moon");
+});
+
+it.each(["author", "project", "release", "profile", "revocation", "grant", "license", "snapshot", "manifest", "noneditable"])(
+  "denies both shares, anonymous provenance and a retained fork command after loss of %s permission", async kind => {
+    Object.assign(h.env, {PLAY_FEED_ENABLED: "1"});
+    const {b, input, path} = await project();
+    const grant = "studio/approved/" + b.sourceManifestDigest;
+    await h.bucket.put(grant, "v1");
+    const {releaseId} = await data(api(h, path + "/publish", {...input, allowRemix: true}));
+    const info = await remixInfo(releaseId);
+    expect(info.allowed).toBe(true);
+    const options = path + "/publish?buildId=" + b.buildId;
+    expect(await data(api(h, options))).toEqual({eligible: true, defaultOn: true});
+    const db = h.db.sqlite;
+    if (kind === "author") db.exec("UPDATE releases SET allow_remix=0");
+    if (kind === "project") db.exec("UPDATE projects SET visibility='unlisted'");
+    if (kind === "release") db.exec("UPDATE releases SET visibility='unlisted'");
+    if (kind === "profile") db.exec("UPDATE play_profiles SET eligibility='revoked'");
+    if (kind === "revocation") db.prepare("INSERT INTO official_revocations_v2 VALUES ('release',?,?,'incident')")
+      .run(releaseId, h.clock.now().toISOString());
+    if (kind === "grant") await h.bucket.delete(grant);
+    if (kind === "license") await h.bucket.put(grant, "other");
+    if (kind === "snapshot") await h.bucket.delete("studio/remix/" + releaseId + "/manifest/" + b.sourceManifestDigest);
+    if (kind === "manifest") db.exec("UPDATE play_profiles SET declarations_json='{}'");
+    if (kind === "noneditable") {
+      const m = JSON.parse(String(db.prepare("SELECT declarations_json FROM play_profiles").get()!.declarations_json));
+      m.remix.editableSnapshot = false;
+      db.prepare("UPDATE play_profiles SET declarations_json=?,manifest_digest=?")
+        .run(JSON.stringify(m), await sha256Hex(JSON.stringify(m)));
+    }
+    expect(await remixInfo(releaseId)).toMatchObject({allowed: false, editableSnapshot: false});
+    expect(await data(api(h, options))).toMatchObject({defaultOn: false});
+    for (const url of sharePaths(releaseId)) await checkShare(url, null);
+    const retained = {commandId: "late", releaseId, expectedManifestDigest: info.expectedManifestDigest};
+    expect((await api(h, "/forks", retained, viewer)).status).toBe(410);
+    expect((await api(h, "/projects", {...retained, kind: "remix", prompt: "", constraints: []}, viewer)).status).toBe(410);
+  });
 
 it("commits once across duplicate requests, lost replies and later metadata changes", async () => {
   const {path, input, send, b} = await project();

@@ -225,7 +225,9 @@ export const CREATE_EN_MESSAGES = {
   "publish.target": "Preview v{live} \u00b7 Active {best} \u00b7 Publish v{rev}",
   "publish.failed": "Could not publish. Check this version and try again.",
   "publish.budget": "Insufficient credits.",
-  "publish.remix": "Allow remixing",
+  "publish.remix": "Allow others to remix",
+  "publish.remixHint": "Players can edit a copy of this version. Their games will credit yours.",
+  "publish.remixRevoked": "Remixing is no longer available. Review this version before publishing again.",
   "publish.retry": "Try again",
   "publish.blocked": "Published. This version is not eligible for the Play feed.",
 } as const;
@@ -439,7 +441,9 @@ const CREATE_ZH_MESSAGES: Record<CreateMessageKey, string> = {
   "publish.target": "试玩 v{live} · 当前版本 {best} · 发布 v{rev}",
   "publish.failed": "未能发布，请检查版本后重试。",
   "publish.budget": "额度不足，请先补充额度。",
-  "publish.remix": "允许改编",
+  "publish.remix": "允许他人改编同款",
+  "publish.remixHint": "玩家可以编辑这一版的副本，发布时会注明出处。",
+  "publish.remixRevoked": "改编许可已失效，请确认版本后再发布。",
   "publish.retry": "重新检查",
   "publish.blocked": "已发布，这一版暂不符合试玩流要求。",
 };

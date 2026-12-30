@@ -184,7 +184,6 @@ it("allows only bound private diagnostics and denies even well-formed client che
 });
 
 const {releaseId} = starterManifests[0];
-const forkRequest = {releaseId, commandId: "fork", expectedManifestDigest: studioStarts[2].expectedManifestDigest};
 
 async function release() {
   const ctx = context(h);
@@ -194,6 +193,9 @@ async function release() {
   await commit(ctx, lease, {buildId: b.buildId});
   const editable = await source("export const editable = true;");
   const sourceHash = await sealCatalogSource(ctx, {releaseId}, editable);
+  await h.bucket.put("studio/approved/" + sourceHash, "v1");
+  const declarations = JSON.stringify({...starterManifests[0], artifactDigest: b.artifactDigest});
+  const forkRequest = {releaseId, commandId: "fork", expectedManifestDigest: await sha256Hex(declarations)};
   h.db.sqlite.prepare(`INSERT INTO releases(release_id,author_id,title,title_lower,description,description_lower,
     tags_json,engine_id,serving_profile,visibility,status,entry,total_bytes,file_count,artifact_digest_hex,
     published_at,updated_at,allow_remix,studio_build_id,studio_check_id,remix_source_digest,remix_license_version)
@@ -202,19 +204,19 @@ async function release() {
   h.db.sqlite.prepare(`INSERT INTO play_profiles(release_id,artifact_digest,manifest_digest,contract_version,
     viewport_mode,device_profile,input_capabilities_json,graphics_json,declarations_json,transfer_tier,
     remix_source_digest,eligibility,sort_key)
-    VALUES (?,?,?,1,'portrait','touch_portrait','[]','{}','{}','fast',?,'pending',1)`)
-    .run(releaseId, b.artifactDigest, forkRequest.expectedManifestDigest, sourceHash);
-  return {b, sourceHash, editable};
+    VALUES (?,?,?,1,'portrait','touch_portrait','[]','{}',?,'fast',?,'pending',1)`)
+    .run(releaseId, b.artifactDigest, forkRequest.expectedManifestDigest, declarations, sourceHash);
+  return {b, sourceHash, editable, forkRequest};
 }
 
 it("forks exactly the authorized editable snapshot, including through the unified start endpoint", async () => {
-  const {b, sourceHash, editable} = await release();
+  const {b, sourceHash, editable, forkRequest} = await release();
   const fork = StudioForkResponseSchema.parse(await data(api(h, "/forks", forkRequest, viewer)));
   expect(fork.projectId).not.toBe(b.projectId);
   expect(fork.sourceManifestDigest).toBe(sourceHash);
   expect(fork.sourceManifestDigest).not.toBe(b.sourceManifestDigest);
   expect(await data(api(h, "/forks", forkRequest, viewer))).toEqual(fork);
-  const j = await queued(h, studioStarts[2], viewer);
+  const j = await queued(h, {...studioStarts[2], expectedManifestDigest: forkRequest.expectedManifestDigest}, viewer);
   expect(j.projectId).not.toBe(fork.projectId);
   expect(await data(api(h, "/projects/" + j.projectId, undefined, viewer))).toMatchObject({
     source: {licenseVersion: "v1", manifestDigest: sourceHash, releaseId}, currentRevision: 1, bestRevision: null});
@@ -230,7 +232,7 @@ it("forks exactly the authorized editable snapshot, including through the unifie
 });
 
 it("rechecks permission atomically after copying and rejects corrupt snapshots", async () => {
-  const {editable} = await release();
+  const {editable, forkRequest} = await release();
   const put = h.bucket.put.bind(h.bucket);
   vi.spyOn(h.bucket, "put").mockImplementationOnce(async (...args) => {
     h.db.sqlite.exec("UPDATE releases SET allow_remix=0");

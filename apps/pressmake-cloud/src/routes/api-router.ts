@@ -111,7 +111,7 @@ export async function handleApiRequest(params: {
   if (config.studioEnabled && pathname.startsWith(WEB_STUDIO_ROUTES.studioApi + "/")) {
     if (method === "POST" && pathname === WEB_STUDIO_ROUTES.studioApi + "/publish") return publish(params);
     const publishProject = /^\/projects\/([A-Za-z0-9_-]+)\/publish$/.exec(pathname.slice(WEB_STUDIO_ROUTES.studioApi.length));
-    if (method === "POST" && publishProject) return publish(params, publishProject[1], studioAdapters);
+    if ((method === "POST" || method === "GET") && publishProject) return publish(params, publishProject[1], studioAdapters);
     const prefix = WEB_STUDIO_ROUTES.studioApi + "/supervisor/";
     if (pathname.startsWith(prefix)) return supervisor(featureRequest(params), env, pathname.slice(prefix.length));
     return handleStudioApi(featureRequest(params), studioAdapters);
