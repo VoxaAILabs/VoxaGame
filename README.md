@@ -11,7 +11,7 @@ Open-source, local-first AI studio for creating playable 3D and 2D games.</p>
 
 <p>
   <a href="https://play.bigsmart.cc/create?play=pixel-dash&amp;lang=en-US"><strong>Play a demo ↗</strong></a> &nbsp;·&nbsp;
-  <a href="https://github.com/VoxaAILabs/VoxaGame/releases/download/v0.3.12/VoxaGame-0.3.12-mac-arm64.dmg">Download for Mac (Apple Silicon) — DMG v0.3.12</a> &nbsp;·&nbsp;
+  <a href="https://github.com/VoxaAILabs/VoxaGame/releases/download/v0.3.13/VoxaGame-0.3.13-mac-arm64.dmg">Download for Mac (Apple Silicon) — DMG v0.3.13</a> &nbsp;·&nbsp;
   <a href="https://voxa3d.ai/voxagame/"><strong>Website ↗</strong></a>
 </p>
 
