@@ -3044,6 +3044,20 @@ button:disabled {
    RESPONSIVE BREAKPOINT 1: Mobile Landscape (844x390, 932x430 & short viewports)
    ========================================================================== */
 
+@media (orientation: landscape) {
+  .rs-lobby,
+  .rs-hud,
+  .rs-overlay-backdrop {
+    /* Inset absolute controls while keeping the lobby artwork full bleed. */
+    background-origin: border-box;
+    border: solid transparent;
+    border-width: 0
+      max(env(safe-area-inset-right, 0px), var(--pm-safe-area-inset-right, 0px))
+      max(env(safe-area-inset-bottom, 0px), var(--pm-safe-area-inset-bottom, 0px))
+      max(env(safe-area-inset-left, 0px), var(--pm-safe-area-inset-left, 0px));
+  }
+}
+
 @media (max-height: 500px) {
   :root {
     --rs-pad-scale: 0.72;
