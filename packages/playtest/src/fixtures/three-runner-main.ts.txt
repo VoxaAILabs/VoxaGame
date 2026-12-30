@@ -1,0 +1,116 @@
+import * as THREE from "three";
+import {
+  createStudioIblEnvironment, mountOriginalThreeGame, type OriginalGameStateContribution, type StudioIblHandle,
+} from "@pressmake/three-runtime";
+import config from "./config.json";
+
+const relockAudio = __RELOCK_AUDIO__;
+const root = document.getElementById("three-root");
+if (root) void boot(root);
+
+async function boot(root: HTMLElement) {
+  const marker = new THREE.Mesh(
+    new THREE.BoxGeometry(1.4, 1.4, 1.4),
+    new THREE.MeshStandardMaterial({ color: relockAudio ? 0xff8833 : 0xff9955 }),
+  );
+  let lighting: StudioIblHandle | undefined;
+  let actionCount = 0;
+  let soundStarted = false;
+  let audioCueCount = 0;
+  let audio: { context: AudioContext; gainNode: GainNode; oscillator: OscillatorNode } | undefined;
+
+  // Only the action gesture may start this graph. Start and idle must stay silent.
+  function unlockCustomAudio() {
+    if (soundStarted) return;
+    if (audio) {
+      audio.gainNode.gain.value = 0.3;
+    } else {
+      const context = new AudioContext();
+      const gainNode = context.createGain();
+      gainNode.gain.value = 0.3;
+      const oscillator = context.createOscillator();
+      oscillator.frequency.value = 280;
+      oscillator.connect(gainNode);
+      gainNode.connect(context.destination);
+      oscillator.start();
+      audio = { context, gainNode, oscillator };
+    }
+    if (audio.context.state === "suspended") void audio.context.resume();
+    soundStarted = true;
+    audioCueCount++;
+  }
+
+  const game = await mountOriginalThreeGame({
+    container: root,
+    title: document.title,
+    config,
+    requestedBackend: "auto",
+    selfManagedWorld: true,
+    shellOptions: { cameraPosition: [0, 3, 6], cameraLookAt: [0, 0, 0] },
+    starterAudio: !relockAudio,
+    onBackendRecovered(backend) { root.setAttribute("data-backend", backend.activeBackend); },
+    onInit(ctx) {
+      ctx.scene.background = new THREE.Color(relockAudio ? 0x1f3552 : 0x334455);
+      lighting = createStudioIblEnvironment(ctx.renderer, ctx.scene, { softbox: { resolution: 256 }, intensity: 0.5 });
+      ctx.scene.add(new THREE.HemisphereLight(0xffffff, 0x8899aa, 2), marker);
+      ctx.setFocalObject(marker);
+    },
+    onFrame() {
+      const moved = relockAudio ? soundStarted : actionCount > 0;
+      marker.position.x = moved ? 0.55 : -0.55;
+    },
+    touchActions: [{ id: "action", label: "Action", kind: "button", side: "right" }],
+    onTouchAction(id, active) {
+      if (active && id === "action") act();
+    },
+    onReset() {
+      actionCount = 0;
+      marker.position.x = -0.55;
+      soundStarted = false;
+      audioCueCount = 0;
+      if (audio) audio.gainNode.gain.value = 0;
+      if (audio?.context.state === "running") void audio.context.suspend();
+    },
+    getState(): OriginalGameStateContribution {
+      if (!relockAudio) return { metrics: { actionCount } };
+      return { metrics: {
+        actionCount, soundStarted, audioCueCount,
+        audioUnlocked: soundStarted,
+        audioContextState: soundStarted && audio ? audio.context.state : "locked",
+        audioMuted: !soundStarted,
+        audioOutputPeak: audio?.gainNode.gain.value ?? 0,
+      } };
+    },
+  });
+  root.setAttribute("data-backend", game.activeBackend);
+
+  function act() {
+    if (game.phase !== "playing") return;
+    if (relockAudio) unlockCustomAudio();
+    game.context.setStatusText(String(++actionCount));
+  }
+  const onKeyDown = (event: KeyboardEvent) => {
+    const key = relockAudio ? "KeyM" : "Space";
+    if (event.code !== key || event.repeat || event.defaultPrevented || game.phase !== "playing") return;
+    if (event.target instanceof Element && event.target.closest("button, input, textarea, select, [contenteditable]")) return;
+    event.preventDefault();
+    // The runtime already triggers starter audio for the named touch button.
+    if (!relockAudio) game.context.triggerAudioEvent("action");
+    act();
+  };
+  const onPageHide = (event: PageTransitionEvent) => {
+    if (event.persisted) return;
+    window.removeEventListener("pagehide", onPageHide);
+    window.removeEventListener("keydown", onKeyDown);
+    audio?.oscillator.stop();
+    audio?.oscillator.disconnect();
+    audio?.gainNode.disconnect();
+    void audio?.context.close();
+    lighting?.dispose();
+    marker.geometry.dispose();
+    marker.material.dispose();
+    game.dispose();
+  };
+  window.addEventListener("keydown", onKeyDown);
+  window.addEventListener("pagehide", onPageHide);
+}
