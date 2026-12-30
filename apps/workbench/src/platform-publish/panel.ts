@@ -1,7 +1,7 @@
 import type { PublishTarget } from "@pressmake/protocol";
 import type { CloudPublishPanelOptions } from "../cloud-publish/cloud-publish-panel.js";
 import type { I18nKey } from "../i18n.js";
-import type { PublishFailure } from "../types.js";
+import type { PublishFailure, PublishSettings } from "../types.js";
 import { PublishState } from "./state.js";
 
 type Key = Extract<I18nKey, `platform.${string}`>;
@@ -79,6 +79,15 @@ export function mountPlatformPublish(list: HTMLElement, opts: CloudPublishPanelO
   root.append(summary, body);
   list.append(root);
 
+  // Keep the live controls and caret in place while typing. The developer portal uses no receipt.
+  function syncConfigActions() {
+    if (state.busy || !state.plan) return;
+    for (const button of actions.querySelectorAll("button")) {
+      if (button.dataset.ppAction === "developer") continue;
+      button.disabled = state.needsSave || state.plan.readiness !== "exportable";
+    }
+  }
+
   function renderSettings() {
     const orientation = el("select");
     for (const value of ["auto", "landscape", "portrait"] as const) {
@@ -86,15 +95,16 @@ export function mountPlatformPublish(list: HTMLElement, opts: CloudPublishPanelO
       option.value = value;
       orientation.append(option);
     }
-    orientation.value = state.config.orientation ?? "auto";
+    orientation.value = state.draft.orientation ?? "auto";
     function field(label: Key, control: HTMLInputElement | HTMLSelectElement) {
       const row = el("label", t(label));
+      control.disabled = !!state.busy;
       row.append(control);
       fields.append(row);
     }
     function id(key: "appId" | "devId", label: Key) {
       const input = el("input");
-      input.value = state.config[key] ?? "";
+      input.value = state.draft[key] ?? "";
       input.autocomplete = "off";
       input.spellcheck = false;
       input.maxLength = 34;
@@ -105,16 +115,25 @@ export function mountPlatformPublish(list: HTMLElement, opts: CloudPublishPanelO
     field("platform.orient", orientation);
     const app = id("appId", "platform.id");
     const dev = state.target === "taptap-h5" ? id("devId", "platform.dev") : null;
-    const save = button("save", t("platform.save"), () => {
+    function readSettings(trim = false): PublishSettings {
       const value = orientation.value;
-      void state.run("saveConfig", {
+      const appId = trim ? app.value.trim() : app.value;
+      const devId = trim ? dev?.value.trim() : dev?.value;
+      return {
         ...(value === "portrait" || value === "landscape" ? { orientation: value } : {}),
-        ...(app.value.trim() ? { appId: app.value.trim() } : {}),
-        ...(dev?.value.trim() ? { devId: dev.value.trim() } : {}),
-      });
-    });
+        ...(appId ? { appId } : {}),
+        ...(devId ? { devId } : {}),
+      };
+    }
+    function syncDraft() {
+      state.draft = readSettings();
+      syncConfigActions();
+    }
+    fields.oninput = fields.onchange = syncDraft;
+    const save = button("save", t("platform.save"), () => void state.run("saveConfig", readSettings(true)));
     save.disabled = !!state.busy;
     fields.append(save);
+    return syncDraft;
   }
 
   function renderDetails() {
@@ -171,11 +190,12 @@ export function mountPlatformPublish(list: HTMLElement, opts: CloudPublishPanelO
     more.hidden = !plan;
     if (stale || !plan) details.open = settings.open = false;
     renderDetails();
-    if (busy === "saveConfig" || error === "INVALID_REQUEST") {
-      for (const control of fields.querySelectorAll<HTMLInputElement | HTMLButtonElement | HTMLSelectElement>("input,select,button")) {
-        control.disabled = !!busy;
-      }
-    } else renderSettings();
+    const syncDraft = renderSettings();
+    function run(action: "export" | "reveal" | "openTool" | "preview" | "upload", option?: "pick") {
+      // Recheck the visible values even if the browser filled a control without an input event.
+      syncDraft();
+      void state.run(action, undefined, option);
+    }
     if (busy) {
       if (busy === "preview" || busy === "upload" || busy === "openTool") {
         actions.append(button("cancel", t("platform.cancel"), () => state.cancel()));
@@ -183,23 +203,22 @@ export function mountPlatformPublish(list: HTMLElement, opts: CloudPublishPanelO
     } else if (!plan) {
       actions.append(button("retry", t("platform.retry"), () => void state.select(target)));
     } else if (!receipt) {
-      const run = button("export", t("platform.export"), () => void state.run("export"), true);
-      run.disabled = !ready;
-      actions.append(run);
+      actions.append(button("export", t("platform.export"), () => run("export"), true));
     } else {
       const finder = document.getElementById("appWindow")?.dataset.platform === "darwin";
-      actions.append(button("reveal", t(finder ? "platform.show" : "platform.folder"), () => void state.run("reveal"), true));
-      if (capabilities?.openTool) actions.append(button("open", t("platform.open"), () => void state.run("openTool")));
+      actions.append(button("reveal", t(finder ? "platform.show" : "platform.folder"), () => run("reveal"), true));
+      if (capabilities?.openTool) actions.append(button("open", t("platform.open"), () => run("openTool")));
       else if (finder && target !== "taptap-h5") {
-        actions.append(button("pick", t("platform.pick"), () => void state.run("openTool", undefined, "pick")));
+        actions.append(button("pick", t("platform.pick"), () => run("openTool", "pick")));
       }
       actions.append(button("developer", t("platform.developer"), () => void state.run("portal")));
       for (const action of ["preview", "upload"] as const) {
         if (capabilities?.[action] && !(action === "upload" && state.message === "upload")) {
-          actions.append(button(action, t(`platform.${action}`) + " " + t(`platform.${target}`), () => void state.run(action)));
+          actions.append(button(action, t(`platform.${action}`) + " " + t(`platform.${target}`), () => run(action)));
         }
       }
     }
+    syncConfigActions();
     if (plan && target !== "taptap-h5" && !busy && (!capabilities?.openTool || (receipt && target === "douyin-minigame"))) {
       const guide = el("p", t(capabilities?.tool === "tmaOnly" ? "platform.tma" :
         capabilities?.openTool || capabilities?.tool === "manual" ? "platform.import" : "platform.manual"));
