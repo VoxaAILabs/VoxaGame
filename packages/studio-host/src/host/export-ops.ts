@@ -1,7 +1,7 @@
 import { lstat, mkdir, open, readFile, realpath, rm } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { assertSafeRelativePosixPath } from "@pressmake/protocol";
+import { assertSafeRelativePosixPath, type ArtifactManifest } from "@pressmake/protocol";
 import {
   LedgerConflictError,
   PromotionGateError,
@@ -363,6 +363,29 @@ export async function exportSingleFileHtmlOp(
   });
 }
 
+// Host-internal. Both callers verify the complete seal before reading individual bytes.
+export async function readVerifiedExportEntries(filesDir: string, manifest: ArtifactManifest, signal: AbortSignal) {
+  const entries = new Map<string, Buffer>();
+  const MAX_TARGET_EXPORT_RAW_BYTES = 512 * 1024 * 1024;
+  let totalRaw = 0;
+  for (const file of manifest.files) {
+    signal.throwIfAborted();
+    totalRaw += file.bytes;
+    if (totalRaw > MAX_TARGET_EXPORT_RAW_BYTES) {
+      throw new Error("Sealed artifact exceeds 512 MiB target export limit");
+    }
+    const absPath = path.join(filesDir, assertSafeRelativePosixPath(file.path));
+    await assertNoSymlinkPath(absPath, { leaf: "file" });
+    const data = await readFile(absPath, { signal });
+    if (data.byteLength !== file.bytes || sha256Hex(data) !== file.sha256Hex) {
+      throw new Error(`Artifact byte verification failed while packaging ${file.path}`);
+    }
+    entries.set(file.path, data);
+  }
+  signal.throwIfAborted();
+  return entries;
+}
+
 export async function exportTargetPackageOp(
   host: StudioHostOpsContext,
   rawReq: ExportTargetPackageRequest,
@@ -387,23 +410,7 @@ export async function exportTargetPackageOp(
       });
       host.assertNotClosing(ctx);
       const verified = await verifyBuiltArtifactOnDisk(artifact);
-      const entries = new Map<string, Buffer>();
-      const MAX_TARGET_EXPORT_RAW_BYTES = 512 * 1024 * 1024;
-      let totalRaw = 0;
-      for (const file of verified.canonicalManifest.files) {
-        ac.signal.throwIfAborted();
-        totalRaw += file.bytes;
-        if (totalRaw > MAX_TARGET_EXPORT_RAW_BYTES) {
-          throw new Error("Sealed artifact exceeds 512 MiB target export limit");
-        }
-        const absPath = path.join(verified.canonicalOutDir, file.path);
-        await assertNoSymlinkPath(absPath, { leaf: "file" });
-        const data = await readFile(absPath);
-        if (data.byteLength !== file.bytes || sha256Hex(data) !== file.sha256Hex) {
-          throw new Error(`Artifact byte verification failed while packaging ${file.path}`);
-        }
-        entries.set(file.path, data);
-      }
+      const entries = await readVerifiedExportEntries(verified.canonicalOutDir, verified.canonicalManifest, ac.signal);
       const built = await buildExportTargetPackage({
         targetId: req.targetId,
         entries,

@@ -12,6 +12,7 @@
 | [004](004-verification-evidence-and-cache.md) | 四层验证资格与内容寻址证据缓存 | 已接受 | 缺陷检查、要求、设备、偏好与发布资格 |
 | [005](005-asset-jobs-and-adoption.md) | 项目级资产作业与可撤销槽位采用 | 已接受 | 媒体生产、恢复、候选、采用与回退 |
 | [006](006-web-mainline-and-extension-policy.md) | Web 主线与扩展资格 | 已接受 | 引擎、Agent、操作注册、15 导出目标 |
+| [007](007-platform-publishing.md) | Opt-in platform publishing | Accepted | platform-v1 targets, ownership and release gates |
 
 “已接受 / 已替代 / 已撤回”描述决策状态；实现进度与验收证据须另附提交、fixture 和测量，不把“已接受”改写成“已实现”。变更既有边界须新增 ADR，链接被替代条目，说明动机、兼容迁移、验收与退出条件；历史 ADR 保留。具体约束以对应 ADR 为准，整体路线以 [三阶段门槛](../ARCHITECTURE-MVP.md#phase-gates)为准；已归档路线图仅作历史记录。
 
