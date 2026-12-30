@@ -734,6 +734,66 @@ describe("createOriginalThreeGame", () => {
     expect(touchLog.slice(-2)).toEqual([["sculpt-in", true], ["sculpt-in", false]]);
   });
 
+  it.each([false, { enabled: false }] as const)("never creates a starter context for %j", starterAudio => {
+    const env = createMockBrowserEnv();
+    const { renderer } = createMockWebGL2Renderer();
+    const ctor = vi.fn(), onAudioUnlock = vi.fn();
+    vi.stubGlobal("AudioContext", ctor);
+    const game = createOriginalThreeGame({
+      container: env.container, title: "External mixer", starterAudio, onAudioUnlock,
+      artRecipe: RUNTIME_ART_RECIPE_BINDINGS["kinetic-arcade-coastal"],
+      shellOptions: { renderer, autoResize: false },
+    });
+    env.win.dispatchEvent(new Event("pointerdown"));
+    env.doc.getElementById("btn-start")!.click();
+    expect(game.unlockAudio()).toBeNull();
+    game.setMuted(true);
+    game.pause();
+    game.resume();
+    game.setMuted(false);
+    game.dispose();
+    expect(onAudioUnlock).toHaveBeenCalledOnce();
+    expect(onAudioUnlock.mock.calls[0]?.[0]).toBeUndefined();
+    expect(ctor).not.toHaveBeenCalled();
+  });
+
+  it("forwards gestures and lifecycle to the single external owner even with a starter recipe", () => {
+    const env = createMockBrowserEnv();
+    const { renderer } = createMockWebGL2Renderer();
+    const ctor = vi.fn();
+    vi.stubGlobal("AudioContext", ctor);
+    const manager = {
+      muted: false, notifyUserGesture: vi.fn(), pause: vi.fn(), resume: vi.fn(), teardown: vi.fn(),
+      setMuted: vi.fn((muted: boolean) => { manager.muted = muted; }),
+    };
+    const game = createOriginalThreeGame({
+      container: env.container, title: "Managed mixer", starterAudio: true, externalAudio: manager,
+      artRecipe: RUNTIME_ART_RECIPE_BINDINGS["kinetic-arcade-coastal"],
+      shellOptions: { renderer, autoResize: false },
+    });
+    const event = new Event("keydown");
+    env.win.dispatchEvent(event);
+    expect(manager.notifyUserGesture).toHaveBeenCalledWith(event);
+    game.start();
+    game.pause();
+    game.pause();
+    game.setMuted(true);
+    game.resume();
+    expect(game.isMuted()).toBe(true);
+    game.setMuted(false);
+    game.setPhase("paused");
+    game.restart();
+    expect(manager.setMuted.mock.calls).toEqual([[true], [false]]);
+    expect(manager.pause).toHaveBeenCalledTimes(2);
+    expect(manager.resume).toHaveBeenCalledTimes(2);
+    game.dispose();
+    game.dispose();
+    env.win.dispatchEvent(event);
+    expect(manager.notifyUserGesture).toHaveBeenCalledOnce();
+    expect(manager.teardown).toHaveBeenCalledOnce();
+    expect(ctor).not.toHaveBeenCalled();
+  });
+
   it("unlocks Web Audio once on first user gesture and invokes onAudioUnlock", () => {
     const env = createMockBrowserEnv();
     const { renderer } = createMockWebGL2Renderer({ width: 800, height: 600, dpr: 1 });

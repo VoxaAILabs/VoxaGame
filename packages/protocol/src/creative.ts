@@ -498,9 +498,12 @@ const replayInput = z.discriminatedUnion("type", [
     ctx.addIssue({ code: "custom", message: "Use either a fixed holdMs or a bounded until condition" });
   }
 });
+function withinReplayBudget(inputs: readonly z.infer<typeof replayInput>[]) {
+  return inputs.length <= 6 && inputs.some(input => input.type !== "wait") &&
+    inputs.reduce((ms, input) => ms + ("until" in input ? input.until?.timeoutMs ?? 0 : 0), 0) <= REPLAY_MAX_AGGREGATE_WAIT_MS;
+}
 const replaySequence = z.array(replayInput).min(1).max(6).refine(
-  inputs => inputs.some(input => input.type !== "wait") &&
-    inputs.reduce((ms, input) => ms + ("until" in input ? input.until?.timeoutMs ?? 0 : 0), 0) <= REPLAY_MAX_AGGREGATE_WAIT_MS,
+  withinReplayBudget,
   "Replay requires a real input and allows at most 12000 ms of conditional waits",
 );
 const mobileReplaySequence = replaySequence.refine(
@@ -587,6 +590,37 @@ export const TerminalNearFinishSetupSchema = z.object({
 }).strict();
 export type TerminalNearFinishSetup = z.infer<typeof TerminalNearFinishSetupSchema>;
 
+// A named conditional wait closes a stage without changing the replay engine's
+// input format. Only finite endings can opt in. Each stage retains the ordinary
+// six-step/12s budget. Bound the whole run and its post-restart contact trace.
+const checkpoint = z.object({
+  type: z.literal("wait"), checkpoint: z.string().trim().min(1).max(80), until: passiveWaitUntil,
+}).strict();
+const terminalSequence = z.array(replayInput.or(checkpoint)).min(1).max(24).superRefine((steps, ctx) => {
+  const stages = new Set<string>();
+  let start = 0, totalWait = 0, contacts = 0;
+  const invalid = (message: string) => ctx.addIssue({ code: "custom", message });
+  for (const [index, step] of steps.entries()) {
+    if ("until" in step) totalWait += step.until?.timeoutMs ?? 0;
+    contacts += step.type === "wait" ? 0 : step.type === "multiTap" ? step.points.length :
+      step.type === "chord" ? new Set(step.codes).size : 1;
+    if ("checkpoint" in step) {
+      if (stages.has(step.checkpoint) || stages.size >= 3 || index === steps.length - 1)
+        invalid("Use up to three distinct checkpoints followed by a final stage");
+      stages.add(step.checkpoint);
+    } else if (index !== steps.length - 1) continue;
+    if (!withinReplayBudget(steps.slice(start, index + 1)))
+      invalid("Each stage needs real input, at most six steps and at most 12000 ms of conditional waits");
+    start = index + 1;
+  }
+  if (totalWait > 24_000 || contacts > 24)
+    invalid("A terminal path allows at most 24000 ms of conditional waits and 24 presses or contacts");
+});
+const terminalTouchSequence = terminalSequence.refine(
+  inputs => inputs.every(input => input.type !== "key" && input.type !== "chord"),
+  "Mobile replay requires touch inputs",
+);
+
 export const TerminalOutcomeProbeSpecSchema = z.object({
   outcome: TerminalOutcomeKindSchema,
   action: z.string().trim().min(1).max(320),
@@ -594,9 +628,9 @@ export const TerminalOutcomeProbeSpecSchema = z.object({
   setup: TerminalNearFinishSetupSchema.optional(),
   metric: z.object({ name: z.string().trim().min(1).max(80), equals: replayMetricValue }).strict().optional(),
   settleMs: z.number().int().min(0).max(1500).optional(),
-  desktop: replaySequence.refine(inputs => inputs.every(input => input.type !== "drag" || !input.cancel), "Touch cancellation requires a mobile viewport"),
-  mobile: mobileReplaySequence,
-  "mobile-landscape": mobileReplaySequence.optional(),
+  desktop: terminalSequence.refine(inputs => inputs.every(input => input.type !== "drag" || !input.cancel), "Touch cancellation requires a mobile viewport"),
+  mobile: terminalTouchSequence,
+  "mobile-landscape": terminalTouchSequence.optional(),
 }).strict();
 export type TerminalOutcomeProbeSpec = z.infer<typeof TerminalOutcomeProbeSpecSchema>;
 

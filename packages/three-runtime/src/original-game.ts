@@ -73,6 +73,16 @@ export { CLEAN_COVER_CAPTURE_EVENTS };
 
 export type OriginalGamePhase = "menu" | "playing" | "paused" | "upgrade" | "cleared" | "failed";
 
+/** Structural subset of createVoxaPlayAudioManager. The controller owns the entire graph. */
+export interface OriginalGameAudioController {
+  readonly muted: boolean;
+  notifyUserGesture(event: Event): unknown;
+  setMuted(muted: boolean): unknown;
+  pause(): unknown;
+  resume(): unknown;
+  teardown(): unknown;
+}
+
 export interface OriginalGameAudioTelemetry {
   readonly audioMuted: boolean;
   readonly audioUnlocked: boolean;
@@ -346,7 +356,9 @@ export interface OriginalThreeGameOptions<
     | ReadonlySet<string>
     | Readonly<Record<string, string | boolean | null | undefined>>
     | null;
-  /** Opt-in/out for built-in starter procedural event audio (auto-enabled when `artRecipe` is supplied and `audioTelemetry` is absent). */
+  /** Takes precedence over starterAudio. No runtime context is created or resumed. */
+  readonly externalAudio?: OriginalGameAudioController;
+  /** Defaults on with artRecipe and no telemetry provider. False also disables context allocation. */
   readonly starterAudio?: boolean | { readonly enabled?: boolean; readonly masterVolume?: number };
   readonly config?: OriginalGameConfigInput<TConfig> | null;
   readonly title: string;
@@ -420,6 +432,7 @@ export interface OriginalThreeGameOptions<
     ctx: OriginalThreeGameContext<TConfig, SelfManaged>,
   ) => boolean | void;
   readonly onTouchAction?: (actionId: string, active: boolean) => void;
+  /** One-shot gesture notification. With external ownership or starterAudio disabled, receives no context. */
   readonly onAudioUnlock?: (audioCtx?: AudioContext) => void;
   /** Optional 6-field audio telemetry provider (e.g. `() => combatJuice.getAudioTelemetry()`) auto-merged into snapshot `metrics`. */
   readonly audioTelemetry?: (() => OriginalGameAudioTelemetry | null | undefined) | null;
@@ -1260,13 +1273,14 @@ export function createOriginalThreeGame<
   const exposeCameraEntity = options.exposeCameraEntity !== false;
   let liveArtRecipe: LiveArtRecipeBinding | null = null;
 
+  const externalAudio = options.externalAudio;
   const starterAudioEnabled =
     typeof options.starterAudio === "boolean"
       ? options.starterAudio
       : typeof options.starterAudio === "object" && options.starterAudio !== null
         ? options.starterAudio.enabled !== false
         : Boolean(scaffoldRecipe) && typeof options.audioTelemetry !== "function";
-  const starterAudio: StarterEventAudioHandle | null = starterAudioEnabled
+  const starterAudio: StarterEventAudioHandle | null = !externalAudio && starterAudioEnabled
     ? createStarterEventAudio({
         recipe: activeArtRecipe,
         seed,
@@ -1278,7 +1292,8 @@ export function createOriginalThreeGame<
           : {}),
       })
     : null;
-  let starterMuted = false;
+  let starterMuted = externalAudio?.muted ?? false;
+  let audioPaused = false;
   let firstActionAudioFired = false;
   let clearedAudioFired = false;
   let failedAudioFired = false;
@@ -1342,8 +1357,23 @@ export function createOriginalThreeGame<
     audioGestureCleanups = [];
   };
 
+  // Preserve the legacy callback-only shared context unless the author explicitly opts out.
+  const ownsContext = !!starterAudio || (!externalAudio && options.starterAudio === undefined && !!options.onAudioUnlock);
+  const audioOperation = (run: () => unknown) => {
+    try { void Promise.resolve(run()).catch(() => {}); }
+    catch { /* A failed audio device must not interrupt gameplay or teardown. */ }
+  };
   const unlockAudio = (): AudioContext | null => {
-    if (disposed) return audioContext;
+    if (disposed) return null;
+    if (!ownsContext) {
+      if (!audioUnlockedOnce) {
+        audioUnlockedOnce = true;
+        if (!externalAudio) removeAudioGestureListeners();
+        options.onAudioUnlock?.();
+      }
+      return null;
+    }
+    if (audioPaused || starterMuted) return audioContext;
     if (!audioContext || audioContext.state === "closed") {
       const g = globalThis as unknown as {
         AudioContext?: new () => AudioContext;
@@ -1375,17 +1405,33 @@ export function createOriginalThreeGame<
     return audioContext;
   };
 
+  const syncOwnedAudio = () => {
+    const silent = starterMuted || audioPaused;
+    starterAudio?.setMuted(silent);
+    const context = audioContext;
+    if (!context || context.state === "closed") return;
+    audioOperation(() => silent ? context.suspend() : context.resume());
+  };
+
+  const setAudioPaused = (next: boolean) => {
+    if (next === audioPaused) return;
+    audioPaused = next;
+    syncOwnedAudio();
+    if (externalAudio) audioOperation(() => next ? externalAudio.pause() : externalAudio.resume());
+  };
+
   const setMuted = (nextMuted: boolean): void => {
     if (disposed) return;
     starterMuted = Boolean(nextMuted);
-    starterAudio?.setMuted(starterMuted);
+    syncOwnedAudio();
+    if (externalAudio) audioOperation(() => externalAudio.setMuted(starterMuted));
     if (muteBtnEl) {
       muteBtnEl.setAttribute("aria-pressed", String(starterMuted));
       muteBtnEl.textContent = starterMuted ? "×" : "♪";
     }
   };
 
-  const isMuted = (): boolean => (starterAudio ? starterAudio.isMuted() : starterMuted);
+  const isMuted = (): boolean => externalAudio?.muted ?? starterMuted;
 
   const triggerAudioEvent = (
     eventKind: StarterAudioEventKind | string,
@@ -1406,7 +1452,13 @@ export function createOriginalThreeGame<
           ? container
           : null;
     if (!target) return;
-    const onGesture = () => { unlockAudio(); };
+    if (!ownsContext && !externalAudio && !options.onAudioUnlock) return;
+    const onGesture = (event: Event) => {
+      unlockAudio();
+      if (externalAudio && !disposed && !audioPaused && !externalAudio.muted) {
+        audioOperation(() => externalAudio.notifyUserGesture(event));
+      }
+    };
     const events = ["pointerdown", "touchstart", "keydown"] as const;
     for (const ev of events) {
       target.addEventListener(ev, onGesture, { passive: true, capture: true } as AddEventListenerOptions);
@@ -2636,6 +2688,7 @@ export function createOriginalThreeGame<
       releaseAllTouchActions();
     }
     phase = next;
+    setAudioPaused(next === "paused");
     if (next === "cleared" || next === "failed") {
       outcomeDetail = detail ?? null;
       if (starterCameraStager && cameraOwnedByStarter) {
@@ -2745,6 +2798,7 @@ export function createOriginalThreeGame<
     starterAudio?.reset(seed);
     rng = createSeededRng(seed);
     phase = autoPlay ? "playing" : "menu";
+    setAudioPaused(false);
     if (starterCameraStager && cameraOwnedByStarter) {
       starterCameraStager.setShot(autoPlay ? "core_action" : "opening", { immediate: true });
       syncStarterCamera(0);
@@ -2801,6 +2855,7 @@ export function createOriginalThreeGame<
     if (disposed) return;
     if (phase === "playing") return;
     if (phase === "paused") {
+      setAudioPaused(false);
       phase = "playing";
       accumSec = 0;
       syncHudDom();
@@ -2810,14 +2865,18 @@ export function createOriginalThreeGame<
   };
 
   const pause = (): void => {
-    if (disposed || phase !== "playing") return;
+    if (disposed) return;
+    setAudioPaused(true);
+    if (phase !== "playing") return;
     releaseAllTouchActions();
     phase = "paused";
     syncHudDom();
   };
 
   const resume = (): void => {
-    if (disposed || phase !== "paused") return;
+    if (disposed) return;
+    setAudioPaused(false);
+    if (phase !== "paused") return;
     phase = "playing";
     accumSec = 0;
     syncHudDom();
@@ -2984,6 +3043,7 @@ export function createOriginalThreeGame<
         accumSec = 0;
         outcomeDetail = null;
         phase = "playing";
+        setAudioPaused(false);
         for (const key of Object.keys(tuningValues)) {
           const val = options.runtimeSession.getParam(key);
           if (typeof val === "number" || typeof val === "boolean") tuningValues[key] = val;
@@ -3015,6 +3075,7 @@ export function createOriginalThreeGame<
     interpolationAlpha = 0;
     outcomeDetail = null;
     phase = "playing";
+    setAudioPaused(false);
     syncHudDom();
     options.onFrame?.(ctx, 0, frameElapsed);
     shell.render(0);
@@ -3142,6 +3203,7 @@ export function createOriginalThreeGame<
   const dispose = (): void => {
     if (disposed) return;
     disposed = true;
+    if (externalAudio) audioOperation(() => externalAudio.teardown());
     unsubRuntimeSessionEffects?.();
     unsubRuntimeSessionEffects = undefined;
     runtimeInput?.dispose();

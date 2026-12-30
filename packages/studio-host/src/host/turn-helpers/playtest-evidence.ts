@@ -829,6 +829,19 @@ function collectFailedQualityGateReasons(quality: QualityAssessment): string[] {
   return out;
 }
 
+// Only project runs accepted by the full promotion gate. Keep the replay
+// observations and image hashes, never local paths or free-form game output.
+function terminalReview(evidence: PlaytestEvidence, sourceRev: string) {
+  if (evidence.terminalPlaytest?.kind !== "finite" || !evidence.terminalEvidence?.length) return {};
+  return { terminalEvidence: {
+    artifactDigestHex: evidence.artifactDigestHex, sourceRev,
+    contractDigestHex: sha256Hex(canonicalJson(evidence.terminalPlaytest)),
+    seed: evidence.seed, sceneId: evidence.startSceneId,
+    runs: evidence.terminalEvidence.map(({ beforeScreenshotPath, outcomeScreenshotPath,
+      postRestartScreenshotPath, observableDetail, ...run }) => run),
+  } };
+}
+
 export async function playtestCandidateWorkspaceOp(
   host: StudioHostOpsContext,
   params: {
@@ -1209,6 +1222,9 @@ export async function playtestCandidateWorkspaceOp(
       screenshotDataUrls: frames.map((frame) => frame.dataUrl),
       ...(paired?.authorReferenceDataUrl ? { authorReferenceDataUrl: paired.authorReferenceDataUrl } : {}),
       reviewContext: {
+        ...(verified && profile.terminalPlaytest?.kind === "finite" &&
+          verifiedEvidence.verificationLevel === "gameplay_verified"
+          ? terminalReview(verifiedEvidence, candidate.preparedSourceDigest) : {}),
         ...(paired ? { shotComparison: paired.comparison } : {}),
         ...(modelViews.length ? { modelViews } : {}),
         ...(trustedCreatorRequest ? { creatorRequest: trustedCreatorRequest } : {}),

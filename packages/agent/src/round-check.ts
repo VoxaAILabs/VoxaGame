@@ -1,5 +1,6 @@
 import {
   ActionProbeSchema, ExperienceProbeSchema, TerminalOutcomeProbeSpecSchema, TerminalPlaytestSchema,
+  TerminalOutcomeRunEvidenceSchema, terminalControlTicks,
   boundGameplayContrast, canonicalJson, isValidSha256Hex, type ActionProbe, type DesignConstraints, type ExperienceProbe,
   type TerminalOutcomeProbeSpec, type TerminalPlaytest, type ViewportId,
 } from "@pressmake/protocol";
@@ -9,6 +10,7 @@ import { sha256Hex } from "@pressmake/protocol/node";
 // Share every nested input, condition and timing limit with the replay engine.
 // A moment can select a path, never supply its own controls or authorize a device.
 const paths = ExperienceProbeSchema.pick({ desktop: true, mobile: true, "mobile-landscape": true });
+const terminalPaths = TerminalOutcomeProbeSpecSchema.pick({ desktop: true, mobile: true, "mobile-landscape": true });
 const metric = ExperienceProbeSchema.shape.metric.unwrap();
 const label = ExperienceProbeSchema.shape.action;
 const moment = ActionProbeSchema.innerType().omit({
@@ -19,7 +21,7 @@ const finish = TerminalOutcomeProbeSpecSchema.omit({
   desktop: true, mobile: true, "mobile-landscape": true,
 }).extend({
   outcome: label.refine((v): v is "win" | "lose" => v === "win" || v === "lose"),
-  metric, ...route,
+  metric, append: terminalPaths.optional(), fullPath: terminalPaths.optional(),
 });
 const sandbox = ExperienceProbeSchema.pick({}).extend({
   outcome: label.refine((v): v is "endless" => v === "endless"),
@@ -30,7 +32,7 @@ const schema = ExperienceProbeSchema.pick({}).extend({
   moment,
   terminal: finish.or(sandbox).optional(),
 });
-type Paths = Pick<ExperienceProbe, "desktop" | "mobile" | "mobile-landscape">;
+type Paths = Pick<TerminalOutcomeProbeSpec, "desktop" | "mobile" | "mobile-landscape">;
 type Route = { append?: Paths | undefined; fullPath?: Paths | undefined };
 type Moment = Omit<ActionProbe, keyof Paths | "outcome"> & { quote?: string | undefined };
 type Measured = { metric: NonNullable<ExperienceProbe["metric"]> };
@@ -65,13 +67,14 @@ function follow(probe: ExperienceProbe, { append, fullPath }: Route): Paths {
   if (!append) return fullPath!;
   if (probe.settleMs)
     throw new Error("settleMs applies after the whole path. Supply fullPath with explicit waits before further controls.");
-  return paths.parse({
+  // The caller validates the combined path against its action or finite terminal budget.
+  return {
     desktop: [...probe.desktop, ...append.desktop],
     mobile: [...probe.mobile, ...append.mobile],
     ...(probe["mobile-landscape"] ? {
       "mobile-landscape": [...probe["mobile-landscape"], ...append["mobile-landscape"]!],
     } : {}),
-  });
+  };
 }
 
 function visualProbe(design: DesignConstraints, declaration: RoundCheck["moment"], steps: Paths,
@@ -150,6 +153,50 @@ function digest(probe: ActionProbe, viewport: ViewportId) {
   return sha256Hex(canonicalJson({ viewport, path: probe[viewport], ...conditions }));
 }
 
+// The host has already checked actual inputs and screenshot bindings with
+// evaluatePromotionGate. Recheck the projected observations against this plan.
+const hash = TerminalOutcomeRunEvidenceSchema.shape.outcomeScreenshotSha256Hex.unwrap();
+const proofSchema = TerminalOutcomeRunEvidenceSchema.pick({ seed: true, sceneId: true }).extend({
+  artifactDigestHex: hash, sourceRev: hash, contractDigestHex: hash,
+  runs: TerminalOutcomeRunEvidenceSchema.array().min(1).max(12),
+});
+
+function verifiedTerminal(plan: RoundPlan, out: CandidatePlaytestToolOutput, views: ViewportId[]) {
+  const context = out.reviewContext;
+  if (plan.terminal?.kind !== "finite" || !context || !("terminalEvidence" in context)) return false;
+  const parsed = proofSchema.safeParse(context.terminalEvidence);
+  if (!parsed.success) return false;
+  const proof = parsed.data;
+  if (proof.artifactDigestHex !== out.artifactDigestHex || proof.sourceRev !== out.preparedSourceDigest ||
+      proof.contractDigestHex !== sha256Hex(canonicalJson(plan.terminal)) ||
+      new Set(views).size !== views.length || proof.runs.length !== views.length * plan.terminal.outcomes.length)
+    return false;
+  return plan.terminal.outcomes.every(spec => views.every(view => {
+    const runs = proof.runs.filter(run => run.viewportId === view && run.outcome === spec.outcome);
+    const [run] = runs;
+    const replay = run?.postRestartReplay;
+    if (runs.length !== 1 || !run?.passed || run.failureReason || !replay || !run.restartedCleanly ||
+        run.seed !== proof.seed || run.postRestartSeed !== proof.seed || replay.seed !== proof.seed ||
+        run.sceneId !== proof.sceneId || replay.sceneId !== proof.sceneId ||
+        run.setupHookUsed !== spec.setup?.hookId || run.reachedPhase !== spec.outcome ||
+        replay.phase !== spec.outcome || run.transitionTick <= run.baselineTick ||
+        !run.outcomeRestartClickable || run.visibleOutcomeDialogCount !== 1 ||
+        run.pageErrorCount || run.consoleErrorCount ||
+        !run.beforeScreenshotSha256Hex || !run.outcomeScreenshotSha256Hex || !run.postRestartScreenshotSha256Hex ||
+        run.outcomeScreenshotSha256Hex === run.beforeScreenshotSha256Hex ||
+        run.outcomeScreenshotSha256Hex === run.postRestartScreenshotSha256Hex) return false;
+    const reset = run.postRestartTickAfterReset, advanced = run.postRestartAdvancedTick;
+    return reset !== undefined && advanced !== undefined && reset <= 12 && reset < run.transitionTick &&
+      advanced > reset && replay.startTick >= advanced && replay.inputTick >= replay.startTick &&
+      replay.endTick > replay.startTick && replay.inputs.length > 0 &&
+      replay.inputs.every((input, i) => input.tick >= (replay.inputs[i - 1]?.tick ?? replay.inputTick) &&
+        input.tick <= replay.endTick) &&
+      !!spec.metric && replay.metric?.name === spec.metric.name && replay.metric.after === spec.metric.equals &&
+      typeof replay.metric.before === typeof spec.metric.equals && replay.metric.before !== spec.metric.equals &&
+      (run.idleComparedTicks ?? 0) >= terminalControlTicks(spec, run.baselineTick, run.transitionTick, replay);
+  }));
+}
+
 /** Studio reports a gate verdict and representative assertions. A passed
  * gate covers the effective project profile, which can override the draft
  * terminal contract. It is never a verdict on an individual visual cue. */
@@ -168,12 +215,14 @@ export function roundReceipt(plan: RoundPlan, out: CandidatePlaytestToolOutput) 
   const matched = plan.path === "primary" && complete && views.every(view =>
     observed.some(item => item.viewport === view && item.passed && item.detail === expected));
   const spec = plan.terminal?.kind === "finite" ? plan.terminal.outcomes[0] : undefined;
-  // Only gate reasons carry the outcome and viewport. Never mine summary
-  // notes or unrelated assertion names for claims about this ending.
+  // Only attribute failures bound to this outcome and viewport. Never infer
+  // specific endings from the aggregate verdict or free-form notes.
   const failures = (out.gateReasons ?? []).filter(reason => bound && spec && views.some(view =>
     out.evaluatedViewports?.includes(view) &&
     reason.startsWith(`Terminal reachability failed for "${spec.outcome}" on "${view}": `)));
-  const ran = bound && (observed.length > 0 || failures.length > 0);
+  const hasProof = complete && !!spec && verifiedTerminal(plan, out, views);
+  const reported = !!spec && !!out.reviewContext && "terminalEvidence" in out.reviewContext;
+  const ran = bound && (observed.length > 0 || failures.length > 0 || reported);
   const pending = ran ? "insufficient_evidence" : "declared_only";
   const blocked = out.failedAssertions.length || out.consoleErrors.length || out.pageErrors?.length || out.gateReasons?.length;
   const gate = !complete || !ran ? pending : blocked ? "failed" :
@@ -199,12 +248,13 @@ export function roundReceipt(plan: RoundPlan, out: CandidatePlaytestToolOutput) 
     /without (real gameplay )?input$/.test(reason));
   const adapter = failures.length && failures.every(reason =>
     /no visible outcome dialog was rendered|restart button is not clickable|did not return to playing phase \(got "menu"\)/.test(reason));
-  const status = adapter ? "insufficient_evidence" : failures.length ? "failed" : pending;
+  const status = adapter ? "insufficient_evidence" : failures.length ? "failed" :
+    hasProof && gate === "passed" ? "verified" : pending;
   return { ...receipt, terminal: {
     scope: idle ? "timer_auto_clear" : spec.setup ? "prepared_state" :
       spec.outcome === "failed" ? "lose_only" : "start_to_win",
     requested: spec.outcome === "cleared" ? "win" : "lose", restartRequired: true, status,
     ...(adapter ? { detail: "Inspect canvas outcomes or menu restart manually. The DOM adapter could not verify recovery." } :
-      status === "insufficient_evidence" ? { detail: "No separate outcome and restart evidence in this gate summary." } : {}),
+      status === "insufficient_evidence" ? { detail: "Need matching outcome, restart replay and no-input evidence for every required viewport." } : {}),
   } };
 }
