@@ -659,45 +659,49 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
   nextBtn.button.addEventListener("click", onNextClick);
 
   // Vertical swipe gestures on viewport (strictly disabled when navigationLocked === true)
-  let activePointerId: number | null = null;
-  let dragStartY = 0;
-  let dragStartTime = 0;
+  let activePointer: { id: number; target: Element; startY: number; startTime: number } | null = null;
+
+  const releasePointer = () => {
+    const pointer = activePointer;
+    activePointer = null;
+    // Touch input can implicitly capture the pointer on the original target.
+    if (pointer?.target.hasPointerCapture?.(pointer.id)) {
+      pointer.target.releasePointerCapture(pointer.id);
+    }
+  };
 
   const onPointerDown = (event: PointerEvent) => {
-    if (latestState.navigationLocked) return;
+    if (activePointer || latestState.navigationLocked) return;
     if (event.button !== 0 && event.pointerType === "mouse") return;
-    const target = event.target as HTMLElement | null;
-    if (target?.closest("button, a, input, textarea")) return;
-    activePointerId = event.pointerId;
-    dragStartY = event.clientY;
-    dragStartTime = event.timeStamp || Date.now();
-    controller.beginDrag(0);
+    const target = (event.target as Element | null) ?? viewport;
+    if (target.closest("button, a, input, textarea") || !controller.beginDrag()) return;
+    activePointer = { id: event.pointerId, target, startY: event.clientY, startTime: event.timeStamp || Date.now() };
   };
 
   const onPointerMove = (event: PointerEvent) => {
-    if (activePointerId === null || event.pointerId !== activePointerId) return;
+    if (!activePointer || event.pointerId !== activePointer.id) return;
     if (latestState.navigationLocked) {
-      activePointerId = null;
+      releasePointer();
       controller.cancelDrag();
       return;
     }
-    controller.updateDrag(event.clientY - dragStartY);
+    controller.updateDrag(event.clientY - activePointer.startY);
   };
 
   const onPointerUp = (event: PointerEvent) => {
-    if (activePointerId === null || event.pointerId !== activePointerId) return;
-    activePointerId = null;
-    const deltaY = event.clientY - dragStartY;
-    const elapsedMs = Math.max(16, (event.timeStamp || Date.now()) - dragStartTime);
+    if (!activePointer || event.pointerId !== activePointer.id) return;
+    const { startY, startTime } = activePointer;
+    activePointer = null;
+    const deltaY = event.clientY - startY;
+    const elapsedMs = Math.max(16, (event.timeStamp || Date.now()) - startTime);
     const velocity = (deltaY / elapsedMs) * 1000;
     const height = viewport.clientHeight || win.innerHeight || 720;
     void controller.endDrag(deltaY, velocity, height);
   };
 
   const onPointerCancel = (event: PointerEvent) => {
-    if (activePointerId !== null && event.pointerId === activePointerId) {
-      activePointerId = null;
-    }
+    if (!activePointer || event.pointerId !== activePointer.id) return;
+    activePointer = null;
     controller.handlePointerCancel();
   };
 
@@ -766,10 +770,18 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
 
   // Document & window lifecycle bindings
   const onVisibilityChange = () => {
-    controller.handleVisibilityChange(doc.visibilityState !== "visible");
+    const hidden = doc.visibilityState !== "visible";
+    if (hidden) releasePointer();
+    controller.handleVisibilityChange(hidden);
   };
   const onPageHide = () => {
+    releasePointer();
     controller.handlePageHide();
+  };
+  const onPageShow = (event: PageTransitionEvent) => {
+    if (event.persisted && latestState.networkHealth.hidden && doc.visibilityState === "visible") {
+      controller.handleVisibilityChange(false);
+    }
   };
   let blurTimer: ReturnType<typeof setTimeout> | undefined;
   const onBlur = () => {
@@ -777,7 +789,9 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
     // browser focus has settled before freezing a live game.
     clearTimeout(blurTimer);
     blurTimer = setTimeout(() => {
-      if (!doc.hasFocus()) controller.handleWindowBlur();
+      if (doc.hasFocus()) return;
+      releasePointer();
+      controller.handleWindowBlur();
     }, 0);
   };
   const onFocus = () => {
@@ -810,6 +824,7 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
   win.addEventListener("keydown", onKeyDown);
   doc.addEventListener("visibilitychange", onVisibilityChange);
   win.addEventListener("pagehide", onPageHide);
+  win.addEventListener("pageshow", onPageShow);
   win.addEventListener("blur", onBlur);
   win.addEventListener("focus", onFocus);
   win.addEventListener("resize", onResize);
@@ -851,6 +866,8 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
       win.removeEventListener("keydown", onKeyDown);
       doc.removeEventListener("visibilitychange", onVisibilityChange);
       win.removeEventListener("pagehide", onPageHide);
+      win.removeEventListener("pageshow", onPageShow);
+      releasePointer();
       win.removeEventListener("blur", onBlur);
       win.removeEventListener("focus", onFocus);
       clearTimeout(blurTimer);

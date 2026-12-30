@@ -1,5 +1,5 @@
 import { PLAY_ZH } from "../../src/play/play-view.js";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { buildPortalCoverUrl } from "@pressmake/cloud-contract";
 import { starterManifests } from "@pressmake/cloud-contract/fixtures/web-studio-fixtures";
 import {
@@ -227,6 +227,151 @@ function createFakeDom() {
     root: root as unknown as HTMLElement & FakeElement,
   };
 }
+
+describe("Browse swipe ownership", () => {
+  const interruptions = ["blur", "hidden", "pagehide"] as const;
+
+  async function startSwipe() {
+    vi.useFakeTimers();
+    const { root, doc, win } = createFakeDom();
+    const hasFocus = vi.fn(() => true);
+    Object.assign(doc, { hasFocus });
+    const clock = new FakePlayClock();
+    const cards = [makeFixtureCard(0), makeFixtureCard(1)];
+    const client = new FakePlayFeedClient({
+      pages: [{ batchId: "swipe", catalogRevision: 1, nextCursor: null, cards }],
+    });
+    const mountFactory = new FakePlayMountFactory(clock);
+    const onNavigateRemix = vi.fn();
+    const controller = new PlayFeedController({ client, mountFactory, clock, onNavigateRemix });
+    const view = mountPlayFeedView({ root, win, doc, controller });
+    onTestFinished(() => {
+      view.destroy();
+      controller.destroy();
+      vi.useRealTimers();
+    });
+    await controller.start();
+    const mount = mountFactory.latestMount!;
+    mount.completeBoot();
+    controller.setAudioPreferredUnmuted(true);
+    const viewport = root.findOne(el => el.className === "voxa-play-viewport")!;
+    const track = root.findOne(el => el.className === "voxa-play-track")!;
+    const releasePointerCapture = vi.fn();
+    Object.assign(track, { hasPointerCapture: (id: number) => id === 7, releasePointerCapture });
+    viewport.dispatchEvent("pointerdown", { target: track, pointerId: 7, clientY: 600, timeStamp: 100 });
+    win.dispatchEvent("pointermove", { pointerId: 7, clientY: 510 });
+    expect(track.style.transform).toContain("-90px");
+    expect(track.dataset.dragging).toBe("true");
+
+    function interrupt(event: typeof interruptions[number]) {
+      if (event === "blur") {
+        hasFocus.mockReturnValue(false);
+        win.dispatchEvent("blur");
+        vi.advanceTimersByTime(0);
+        hasFocus.mockReturnValue(true);
+        win.dispatchEvent("focus");
+      } else if (event === "hidden") {
+        Object.assign(doc, { visibilityState: "hidden" });
+        doc.dispatchEvent("visibilitychange");
+        Object.assign(doc, { visibilityState: "visible" });
+        doc.dispatchEvent("visibilitychange");
+      } else {
+        win.dispatchEvent("pagehide", { persisted: true });
+        win.dispatchEvent("pageshow", { persisted: true });
+      }
+      expect(mount.receivedFromHost.some(m => m.type === "START" ||
+        (m.type === "SET_MUTED" && !m.payload.muted))).toBe(false);
+    }
+
+    return {
+      root, win, clock, controller, mountFactory, mount, viewport, track, releasePointerCapture,
+      onNavigateRemix, interrupt,
+    };
+  }
+
+  it.each(interruptions)("starts only on a fresh Play after %s", async event => {
+    const { root, win, controller, clock, mount, mountFactory, interrupt } = await startSwipe();
+    interrupt(event);
+    const play = root.findOne(el => el.dataset.action === "play")!;
+    expect(play.disabled).toBe(false);
+    play.click();
+    vi.advanceTimersByTime(5000);
+    await clock.advanceAndFlush(5000);
+    expect(mount.receivedFromHost.filter(m => m.type === "START")).toHaveLength(1);
+    expect(controller.getState()).toMatchObject({
+      currentIndex: 0, activeMount: mount.identity, mode: "play", phase: "playing", opening: false,
+      isDragging: false, dragOffsetPx: 0, audioState: "audible",
+    });
+    const before = mount.receivedFromHost.length;
+    win.dispatchEvent("pointercancel", { pointerId: 7 });
+    win.dispatchEvent("pointercancel", { pointerId: 9 });
+    // Moving focus into the game also blurs the parent window.
+    win.dispatchEvent("blur");
+    vi.advanceTimersByTime(0);
+    expect(mount.receivedFromHost).toHaveLength(before);
+    expect(mount.revealHistory.at(-1)?.interactive).toBe(true);
+    expect(mountFactory.liveMounts.size).toBe(1);
+  });
+
+  it.each(interruptions)("ignores late releases and allows Remix after %s", async event => {
+    const {
+      root, win, controller, mount, mountFactory, track, releasePointerCapture, interrupt, onNavigateRemix,
+    } = await startSwipe();
+    interrupt(event);
+    expect(releasePointerCapture).toHaveBeenCalledWith(7);
+    expect(track.dataset.dragging).toBe("false");
+    expect(track.style.transform).toBe("");
+    win.dispatchEvent("pointermove", { pointerId: 7, clientY: 300 });
+    expect(track.style.transform).toBe("");
+    win.dispatchEvent("pointerup", { pointerId: 7, clientY: 250, timeStamp: 300 });
+    win.dispatchEvent("pointercancel", { pointerId: 7 });
+    const remix = root.findOne(el => el.dataset.action === "remix")!;
+    expect(remix.hidden).toBe(false);
+    remix.click();
+    await flushMicrotasks();
+    expect(onNavigateRemix).toHaveBeenCalledTimes(1);
+    expect(onNavigateRemix).toHaveBeenCalledWith(expect.objectContaining({
+      targetUrl: `/create?remix=${mount.identity.releaseId}`,
+    }));
+    expect(controller.getState()).toMatchObject({
+      currentIndex: 0, activeMount: mount.identity, mode: "browse", iframeRevealed: true,
+      isDragging: false, dragOffsetPx: 0, opening: false, audioState: "muted",
+    });
+    expect(mountFactory.createdMounts).toHaveLength(1);
+    expect(mountFactory.liveMounts.size).toBe(1);
+  });
+
+  it("honors a queued Play on ordinary pointer cancellation while the document still has focus", async () => {
+    const { root, win, controller, mount, releasePointerCapture } = await startSwipe();
+    root.findOne(el => el.dataset.action === "play")!.click();
+    win.dispatchEvent("blur");
+    vi.advanceTimersByTime(0);
+    expect(releasePointerCapture).not.toHaveBeenCalled();
+    expect(controller.getState()).toMatchObject({ isDragging: true, dragOffsetPx: -90, opening: true });
+    win.dispatchEvent("pointercancel", { pointerId: 7 });
+    expect(mount.receivedFromHost.filter(m => m.type === "START")).toHaveLength(1);
+    expect(controller.getState()).toMatchObject({ isDragging: false, opening: false, phase: "playing" });
+  });
+
+  it("keeps a fresh swipe with its owner through stale and competing pointer events", async () => {
+    const { viewport, win, track, controller, clock, mountFactory, interrupt } = await startSwipe();
+    interrupt("blur");
+    viewport.dispatchEvent("pointerdown", { pointerId: 8, clientY: 600, timeStamp: 400 });
+    win.dispatchEvent("pointermove", { pointerId: 8, clientY: 530 });
+    viewport.dispatchEvent("pointerdown", { pointerId: 9, clientY: 580, timeStamp: 450 });
+    for (const pointerId of [7, 9]) {
+      win.dispatchEvent("pointermove", { pointerId, clientY: 260 });
+      win.dispatchEvent("pointercancel", { pointerId });
+      win.dispatchEvent("pointerup", { pointerId, clientY: 250, timeStamp: 500 });
+      expect(track.style.transform).toContain("-70px");
+    }
+    win.dispatchEvent("pointerup", { pointerId: 8, clientY: 250, timeStamp: 550 });
+    await clock.advanceAndFlush(175);
+    expect(controller.getState()).toMatchObject({ currentIndex: 1, isDragging: false, dragOffsetPx: 0 });
+    expect(mountFactory.liveMounts.size).toBe(1);
+    expect(mountFactory.maxConcurrentLiveMounts).toBe(1);
+  });
+});
 
 describe("DOM virtualization, external control rail separation, and openPlay routing", () => {
   it.each([

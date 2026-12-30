@@ -651,6 +651,13 @@ export class PlayFeedController {
     this.emit();
   }
 
+  private abortDragAndPendingPlay(): void {
+    // A lifecycle interruption must discard the tap before any synchronous mount reply.
+    this.pendingPlay = null;
+    this.isDragging = false;
+    this.dragOffsetPx = 0;
+  }
+
   async endDrag(
     offsetPx: number,
     velocityPxPerSec: number,
@@ -1181,10 +1188,10 @@ export class PlayFeedController {
       hidden,
     };
     if (hidden) {
+      this.abortDragAndPendingPlay();
       this.cancelRemix();
       this.clearDwell();
       if (this.silentWarm) this.cancelOpening();
-      this.pendingPlay = null;
       this.telemetry.setForegroundState(false);
       this.setMountMuted(true);
       this.sendToActiveMount("PAUSE", {});
@@ -1205,9 +1212,9 @@ export class PlayFeedController {
 
   handleWindowBlur(): void {
     if (this.destroyed) return;
+    this.abortDragAndPendingPlay();
     this.clearDwell();
     if (this.silentWarm) this.cancelOpening();
-    this.pendingPlay = null;
     this.windowFocused = false;
     this.telemetry.setForegroundState(false);
     // Release input before even the mute command can synchronously publish state.
@@ -1254,11 +1261,11 @@ export class PlayFeedController {
 
   handlePageHide(): void {
     if (this.destroyed) return;
+    this.abortDragAndPendingPlay();
     this.cancelRemix();
     this.clearDwell();
     this.abortPagination();
     if (this.silentWarm) this.cancelOpening();
-    this.pendingPlay = null;
     this.networkHealth = { ...this.networkHealth, hidden: true };
     this.telemetry.setForegroundState(false);
     this.setMountMuted(true);
