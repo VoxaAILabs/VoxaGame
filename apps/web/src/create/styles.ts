@@ -70,7 +70,8 @@ body{margin:0;background:var(--vs-bg);color:var(--vs-text);font:14px var(--vs-fo
 .vs-workspace[data-home=true] .vs-stream{flex:none;padding:0;order:0;margin:0 auto;max-width:700px}
 .vs-workspace[data-home=true] .vs-stage{display:none}
 .vs-workspace h1{text-align:center;font-size:clamp(29px,2.8vw,40px);line-height:1.25;letter-spacing:-.035em;font-weight:650;margin-bottom:34px}
-.vs-workspace[data-home=true] .vs-composer{width:min(100%,704px);margin:0 auto;background:color-mix(in srgb,var(--vs-bubble) 82%,var(--vs-rail));padding:18px 18px 16px}
+.vs-workspace[data-home=true] :is(.vs-stream:has(.vs-remix-banner),.vs-composer){width:min(100%,704px);max-width:none;margin:0 auto}
+.vs-workspace[data-home=true] .vs-composer{background:color-mix(in srgb,var(--vs-bubble) 82%,var(--vs-rail));padding:18px 18px 16px}
 .vs-workspace[data-home=true] textarea{height:82px;font-size:16px}
 .vs-engines{display:flex;background:var(--vs-hover);padding:3px;border-radius:10px}
 .vs-engines .vs-btn{width:44px;padding:6px;border-radius:7px;color:var(--vs-muted)}
@@ -121,7 +122,19 @@ body{margin:0;background:var(--vs-bg);color:var(--vs-text);font:14px var(--vs-fo
 .vs-version img{position:absolute;inset:0;height:100%;width:100%;object-fit:cover;display:block}
 .vs-side small{margin-top:5px}
 .vs-message .vs-btn{background:var(--vs-hover);padding:6px 12px;font-size:13px}
-.vs-problem:not(:empty),.vs-remix-banner{padding:16px 0}
+.vs-problem:not(:empty){padding:16px 0}
+.vs-remix-banner{display:grid;gap:3px 18px;margin-bottom:12px;padding:14px 17px;border:1px solid var(--vs-highlight);border-radius:16px;background:var(--vs-rail)}
+.vs-remix-heading{font-size:13px;font-weight:500;color:var(--vs-muted)}
+.vs-remix-source{font-size:16px;font-weight:600;line-height:1.4}
+.vs-remix-banner .vs-remix-actions{margin-top:9px}
+.vs-remix-banner .vs-btn{min-height:44px;padding-inline:16px;border:1px solid color-mix(in srgb,var(--vs-text) 38%,var(--vs-rail));border-radius:24px;background:color-mix(in srgb,var(--vs-text) 10%,var(--vs-rail));color:var(--vs-text)}
+@media(hover:hover) and (pointer:fine){
+  .vs-remix-banner .vs-btn:enabled:hover{background:color-mix(in srgb,var(--vs-text) 18%,var(--vs-rail));border-color:var(--vs-muted)}
+}
+@media(min-width:701px){
+  .vs-workspace[data-home=true] .vs-remix-banner:has(.vs-remix-actions){grid-template-columns:minmax(0,1fr) auto}
+  .vs-workspace[data-home=true] .vs-remix-banner .vs-remix-actions{grid-area:1/2/4;align-self:center;margin:0}
+}
 .vs-draft:not(:empty){display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap}
 .vs-notice:not(:empty){color:var(--vs-muted);padding:12px 20px;text-align:center}
 .vs-stage{min-height:0;min-width:0;background:var(--vs-rail);color:#f4f4f6;position:relative;display:grid;place-items:center;overflow:hidden;isolation:isolate}
@@ -234,6 +247,7 @@ body{margin:0;background:var(--vs-bg);color:var(--vs-text);font:14px var(--vs-fo
   .vs-workspace[data-home=true] .vs-chat{padding:52px 18px 64px}
   .vs-workspace h1{font-size:clamp(23px,6.6vw,30px);margin-bottom:24px}
   .vs-workspace[data-home=true] .vs-composer{padding:14px}
+  .vs-remix-banner{padding:13px}
   .vs-workspace[data-home=true] textarea{height:94px}
   .vs-composer{margin:12px 14px max(14px,env(safe-area-inset-bottom))}
   .vs-workspace[data-home=false] .vs-composer textarea{font-size:16px;height:50px}

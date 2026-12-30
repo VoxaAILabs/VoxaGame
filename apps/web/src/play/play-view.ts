@@ -568,13 +568,16 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
     exitBtn.button.hidden = state.mode !== "play";
     railRemixBtn.button.hidden = experimental || !state.showRemixControl;
 
-    const soundActive = state.audioPreferredUnmuted && state.audioState !== "muted";
+    // While paused the rail shows the saved choice for resume. The mount stays muted.
+    const pausedSound = state.phase === "paused" && state.audioPreferredUnmuted;
+    const showSound = pausedSound || state.audioState === "audible";
+    const soundActive = pausedSound || (state.audioPreferredUnmuted && state.audioState !== "muted");
     muteBtn.button.setAttribute("aria-pressed", soundActive ? "true" : "false");
-    soundIcon.setAttribute("d", state.audioState === "audible"
+    soundIcon.setAttribute("d", showSound
       ? "M16 9a4.5 4.5 0 0 1 0 6M19 6a8.5 8.5 0 0 1 0 12"
       : "M16 10l5 5m0-5-5 5");
     muteBtn.label.textContent =
-      state.audioState === "audible" ? t("Sound") : state.audioState === "blocked" ? t("Tap") : t("Muted");
+      showSound ? t("Sound") : state.audioState === "blocked" ? t("Tap") : t("Muted");
 
     const engagement = card ? state.engagementByRelease[card.releaseId] : undefined;
     const liked = engagement?.liked ?? false;
@@ -714,6 +717,7 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
   };
 
   // Keyboard navigation & accessibility shortcuts
+  const visibleOverlays = 'dialog[open],[role="dialog"]:not([hidden]),[role="menu"]:not([hidden])';
   const onKeyDown = (event: KeyboardEvent) => {
     const target = event.target as HTMLElement | null;
     if (
@@ -723,9 +727,19 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
       event.metaKey ||
       event.altKey ||
       target?.isContentEditable ||
-      ["INPUT", "TEXTAREA", "SELECT", "BUTTON", "A"].includes(target?.tagName ?? "") ||
-      target?.closest?.('dialog,[role="dialog"],[role="menu"],[contenteditable],.vg-nav') ||
-      doc.querySelector?.('dialog[open],[role="dialog"]:not([hidden]),[role="menu"]:not([hidden])')
+      ["INPUT", "TEXTAREA", "SELECT"].includes(target?.tagName ?? "") ||
+      target?.closest?.('[role="menu"],[contenteditable],.vg-nav')
+    )
+      return;
+
+    const muteKey = event.key === "m" || event.key === "M";
+    if (muteKey && latestState.status === "ready" && latestState.phase === "paused" && !sheet.hidden) {
+      // Only the pause sheet may yield this shortcut, even if another dialog opens above it.
+      if ([...doc.querySelectorAll(visibleOverlays)].some(overlay => overlay !== sheet)) return;
+    } else if (
+      ["BUTTON", "A"].includes(target?.tagName ?? "") ||
+      target?.closest?.('dialog,[role="dialog"]') ||
+      doc.querySelector?.(visibleOverlays)
     )
       return;
 
@@ -734,8 +748,8 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
       controller.exitPlay();
       return;
     }
-    if (event.key === "m" || event.key === "M") {
-      controller.toggleMute();
+    if (muteKey) {
+      onMuteClick();
       return;
     }
 
