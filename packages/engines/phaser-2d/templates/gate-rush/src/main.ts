@@ -1077,6 +1077,7 @@ cleanupPreviewBridge = initDormantPreviewBridge({
   setSelectedObjectId: (objectId) => phaserScene.setSelectedObjectId(objectId),
   clearInputs,
   suspendAudio: () => audio.suspendAll(),
+  recordingAudio: audio.getDirector(),
   restartRun: (seed, autoPlay = true) => {
     const evs = sim.restart(seed ?? sim.state.seed, autoPlay);
     phaserScene.handleJuiceEvents(evs);
