@@ -121,6 +121,10 @@ async function boot(root: HTMLElement) {
   });
 
   const ctx = game.context;
+  const menu = root.querySelector<HTMLElement>(".pm-orig-menu");
+  menu?.style.setProperty("--pm-hud-cta-bg", "#0369a1");
+  menu?.style.setProperty("--pm-hud-cta-bg-end", "#1d4ed8");
+  menu?.style.setProperty("--pm-hud-ink-muted", "#e2e8f0");
   root.querySelector("#btn-mute")?.setAttribute("aria-label", "Mute");
   controls = bindRoundInput(root, {
     enabled: () => !play || play.inputOwner,
