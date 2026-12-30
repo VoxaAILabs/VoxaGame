@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import { constants as fsConstants, type BigIntStats } from "node:fs";
 import { lstat, open, readdir, realpath } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { brotliCompress, brotliDecompress, constants as zlibConstants } from "node:zlib";
 import {
@@ -81,6 +83,7 @@ const BROTLI_COMPRESS_MIN_BYTES = 512 * 1024;
 const BROTLI_QUALITY = 5;
 const VERIFY_BUFFER_CONCURRENCY = 8;
 const VERIFY_CHUNK_BYTES = 1024 * 1024;
+const PREFERRED_PORT_RETRY_MS = [25, 50, 100];
 const O_NOFOLLOW = fsConstants.O_NOFOLLOW ?? 0;
 const compressBrotli = promisify(brotliCompress);
 const decompressBrotli = promisify(brotliDecompress);
@@ -1202,6 +1205,7 @@ Object.defineProperty(globalThis, "__PRESSMAKE_GAME_SERVICES__", { value: Object
 
   let closePromise: Promise<void> | undefined;
   const close = () => closePromise ??= new Promise<void>((resolve, reject) => {
+    // Stop accepting first, destroy remaining HTTP sockets, then wait for the close callback.
     server.close((err) => (err ? reject(err) : resolve()));
     server.closeAllConnections();
   });
@@ -1214,25 +1218,20 @@ Object.defineProperty(globalThis, "__PRESSMAKE_GAME_SERVICES__", { value: Object
       ? options.preferredPort
       : 0;
 
-  const listenOn = (port: number) =>
-    new Promise<void>((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(port, bindHost, () => {
-        server.off("error", reject);
-        resolve();
-      });
-    });
-
-  signal?.throwIfAborted();
-  try {
-    await listenOn(preferredPort);
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    if (preferredPort !== 0 && (code === "EADDRINUSE" || code === "EACCES")) {
-      signal?.throwIfAborted();
-      await listenOn(0);
-    } else {
-      throw err;
+  // Windows can briefly reject a just-closed port. Give the preview origin a
+  // chance to survive a restart before asking the OS for an ephemeral port.
+  let port = preferredPort;
+  for (let attempt = 0; ; attempt++) {
+    signal?.throwIfAborted();
+    try {
+      await once(server.listen(port, bindHost), "listening");
+      break;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (port === 0 || (code !== "EADDRINUSE" && code !== "EACCES")) throw err;
+      const waitMs = PREFERRED_PORT_RETRY_MS[attempt];
+      if (waitMs === undefined) port = 0;
+      else await delay(waitMs, undefined, { signal });
     }
   }
 
