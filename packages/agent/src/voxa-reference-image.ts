@@ -103,6 +103,14 @@ export interface Voxa3dReferenceImageOptions {
   readonly generate?: Voxa3dReferenceImageGenerator | undefined;
 }
 
+const STUDIO_FRAMING =
+  "Render one complete, uncropped subject in a single camera view for a 3D game asset reference. " +
+  "Center it with generous margins on all four sides and nothing cropped. " +
+  "Extend a solid seamless pure white #FFFFFF background to all edges. No floor, no horizon line, no baked cast ground shadow. " +
+  "Use a directional studio key light and soft fill to reveal crisp volumetric form and physically faithful material-specific highlights without clipping. " +
+  "Keep matte fabrics, wood, skin, and intentionally matte surfaces true to their natural finish. " +
+  "Keep the entire silhouette sharp, with no depth-of-field blur, no unrelated props, no scenery, no text, no watermark, no UI overlay.";
+
 const OPEN_COCKPIT_OR_KART_RE =
   /\b(?:kart|go-?kart|open[- ]?cockpit|open[- ]?top|convertible|buggy|roadster|cockpit|empty\s+seat|no\s+driver|without\s+driver|unoccupied)\b|卡丁车|开放座舱|开放驾驶舱|敞篷|空座舱|空驾驶舱|无车手|无人/i;
 
@@ -283,7 +291,7 @@ function formatArtDirectionFor3dReference(artDirection?: ArtDirection | null): {
   return {
     clause:
       `[Project Art Style Bible] ${segments.join(". ")}. ` +
-      "Apply this color palette and surface finish to the subject only while strictly preserving the solid plain light-neutral studio background and uncropped 3D concept framing.",
+      "Apply this style, palette, and mood only to the subject's color and surface finish. Keep the studio background, lighting, and framing unchanged.",
     applied: true,
   };
 }
@@ -304,14 +312,9 @@ export function buildVoxa3dReferenceImagePrompt(
   const posePreset: HumanoidPosePreset | undefined =
     structure === "humanoid-tpose" ? (input.posePreset ?? "t-pose") : undefined;
 
-  const studioFraming = preserveBaseOrShape
-    ? "3D game asset concept turnaround reference render, complete single subject centered in frame with generous safe margin on all four sides, nothing cropped (no clipped limbs, head, feet, wheels, wings, or spoilers). " +
-      "Solid plain light-neutral studio background, no floor clutter, no unrelated extra props, no scenery, no text, no watermark, no UI overlay. " +
-      "Preserve the subject's exact described pose, silhouette, attachments, and any base, pedestal, stand, mount, or hanging loop intact. " +
-      "Even soft diffused studio lighting, no harsh black shadows, no blown-out specular highlights, no depth-of-field blur, crisp clean silhouette and distinct PBR material separation."
-    : "3D game asset concept turnaround reference render, complete single subject centered in frame with generous safe margin on all four sides, nothing cropped (no clipped limbs, head, feet, wheels, wings, or spoilers). " +
-      "Solid plain light-neutral studio background, no floor clutter, no pedestal, no extra props, no scenery, no text, no watermark, no UI overlay. " +
-      "Even soft diffused studio lighting, no harsh black shadows, no blown-out specular highlights, no depth-of-field blur, crisp clean silhouette and distinct PBR material separation.";
+  const baseClause = preserveBaseOrShape
+    ? "Keep the subject intact, preserving its described pose, silhouette, attachments, and any base, pedestal, stand, plinth, mount, or hanging loop."
+    : "No display base, no pedestal, no stand, no plinth.";
 
   let categoryClause: string;
   let emptyCockpitEnforced = false;
@@ -341,9 +344,6 @@ export function buildVoxa3dReferenceImagePrompt(
         "Clean 3/4 front-side full view of the single vehicle showing the entire body from nose to rear spoiler completely uncropped; symmetric chassis design, four distinct well-separated wheels clearly detached from wheel arches and fenders, smooth watertight 3D surfaces with crisp panel lines and material contrast." +
         cockpitClause;
     }
-  } else if (preserveBaseOrShape) {
-    categoryClause =
-      "Clean 3/4 full showcase view of the single 3D subject completely uncropped, strictly preserving its described pose, attachments, and any base, pedestal, mount, or hanging loop, clear volumetric silhouette, crisp edges, and well-separated surface materials.";
   } else {
     categoryClause =
       "Clean 3/4 full showcase view of the single 3D object completely uncropped, clear volumetric silhouette, crisp edges, and well-separated surface materials.";
@@ -353,7 +353,8 @@ export function buildVoxa3dReferenceImagePrompt(
   const parts = [
     subject ? `Subject: ${subject}.` : "Subject: Game-ready 3D asset.",
     categoryClause,
-    studioFraming,
+    STUDIO_FRAMING,
+    baseClause,
     ...(artBible.applied ? [artBible.clause] : []),
   ];
 
