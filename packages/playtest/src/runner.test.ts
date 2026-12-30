@@ -9,6 +9,7 @@ import { chromium } from "playwright-core";
 import { resolveChromiumBinary } from "./browser.js";
 import { decodeStandardPngRgba } from "./png.js";
 import { IN_PAGE_FIND_START_TARGET, runStartProbe, type StartTarget } from "./core-assertions.js";
+import { pendingVisualReviewReason } from "./quality-gate.js";
 import { PlaywrightPlaytestRunner } from "./runner.js";
 import { readReviewMedia } from "./experience-review.js";
 import { verifyVisualReviewEvidenceManifestFiles } from "./visual-review-evidence.js";
@@ -610,13 +611,23 @@ describe("item354 gesture audio and delayed HUD in Chromium", () => {
       });
       expect(evidence.promotable).toBe(false);
       expect(evidence.verificationLevel).toBe("failed");
+      expect(evidence.playabilityStatus).toBe("failed");
+      expect(evidence.pageErrors).toEqual([]);
+      expect(evidence.consoleErrors).toEqual([]);
       expect(evidence.assertions.filter(a => !a.passed)).toEqual([expect.objectContaining({
         viewportId: "mobile", id: "playtest_navigation", mandatory: true,
         message: "input navigation failed: net::ERR_NO_BUFFER_SPACE. Input, restart and quality not measured.",
       })]);
-      expect(evidence.assertions.find(a => a.viewportId === "desktop" && a.id === "restart_resets_state_cleanly")?.passed).toBe(true);
-      expect(evidence.assertions.some(a => a.viewportId === "mobile" && a.id === "restart_resets_state_cleanly")).toBe(false);
-      expect(evidence.qualityAssessment).toMatchObject({ tier: "unverified", rejectionReasons: [] });
+      for (const id of ["representative_action_replayed", "real_input_moves_player", "restart_resets_state_cleanly"]) {
+        expect(evidence.assertions.filter(a => a.id === id), id).toMatchObject([
+          { viewportId: "desktop", mandatory: true, passed: true },
+        ]);
+      }
+      // The completed desktop capture still needs visual review after mobile navigation stops.
+      expect(evidence.visualReviewManifests?.map(m => m.viewport.id)).toEqual(["desktop"]);
+      expect(evidence.visualDeliveryStatus).toBe("pending_visual_review");
+      expect(evidence.qualityAssessment?.tier).toBe("unverified");
+      expect(evidence.qualityAssessment?.rejectionReasons).toEqual([pendingVisualReviewReason]);
     } finally {
       spy.mockRestore();
     }
