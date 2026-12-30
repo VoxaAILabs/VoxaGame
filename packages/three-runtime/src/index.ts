@@ -255,9 +255,11 @@ export {
   ArcadeCarController,
   DEFAULT_ARCADE_CAR_TUNING,
   SplineRoadTrack,
+  type ArcadeCarExternalForces,
   type ArcadeCarInput,
   type ArcadeCarState,
   type ArcadeCarTuning,
+  type ArcadeCarWorldImpulse,
   type RoadControlPoint,
   type RoadSample,
 } from "./arcade-car-physics.js";
