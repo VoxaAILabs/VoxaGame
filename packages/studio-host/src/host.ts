@@ -27,6 +27,7 @@ import {
   type LiveGrowthMediaRef,
   type LiveStageProgressSnapshot,
   type MultiSeedSimulationReport,
+  type PlatformExportRequest,
   type NaturalLanguageEditResolution,
   type PixelArtCheckReport,
   type PlaytestEvidence,
@@ -308,6 +309,8 @@ import {
 } from "./host/export-ops.js";
 import { resolveCloudCoverOp } from "./host/cloud-cover.js";
 import { prepareSealedArtifactForCloudPublishOp } from "./host/cloud-publish-ops.js";
+import { platformExportOp } from "./host/platform-publish-ops.js";
+import type { PlatformExportAdapter } from "./platform-publish/adapter.js";
 import {
   adoptInlineGeneratedImageOp,
   adoptVerifiedAssetToSessionOp,
@@ -3265,6 +3268,10 @@ export class StudioHost {
     authorizedRoot?: string,
   ): Promise<ExportTargetPackageResult> {
     return exportTargetPackageOp(this.opsCtx, rawReq, authorizedRoot);
+  }
+
+  platformExport(request: PlatformExportRequest, extraAdapters: readonly PlatformExportAdapter[] = []) {
+    return platformExportOp(this.opsCtx, request, extraAdapters);
   }
 
   checkGodotDesktopTemplates(

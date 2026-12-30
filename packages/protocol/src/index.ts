@@ -32,6 +32,7 @@ export * from "./ui-image-models.js";
 export * from "./ui-skin.js";
 export * from "./ui-skin-rpc.js";
 export * from "./export-profiles.js";
+export * from "./platform-publish.js";
 export * from "./local-playable-pilots.js";
 export * from "./creator-schema-examples.js";
 export * from "./ambientcg.js";
