@@ -1111,9 +1111,21 @@ html[data-ui-mode="creator"] #appWindow[data-surface="workspace"][data-active-ta
   #appWindow #home-composer-tools-slot { gap: 14px; }
   #appWindow #home-composer-tools-slot button { gap: 5px; }
   #appWindow #home-composer-tools-slot :is(.pm-model-pill-speed, .pm-model-pill-effort, .pm-model-pill-icon) { display: none; }
+  /* A different configured provider adds a switcher caret even while disconnected. */
+  #appWindow[data-surface="home"]:lang(en) .pm-composer-foot:has(.is-disconnected > .composer-ai-caret:not(.hidden)) {
+    gap: 8px;
+    & #home-composer-tools-slot { gap: inherit; }
+  }
   #welcome-overlay :is(#btn-welcome-hero-create, #home-play, #home-remix) { padding-inline: 15px; }
   .pm-feature { gap: 20px; }
   .pm-caption { gap: 11px; }
+}
+/* Leave room for the full English connection status across both brief widths. */
+@media (max-width: 1120px) {
+  #appWindow[data-surface="home"]:lang(en) #home-composer-tools-slot:has(> .pm-model-pill.is-disconnected) {
+    & #btn-composer-attach { min-width: 32px; }
+    & .pm-attach-label { display: none; }
+  }
 }
 @media (max-width: 1060px) {
   #appWindow[data-surface="home"] #btn-welcome-open span { display: none; }
