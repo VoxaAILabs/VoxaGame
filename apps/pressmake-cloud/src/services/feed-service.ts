@@ -139,32 +139,38 @@ async function loadFeedSnapshotAtRevision(
   const cacheReq = snapshotCacheRequest(params.origins);
 
   if (params.cache) {
-    const cached = await params.cache.match(cacheReq);
-    if (cached?.headers.get("x-pm-feed-revision") === String(revision)) {
-      try {
+    try {
+      const cached = await params.cache.match(cacheReq);
+      if (cached?.headers.get("x-pm-feed-revision") === String(revision)) {
         const parsed = (await cached.json()) as CloudCommunityFeedSnapshot;
         if (parsed && parsed.schemaVersion === 1 && Array.isArray(parsed.items)) {
           return { snapshot: parsed, source: "snapshot" };
         }
-      } catch {
-        // fall through to R2
       }
+    } catch {
+      // An unavailable or unreadable edge entry is a miss.
     }
   }
 
-  const fromR2 = await params.r2.readFeedSnapshot(revision);
-  if (fromR2) {
-    if (params.cache) {
-      await params.cache.put(cacheReq, buildSnapshotJsonResponse(fromR2, revision));
+  const fromR2 = await params.r2.readFeedSnapshot(revision).catch(() => null);
+  const snapshot = fromR2 ?? await queryCommunityFeedSnapshot(params);
+  if (!fromR2) {
+    try {
+      await params.r2.writeFeedSnapshot(snapshot, revision);
+      await purgeFeedEdgeCaches(params.cache, params.origins);
+    } catch {
+      // A read can still fill the revision-tagged edge cache from the same D1 page.
     }
-    return { snapshot: fromR2, source: "snapshot" };
   }
 
-  const rebuilt = await rebuildCommunityFeedSnapshot(params, revision);
   if (params.cache) {
-    await params.cache.put(cacheReq, buildSnapshotJsonResponse(rebuilt, revision));
+    try {
+      await params.cache.put(cacheReq, buildSnapshotJsonResponse(snapshot, revision));
+    } catch {
+      // Keep the public page for the caller's revision recheck.
+    }
   }
-  return { snapshot: rebuilt, source: "d1" };
+  return { snapshot, source: fromR2 ? "snapshot" : "d1" };
 }
 
 export async function queryCommunityFeed(params: {
