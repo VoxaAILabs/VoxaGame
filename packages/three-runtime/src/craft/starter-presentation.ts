@@ -104,6 +104,12 @@ export interface StarterEventAudioOptions {
 }
 
 export interface StarterEventAudioHandle {
+  /** Read-only access to the starter's post-mute mix for a stage bridge. */
+  readonly recordingAudio: {
+    getRecordingTapNode(): AudioNode | null;
+    isMuted(): boolean;
+    onRecordingTapInvalidated(listener: () => void): () => void;
+  };
   attachAudioContext(ctx: AudioContext | CraftAudioContextLike | null): void;
   unlock(externalCtx?: AudioContext | CraftAudioContextLike | null): void;
   setMuted(muted: boolean): void;
@@ -852,6 +858,14 @@ export function createStarterEventAudio(options: StarterEventAudioOptions = {}):
   let rawCtx: (AudioContext | CraftAudioContextLike) | null = options.audioContext ?? null;
   let ownsRawCtx = false;
   let tapGain: StarterTapGainLike | null = null;
+  const recordingListeners = new Set<() => void>();
+  const invalidateRecordingTap = () => {
+    const listeners = [...recordingListeners];
+    recordingListeners.clear();
+    for (const listener of listeners) {
+      try { listener(); } catch { /* A recorder cannot interrupt mute or teardown. */ }
+    }
+  };
   let analyser: {
     fftSize: number;
     getFloatTimeDomainData(target: Float32Array): void;
@@ -877,15 +891,17 @@ export function createStarterEventAudio(options: StarterEventAudioOptions = {}):
   };
 
   const disconnectTap = (): void => {
-    for (const node of [tapGain, analyser]) {
+    const nodes = [tapGain, analyser];
+    tapGain = null;
+    analyser = null;
+    invalidateRecordingTap();
+    for (const node of nodes) {
       try {
         node?.disconnect();
       } catch {
         // Another output node may still need cleanup.
       }
     }
-    tapGain = null;
-    analyser = null;
   };
 
   const ensureTapForContext = (candidate: AudioContext | CraftAudioContextLike | null): CraftAudioContextLike | null => {
@@ -1094,11 +1110,25 @@ export function createStarterEventAudio(options: StarterEventAudioOptions = {}):
   };
 
   return {
+    recordingAudio: {
+      getRecordingTapNode() {
+        // Never acquire or unlock a context for recording, or expose a borrowed destination.
+        if (disposed || muted || rawCtx?.state !== "running") return null;
+        return typeof AudioNode !== "undefined" && tapGain instanceof AudioNode && tapGain.context === rawCtx
+          ? tapGain : null;
+      },
+      isMuted: () => muted,
+      onRecordingTapInvalidated(listener) {
+        if (!disposed) recordingListeners.add(listener);
+        return () => recordingListeners.delete(listener);
+      },
+    },
     attachAudioContext,
     unlock,
     setMuted(nextMuted: boolean) {
       if (disposed) return;
       muted = Boolean(nextMuted);
+      if (muted) invalidateRecordingTap();
       synth.setMuted(muted);
       if (muted) {
         previousPeak = 0;
