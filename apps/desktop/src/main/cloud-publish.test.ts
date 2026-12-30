@@ -194,7 +194,7 @@ async function startMockCloudPortal(opts: {
   readonly onPublishSessionCreate?: () => void;
   readonly onPublishCommit?: () => void;
   readonly transformReceipt?: (release: CloudPublishedRelease) => CloudPublishedRelease;
-  readonly onStagingFilePut?: (relPath: string, signalHold?: boolean) => Promise<void> | void;
+  readonly onStagingFilePut?: (relPath: string, sessionId: string) => Promise<void> | void;
 }) {
   const issuedCodes = new Map<string, { codeChallenge: string; used: boolean }>();
   const releases = new Map<string, CloudPublishedRelease>();
@@ -396,7 +396,7 @@ async function startMockCloudPortal(opts: {
       const fileMatch = /^\/api\/v1\/publish\/sessions\/([^/]+)\/files\/(.+)$/.exec(url.pathname);
       if (req.method === "PUT" && fileMatch) {
         const [, sessionId, relPath] = fileMatch;
-        await opts.onStagingFilePut?.(relPath!);
+        await opts.onStagingFilePut?.(relPath!, sessionId!);
         const buf = await readBodyBuffer(req);
         if (opts.rejectAt?.() === "upload") {
           sendJson(res, 400, cloudFail("SHA256_MISMATCH", "private file"));
@@ -716,13 +716,16 @@ describe("Desktop CloudAuthManager & CloudPublish IPC", () => {
     const accessToken = "pm_publish_bearer_token_abcdef1234567890";
 
     let rejectAt = "";
-    let holdNextUpload: { promise: Promise<void>; release: () => void } | null = null;
+    let holdNextUpload = false;
+    const uploadStarted = Promise.withResolvers<string>();
+    const releaseUpload = Promise.withResolvers<void>();
     const portal = await startMockCloudPortal({
       accessToken,
       rejectAt: () => rejectAt,
-      onStagingFilePut: async (relPath) => {
+      onStagingFilePut: async (relPath, sessionId) => {
         if (relPath === "index.html" && holdNextUpload) {
-          await holdNextUpload.promise;
+          uploadStarted.resolve(sessionId);
+          await releaseUpload.promise;
         }
       },
     });
@@ -944,13 +947,7 @@ describe("Desktop CloudAuthManager & CloudPublish IPC", () => {
       expect(afterUnpub[0]?.status).toBe("unpublished_by_author");
 
       // Cancel in-flight publish cleans up staging
-      let releaseHold!: () => void;
-      holdNextUpload = {
-        promise: new Promise<void>((r) => {
-          releaseHold = r;
-        }),
-        release: () => releaseHold(),
-      };
+      holdNextUpload = true;
       const pendingPublish = invoke(CLOUD_IPC_CHANNELS.publishRevision, {
         publishOpId: "op-cancel-ipc",
         projectId: "proj-cloud",
@@ -960,15 +957,22 @@ describe("Desktop CloudAuthManager & CloudPublish IPC", () => {
         visibility: "unlisted",
         includeCover: false,
       });
-      // Wait briefly until upload starts and hits our hold gate
-      await new Promise((r) => setTimeout(r, 40));
-      const cancelRes = (await invoke(CLOUD_IPC_CHANNELS.cancelPublish, {
-        publishOpId: "op-cancel-ipc",
-      })) as { canceled: boolean };
-      expect(cancelRes.canceled).toBe(true);
-      releaseHold();
+      // Cancel only once the server holds this session's PUT. Surface early publish failures immediately.
+      const uploadingSessionId = await Promise.race([
+        uploadStarted.promise,
+        pendingPublish.then(() => { throw new Error("Publish completed before the staging PUT"); }),
+      ]);
+      try {
+        const cancelRes = (await invoke(CLOUD_IPC_CHANNELS.cancelPublish, {
+          publishOpId: "op-cancel-ipc",
+        })) as { canceled: boolean };
+        expect(cancelRes.canceled).toBe(true);
+      } finally {
+        holdNextUpload = false;
+        releaseUpload.resolve();
+      }
       await expect(pendingPublish).rejects.toThrow(/cancel|abort/i);
-      expect(portal.abortedSessions.length).toBeGreaterThanOrEqual(1);
+      expect(portal.abortedSessions).toEqual([uploadingSessionId]);
 
       // A real create rejection must survive IPC message-only cloning. The
       // server's partial sum and arbitrary diagnostics must not survive.
