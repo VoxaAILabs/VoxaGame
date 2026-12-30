@@ -17,6 +17,7 @@ import {
   resolveByokProfileStorageKey,
   type ProviderCapabilityFilter,
 } from "./ai-config.js";
+import { APP_VERSION_FALLBACK } from "./app-version.js";
 import {
   createWorkbenchI18n,
   isSupportedLocale,
@@ -549,7 +550,7 @@ export function createSettingsModal(context: SettingsModalContext) {
       setNavBadge(dom.navBadgeGodot, tr("未安装", "Not installed"), "default");
     }
     setNavBadge(dom.navBadgeMcp, tr("13 工具", "13 tools"), "ready");
-    const appVer = `v${shellState.desktopInfo?.appVersion ?? "0.3.13"}`;
+    const appVer = `v${shellState.desktopInfo?.appVersion ?? APP_VERSION_FALLBACK}`;
     setNavBadge(dom.navBadgeDiagnostics, appVer, "default");
     dom.appUpdateVersionBadge.textContent = appVer;
     setNavBadge(dom.navBadgeStudio, i18n.getLocale(), "default");

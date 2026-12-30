@@ -14,6 +14,7 @@ import {
   type NormalizedCloudOriginConfig,
 } from "@pressmake/cloud-contract";
 import { exportGodotWeb, runGodotHeadless } from "@pressmake/engine-godot-4";
+import { APP_VERSION_FALLBACK } from "../shared/app-version.js";
 import {
   IPC_CHANNELS,
   WORKBENCH_HOST,
@@ -690,7 +691,7 @@ async function bootstrapDesktopApp(): Promise<void> {
   });
 
   const autoUpdater = new DesktopAutoUpdater({
-    currentVersion: typeof app.getVersion === "function" ? app.getVersion() : "0.3.13",
+    currentVersion: typeof app.getVersion === "function" ? app.getVersion() : APP_VERSION_FALLBACK,
     isPackaged: paths.isPackaged,
     settingsFilePath: path.join(app.getPath("userData"), UPDATER_SETTINGS_FILENAME),
     offlineVerification: Boolean(noviceOutboundGuard),
