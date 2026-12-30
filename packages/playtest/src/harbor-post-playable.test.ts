@@ -19,6 +19,7 @@ import {
   type StagePatchAck,
 } from "@pressmake/protocol";
 import { chromiumPlatformArgs, chromiumRenderingArgs, resolveChromiumBinary } from "./browser.js";
+import { expectProceduralPilotQuality } from "./fixtures/procedural-pilot-quality.js";
 import { decodeStandardPngRgba } from "./png.js";
 import {
   HOST_AUDIO_SILENCE_PEAK,
@@ -850,7 +851,7 @@ describe("Harbor Post Pilot — Zero-Key StudioHost v1 Promotion, Budget Audit &
       expect(gate, diag).toEqual({ promotable: true, reasons: [] });
       expect(evidence.promotable, diag).toBe(true);
       expect(evidence.verificationLevel, diag).toBe("gameplay_verified");
-      expect(evidence.qualityAssessment?.tier, diag).toBe("deliverable");
+      expectProceduralPilotQuality(evidence, diag);
       expect(evidence.pageErrors, diag).toEqual([]);
       expect(evidence.consoleErrors, diag).toEqual([]);
       expect(evidence.environments.map((e) => e.viewportId), diag).toEqual(["desktop", "mobile"]);

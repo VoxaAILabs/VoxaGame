@@ -18,6 +18,7 @@ import {
 } from "@pressmake/protocol";
 import { chromiumPlatformArgs, chromiumRenderingArgs, resolveChromiumBinary } from "./browser.js";
 import { decodeStandardPngRgba } from "./png.js";
+import { PlaywrightPlaytestRunner } from "./runner.js";
 
 const FIRST_PLAYABLE_SLO_MS = 60_000;
 const SIMULATED_SLOW_3D_MEDIA_MS = 135_000;
@@ -1128,7 +1129,8 @@ describe("Lane E: First-60s Playable Vertical Slice on Real Watcher & Chromium S
       let attemptId = "";
 
       const host = new StudioHostCtor({
-        playtest: makeStubPlaytestExecutor(),
+        // Templates use the watcher's desktop boot probe, unlike blank originals' control replay.
+        playtest: scenario.skeletonId === "blank" ? makeStubPlaytestExecutor() : new PlaywrightPlaytestRunner(),
         codingSessionFactory: () => ({
           adapterKind: "mock",
           async run(req: CodingRunRequest, onEvent?: (ev: RuntimeEvent) => void) {
