@@ -29,7 +29,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
           return out;
         }) as typeof fh.read;
       }
-      if (flags === "wx" && file.includes(".pm-srczip-")) {
+      if (flags === "wx" && file.includes(".pm-export-")) {
         const phase = faults.zip;
         if (phase === "write") fh.writeFile = async () => { throw new Error("injected ZIP write error"); };
         if (phase === "sync") fh.sync = async () => { throw new Error("injected ZIP sync error"); };
@@ -43,9 +43,16 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       }
       return fh;
     },
-    async rename(src: string, dest: string) {
-      if (faults.zip === "rename" && src.includes(".pm-srczip-")) throw new Error("injected ZIP rename error");
-      return fs.rename(src, dest);
+  };
+});
+
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...fs,
+    renameSync(src: string, dest: string) {
+      if (faults.zip === "rename" && src.includes(".pm-export-")) throw new Error("injected ZIP rename error");
+      return fs.renameSync(src, dest);
     },
   };
 });
@@ -488,12 +495,29 @@ describe("M4 — Code Explorer/Manual Edit Gate, Project Duplication, Clean Sour
           return staged;
         });
       await expect(host.exportSourceZip(req)).rejects.toThrow(/changed during ZIP export/);
-      for (const phase of ["write", "sync", "close", "rename"] as const) {
-        faults.zip = phase;
-        await expect(host.exportSourceZip(req)).rejects.toThrow(`injected ZIP ${phase} error`);
-        expect(await readdir(tmpRoot)).toEqual(["archive"]);
-      }
-      faults.zip = undefined;
+      const expectPublicationFailures = async (existing?: string) => {
+        const files = existing ? ["archive", "export.zip"] : ["archive"];
+        for (const phase of ["write", "sync", "close", "rename"] as const) {
+          faults.zip = phase;
+          await expect(host.exportSourceZip(req)).rejects.toThrow(`injected ZIP ${phase} error`);
+          expect((await readdir(tmpRoot)).sort()).toEqual(files);
+          if (existing) expect(await readFile(req.outZipPath, "utf8")).toBe(existing);
+        }
+        faults.zip = undefined;
+      };
+      await expectPublicationFailures();
+      vi.spyOn(LocalCasStore.prototype, "createIsolatedStagingFromSourceRev")
+        .mockImplementationOnce(async function (this: LocalCasStore, ...args) {
+          const staged = await originalStage.apply(this, args);
+          await writeFile(req.outZipPath, "concurrent export");
+          return staged;
+        });
+      await expect(host.exportSourceZip(req)).rejects.toThrow(/output file changed/i);
+      expect(await readFile(req.outZipPath, "utf8")).toBe("concurrent export");
+
+      await expectPublicationFailures("concurrent export");
+      await host.exportSourceZip(req);
+      expect(extractZipEntries(await readFile(req.outZipPath)).has("src/main.ts")).toBe(true);
       expect(() => buildDeterministicZip(new Array(65_536))).toThrow(/65,535/);
 
       if (process.platform !== "win32") {

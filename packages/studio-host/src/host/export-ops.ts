@@ -1,14 +1,11 @@
-import { lstat, mkdir, open, readFile, realpath, rm } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
-import { randomUUID } from "node:crypto";
 import { assertSafeRelativePosixPath, type ArtifactManifest } from "@pressmake/protocol";
 import {
   LedgerConflictError,
   PromotionGateError,
-  assertLocalNonNetworkRootAsync,
   assertNoSymlinkPath,
   createRestrictedWorkspaceOps,
-  renameWithWindowsRetry,
 } from "@pressmake/core";
 import { sha256Hex, verifyBuiltArtifactOnDisk } from "@pressmake/protocol/node";
 import { META_DIR_NAME, readWorkspaceMetadataFiles } from "../project-lifecycle.js";
@@ -48,9 +45,11 @@ import {
   type ExportSingleFileHtmlResult,
 } from "../single-file-export.js";
 import { buildExportTargetPackage } from "../export-targets/index.js";
+import { checkExportDestination, writeAtomicExportFile } from "../export-destination.js";
 import {
   MAX_SOURCE_ZIP_TOTAL_BYTES,
   type ExportSourceZipResult,
+  type OpenProjectSession,
   type StudioHostOpsContext,
   type StudioProjectSnapshot,
 } from "./types.js";
@@ -296,6 +295,26 @@ export async function getShareSummaryOp(
   };
 }
 
+// Reject unsafe requests before even taking a lease (which updates the ledger).
+// The writer repeats the checks after packaging and at atomic publication.
+async function prepareProjectExport(
+  host: StudioHostOpsContext,
+  ctx: OpenProjectSession,
+  signal: AbortSignal,
+  outPath: string,
+  authorizedRoot?: string,
+) {
+  const options = {
+    canonicalWorkspaceDir: ctx.canonicalWorkspaceDir,
+    ...(authorizedRoot ? { authorizedRoot } : {}),
+    ...(host.driveHelperPath ? { driveHelperPath: host.driveHelperPath } : {}),
+    signal,
+  };
+  const initialDestination = await checkExportDestination(outPath, options);
+  host.assertNotClosing(ctx);
+  return { ...options, initialDestination };
+}
+
 export async function exportRevisionZipOp(
   host: StudioHostOpsContext,
   rawReq: ExportRevisionZipRequest,
@@ -311,6 +330,7 @@ export async function exportRevisionZipOp(
   }
   // Track in `pendingWrites` so `closeProject()` ALWAYS waits for export & lease release before closing SQLite!
   return host.trackMaintenanceOp(ctx, async (ac) => {
+    const options = await prepareProjectExport(host, ctx, ac.signal, req.outZipPath, authorizedRoot);
     const lease = ctx.ledger.acquireMaintenanceLease(ctx.project.projectId);
     try {
       const artifact = await host.loadVerifiedBuiltArtifact(ctx, rev, {
@@ -318,11 +338,7 @@ export async function exportRevisionZipOp(
         signal: ac.signal,
       });
       host.assertNotClosing(ctx);
-      return await exportSealedArtifactToZip(artifact, req.outZipPath, {
-        ...(authorizedRoot ? { authorizedRoot } : {}),
-        ...(host.driveHelperPath ? { driveHelperPath: host.driveHelperPath } : {}),
-        signal: ac.signal,
-      });
+      return await exportSealedArtifactToZip(artifact, req.outZipPath, options);
     } finally {
       host.safeReleaseMaintenanceLease(ctx, lease.leaseId);
     }
@@ -343,6 +359,7 @@ export async function exportSingleFileHtmlOp(
     throw new Error(`Revision v${req.revision} not found`);
   }
   return host.trackMaintenanceOp(ctx, async (ac) => {
+    const options = await prepareProjectExport(host, ctx, ac.signal, req.outHtmlPath, authorizedRoot);
     const lease = ctx.ledger.acquireMaintenanceLease(ctx.project.projectId);
     try {
       const artifact = await host.loadVerifiedBuiltArtifact(ctx, rev, {
@@ -351,11 +368,9 @@ export async function exportSingleFileHtmlOp(
       });
       host.assertNotClosing(ctx);
       return await exportSealedArtifactToSingleHtml(artifact, req.outHtmlPath, {
-        ...(authorizedRoot ? { authorizedRoot } : {}),
-        ...(host.driveHelperPath ? { driveHelperPath: host.driveHelperPath } : {}),
+        ...options,
         ...(req.playableAdMode ? { playableAdMode: req.playableAdMode } : {}),
         ...(req.ctaUrl !== undefined ? { ctaUrl: req.ctaUrl } : {}),
-        signal: ac.signal,
       });
     } finally {
       host.safeReleaseMaintenanceLease(ctx, lease.leaseId);
@@ -402,6 +417,7 @@ export async function exportTargetPackageOp(
     throw new Error(`Revision v${req.revision} not found`);
   }
   return host.trackMaintenanceOp(ctx, async (ac) => {
+    const destinationOptions = await prepareProjectExport(host, ctx, ac.signal, req.outPath, authorizedRoot);
     const lease = ctx.ledger.acquireMaintenanceLease(ctx.project.projectId);
     try {
       const artifact = await host.loadVerifiedBuiltArtifact(ctx, rev, {
@@ -422,11 +438,7 @@ export async function exportTargetPackageOp(
         ...(req.appId !== undefined ? { appId: req.appId } : {}),
         ...(req.portHint !== undefined ? { portHint: req.portHint } : {}),
         outPath: req.outPath,
-        destinationOptions: {
-          ...(authorizedRoot ? { authorizedRoot } : {}),
-          ...(host.driveHelperPath ? { driveHelperPath: host.driveHelperPath } : {}),
-          signal: ac.signal,
-        },
+        destinationOptions,
       });
       return {
         targetId: built.targetId,
@@ -582,6 +594,7 @@ export async function exportSourceZipOp(
   host.assertMatchingProjectId(ctx, req.projectId, req.projectSessionId);
 
   return host.trackMaintenanceOp(ctx, async (ac) => {
+    const options = await prepareProjectExport(host, ctx, ac.signal, req.outZipPath);
     const lease = ctx.ledger.acquireMaintenanceLease(ctx.project.projectId);
     let stagingCleanup: (() => Promise<void>) | null = null;
     try {
@@ -637,40 +650,7 @@ export async function exportSourceZipOp(
       }
       host.assertNotClosing(ctx);
       const zipBuf = buildDeterministicZip(zipEntries);
-      const requestedOut = await assertLocalNonNetworkRootAsync(
-        req.outZipPath,
-        host.driveHelperPath ? { driveHelperPath: host.driveHelperPath } : undefined,
-      );
-      await assertNoSymlinkPath(requestedOut, { leaf: "file", allowMissing: true });
-      await mkdir(path.dirname(requestedOut), { recursive: true });
-      const outDir = await realpath(path.dirname(requestedOut));
-      const absOut = path.join(outDir, path.basename(requestedOut));
-      await assertNoSymlinkPath(requestedOut, { leaf: "file", allowMissing: true });
-      await assertNoSymlinkPath(outDir, { leaf: "directory" });
-      const dirIdentity = await lstat(outDir, { bigint: true });
-      const tmpOut = path.join(outDir, `.pm-srczip-${randomUUID()}.zip`);
-      let createdTemp = false;
-      try {
-        ac.signal.throwIfAborted();
-        const fh = await open(tmpOut, "wx");
-        createdTemp = true;
-        try {
-          await fh.writeFile(zipBuf);
-          await fh.sync();
-        } finally {
-          await fh.close();
-        }
-        await assertNoSymlinkPath(outDir, { leaf: "directory" });
-        await assertNoSymlinkPath(absOut, { leaf: "file", allowMissing: true });
-        const currentDir = await lstat(outDir, { bigint: true });
-        if (!currentDir.isDirectory() || currentDir.dev !== dirIdentity.dev || currentDir.ino !== dirIdentity.ino) {
-          throw new Error("Source ZIP output directory changed during export");
-        }
-        await renameWithWindowsRetry(tmpOut, absOut, ac.signal);
-      } catch (err) {
-        if (createdTemp) await rm(tmpOut, { force: true }).catch(() => {});
-        throw err;
-      }
+      const absOut = await writeAtomicExportFile(req.outZipPath, zipBuf, options);
       return {
         outZipPath: absOut,
         fileCount: zipEntries.length,
