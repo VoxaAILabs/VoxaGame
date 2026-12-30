@@ -142,6 +142,36 @@ export function createStudio3dStageController(
   let inlineAutoSpin = false;
   let inlineWireframe = false;
   let viewportOrigin = "";
+  let animatedLoadSeq: number | null = null;
+  const animationButton = document.getElementById("btn-studio3d-animation") as HTMLButtonElement | null;
+
+  function getAnimationViewer(): AdaptiveGlbViewer | null {
+    if (!localState.studio3dActiveModel || animatedLoadSeq !== localState.studio3dLoadSeq) return null;
+    return inlineGlbViewer?.getActiveRenderer() === "webgl" ? inlineGlbViewer : null;
+  }
+
+  function syncInlineAnimationButton(): void {
+    if (!animationButton) return;
+    const viewer = getAnimationViewer();
+    const paused = viewer !== null && !viewer.isAnimationPlaying();
+    const key = paused ? "studio3d.resumeAnimation" : "studio3d.pauseAnimation";
+    animationButton.classList.toggle("hidden", !viewer);
+    animationButton.disabled = !viewer;
+    animationButton.setAttribute("aria-pressed", String(paused));
+    animationButton.dataset.i18nTitle = key;
+    animationButton.dataset.i18nAriaLabel = key;
+    animationButton.title = tt(key);
+    animationButton.setAttribute("aria-label", animationButton.title);
+    animationButton.querySelector("[data-pause]")?.classList.toggle("hidden", paused);
+    animationButton.querySelector("[data-play]")?.classList.toggle("hidden", !paused);
+  }
+
+  animationButton?.addEventListener("click", () => {
+    const viewer = getAnimationViewer();
+    if (!viewer) return;
+    viewer.setAnimationPlaying(!viewer.isAnimationPlaying());
+    syncInlineAnimationButton();
+  });
 
   function syncInlineGlbCanvasClass(): void {
     const webglCanvas = inlineGlbViewer?.getWebGlCanvas();
@@ -154,19 +184,22 @@ export function createStudio3dStageController(
     if (inlineGlbViewer) return;
     const inlineCanvas = document.getElementById("studio3d-inline-canvas") as HTMLCanvasElement | null;
     if (!inlineCanvas) return;
-    inlineGlbViewer = new AdaptiveGlbViewer(inlineCanvas, {
+    const viewer = new AdaptiveGlbViewer(inlineCanvas, {
       onRendererChange: () => {
+        if (viewer !== inlineGlbViewer) return;
         syncInlineGlbCanvasClass();
+        syncInlineAnimationButton();
       },
       onSceneLoaded: (scene) => {
-        syncInlineGlbCanvasClass();
         const active = localState.studio3dActiveModel;
+        if (viewer !== inlineGlbViewer || !active) return;
+        syncInlineGlbCanvasClass();
         const telemetryEl = document.getElementById("studio3d-telemetry");
         const originEl = document.getElementById("studio3d-origin");
         const emptyEl = document.getElementById("studio3d-viewport-empty");
         emptyEl?.classList.add("hidden");
         hideLargeFileGuard();
-        if (active?.isUnsavedLocalPreview) {
+        if (active.isUnsavedLocalPreview) {
           if (originEl && active.originLabel) {
             originEl.textContent = active.originLabel;
           }
@@ -176,7 +209,7 @@ export function createStudio3dStageController(
         } else {
           const texPart = scene.textureCount > 0 ? tr("带贴图", "Textured") : tr(`${scene.materialCount} 材质`, `${scene.materialCount} mats`);
           const animPart = scene.animations.length > 0 ? tr(` · ${scene.animations.length} 动画`, ` · ${scene.animations.length} anims`) : "";
-          const sizePart = active?.bytes && Number.isFinite(active.bytes) && active.bytes > 0 ? ` · ${formatBytes(active.bytes)}` : "";
+          const sizePart = active.bytes && Number.isFinite(active.bytes) && active.bytes > 0 ? ` · ${formatBytes(active.bytes)}` : "";
           const statsLine = tr(
             `${scene.totalTriangles.toLocaleString("zh-CN")} 面 · ${texPart}${animPart}${sizePart}`,
             `${scene.totalTriangles.toLocaleString(getActiveWorkbenchLocale())} tris · ${texPart}${animPart}${sizePart}`,
@@ -184,15 +217,17 @@ export function createStudio3dStageController(
           if (telemetryEl) {
             telemetryEl.textContent = statsLine;
           }
-          if (originEl && active?.originLabel) {
+          if (originEl && active.originLabel) {
             originEl.textContent = active.originLabel;
           }
         }
-        if (active) callbacks.onModelSceneLoaded?.(active);
+        callbacks.onModelSceneLoaded?.(active);
         syncStudio3dViewportControls();
       },
       onError: (err) => {
         const active = localState.studio3dActiveModel;
+        if (viewer !== inlineGlbViewer || !active) return;
+        animatedLoadSeq = null;
         const telemetryEl = document.getElementById("studio3d-telemetry");
         const emptyEl = document.getElementById("studio3d-viewport-empty");
         const emptyTitle = document.getElementById("studio3d-empty-title");
@@ -208,10 +243,11 @@ export function createStudio3dStageController(
         emptyEl?.classList.remove("hidden");
         inlineCanvas.classList.add("hidden");
         inlineGlbViewer?.getWebGlCanvas()?.classList.add("hidden");
-        if (active) callbacks.onModelSceneError?.(active, err);
+        callbacks.onModelSceneError?.(active, err);
         syncStudio3dViewportControls();
       },
     });
+    inlineGlbViewer = viewer;
     inlineGlbViewer.setAutoSpin(inlineAutoSpin);
     inlineGlbViewer.setWireframe(inlineWireframe);
     const wrap = document.getElementById("studio3d-viewport-canvas-wrap");
@@ -273,6 +309,8 @@ export function createStudio3dStageController(
       inlineGlbResizeObserver = null;
       inlineGlbViewer?.dispose();
       inlineGlbViewer = null;
+      animatedLoadSeq = null;
+      syncInlineAnimationButton();
       document.getElementById("studio3d-inline-canvas")?.classList.add("hidden");
     } else if (!inlineGlbViewer) {
       initInlineViewer();
@@ -337,6 +375,7 @@ export function createStudio3dStageController(
       btnWire.setAttribute("aria-pressed", String(hasModel && isWire));
     }
     if (btnReset) btnReset.disabled = !hasModel;
+    syncInlineAnimationButton();
     if (btnMore) btnMore.disabled = !hasHeadTarget;
     if (btnSpin) {
       btnSpin.disabled = !hasModel;
@@ -404,12 +443,16 @@ export function createStudio3dStageController(
     if (!inlineGlbViewer) initInlineViewer();
     const viewer = inlineGlbViewer;
     if (!viewer) return;
+    if (!viewer.isAnimationPlaying()) viewer.setAnimationPlaying(true);
     document.getElementById("studio3d-inline-canvas")?.classList.remove("hidden");
     const loadPromise = model.glbBytes
       ? viewer.loadGlbBytes(model.glbBytes)
       : viewer.loadGlbDataUrl(model.glbDataUrl);
-    void loadPromise.then(() => {
-      if (viewer !== inlineGlbViewer || loadSeq !== localState.studio3dLoadSeq) return;
+    void loadPromise.then((scene) => {
+      if (viewer !== inlineGlbViewer || loadSeq !== localState.studio3dLoadSeq || model !== localState.studio3dActiveModel) return;
+      // Only the per-load result identifies which request supplied these clips.
+      animatedLoadSeq = scene?.renderer === "webgl" && scene.animations.length > 0 ? loadSeq : null;
+      syncInlineAnimationButton();
       syncInlineGlbCanvasClass();
       viewer.resize();
     });
