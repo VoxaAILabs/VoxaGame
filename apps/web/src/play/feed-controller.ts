@@ -9,7 +9,7 @@ import {
   type PlayFeedCursor,
   type PlayFeedPage,
 } from "@pressmake/cloud-contract";
-import type { PlayDeclarations, VoxaPlayMessageType } from "@pressmake/protocol/play";
+import type { PlayDeclarations, VoxaPlayEnvelope, VoxaPlayMessageType } from "@pressmake/protocol/play";
 import {
   boundedFeedRequest,
   FEED_TIMEOUT_MS,
@@ -73,6 +73,12 @@ export const DEFAULT_MAX_RETRIES_PER_RELEASE = 2;
 
 const SNAP_DISTANCE_RATIO = 0.22;
 const SNAP_VELOCITY_PX_PER_SEC = 480;
+
+const PLAYBACK_REQUEST = {
+  STARTED: "START",
+  RESUMED: "RESUME",
+  REPLAYED: "REQUEST_REPLAY",
+} as const;
 
 type FeedRequest = { readonly signal: AbortSignal; readonly deadline: number };
 type StateListener = (state: PlayFeedControllerState) => void;
@@ -159,12 +165,15 @@ export class PlayFeedController {
   private ticketRefresh: AbortController | null = null;
   private readonly refreshedCards = new WeakSet<PlayFeedCard>();
   private pendingPlay: { card: PlayFeedCard; navigation: number; mode: "instant" | "title" } | null = null;
-  private pendingReplayConfirmation = false;
+  private pendingColdReplay = false;
+  private pendingLifecycle: VoxaPlayEnvelope | null = null;
 
   private audioPreferredUnmuted: boolean;
   private audioState: PlayAudioState = "muted";
   private showAudioUnlockPill = false;
   private muteEnforced = true;
+  private pendingMuteId: string | null = null;
+  private pendingUnmuteId: string | null = null;
 
   private networkHealth: PlayNetworkHealth;
   private windowFocused = true;
@@ -812,15 +821,6 @@ export class PlayFeedController {
       requestedMode === "instant" && verifiedInstant ? "instant" : "title";
 
     this.sendToActiveMount("START", { mode: startMode });
-
-    if (this.audioPreferredUnmuted) {
-      this.muteEnforced = false;
-      this.sendToActiveMount("SET_MUTED", { muted: false });
-    } else {
-      this.muteEnforced = true;
-      this.sendToActiveMount("SET_MUTED", { muted: true });
-    }
-
     this.emit();
     return true;
   }
@@ -829,11 +829,10 @@ export class PlayFeedController {
     if (this.destroyed) return;
     if (this.phase === "playing" || this.mode === "play") {
       this.telemetry.pauseActivePlay();
-      this.muteEnforced = true;
-      this.sendToActiveMount("SET_MUTED", { muted: true });
-      this.sendToActiveMount("PAUSE", {});
       this.phase = "paused";
       this.mode = "browse";
+      this.setMountMuted(true);
+      this.sendToActiveMount("PAUSE", {});
       this.activeMountHandle?.setRevealState(this.iframeRevealed, false);
       this.refreshPrefetchWindow();
       this.persistCheckpoint();
@@ -847,13 +846,12 @@ export class PlayFeedController {
     this.abortPagination();
     if (this.pendingPlay) return this.cancelOpening();
     this.telemetry.stopActivePlay();
-    this.muteEnforced = true;
-    this.sendToActiveMount("SET_MUTED", { muted: true });
-    this.sendToActiveMount("PAUSE", {});
     this.mode = "browse";
     if (this.phase === "playing") {
       this.phase = "paused";
     }
+    this.setMountMuted(true);
+    this.sendToActiveMount("PAUSE", {});
     this.activeMountHandle?.setRevealState(this.iframeRevealed, false);
     this.refreshPrefetchWindow();
     this.persistCheckpoint();
@@ -876,13 +874,6 @@ export class PlayFeedController {
     this.activeMountHandle.setRevealState(this.iframeRevealed, true);
 
     this.sendToActiveMount("RESUME", {});
-    if (this.audioPreferredUnmuted) {
-      this.muteEnforced = false;
-      this.sendToActiveMount("SET_MUTED", { muted: false });
-    } else {
-      this.muteEnforced = true;
-      this.sendToActiveMount("SET_MUTED", { muted: true });
-    }
     this.emit();
     return true;
   }
@@ -902,18 +893,13 @@ export class PlayFeedController {
       this.mode = "play";
       this.refreshPrefetchWindow();
       this.activeMountHandle.setRevealState(this.iframeRevealed, true);
-      this.pendingReplayConfirmation = true;
       this.sendToActiveMount("REQUEST_REPLAY", { roundId });
-      if (this.audioPreferredUnmuted) {
-        this.muteEnforced = false;
-        this.sendToActiveMount("SET_MUTED", { muted: false });
-      }
       this.emit();
       return true;
     }
 
     // Cold restart on the exact same releaseId with fresh generation.
-    this.pendingReplayConfirmation = true;
+    this.pendingColdReplay = true;
     await this.activateCardAt(this.currentIndex, "user_exit", { playOnReady: true });
     return true;
   }
@@ -936,25 +922,32 @@ export class PlayFeedController {
     this.audioPreferredUnmuted = unmuted;
     saveAudioPreference(this.options.storage, unmuted);
 
-    if (!unmuted) {
-      this.muteEnforced = true;
-      this.showAudioUnlockPill = false;
-      this.sendToActiveMount("SET_MUTED", { muted: true });
-    } else if (!this.networkHealth.hidden && this.windowFocused && !this.silentWarm) {
-      this.muteEnforced = false;
-      this.sendToActiveMount("SET_MUTED", { muted: false });
-    }
+    this.setMountMuted(!unmuted);
     this.persistCheckpoint();
     this.emit();
   }
 
   requestAudioUnlock(): void {
-    if (this.destroyed || this.networkHealth.hidden || this.silentWarm) return;
-    this.audioPreferredUnmuted = true;
-    saveAudioPreference(this.options.storage, true);
-    this.muteEnforced = false;
-    this.sendToActiveMount("SET_MUTED", { muted: false });
-    this.emit();
+    if (!this.canUnmuteActiveMount()) return;
+    // Keep the retry on the trusted tap's call stack, even if sound was already preferred.
+    this.setAudioPreferredUnmuted(true);
+  }
+
+  private canUnmuteActiveMount(): boolean {
+    return !this.destroyed && !!this.activeMountHandle && !this.activeMountHandle.closed &&
+      !!this.activeSession && this.iframeRevealed && this.cardVisibleRatio > 0 &&
+      this.windowFocused && !this.networkHealth.hidden && !this.silentWarm &&
+      this.mode === "play" && this.phase === "playing";
+  }
+
+  private setMountMuted(muted: boolean): void {
+    if (!muted && !this.canUnmuteActiveMount()) return;
+    this.muteEnforced = muted;
+    if (muted) {
+      this.audioState = "muted";
+      this.showAudioUnlockPill = false;
+    }
+    this.sendToActiveMount("SET_MUTED", { muted });
   }
 
   async toggleLike(): Promise<void> {
@@ -1052,9 +1045,8 @@ export class PlayFeedController {
 
     // Pause current run cleanly and revoke input/audio before navigating to /create.
     this.telemetry.stopActivePlay();
-    this.muteEnforced = true;
     if (this.activeMountHandle && this.activeSession) {
-      this.sendToActiveMount("SET_MUTED", { muted: true });
+      this.setMountMuted(true);
       if (!current()) return null;
       this.sendToActiveMount("PAUSE", {});
       if (!current()) return null;
@@ -1150,7 +1142,7 @@ export class PlayFeedController {
     this.recycleAfterProject = null;
     this.pendingNextPagePromise = null;
     this.loadingNextPage = this.iframeRevealed = this.isDragging = this.showAudioUnlockPill = false;
-    this.firstFrameReceived = this.inputReadyReceived = this.pendingReplayConfirmation = false;
+    this.firstFrameReceived = this.inputReadyReceived = this.pendingColdReplay = false;
     this.activeRoundId = this.activeError = this.declarations = null;
     this.retryCountsByRelease.clear();
     this.prefetch = this.makePrefetch();
@@ -1183,8 +1175,7 @@ export class PlayFeedController {
       if (this.silentWarm) this.cancelOpening();
       this.pendingPlay = null;
       this.telemetry.setForegroundState(false);
-      this.muteEnforced = true;
-      this.sendToActiveMount("SET_MUTED", { muted: true });
+      this.setMountMuted(true);
       this.sendToActiveMount("PAUSE", {});
       if (this.phase === "playing") {
         this.phase = "paused";
@@ -1208,8 +1199,7 @@ export class PlayFeedController {
     this.pendingPlay = null;
     this.windowFocused = false;
     this.telemetry.setForegroundState(false);
-    this.muteEnforced = true;
-    this.sendToActiveMount("SET_MUTED", { muted: true });
+    this.setMountMuted(true);
     this.sendToActiveMount("PAUSE", {});
     if (this.phase === "playing") {
       this.phase = "paused";
@@ -1234,8 +1224,7 @@ export class PlayFeedController {
     this.pendingPlay = null;
     this.networkHealth = { ...this.networkHealth, hidden: true };
     this.telemetry.setForegroundState(false);
-    this.muteEnforced = true;
-    this.sendToActiveMount("SET_MUTED", { muted: true });
+    this.setMountMuted(true);
     this.sendToActiveMount("PAUSE", {});
     if (this.phase === "playing") {
       this.phase = "paused";
@@ -1447,7 +1436,7 @@ export class PlayFeedController {
     this.activeError = null;
     if (options.userRequested) {
       // A replay requested on the previous card must not start the newly selected game.
-      this.pendingReplayConfirmation = false;
+      this.pendingColdReplay = false;
     }
     this.clearBootTimer();
 
@@ -1502,7 +1491,7 @@ export class PlayFeedController {
     this.options.storage?.removeItem(this.pendingKey);
     if (card.kind === "ugc_poster_click") {
       this.phase = "idle";
-      this.pendingReplayConfirmation = false;
+      this.pendingColdReplay = false;
       this.prefetch.abortAll();
       this.persistCheckpoint();
       this.maybeTriggerNextPageFetch();
@@ -1656,6 +1645,8 @@ export class PlayFeedController {
     // Immediately detach active identity/session so no late callback can affect UI state.
     this.activeMountHandle = null;
     this.activeSession = null;
+    this.pendingLifecycle = null;
+    this.pendingMuteId = this.pendingUnmuteId = null;
     this.activeIdentity = null;
     if (this.activeMountUnbindMessage) {
       this.activeMountUnbindMessage();
@@ -1753,6 +1744,8 @@ export class PlayFeedController {
     this.activeMountAbort = null;
     this.activeMountHandle = null;
     this.activeSession = null;
+    this.pendingLifecycle = null;
+    this.pendingMuteId = this.pendingUnmuteId = null;
     this.activeIdentity = null;
     if (this.activeMountUnbindMessage) {
       this.activeMountUnbindMessage();
@@ -1797,8 +1790,7 @@ export class PlayFeedController {
         this.phase = "waiting_ready";
         this.sendToActiveMount("READY", { challenge: this.activeSession.challenge }, envelope.requestId);
         // Always start every newly mounted card strictly muted.
-        this.muteEnforced = true;
-        this.sendToActiveMount("SET_MUTED", { muted: true });
+        this.setMountMuted(true);
         // Keep the original boot deadline through FIRST_FRAME and INPUT_READY.
         // A cross-site WebGPU renderer can still be compiling shaders here.
         this.emit();
@@ -1829,67 +1821,57 @@ export class PlayFeedController {
         return;
       }
 
-      case "STARTED": {
+      case "PAUSED": {
+        if (this.pendingLifecycle?.type !== "PAUSE" || this.pendingLifecycle.requestId !== envelope.requestId) return;
+        this.pendingLifecycle = null;
+        this.telemetry.pauseActivePlay();
+        if (this.phase === "playing") this.phase = "paused";
+        this.emit();
+        return;
+      }
+
+      case "STARTED":
+      case "RESUMED":
+      case "REPLAYED": {
+        const request = this.pendingLifecycle;
+        if (request?.type !== PLAYBACK_REQUEST[envelope.type] || request.requestId !== envelope.requestId) return;
+        if (request.type === "REQUEST_REPLAY" && envelope.type === "REPLAYED" &&
+            request.payload.roundId !== envelope.payload.roundId) return;
+        this.pendingLifecycle = null;
         if (this.mode !== "play" || this.networkHealth.hidden || !this.windowFocused) {
-          this.muteEnforced = true;
-          this.sendToActiveMount("SET_MUTED", { muted: true });
+          this.setMountMuted(true);
           this.sendToActiveMount("PAUSE", {});
           return;
         }
-        this.activeRoundId = envelope.payload.roundId;
-        this.mode = "play";
+        if (envelope.type !== "RESUMED") this.activeRoundId = envelope.payload.roundId;
         this.phase = "playing";
         this.refreshPrefetchWindow();
         this.activeMountHandle.setRevealState(this.iframeRevealed, true);
-
-        if (this.pendingReplayConfirmation) {
-          this.pendingReplayConfirmation = false;
+        if (envelope.type === "REPLAYED" || this.pendingColdReplay) {
+          this.pendingColdReplay = false;
           this.telemetry.recordReplayConfirmed(card);
         }
         this.telemetry.startActivePlay(card);
-
-        if (this.audioPreferredUnmuted) {
-          this.muteEnforced = false;
-          this.sendToActiveMount("SET_MUTED", { muted: false });
-        } else {
-          this.muteEnforced = true;
-          this.sendToActiveMount("SET_MUTED", { muted: true });
-        }
-        this.emit();
-        return;
-      }
-
-      case "PAUSED": {
-        this.telemetry.pauseActivePlay();
-        if (this.phase === "playing" || this.phase === "paused") {
-          this.phase = "paused";
-        }
-        this.emit();
-        return;
-      }
-
-      case "RESUMED": {
-        if (this.mode !== "play" || this.networkHealth.hidden || !this.windowFocused) {
-          this.muteEnforced = true;
-          this.sendToActiveMount("SET_MUTED", { muted: true });
-          this.sendToActiveMount("PAUSE", {});
-          return;
-        }
-        this.mode = "play";
-        this.phase = "playing";
-        this.refreshPrefetchWindow();
-        this.activeMountHandle.setRevealState(this.iframeRevealed, true);
-        this.telemetry.startActivePlay(card);
-        if (this.audioPreferredUnmuted) {
-          this.muteEnforced = false;
-          this.sendToActiveMount("SET_MUTED", { muted: false });
-        }
+        this.setMountMuted(!this.audioPreferredUnmuted);
         this.emit();
         return;
       }
 
       case "AUDIO_STATE": {
         const reported = envelope.payload.state;
+        // Only a still-outstanding reply can cross a newer command. A confirmed mute
+        // closes that window, and unsolicited audible reports always hit the fault below.
+        if (envelope.requestId === this.pendingMuteId) {
+          this.pendingMuteId = null;
+          if (this.muteEnforced) this.pendingUnmuteId = null;
+          else if (reported === "muted") return;
+        } else if (envelope.requestId === this.pendingUnmuteId) {
+          this.pendingUnmuteId = null;
+          if (this.muteEnforced && this.pendingMuteId) {
+            if (reported === "audible") this.setMountMuted(true);
+            return;
+          }
+        }
         const mustBeSilent =
           this.muteEnforced ||
           this.networkHealth.hidden ||
@@ -1910,24 +1892,9 @@ export class PlayFeedController {
           return;
         }
 
+        if (reported === "blocked" && mustBeSilent) return;
         this.audioState = reported;
         this.showAudioUnlockPill = reported === "blocked";
-        this.emit();
-        return;
-      }
-
-      case "REPLAYED": {
-        if (!this.pendingReplayConfirmation || this.mode !== "play") return;
-        this.pendingReplayConfirmation = false;
-        this.activeRoundId = envelope.payload.roundId;
-        this.telemetry.recordReplayConfirmed(card);
-        if (!this.networkHealth.hidden && this.windowFocused) {
-          this.mode = "play";
-          this.phase = "playing";
-          this.refreshPrefetchWindow();
-          this.activeMountHandle.setRevealState(this.iframeRevealed, true);
-          this.telemetry.startActivePlay(card);
-        }
         this.emit();
         return;
       }
@@ -2110,6 +2077,13 @@ export class PlayFeedController {
   ): boolean {
     if (!this.activeMountHandle || !this.activeSession) return false;
     const envelope = this.activeSession.createOutbound(type, payload, requestId);
+    // Register requests first because a mount can reply inside send().
+    if (envelope.type === "SET_MUTED") {
+      if (envelope.payload.muted) this.pendingMuteId = envelope.requestId;
+      else this.pendingUnmuteId = envelope.requestId;
+    } else if (type === "START" || type === "PAUSE" || type === "RESUME" || type === "REQUEST_REPLAY") {
+      this.pendingLifecycle = envelope;
+    }
     return this.activeMountHandle.send(envelope);
   }
 

@@ -2,15 +2,20 @@ import { describe, expect, it } from "vitest";
 import { failureFixtures, starterManifests } from "@pressmake/cloud-contract/fixtures/web-studio-fixtures";
 import {
   createMemoryStorageAdapter,
+  loadAudioPreference,
   loadRecoveryCheckpoint,
   loadRemixReturnAnchor,
+  mountPlayFeedView,
   PLAY_CHECKPOINT_STORAGE_KEY,
   PlayFeedController,
   saveRecoveryCheckpoint,
   recoveryStorage,
   type PlayRemixIntent,
 } from "../../src/play/index.js";
+import { MockDocument, MockElement } from "../create/dom-harness.js";
 import {
+  type FakeGameMountBehavior,
+  type FakeGameMountHandle,
   FakePlayClock,
   FakePlayFeedClient,
   FakePlayMountFactory,
@@ -18,6 +23,279 @@ import {
   makeFixtureCard,
   makeSignedCursor,
 } from "./fake-play-harness.js";
+
+async function audioFixture(behavior: FakeGameMountBehavior = {}) {
+  const clock = new FakePlayClock();
+  const storage = createMemoryStorageAdapter();
+  const client = new FakePlayFeedClient({
+    pages: [{ batchId: "audio", catalogRevision: 1, nextCursor: null, cards: [makeFixtureCard(0), makeFixtureCard(1)] }],
+  });
+  const mountFactory = new FakePlayMountFactory(clock, behavior);
+  const controller = new PlayFeedController({ client, mountFactory, clock, storage });
+  await controller.start();
+  const mount = mountFactory.latestMount!;
+  const errors: string[] = [];
+  controller.subscribe(state => {
+    if (state.activeError) errors.push(state.activeError.code);
+  });
+  return { controller, clock, mountFactory, mount, storage, errors };
+}
+
+function unmutes(mount: FakeGameMountHandle) {
+  return mount.receivedFromHost.filter(m => m.type === "SET_MUTED" && !m.payload.muted);
+}
+
+describe("Sound preference and permission to play audio", () => {
+  it("keeps the pause sheet intact on Exit, a rail tap and M, and accepts M while playing", async () => {
+    const { controller, mount, errors } = await audioFixture();
+    mount.completeBoot();
+    class Control extends MockElement {
+      dataset: Record<string, string> = {};
+      hidden = false;
+      append(...nodes: MockElement[]) { nodes.forEach(node => this.appendChild(node)); }
+      replaceChildren(...nodes: MockElement[]) { this.textContent = ""; this.append(...nodes); }
+      remove() { this.parentNode?.removeChild(this); }
+    }
+    const doc = new MockDocument();
+    const root = new Control("main", doc);
+    const win = new EventTarget();
+    const dialog = () => root.querySelector('[role="dialog"]') as Control | null;
+    // Mirror the view's visible-dialog shortcut guard.
+    Object.assign(doc, {
+      createElement: (tag: string) => new Control(tag, doc),
+      createElementNS: (_ns: string, tag: string) => new Control(tag, doc),
+      querySelector: () => dialog()?.hidden === false ? dialog() : null,
+    });
+    const view = mountPlayFeedView({
+      controller, root: root as unknown as HTMLElement, win: win as Window, doc: doc as unknown as Document,
+    });
+    const click = (action: string) => (root.querySelectorAll("button") as Control[])
+      .find(button => button.dataset.action === action)!.click();
+    const pressM = () => win.dispatchEvent(Object.assign(new Event("keydown"), { key: "M" }));
+    try {
+      click("play");
+      click("exit");
+      click("mute");
+      expect(controller.getState().audioPreferredUnmuted).toBe(true);
+      pressM();
+      expect(dialog()?.hidden).toBe(false);
+      expect(dialog()?.textContent).toContain("Game paused");
+      expect(controller.getState()).toMatchObject({ phase: "paused", activeMount: mount.identity, activeMountCount: 1 });
+      expect(unmutes(mount)).toHaveLength(0);
+      expect(errors).toEqual([]);
+      expect(controller.getDiagnostics().rogueAudioTeardowns).toBe(0);
+      dialog()!.querySelector("button")!.click();
+      const preferred = controller.getState().audioPreferredUnmuted;
+      pressM();
+      expect(controller.getState()).toMatchObject({ phase: "playing", audioPreferredUnmuted: !preferred });
+    } finally {
+      view.destroy();
+      controller.destroy();
+    }
+  });
+
+  it.each([false, true])("saves the shared sound toggle after Exit without unmuting until Resume (blocked=%s)", async blocked => {
+    const { controller, mountFactory, mount, storage, errors } = await audioFixture({ audioBlockedOnUnmute: blocked });
+    mount.completeBoot();
+    controller.enterPlay();
+    controller.exitPlay();
+    // Both the rail and the M shortcut use this action when the view forwards them.
+    controller.toggleMute();
+
+    expect(loadAudioPreference(storage)).toBe(true);
+    expect(unmutes(mount)).toHaveLength(0);
+    expect(controller.getState()).toMatchObject({
+      activeMount: mount.identity, activeMountCount: 1, iframeRevealed: true, phase: "paused",
+      audioPreferredUnmuted: true, audioState: "muted", showAudioUnlockPill: false, activeError: null,
+    });
+    expect([...mountFactory.liveMounts]).toEqual([mount]);
+    expect(controller.resumePlay()).toBe(true);
+    expect(unmutes(mount)).toHaveLength(1);
+    expect(controller.getState()).toMatchObject({
+      activeMount: mount.identity, activeMountCount: 1, phase: "playing",
+      audioState: blocked ? "blocked" : "audible", showAudioUnlockPill: blocked,
+    });
+    if (blocked) {
+      controller.requestAudioUnlock();
+      expect(unmutes(mount)).toHaveLength(2);
+      expect(controller.getState().showAudioUnlockPill).toBe(true);
+      controller.exitPlay();
+      controller.requestAudioUnlock();
+      expect(unmutes(mount)).toHaveLength(2);
+      expect(controller.getState().showAudioUnlockPill).toBe(false);
+    }
+    expect(errors).toEqual([]);
+    expect(controller.getDiagnostics().rogueAudioTeardowns).toBe(0);
+    controller.destroy();
+  });
+
+  it.each(["RESUME", "REQUEST_REPLAY"] as const)("waits for matching %s and audio replies even if PAUSED arrives late", async action => {
+    const { controller, mount, errors } = await audioFixture({
+      manualReplies: ["SET_MUTED", "PAUSE", "RESUME", "REQUEST_REPLAY"],
+    });
+    mount.completeBoot();
+    controller.enterPlay();
+    controller.exitPlay();
+    const pause = mount.receivedFromHost.at(-1)!;
+    const mute = mount.receivedFromHost.at(-2)!;
+    expect(pause.type).toBe("PAUSE");
+    expect(mute).toMatchObject({ type: "SET_MUTED", payload: { muted: true } });
+    controller.toggleMute();
+    if (action === "RESUME") controller.resumePlay();
+    else await controller.requestReplay();
+    const request = mount.receivedFromHost.at(-1)!;
+    expect(request.type).toBe(action);
+    mount.emitToHost("RESUMED", {}, "wrong_request");
+    if (request.type === "REQUEST_REPLAY") {
+      mount.emitToHost("REPLAYED", { roundId: "wrong_round" }, request.requestId);
+    }
+    expect(controller.getState().phase).toBe("paused");
+    expect(unmutes(mount)).toHaveLength(0);
+
+    if (request.type === "REQUEST_REPLAY") mount.emitToHost("REPLAYED", request.payload, request.requestId);
+    else mount.emitToHost("RESUMED", {}, request.requestId);
+    expect(unmutes(mount)).toHaveLength(1);
+    expect(controller.getState().audioState).toBe("muted");
+    mount.emitToHost("PAUSED", {}, pause.requestId);
+    mount.emitToHost("AUDIO_STATE", { state: "blocked" }, unmutes(mount)[0]!.requestId);
+    mount.emitToHost("AUDIO_STATE", { state: "muted" }, mute.requestId);
+    expect(controller.getState()).toMatchObject({ phase: "playing", audioState: "blocked", showAudioUnlockPill: true });
+    controller.requestAudioUnlock();
+    expect(unmutes(mount)).toHaveLength(2);
+    mount.emitToHost("AUDIO_STATE", { state: "audible" }, unmutes(mount)[1]!.requestId);
+    expect(controller.getState()).toMatchObject({
+      phase: "playing", activeMount: mount.identity, audioState: "audible", showAudioUnlockPill: false,
+    });
+    expect(errors).toEqual([]);
+    expect(controller.getDiagnostics().rogueAudioTeardowns).toBe(0);
+    controller.destroy();
+  });
+
+  it("reasserts silence for one in-flight unmute reply crossing Exit and rejects a repeat", async () => {
+    const { controller, mount } = await audioFixture({ manualReplies: ["SET_MUTED"] });
+    mount.completeBoot();
+    controller.enterPlay();
+    controller.toggleMute();
+    const unmute = unmutes(mount)[0]!;
+    controller.exitPlay();
+    mount.emitToHost("AUDIO_STATE", { state: "audible" }, unmute.requestId);
+    expect(controller.getState()).toMatchObject({ phase: "paused", audioState: "muted", activeError: null });
+    expect(controller.getDiagnostics().rogueAudioTeardowns).toBe(0);
+    expect(mount.receivedFromHost.at(-1)).toMatchObject({ type: "SET_MUTED", payload: { muted: true } });
+    mount.emitToHost("AUDIO_STATE", { state: "audible" }, unmute.requestId);
+    expect(mount.destroyReason).toBe("rogue_audio");
+    expect(controller.getDiagnostics().rogueAudioTeardowns).toBe(1);
+    controller.destroy();
+  });
+
+  it("keeps a revealed preview and an offscreen game silent until a visible tap", async () => {
+    const { controller, mount } = await audioFixture();
+    mount.completeBoot();
+    controller.toggleMute();
+    expect(unmutes(mount)).toHaveLength(0);
+    controller.updateCardVisibility(0);
+    controller.enterPlay();
+    controller.requestAudioUnlock();
+    expect(unmutes(mount)).toHaveLength(0);
+    controller.updateCardVisibility(1);
+    controller.requestAudioUnlock();
+    expect(unmutes(mount)).toHaveLength(1);
+    expect(controller.getState().audioState).toBe("audible");
+    controller.destroy();
+  });
+
+  it("uses the last preference during resume and applies it once on synchronous replay", async () => {
+    const { controller, mount, storage } = await audioFixture({ manualReplies: ["RESUME"] });
+    mount.completeBoot();
+    controller.enterPlay();
+    controller.exitPlay();
+    controller.toggleMute();
+    controller.resumePlay();
+    const resume = mount.receivedFromHost.at(-1)!;
+    controller.toggleMute();
+    mount.emitToHost("RESUMED", {}, resume.requestId);
+    expect(loadAudioPreference(storage)).toBe(false);
+    expect(controller.getState()).toMatchObject({ phase: "playing", audioState: "muted" });
+    expect(unmutes(mount)).toHaveLength(0);
+    controller.exitPlay();
+    controller.toggleMute();
+    await controller.requestReplay();
+    expect(controller.getState()).toMatchObject({ phase: "playing", activeMount: mount.identity, audioState: "audible" });
+    expect(unmutes(mount)).toHaveLength(1);
+    controller.destroy();
+  });
+
+  it.each(["blur", "pagehide"])("revokes an in-flight resume across %s and focus restoration", async event => {
+    const { controller, mount } = await audioFixture({ manualReplies: ["RESUME"] });
+    mount.completeBoot();
+    controller.enterPlay();
+    controller.exitPlay();
+    controller.toggleMute();
+    controller.resumePlay();
+    const stale = mount.receivedFromHost.at(-1)!;
+    if (event === "blur") controller.handleWindowBlur();
+    else controller.handlePageHide();
+    controller.requestAudioUnlock();
+    expect(controller.resumePlay()).toBe(false);
+    if (event === "blur") controller.handleWindowFocus();
+    else controller.handleVisibilityChange(false);
+    mount.emitToHost("RESUMED", {}, stale.requestId);
+    expect(controller.getState()).toMatchObject({ phase: "paused", audioState: "muted", activeError: null });
+    expect(unmutes(mount)).toHaveLength(0);
+    expect(controller.resumePlay()).toBe(true);
+    mount.emitToHost("RESUMED", {}, mount.receivedFromHost.at(-1)!.requestId);
+    expect(unmutes(mount)).toHaveLength(1);
+    expect(controller.getState().audioState).toBe("audible");
+    controller.destroy();
+  });
+
+  it("keeps an opening game silent through a swipe and rejects the outgoing mount's late replies", async () => {
+    const { controller, clock, mountFactory, mount, errors } = await audioFixture({ autoStartAck: false });
+    controller.enterPlay();
+    expect(controller.getState().opening).toBe(true);
+    controller.toggleMute();
+    expect(unmutes(mount)).toHaveLength(0);
+    await controller.swipeNext("external_rail");
+    await clock.advanceAndFlush(175);
+    const next = mountFactory.latestMount!;
+    expect(mount.closed).toBe(true);
+    next.completeBoot();
+    const stale = mount.emitToHost("AUDIO_STATE", { state: "audible" });
+    next.emitRawToHost(stale);
+    expect(controller.getDiagnostics().rejectedStaleCallbacks).toBeGreaterThan(0);
+    expect(controller.getState()).toMatchObject({
+      activeMount: next.identity, activeMountCount: 1, phase: "revealed", opening: false, audioState: "muted",
+    });
+    controller.enterPlay();
+    const start = next.receivedFromHost.at(-1)!;
+    expect(start.type).toBe("START");
+    expect(unmutes(next)).toHaveLength(0);
+    next.emitToHost("STARTED", { roundId: "next" }, start.requestId);
+    expect(unmutes(next)).toHaveLength(1);
+    expect(controller.getState().audioState).toBe("audible");
+    expect(errors).toEqual([]);
+    controller.destroy();
+  });
+
+  it.each(["muted", "hidden", "paused"])("still tears down unsolicited audio from a %s mount", async state => {
+    const { controller, mount } = await audioFixture();
+    mount.completeBoot();
+    controller.enterPlay();
+    if (state === "hidden") controller.handleVisibilityChange(true);
+    if (state === "paused") {
+      controller.exitPlay();
+      controller.toggleMute();
+    }
+    expect(mount.closed).toBe(false);
+    mount.emitToHost("AUDIO_STATE", { state: "audible" });
+    expect(mount.destroyReason).toBe("rogue_audio");
+    expect(controller.getState()).toMatchObject({
+      phase: "error", activeMountCount: 0, activeError: { code: "ROGUE_AUDIO", recoverable: false },
+    });
+    expect(controller.getDiagnostics().rogueAudioTeardowns).toBe(1);
+    controller.destroy();
+  });
+});
 
 describe("Browse-vs-Play ownership, audio unlock, 1-tap Remix, and content-process recovery", () => {
   it("waits for the clipboard, clears prior success on cancellation and drops stale responses", async () => {
