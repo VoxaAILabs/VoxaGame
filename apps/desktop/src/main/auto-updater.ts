@@ -279,6 +279,13 @@ async function loadDefaultElectronUpdater(): Promise<AutoUpdaterAdapter> {
   return candidate;
 }
 
+interface MacUpdate {
+  staging?: Promise<boolean>;
+  rejectStaging?: (error: unknown) => void;
+  downloadedBeforeError?: AppUpdateState;
+  restart?: Promise<InstallAppUpdateResult>;
+}
+
 export class DesktopAutoUpdater {
   private readonly currentVersion: string;
   private readonly settingsFilePath: string;
@@ -299,6 +306,7 @@ export class DesktopAutoUpdater {
   private settingsWriteChain: Promise<void> = Promise.resolve();
   private checkInFlight: Promise<AppUpdateState> | null = null;
   private downloadInFlight: Promise<AppUpdateState> | null = null;
+  private macUpdate: MacUpdate | null = null;
   private lastCheckWasManual = false;
   private operationErrorHandled = false;
   private lastProgressEmitMs = 0;
@@ -549,6 +557,7 @@ export class DesktopAutoUpdater {
             if (this.disposed) return;
             // Never auto-restart or silently force install on quit until user acts.
             updater.autoInstallOnAppQuit = false;
+            this.macUpdate = process.platform === "darwin" ? {} : null;
             const version = String(info?.version ?? this.state.version ?? "").trim().replace(/^v/i, "");
             const releaseNotesSummary =
               summarizeReleaseNotes(info?.releaseNotes) ?? this.state.releaseNotesSummary;
@@ -573,6 +582,12 @@ export class DesktopAutoUpdater {
 
           bind("error", (error: Error) => {
             if (this.disposed) return;
+            // MacUpdater forwards native errors here. Let the shared staging
+            // request surface them once, even after a silent background check.
+            if (this.macUpdate?.rejectStaging) {
+              this.macUpdate.rejectStaging(error);
+              return;
+            }
             this.operationErrorHandled = true;
             this.handleUpdaterError(error, this.lastCheckWasManual || this.state.status === "downloading");
           });
@@ -658,6 +673,7 @@ export class DesktopAutoUpdater {
     }
 
     this.lastCheckWasManual = manual;
+    this.macUpdate = null;
     if (manual && this.state.dismissedVersion) {
       this.setState({ ...this.state, dismissedVersion: null });
     }
@@ -761,39 +777,87 @@ export class DesktopAutoUpdater {
     return run;
   }
 
+  private async stageMacUpdate(update: MacUpdate): Promise<boolean> {
+    let removeListeners: (() => void) | undefined;
+    try {
+      // MacUpdater has configured Electron's loopback feed but, with automatic
+      // installs disabled, has not yet asked Squirrel to fetch and verify it.
+      const { autoUpdater: native } = await import("electron");
+      if (this.disposed || this.macUpdate !== update) return false;
+      if (!native) throw new Error("Native macOS updater unavailable");
+      await new Promise<void>((resolve, reject) => {
+        const ready = () => resolve();
+        const unavailable = () => reject(new Error("No update available from the local update feed"));
+        update.rejectStaging = reject;
+        removeListeners = () => {
+          native.removeListener("update-downloaded", ready);
+          native.removeListener("update-not-available", unavailable);
+        };
+        native.once("update-downloaded", ready);
+        native.once("update-not-available", unavailable);
+        native.checkForUpdates();
+      });
+      return true;
+    } catch (error) {
+      if (!this.disposed && this.macUpdate === update) {
+        delete update.staging;
+        update.downloadedBeforeError = this.getState();
+        this.handleUpdaterError(error, true);
+      }
+      return false;
+    } finally {
+      delete update.rejectStaging;
+      removeListeners?.();
+    }
+  }
+
   async installAndRestart(opts?: { deferUntilQuit?: boolean }): Promise<InstallAppUpdateResult> {
     await this.ensureSettingsLoaded();
     if (this.disposed || !this.gate.enabled) {
       return { ok: false, reason: "unsupported", state: this.getState() };
     }
-    if (this.state.status !== "downloaded") {
-      return { ok: false, reason: "not_downloaded", state: this.getState() };
-    }
-
     const updater = this.adapter;
-    if (!updater) {
+    const mac = this.macUpdate;
+    if (!updater || (this.state.status !== "downloaded" && !mac?.downloadedBeforeError)) {
       return { ok: false, reason: "not_downloaded", state: this.getState() };
     }
 
-    if (opts?.deferUntilQuit) {
+    const blocked = (): InstallAppUpdateResult => ({
+      ok: false,
+      blockedByActiveCreation: true,
+      reason: "active_creation",
+      state: this.getState(),
+    });
+    if (!opts?.deferUntilQuit && this.isCreationBusy()) return blocked();
+
+    if (mac) {
+      if (mac.downloadedBeforeError) {
+        this.setState({ ...mac.downloadedBeforeError, autoCheckUpdates: this.state.autoCheckUpdates });
+        delete mac.downloadedBeforeError;
+      }
+      const ready = await (mac.staging ??= this.stageMacUpdate(mac));
+      if (this.disposed || this.macUpdate !== mac) {
+        return { ok: false, reason: "unsupported", state: this.getState() };
+      }
+      if (!ready) return { ok: false, reason: "error", state: this.getState() };
+    }
+
+    // Squirrel will apply a staged update on ordinary quit. If creation began
+    // during staging, leave the workbench running and report the blocked restart.
+    if (opts?.deferUntilQuit || (mac && this.isCreationBusy())) {
       updater.autoInstallOnAppQuit = true;
       const next = this.setState({
         ...this.state,
         installOnQuitArmed: true,
       });
-      return { ok: true, installOnQuitArmed: true, state: next };
+      return opts?.deferUntilQuit ? { ok: true, installOnQuitArmed: true, state: next } : blocked();
     }
 
-    // Hard anti-interruption gate: NEVER force-kill an active AI creation or playtest session!
-    if (this.isCreationBusy()) {
-      return {
-        ok: false,
-        blockedByActiveCreation: true,
-        reason: "active_creation",
-        state: this.getState(),
-      };
-    }
+    if (mac) return (mac.restart ??= this.quitAndInstall(updater));
+    return this.quitAndInstall(updater);
+  }
 
+  private async quitAndInstall(updater: AutoUpdaterAdapter): Promise<InstallAppUpdateResult> {
     try {
       await this.prepareForQuitAndInstall?.();
       updater.autoInstallOnAppQuit = true;
@@ -844,6 +908,7 @@ export class DesktopAutoUpdater {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.macUpdate?.rejectStaging?.(new Error("Updater disposed"));
     this.clearTimers();
     if (this.adapter?.removeListener) {
       for (const { event, fn } of this.boundListeners) {

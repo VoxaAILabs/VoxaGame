@@ -1,8 +1,9 @@
 import { EventEmitter } from "node:events";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import Module, { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { DEFAULT_APP_RELEASES_URL, type AppUpdateState } from "../shared/ipc-contract.js";
 import {
   DEFAULT_POLL_INTERVAL_MS,
@@ -23,7 +24,7 @@ class FakeAutoUpdaterAdapter extends EventEmitter implements AutoUpdaterAdapter 
   autoInstallOnAppQuit = true;
   allowPrerelease = true;
   allowDowngrade = true;
-  logger: AutoUpdaterAdapter["logger"] = null;
+  logger: Required<AutoUpdaterAdapter>["logger"] = null;
 
   readonly checkForUpdates = vi.fn<() => Promise<unknown>>();
   readonly downloadUpdate = vi.fn<() => Promise<unknown>>();
@@ -51,6 +52,31 @@ class FakeAutoUpdaterAdapter extends EventEmitter implements AutoUpdaterAdapter 
 
 const CJK_RE = /[\u4e00-\u9fff]/;
 
+function usePlatform(platform: NodeJS.Platform): void {
+  vi.stubGlobal("process", Object.create(process, { platform: { value: platform } }));
+}
+
+function makeMacUpdater(native: EventEmitter) {
+  // MacUpdater uses CommonJS require("electron") in its constructor. Give it
+  // the same singleton as the controller's ESM import, without launching Electron.
+  const require = createRequire(import.meta.url);
+  const { MacUpdater } = require("electron-updater");
+  const id = createRequire(require.resolve("electron-updater")).resolve("electron");
+  const previous = require.cache[id];
+  const electron = new Module(id);
+  electron.exports = { autoUpdater: native };
+  electron.loaded = true;
+  vi.doMock("electron", () => electron.exports);
+  onTestFinished(() => vi.doUnmock("electron"));
+  require.cache[id] = electron;
+  try {
+    return new MacUpdater(undefined, { version: "0.1.0", quit: vi.fn() });
+  } finally {
+    if (previous) require.cache[id] = previous;
+    else delete require.cache[id];
+  }
+}
+
 describe("DesktopAutoUpdater", () => {
   const tempDirs: string[] = [];
 
@@ -62,6 +88,7 @@ describe("DesktopAutoUpdater", () => {
 
   afterEach(async () => {
     vi.useRealTimers();
+    vi.unstubAllGlobals();
     for (const dir of tempDirs.splice(0)) {
       await rm(dir, { recursive: true, force: true });
     }
@@ -108,7 +135,8 @@ describe("DesktopAutoUpdater", () => {
     controller.dispose();
   });
 
-  it("runs full user-driven lifecycle: check -> available -> download -> downloading -> downloaded -> installAndRestart", async () => {
+  it("runs the Windows lifecycle: check -> available -> download -> downloading -> downloaded -> installAndRestart", async () => {
+    usePlatform("win32");
     const settingsFilePath = await makeSettingsPath();
     const fake = new FakeAutoUpdaterAdapter();
     const prepareSpy = vi.fn(async () => {});
@@ -163,6 +191,7 @@ describe("DesktopAutoUpdater", () => {
   });
 
   it("blocks quitAndInstall while creation is active and supports arming install-on-quit", async () => {
+    usePlatform("win32");
     const settingsFilePath = await makeSettingsPath();
     const fake = new FakeAutoUpdaterAdapter();
     let creationBusy = true;
@@ -209,6 +238,191 @@ describe("DesktopAutoUpdater", () => {
     expect(fake.quitAndInstall).toHaveBeenCalledTimes(1);
 
     controller.dispose();
+  });
+
+  describe("macOS Squirrel handoff", () => {
+    async function downloadMacUpdate() {
+      usePlatform("darwin");
+      const settingsFilePath = await makeSettingsPath();
+      const downloadedFile = path.join(path.dirname(settingsFilePath), "update.zip");
+      await writeFile(downloadedFile, "test update bytes");
+      const native = Object.assign(new EventEmitter(), {
+        setFeedURL: vi.fn<(feed: { url: string; headers: Record<string, string> }) => void>(),
+        checkForUpdates: vi.fn<() => void>(),
+        quitAndInstall: vi.fn(),
+      });
+      const updater = makeMacUpdater(native);
+      // Stub the release and downloaded file only. Keep the pinned MacUpdater's
+      // loopback server, native listeners and quitAndInstall implementation.
+      const info = { version: "0.2.0", downloadedFile };
+      updater.checkForUpdates = async () => updater.emit("update-available", info);
+      updater.downloadUpdate = async () => updater.updateDownloaded(
+        { info: {}, url: new URL("https://example.invalid/update.zip") }, info,
+      );
+      const prepare = vi.fn();
+      const busy = vi.fn(() => false);
+      const controller = new DesktopAutoUpdater({
+        currentVersion: "0.1.0",
+        isPackaged: true,
+        settingsFilePath,
+        env: {},
+        loadUpdater: async () => updater,
+        isCreationBusy: busy,
+        prepareForQuitAndInstall: prepare,
+      });
+      onTestFinished(() => {
+        controller.dispose();
+        updater.closeServerIfExists();
+      });
+      await controller.checkForUpdates({ manual: false });
+      updater.logger = null;
+      expect((await controller.downloadUpdate()).status).toBe("downloaded");
+      expect(updater.autoInstallOnAppQuit).toBe(false);
+      expect(native.setFeedURL).toHaveBeenCalledOnce();
+      expect(native.checkForUpdates).not.toHaveBeenCalled();
+      expect(native.quitAndInstall).not.toHaveBeenCalled();
+      return { controller, updater, native, prepare, busy };
+    }
+
+    it("keeps the workbench alive until Squirrel finishes staging the loopback ZIP", async () => {
+      const { controller, native, prepare } = await downloadMacUpdate();
+      const restart = controller.installAndRestart();
+      await vi.waitFor(() => expect(native.checkForUpdates).toHaveBeenCalledOnce());
+      const [{ url, headers }] = native.setFeedURL.mock.calls[0]!;
+      expect(url).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+      const feed = await fetch(url, { headers });
+      const zip = (await feed.json() as { url: string }).url;
+      expect(new URL(zip).origin).toBe(url);
+      expect(await (await fetch(zip)).text()).toBe("test update bytes");
+      expect(prepare).not.toHaveBeenCalled();
+      expect(native.quitAndInstall).not.toHaveBeenCalled();
+      native.emit("update-downloaded");
+      expect((await restart).ok).toBe(true);
+      expect(prepare).toHaveBeenCalledOnce();
+      expect(prepare).toHaveBeenCalledBefore(native.quitAndInstall);
+      expect(native.quitAndInstall).toHaveBeenCalledOnce();
+      expect(native.checkForUpdates).toHaveBeenCalledOnce();
+    });
+
+    it("arms ordinary quit only after staging and reuses readiness for a later restart", async () => {
+      const { controller, updater, native, prepare } = await downloadMacUpdate();
+      const defer = controller.installAndRestart({ deferUntilQuit: true });
+      await vi.waitFor(() => expect(native.checkForUpdates).toHaveBeenCalledOnce());
+      expect(controller.getState().installOnQuitArmed).toBe(false);
+      expect(updater.autoInstallOnAppQuit).toBe(false);
+      native.emit("update-downloaded");
+      expect(await defer).toMatchObject({ ok: true, installOnQuitArmed: true, state: { installOnQuitArmed: true } });
+      expect(updater.autoInstallOnAppQuit).toBe(true);
+      expect(prepare).not.toHaveBeenCalled();
+      expect(native.quitAndInstall).not.toHaveBeenCalled();
+
+      expect((await controller.installAndRestart()).ok).toBe(true);
+      expect(native.checkForUpdates).toHaveBeenCalledOnce();
+      expect(prepare).toHaveBeenCalledOnce();
+      expect(native.quitAndInstall).toHaveBeenCalledOnce();
+    });
+
+    it("shares an in-flight native check and performs only one restart for overlapping requests", async () => {
+      const { controller, native, prepare } = await downloadMacUpdate();
+      const defer = controller.installAndRestart({ deferUntilQuit: true });
+      const restart = controller.installAndRestart();
+      const duplicate = controller.installAndRestart();
+      await vi.waitFor(() => expect(native.checkForUpdates).toHaveBeenCalledOnce());
+      expect(prepare).not.toHaveBeenCalled();
+      native.emit("update-downloaded");
+      expect((await defer).installOnQuitArmed).toBe(true);
+      expect((await restart).ok).toBe(true);
+      expect((await duplicate).ok).toBe(true);
+      expect(native.checkForUpdates).toHaveBeenCalledOnce();
+      expect(prepare).toHaveBeenCalledOnce();
+      expect(native.quitAndInstall).toHaveBeenCalledOnce();
+    });
+
+    it("surfaces native errors once without teardown and lets the user retry staging", async () => {
+      const { controller, updater, native, prepare } = await downloadMacUpdate();
+      const states: AppUpdateState[] = [];
+      controller.subscribe((state) => states.push(state));
+      const listeners = native.listenerCount("update-downloaded");
+      const restart = controller.installAndRestart();
+      await vi.waitFor(() => expect(native.checkForUpdates).toHaveBeenCalledOnce());
+      native.emit("error", new Error("signature verification failed at /private/update.zip"));
+      const failed = await restart;
+      expect(failed).toMatchObject({
+        ok: false, reason: "error",
+        state: { status: "error", errorCode: "signature_invalid", installOnQuitArmed: false },
+      });
+      expect(JSON.stringify(failed)).not.toContain("/private/");
+      expect(states.filter((state) => state.status === "error")).toHaveLength(1);
+      expect(native.listenerCount("update-downloaded")).toBe(listeners);
+      expect(native.listenerCount("update-not-available")).toBe(0);
+      expect(updater.autoInstallOnAppQuit).toBe(false);
+      expect(prepare).not.toHaveBeenCalled();
+      expect(native.quitAndInstall).not.toHaveBeenCalled();
+      const retry = controller.installAndRestart();
+      await vi.waitFor(() => expect(native.checkForUpdates).toHaveBeenCalledTimes(2));
+      native.emit("update-downloaded");
+      expect(await retry).toMatchObject({ ok: true, state: { status: "downloaded" } });
+      expect(prepare).toHaveBeenCalledOnce();
+      expect(native.quitAndInstall).toHaveBeenCalledOnce();
+    });
+
+    it("keeps defer disarmed if the native check throws or finds no update, then accepts a fresh download", async () => {
+      const { controller, updater, native, prepare } = await downloadMacUpdate();
+      native.checkForUpdates.mockImplementationOnce(() => { throw new Error("read-only volume"); });
+      const defer = () => controller.installAndRestart({ deferUntilQuit: true });
+      expect(await defer()).toMatchObject({
+        ok: false, reason: "error", state: { errorCode: "read_only_volume", installOnQuitArmed: false },
+      });
+      native.checkForUpdates.mockImplementationOnce(() => { native.emit("update-not-available"); });
+      expect(await defer()).toMatchObject({ ok: false, reason: "error", state: { installOnQuitArmed: false } });
+      expect(updater.autoInstallOnAppQuit).toBe(false);
+      expect(prepare).not.toHaveBeenCalled();
+      expect(native.quitAndInstall).not.toHaveBeenCalled();
+
+      await controller.checkForUpdates();
+      expect((await controller.downloadUpdate()).status).toBe("downloaded");
+      expect(native.setFeedURL).toHaveBeenCalledTimes(2);
+      expect(native.checkForUpdates).toHaveBeenCalledTimes(2);
+      native.checkForUpdates.mockImplementationOnce(() => { native.emit("update-downloaded"); });
+      expect(await defer()).toMatchObject({ ok: true, installOnQuitArmed: true });
+      expect(native.checkForUpdates).toHaveBeenCalledTimes(3);
+      expect(prepare).not.toHaveBeenCalled();
+      expect(native.quitAndInstall).not.toHaveBeenCalled();
+    });
+
+    it("cancels a pending handoff on disposal and ignores late native readiness", async () => {
+      const { controller, native, prepare } = await downloadMacUpdate();
+      const listeners = native.listenerCount("update-downloaded");
+      const restart = controller.installAndRestart();
+      await vi.waitFor(() => expect(native.checkForUpdates).toHaveBeenCalledOnce());
+      controller.dispose();
+      expect(await restart).toMatchObject({ ok: false, reason: "unsupported" });
+      expect(native.listenerCount("update-downloaded")).toBe(listeners);
+      native.emit("update-downloaded");
+      expect(prepare).not.toHaveBeenCalled();
+      expect(native.quitAndInstall).not.toHaveBeenCalled();
+    });
+
+    it("refuses to interrupt creation started during staging and reuses the staged update when idle", async () => {
+      const { controller, native, prepare, busy } = await downloadMacUpdate();
+      busy.mockReturnValue(true);
+      expect(await controller.installAndRestart()).toMatchObject({ ok: false, reason: "active_creation" });
+      expect(native.checkForUpdates).not.toHaveBeenCalled();
+      busy.mockReturnValue(false);
+      const restart = controller.installAndRestart();
+      await vi.waitFor(() => expect(native.checkForUpdates).toHaveBeenCalledOnce());
+      busy.mockReturnValue(true);
+      native.emit("update-downloaded");
+      expect(await restart).toMatchObject({
+        ok: false, reason: "active_creation", blockedByActiveCreation: true, state: { installOnQuitArmed: true },
+      });
+      expect(prepare).not.toHaveBeenCalled();
+      expect(native.quitAndInstall).not.toHaveBeenCalled();
+      busy.mockReturnValue(false);
+      expect((await controller.installAndRestart()).ok).toBe(true);
+      expect(native.checkForUpdates).toHaveBeenCalledOnce();
+      expect(native.quitAndInstall).toHaveBeenCalledOnce();
+    });
   });
 
   it("maps offline, read-only volume/App Translocation, 404, rate-limit, and checksum errors to friendly bilingual copy with zero stack leaks", async () => {
