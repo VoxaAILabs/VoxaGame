@@ -4,6 +4,7 @@ import {
   CLOUD_IPC_CHANNELS,
   IPC_CHANNELS,
   WORKBENCH_ORIGIN,
+  type PlatformPublishRequest, type PlatformPublishResult,
   type AppUpdateState,
   type CloudRemixImportProgressEvent,
   type CloudUploadProgressEvent,
@@ -52,6 +53,7 @@ const local3d: import("@pressmake/protocol").Local3dApi = {
 
 const api = {
   ...local3d,
+  platformPublish: (req: PlatformPublishRequest): Promise<PlatformPublishResult> => ipcRenderer.invoke(IPC_CHANNELS.platformPublish, req),
   getDesktopInfo: () => ipcRenderer.invoke(IPC_CHANNELS.getDesktopInfo),
   getSystemLanguage: () => ipcRenderer.invoke(IPC_CHANNELS.getSystemLanguage),
   getHostStatus: () => ipcRenderer.invoke(IPC_CHANNELS.getHostStatus),
