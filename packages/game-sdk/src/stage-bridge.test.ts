@@ -1,3 +1,4 @@
+import { createRequire } from "node:module";
 import { describe, expect, it, vi } from "vitest";
 import { MessageChannel } from "node:worker_threads";
 import {
@@ -89,6 +90,123 @@ function createPortPair() {
 }
 
 describe("createStageDirectEditBridge", () => {
+  it("projects the local corners of visible horns, bumper and wheels without oblique world-box inflation", () => {
+    // Resolve the renderer from its consumer. The SDK stays renderer-independent.
+    const THREE = createRequire(new URL("../../three-runtime/package.json", import.meta.url))("three");
+    const parent = new THREE.Group();
+    const root = new THREE.Group();
+    parent.add(root);
+    parent.rotation.y = 0.43;
+    parent.position.x = 0.18;
+    for (const [x, y, z] of [[0, 0, 0], [0.9, 1.7, -0.3], [-1.4, -0.7, 0.3], [0, -0.5, 2.3]]) {
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.5, 0.4));
+      mesh.position.set(x, y, z);
+      mesh.rotation.z = 0.29;
+      root.add(mesh);
+    }
+    const camera = new THREE.PerspectiveCamera(55, 1.6, 0.1, 100);
+    camera.position.set(3, 2, 10);
+    camera.lookAt(0, 0, 0);
+    const box = new THREE.Box3();
+    const bridge = createStageDirectEditBridge({
+      getObjects: () => [{ objectId: "hero", label: "Hero", kind: "player",
+        screenBounds: { x: 0.49, y: 0.49, w: 0.02, h: 0.02 } }],
+      getObject3D: () => ({ object3d: root, camera, box }),
+      getStateSummary: () => ({ sceneId: "main", seed: 1, phase: "playing", tick: 1,
+        viewport: { cssWidth: 960, cssHeight: 600, dpr: 2 } }),
+    });
+    const projection = bridge.buildProjection();
+    const bounds = projection.objects[0]!.screenBounds!;
+    const xs: number[] = [], ys: number[] = [];
+    // Each test mesh is a cuboid. Its actual vertices provide an independent oracle.
+    for (const mesh of root.children) {
+      const positions = mesh.geometry.getAttribute("position");
+      for (let i = 0; i < positions.count; i++) {
+        const pt = new THREE.Vector3().fromBufferAttribute(positions, i).applyMatrix4(mesh.matrixWorld).project(camera);
+        xs.push((1 + pt.x) * 480);
+        ys.push((1 - pt.y) * 300);
+      }
+    }
+    expect(bounds.x * 960).toBeCloseTo(Math.min(...xs) - 10);
+    expect(bounds.y * 600).toBeCloseTo(Math.min(...ys) - 10);
+    expect((bounds.x + bounds.w) * 960).toBeCloseTo(Math.max(...xs) + 10);
+    expect((bounds.y + bounds.h) * 600).toBeCloseTo(Math.max(...ys) + 10);
+    expect(bridge.pickAt(bounds.x + 0.02, bounds.y + 0.02)?.screenBounds).toEqual(bounds);
+    expect(structuredClone(projection)).toEqual(projection);
+    const hidden = new THREE.Group();
+    hidden.visible = false;
+    hidden.add(new THREE.Mesh(new THREE.BoxGeometry(100, 100, 100)));
+    root.add(hidden);
+    expect(bridge.getObjects()[0]!.screenBounds).toEqual(bounds);
+    hidden.visible = true;
+    hidden.children[0].material.visible = false;
+    expect(bridge.getObjects()[0]!.screenBounds).toEqual(bounds);
+    hidden.children[0].material.visible = true;
+    hidden.userData.ignoreBounds = true;
+    expect(bridge.getObjects()[0]!.screenBounds).toEqual(bounds);
+    parent.visible = false;
+    expect(bridge.getObjects()[0]!.screenBounds).toBeUndefined();
+    parent.visible = true;
+    parent.position.copy(camera.position);
+    expect(bridge.getObjects()[0]!.screenBounds).toEqual({ x: 0, y: 0, w: 1, h: 1 });
+    parent.position.z += 40;
+    expect(bridge.getObjects()[0]!.screenBounds).toBeUndefined();
+    expect(bridge.pickAt(0.5, 0.5)).toBeNull();
+  });
+
+  it("sends bounded inspector metadata without making it game state", () => {
+    const object: StageDirectEditObject = {
+      objectId: "orb", label: "Orb", kind: "prop", props: { size: 3 }, tuningKeys: ["launch"],
+      inspector: { material: "procedural-pbr", proceduralAudio: "active",
+        tuningLabels: { launch: { labelZh: "custom", labelEn: "Launch" } } },
+      editableProps: [{ type: "number", key: "size", labelZh: "size-local", labelEn: "Size" }],
+    };
+    const bridge = createStageDirectEditBridge({ getObjects: () => [object] });
+    expect(bridge.buildProjection().objects[0]?.props).toEqual({
+      size: 3, "pm:material": "procedural-pbr", "pm:audio": "active",
+      "pm:zh:launch": "custom", "pm:en:launch": "Launch", "pm:zh:size": "size-local", "pm:en:size": "Size",
+    });
+    expect(bridge.inspectObject("orb")?.propValues).toEqual({ size: 3 });
+    expect(object.props).toEqual({ size: 3 });
+  });
+
+  it.each([
+    ["pressmake://workbench", false, true],
+    ["http://localhost:4123", false, false],
+    ["http://localhost:4123", true, true],
+    ["http://127.0.0.1:4123", true, true],
+    ["https://localhost.invalid", true, false],
+    ["http://127.0.0.1@remote.invalid", true, false],
+    ["http://127.0.0.2", true, false],
+    ["null", true, false],
+  ] as const)("checks parent %s with harness opt-in %s", async (origin, enabled, accepted) => {
+    vi.useFakeTimers();
+    const parent = {};
+    const nonce = "test-harness-nonce-123";
+    const win = Object.assign(new EventTarget(), { parent, location: { hostname: "127.0.0.1", search: "?pm_bridge=1" } });
+    vi.stubGlobal("window", win);
+    vi.stubGlobal("fetch", async () => ({
+      ok: true, json: async () => ({ protocolVersion: 1, parentOrigin: origin, nonce }),
+    }));
+    const bridge = createStageDirectEditBridge({ getObjects: makeObjects, ...(enabled ? { testParentOrigin: origin } : {}), trustedOrigins: ["https://localhost.invalid"] });
+    try {
+      bridge.mountPreviewBridge();
+      await vi.advanceTimersByTimeAsync(0);
+      const { hostPort, clientMessages } = createPortPair();
+      const connect = (token: string) => win.dispatchEvent(Object.assign(new Event("message"), {
+        source: parent, origin, ports: [hostPort], data: { type: "pm:bridge:connect", protocolVersion: 1, nonce: token },
+      }));
+      connect("wrong-nonce");
+      expect(clientMessages).toEqual([]);
+      connect(nonce);
+      expect(clientMessages.length > 0).toBe(accepted);
+    } finally {
+      bridge.dispose();
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("observes only subscribed game canvas actions and samples declared numeric slots without labels or text", async () => {
     vi.useFakeTimers();
     const listeners = new Map<string, (event: Record<string, unknown>) => void>();

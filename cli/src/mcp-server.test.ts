@@ -67,6 +67,55 @@ describe("@pressmake/cli local stdio MCP server", () => {
     for (const d of dirs.splice(0)) await rm(d, { recursive: true, force: true });
   });
 
+  it("verifies offline kit and Draco writes and keeps rejected assets out of the workspace", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "pm-mcp-assets-"));
+    dirs.push(root);
+    const projectDir = path.join(root, "game");
+    const host = new StudioHost({ playtest: makePassingPlaytest(), blenderExecutor: null });
+    await host.createProject({ targetDir: projectDir, name: "Offline", engineId: "three-3d",
+      skeletonId: "blank", autoBootstrapV1: false });
+    await host.closeProject();
+    const session = await createMcpStudioSession(projectDir, { host });
+    const call = async (tool: string, args = {}) => {
+      const result = await dispatchMcpStudioTool(session, tool, args);
+      return { error: result.isError, data: JSON.parse(result.content[0]!.text) };
+    };
+    try {
+      expect((await call("pressmake_context", { action: "blender_capabilities" })).data.available).toBe(false);
+      const capabilities = (await call("pressmake_list_skills")).data;
+      expect(capabilities.availableTools).not.toContain("run_blender_asset_job");
+      expect(capabilities.availableTools).toContain("optimize_glb_asset");
+      const kit = await call("materialize_art_kit", { assetIds: ["hdri/alpine-day", "pbr/asphalt/diff"] });
+      expect(kit.error, JSON.stringify(kit.data.error)).toBe(false);
+      expect(kit.data.assetResult.copied).toHaveLength(2);
+      for (const file of kit.data.assetResult.copied) {
+        expect(file.destinationRelPath).toMatch(/^assets\/art-kit\//);
+        expect((await readFile(path.join(projectDir, file.destinationRelPath))).length).toBe(file.bytes);
+      }
+      const inputPath = "assets/models/test.glb", outputPath = "assets/models/compressed.glb";
+      expect((await call("pressmake_generate_3d_prop", { preset: "crystal", outputPath: inputPath })).error).toBe(false);
+      const original = await readFile(path.join(projectDir, inputPath));
+      const optimized = await call("optimize_glb_asset", { inputPath, outputPath });
+      expect(optimized.error, JSON.stringify(optimized.data.error)).toBe(false);
+      expect(optimized.data.verificationTrack).toBe("full_gate");
+      expect(optimized.data.assetResult).toMatchObject({
+        outputPath, draco: { fullCoverage: true }, originalBytes: original.length,
+        triangleCount: expect.any(Number), bounds: { size: expect.any(Array) },
+      });
+      const rev = (await session.getSnapshot()).pointers.previewRev;
+      for (const target of [inputPath, "src/misplaced.glb", "assets/../escape.glb", "assets/test.py"]) {
+        expect((await call("optimize_glb_asset", { inputPath, outputPath: target })).error).toBe(true);
+      }
+      expect((await call("materialize_art_kit", { assetIds: ["../escape"] })).error).toBe(true);
+      expect((await call("run_blender_asset_job", { scriptSource: "pass", outputPath: "assets/bad.glb" })).error).toBe(true);
+      expect((await session.getSnapshot()).pointers.previewRev).toBe(rev);
+      expect(await readFile(path.join(projectDir, inputPath))).toEqual(original);
+      await expect(readFile(path.join(projectDir, "assets/bad.glb"))).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      await session.close();
+    }
+  }, 60_000);
+
   it("handles MCP JSON-RPC 2.0 lifecycle, verified edit/diff/rollback/asset/SFX/export tools, and workspace export containment", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "pm-mcp-server-"));
     dirs.push(root);
@@ -139,7 +188,9 @@ describe("@pressmake/cli local stdio MCP server", () => {
 
       const toolsList = await rpc(3, "tools/list");
       const tools = (toolsList.result as { tools: Array<{ name: string }> }).tools;
-      expect(tools.length).toBe(16);
+      expect(tools.map(tool => tool.name)).toEqual(expect.arrayContaining([
+        "blender_capabilities", "materialize_art_kit", "optimize_glb_asset",
+      ]));
       expect(tools.map(t => t.name)).toContain("pressmake_simulate_game");
       const sim = await rpc(33, "tools/call", { name: "pressmake_simulate_game", arguments: { seeds: [1, 7] } });
       expect(sim.result).toMatchObject({ isError: false });
@@ -325,6 +376,47 @@ function fakeStdio() {
   const server = servePressMakeMcpStdio({ input, output, session });
   return { input, lines, getSnapshot, readWorkspaceFile, close, server };
 }
+
+it("hides unsupported tools and previews while preserving offline skill discovery", async () => {
+  const session = {
+    hasPlaytestRunner: false, hasSimulateRunner: false,
+    getSnapshot: async () => ({ project: { projectId: "demo" }, projectSessionId: "session" }),
+    host: { listProjectSkills: async () => ({ skills: [
+      { slug: "example", bodyPreview: "Call pressmake_asset" },
+      { slug: "offline", bodyPreview: "Call pressmake_read_file" },
+    ] }) },
+  } as unknown as McpStudioSession;
+  const result = await dispatchMcpStudioTool(session, "pressmake_list_skills", {});
+  const data = JSON.parse(result.content[0]!.text);
+  expect(data.availableTools).toContain("blender_capabilities");
+  for (const name of ["run_blender_asset_job", "optimize_glb_asset", "materialize_art_kit", "pressmake_playtest"]) {
+    expect(data.availableTools).not.toContain(name);
+  }
+  expect(data.skills).toEqual([{ slug: "example" }, { slug: "offline", bodyPreview: "Call pressmake_read_file" }]);
+});
+
+it("reports Desktop-only services without opening project state or credentials", async () => {
+  const { input, server, lines, getSnapshot } = fakeStdio();
+  const names = ["generate_3d_model", "pressmake_asset", "pressmake_elevenlabs", "pressmake_audio"];
+  for (const [id, name] of names.entries()) {
+    const args = { action: id < 2 ? "generate_3d_model" : "sfx", prompt: "private prompt" };
+    input.write(JSON.stringify({ id, jsonrpc: "2.0", method: "tools/call", params: { name, arguments: args } }) + "\n");
+    const direct = await dispatchMcpStudioTool({ getSnapshot } as unknown as McpStudioSession, name, args);
+    expect(direct.isError).toBe(true);
+    expect(JSON.parse(direct.content[0]!.text)).toMatchObject({
+      service: id < 2 ? "Voxa3D" : "ElevenLabs", available: false, requiresDesktopHost: true,
+    });
+  }
+  input.end();
+  await server.done;
+  expect(lines).toHaveLength(names.length);
+  for (const line of lines) {
+    expect(line.result).toMatchObject({ isError: true });
+    expect(JSON.stringify(line.result)).toContain("requiresDesktopHost");
+    expect(JSON.stringify(line.result)).not.toContain("private prompt");
+  }
+  expect(getSnapshot).not.toHaveBeenCalled();
+});
 
 it("applies the stdio argument schema to direct dispatch before reading project state", async () => {
   const getSnapshot = vi.fn();

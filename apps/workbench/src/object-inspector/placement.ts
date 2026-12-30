@@ -6,6 +6,20 @@ const gap = 18;
 const edge = 12;
 const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(n, max));
 
+// Clamp only the drawn marker. Hit testing must still reach the full canvas.
+export function reticleInsets(
+  frame: Pick<Box, "width" | "height">, bounds: ProjectedStageObject["screenBounds"], padded: boolean,
+) {
+  if (!bounds) return;
+  const { x, y, w, h } = bounds;
+  const padding = padded ? 0 : 10;
+  const inset = (distance: number) => Math.max(edge, Math.floor(distance - padding));
+  const left = inset(x * frame.width), right = inset((1 - x - w) * frame.width);
+  const top = inset(y * frame.height), bottom = inset((1 - y - h) * frame.height);
+  if (left + right >= frame.width || top + bottom >= frame.height) return;
+  return { left, top, right, bottom };
+}
+
 export function placeInspector(
   frame: Box, bounds: ProjectedStageObject["screenBounds"], viewport: { width: number; height: number },
   size: { width: number; height: number },

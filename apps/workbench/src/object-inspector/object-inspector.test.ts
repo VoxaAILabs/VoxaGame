@@ -2,9 +2,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WorkbenchAppContext } from "../app-context.js";
 import { createWorkbenchI18n } from "../i18n.js";
 import type { ProjectedStageObject, StudioProjectSnapshot } from "../types.js";
-import { applyControl, boundSlot, controlsFor, createPromptSender, tuningSpecs } from "./actions.js";
+import { applyControl, boundSlot, controlLabel, controlsFor, createPromptSender, tuningSpecs } from "./actions.js";
 import { ObjectInspector } from "./index.js";
-import { placeInspector } from "./placement.js";
+import { placeInspector, reticleInsets } from "./placement.js";
 
 vi.mock("./object-inspector.css", () => ({ default: new Uint8Array() }));
 
@@ -227,6 +227,58 @@ describe("stage inspection", () => {
     expect(runAiAgentTurn).toHaveBeenCalledOnce();
   });
 
+  it("localizes authored and built-in controls in both locales", async () => {
+    const { ctx } = setup();
+    const object = { ...hero, props: { "pm:zh:thrust": "custom-local", "pm:en:thrust": "custom-global" } };
+    for (const locale of ["zh-CN", "en-US"] as const) {
+      await ctx.settings.setLocale(locale);
+      const labels = ["Drive speed", "Turn rate", "Boost thrust", "Drift grip", "Mass", "Knockback", "Hull", "Camera FOV"];
+      const translated = labels.map(label => controlLabel(ctx, hero, { label, key: "custom" }));
+      if (locale === "zh-CN") {
+        expect(translated.every(label => /^\p{Script=Han}+$/u.test(label))).toBe(true);
+        expect(new Set(translated).size).toBe(labels.length);
+      } else expect(translated).toEqual(labels);
+      expect(controlLabel(ctx, object, { label: "Power", key: "thrust" }))
+        .toBe(locale === "zh-CN" ? "custom-local" : "custom-global");
+      expect(controlLabel(ctx, object, { key: "mass", labelZh: "local", labelEn: "global" }))
+        .toBe(locale === "zh-CN" ? "local" : "global");
+    }
+  });
+
+  it("updates live synthesis and material declarations without sending or replacing a draft", async () => {
+    const { ctx, open, inspector, runAiAgentTurn } = setup();
+    const panel = open();
+    const project = vi.mocked(ctx.stage.bridge.onProjection).mock.calls[0]![0];
+    const update = (audio: string) => project({ objects: [{ ...hero,
+      props: { "pm:audio": audio, "pm:material": "procedural-pbr" } }], selectedObjectId: hero.objectId,
+      sceneId: "city", phase: "playing", tick: 1, seed: 1, score: 0, ringsPassed: 0, totalRings: 0,
+      hull: 1, maxHull: 1, boostCharge: 0, viewport: { cssWidth: 800, cssHeight: 600, dpr: 1 },
+    });
+    update("declared");
+    const has = (value: string) => panel.all().some(n => n.textContent === value);
+    panel.all().find(n => n.dataset.panel === "visual")!.onclick!();
+    expect(has(ctx.settings.t("inspect.pbr"))).toBe(true);
+    panel.all().find(n => n.dataset.panel === "audio")!.onclick!();
+    await Promise.resolve();
+    expect(has(ctx.settings.t("inspect.audioDeclared"))).toBe(true);
+    expect(has(ctx.settings.t("inspect.audioActive"))).toBe(false);
+    update("active");
+    await Promise.resolve();
+    expect(has(ctx.settings.t("inspect.audioActive"))).toBe(true);
+    expect(has(ctx.settings.t("inspect.emptyAudio"))).toBe(false);
+    const prompt = panel.querySelector(".oi-input")!;
+    const swap = panel.all().find(n => n.textContent === ctx.settings.t("inspect.swapSound"))!;
+    swap.onclick!();
+    expect(prompt.value).toBe(ctx.settings.t("inspect.swapPrompt"));
+    prompt.value = "Keep this draft";
+    swap.onclick!();
+    expect(prompt.value).toBe("Keep this draft");
+    expect(runAiAgentTurn).not.toHaveBeenCalled();
+    update("muted");
+    expect(has(ctx.settings.t("inspect.audioMuted"))).toBe(true);
+    inspector.dismiss();
+  });
+
   it("reports empty panels and refuses guessed bindings", async () => {
     const { snap, open, inspector } = setup();
     snap.config = null;
@@ -236,10 +288,23 @@ describe("stage inspection", () => {
     expect(panel.all().some(n => n.textContent === "No cloud 3D service connected")).toBe(true);
     expect(panel.all().some(n => n.textContent === "Open asset slot")).toBe(false);
     panel.all().find(n => n.dataset.panel === "audio")!.onclick!();
-    await vi.waitFor(() => expect(panel.all().some(n => n.textContent === "No sounds in this project yet.")).toBe(true));
+    await vi.waitFor(() => expect(panel.all().some(n => n.textContent === "No audio files in this project.")).toBe(true));
     expect(tuningSpecs({ ...hero, tuningKeys: ["missing"] }, [speed])).toEqual([]);
     expect(boundSlot(hero, [{ slotId: "fox", kind: "sprite" }] as never)).toBeUndefined();
     inspector.dismiss();
+  });
+
+  it("reserves the rounded canvas edges and applies legacy padding exactly once", () => {
+    const frame = { width: 800, height: 480 };
+    const full = { x: 0, y: 0, w: 1, h: 1 };
+    const center = { x: 0.25, y: 0.25, w: 0.5, h: 0.5 };
+    for (const padded of [true, false]) {
+      expect(reticleInsets(frame, full, padded)).toEqual({ left: 12, right: 12, top: 12, bottom: 12 });
+      expect(reticleInsets({ width: 24, height: 48 }, full, padded)).toBeUndefined();
+    }
+    expect(reticleInsets(frame, center, true)).toEqual({ left: 200, right: 200, top: 120, bottom: 120 });
+    expect(reticleInsets(frame, center, false)).toEqual({ left: 190, right: 190, top: 110, bottom: 110 });
+    expect(reticleInsets(frame, { x: 0.99, y: 0.2, w: 0.01, h: 0.2 }, true)).toBeUndefined();
   });
 
   it.each([[1440, 900], [1100, 680]])("clamps around edge and central selections at %ix%i", (width, height) => {

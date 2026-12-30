@@ -1,4 +1,5 @@
 import type { AssetSlotEntry, EditCommandTarget, TuningParamSpec } from "@pressmake/protocol";
+import type { I18nKey } from "../i18n.js";
 import type { WorkbenchAppContext } from "../app-context.js";
 import type { ProjectedStageObject, StudioProjectSnapshot } from "../types.js";
 import { localizeTuningSpecLabel } from "../tuning.js";
@@ -39,6 +40,51 @@ export interface Control {
   shared?: boolean;
 }
 
+const commonLabels = new Map<string, I18nKey>([
+  ["drivespeed", "inspect.param.driveSpeed"],
+  ["topspeed", "inspect.param.driveSpeed"],
+  ["turnrate", "inspect.param.turnRate"],
+  ["steering", "inspect.param.turnRate"],
+  ["boostthrust", "inspect.param.boostThrust"],
+  ["driftgrip", "inspect.param.driftGrip"],
+  ["mass", "inspect.param.mass"],
+  ["knockback", "inspect.param.knockback"],
+  ["hull", "inspect.param.hull"],
+  ["maxhull", "inspect.param.hull"],
+  ["camerafov", "inspect.param.cameraFov"],
+  ["fov", "inspect.param.cameraFov"],
+  ["mixlevel", "inspect.param.mixLevel"],
+  ["volume", "inspect.param.mixLevel"],
+  ["speed", "inspect.param.speed"],
+  ["runspeed", "inspect.param.runSpeed"],
+  ["movespeed", "inspect.param.moveSpeed"],
+  ["jumpheight", "inspect.param.jumpHeight"],
+  ["acceleration", "inspect.param.acceleration"],
+  ["gravity", "inspect.param.gravity"],
+  ["grip", "inspect.param.grip"],
+  ["brakeforce", "inspect.param.brakeForce"],
+  ["friction", "inspect.param.friction"],
+  ["health", "inspect.param.health"],
+  ["damage", "inspect.param.damage"],
+  ["roughness", "inspect.param.roughness"],
+  ["metalness", "inspect.param.metalness"],
+]);
+
+export function controlLabel(
+  ctx: WorkbenchAppContext, object: ProjectedStageObject,
+  spec: { key: string; label?: string | undefined; labelZh?: string | undefined; labelEn?: string | undefined },
+) {
+  const locale = ctx.settings.getLocale();
+  const zh = locale === "zh-CN";
+  const custom = object.props?.[(zh ? "pm:zh:" : "pm:en:") + spec.key] ?? (zh ? spec.labelZh : spec.labelEn);
+  if (typeof custom === "string" && custom.trim()) return custom.trim();
+  const label = spec.label?.trim() || spec.key;
+  if (zh && /\p{Script=Han}/u.test(label)) return label;
+  const match = (value: string) => commonLabels.get(value.toLowerCase().replace(/[ _-]/g, ""));
+  const key = match(label) ?? (zh || label === spec.key || /\p{Script=Han}/u.test(label) ? match(spec.key) : undefined);
+  return key ? ctx.settings.t(key) : localizeTuningSpecLabel({ key: spec.key, label }, locale);
+}
+
 export function controlsFor(ctx: WorkbenchAppContext, snap: StudioProjectSnapshot, object: ProjectedStageObject) {
   const controls: Control[] = [];
   const session = ctx.creatorSession;
@@ -51,7 +97,7 @@ export function controlsFor(ctx: WorkbenchAppContext, snap: StudioProjectSnapsho
       const kind = prop.group === "transform" || prop.group === "material" || prop.group === "camera"
         ? prop.group : "entity_prop";
       controls.push({
-        target: { kind, entityId: object.objectId }, key: prop.key, label: prop.label ?? prop.key,
+        target: { kind, entityId: object.objectId }, key: prop.key, label: controlLabel(ctx, object, prop),
         min: prop.min ?? Math.min(0, current), max: prop.max ?? Math.max(10, current), step: prop.step ?? 0.1,
         initial: current, current,
       });
@@ -62,7 +108,7 @@ export function controlsFor(ctx: WorkbenchAppContext, snap: StudioProjectSnapsho
     const draft = ctx.state.tuning.draftValues[spec.key] ?? initial;
     controls.push({
       target: { kind: "param", key: spec.key }, key: spec.key,
-      label: localizeTuningSpecLabel(spec, ctx.settings.getLocale()),
+      label: controlLabel(ctx, object, spec),
       min: spec.min, max: spec.max, step: spec.step, initial,
       current: Number(session?.getEffectiveParamValue(spec.key, draft) ?? draft),
       shared: !object.tuningKeys?.length,

@@ -1,30 +1,25 @@
 ---
 name: 3d-asset-pipeline
-description: Choose permitted 3D production methods by camera distance, silhouette, motion and runtime budget.
+description: Choose permitted 3D production methods by silhouette, motion and runtime budget.
 ---
 
-# 3D assets
+Use listed host tools only. Never launch Blender or Python directly or bypass isolation. Respect source limits. For `strict-original` use original geometry and procedural materials. Libraries and cloud require permission and license checks. Preserve originals.
 
-## Sources and capability
+## CLI MCP
 
-Follow the brief's source restrictions. With `strict-original` use offline authored geometry, procedural materials or approved sandbox jobs with that origin. Exclude external libraries and cloud generation. In `platform-licensed` mode check permissions, license and allowed media types before using library or cloud assets. Preserve user-supplied originals.
+Read `pressmake_list_skills` availableTools. Writes require full `pressmake mcp`. Voxa3D and ElevenLabs require Desktop.
 
-Check `pressmake_context` (`action: "blender_capabilities"`) before Blender work. A pending check gives no script permission. Recheck after other work. Use `pressmake_asset` (`action: "run_blender_asset_job"`) only through the host. Never launch host Python or Blender, bypass sandbox limits or request private paths.
+- Probe `blender_capabilities`. Call `run_blender_asset_job` with a new `assets/*.glb` outputPath and a supported recipeId or, only after `os-sandbox-verified`, scriptSource using bpy, bmesh, math and PM_SEED. Host handles hashing and export. List required `Socket_*` nodes in preserveNodes. Set `draco: false` for raw PBR.
+- `optimize_glb_asset` takes inputPath and a new outputPath under assets/. Check committed and assetResult for bytes, triangles, bounds, sockets and Draco coverage.
+- `materialize_art_kit` copies CC0 HDRIs and PBR maps to assets/art-kit/. Optional assetIds include hdri/golden-coast and pbr/asphalt/diff. Use `pressmake_generate_3d_prop` for simple props.
 
-## Choose per asset
+## Desktop
 
-Spend detail where the camera reveals distinctive contours, joints, materials or close interactions. Combine methods as appropriate.
+Probe `pressmake_context` (action `blender_capabilities`). Use listed `pressmake_asset` actions with Desktop schemas.
 
-- **Authored Blender geometry** — `mode: "sandboxed-script"` accepts `scriptSource` with `bpy`, `bmesh`, math and seeded parameters after `os-sandbox-verified`. Define shapes, topology, UVs and material regions. The host handles hashing, export and output checks. Inspect diagnostics and correct the script within the sandbox.
-- **Parametric geometry** — `mode: "parametric-library"` works with `library-only` or `os-sandbox-verified`. Select a fitting supported recipe. `compile_environment_asset` is another option for repeated elements, LODs and colliders.
-- **Voxa3D** — where permitted, use `generate_3d_model` with an original prompt or authorized references. Choose the animation and rig requirements for the actual role.
+- `run_blender_asset_job` supports parametric-library or OS-verified sandboxed-script. Try `compile_environment_asset` for repeated geometry. Inspect via `inspect_glb`. Process actors via `process_3d_actor` (legacy Desktop alias `pressmake_process_3d_actor`).
+- Use authorized references for `generate_3d_model`. Collect via `resume_media` with the same operation ID.
 
-If a capability fails, continue with another permitted method. Report any unmet required method. Queue slow work with `waitSeconds: 0` where supported, continue building, collect via `resume_media` using the same operation ID. Avoid repeated submissions and tight polling.
+## Check
 
-## Adopt and inspect
-
-Keep masters under `art-source/` and runtime assets under `assets/`. Inspect GLBs with `inspect_glb`. For actor derivatives use `process_3d_actor` (legacy `pressmake_process_3d_actor`). Check the returned triangle, texture and byte budgets, scale, pivots, orientation, skin, clips and sockets. Preserve authored material assignments. Keep slot identity, provenance, license and adopted bytes consistent with `src/assets.manifest.json`.
-
-Verify the intended LOD loads offline. Inspect a native gameplay frame at the closest reachable camera and the action most likely to reveal seams, sliding, penetration or a wrong pivot. Compare the same frame after repair, including touch layouts. Use a native pixel crop for fine details.
-
-When the style benefits from reflections, compare a local environment probe or a selectively updated reflection with a simple baked alternative. Keep nearby moving objects and contact shadows consistent with the light direction. Limit probe resolution and update frequency, avoid reflecting the probe surface into itself and compare frame intervals on the target devices. Flat materials and graphic shading can express depth through value separation alone.
+Verify offline LODs, pivots, materials, slot provenance and motion at the closest gameplay camera. For stage selection return `{object3d, camera, box}` from `getObject3D` with a reusable THREE.Box3. Declare inspector.material (procedural or procedural-pbr), inspector.proceduralAudio (declared, active or muted) and inspector.tuningLabels[key] with labelZh and labelEn.

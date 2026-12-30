@@ -2,7 +2,7 @@ import type { WorkbenchAppContext } from "../app-context.js";
 import { StageObjectInspectorPanel, type StageObjectInspectorOptions } from "../session/object-inspector.js";
 import type { ProjectedStageObject } from "../types.js";
 import { button, element } from "./elements.js";
-import { placeInspector } from "./placement.js";
+import { placeInspector, reticleInsets } from "./placement.js";
 import { createView } from "./view.js";
 import styles from "./object-inspector.css" with { type: "bytes" };
 
@@ -176,13 +176,15 @@ export class ObjectInspector extends StageObjectInspectorPanel {
   private readonly position = () => {
     if (!this.view || !this.selected) return;
     const { dom } = this.ctx;
+    this.view.update(this.selected);
     const bounds = this.selected.screenBounds;
     const marker = dom.stageFrameBox.querySelector<HTMLElement>(".oi-marker");
     if (marker) {
-      marker.hidden = !bounds;
-      if (bounds) Object.assign(marker.style, {
-        left: `${bounds.x * 100}%`, top: `${bounds.y * 100}%`,
-        width: `${bounds.w * 100}%`, height: `${bounds.h * 100}%`,
+      const insets = reticleInsets(dom.stageFrame.getBoundingClientRect(), bounds, this.selected.props?.["pm:padded"] === true);
+      marker.hidden = !insets;
+      if (insets) Object.assign(marker.style, {
+        left: `${insets.left}px`, top: `${insets.top}px`,
+        right: `${insets.right}px`, bottom: `${insets.bottom}px`,
       });
     }
     const { root } = this.view;

@@ -1,13 +1,30 @@
+import { randomUUID } from "node:crypto";
+import { rm } from "node:fs/promises";
+import { sha256Hex } from "@pressmake/protocol/node";
 import path from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 import {
   assertLocalNonNetworkRootAsync,
   assertNoSymlinkPath,
+  BLENDER_GLB_OPTIMIZER_VERSION,
+  BLENDER_SUPPORTED_RECIPES,
+  collectGltfSceneNodes,
+  createRestrictedWorkspaceOps,
+  createTempWorkspace,
+  inspectGlbBufferAsync,
+  inspectGlbDracoCoverage,
+  loadOfflineArtKitManifest,
+  materializeArtKitFiles,
+  optimizeGlbZeroBlender,
+  readGlbDocument,
+  workspaceFileIdentity,
   type PlaytestExecutor,
 } from "@pressmake/core";
 import {
   AUDIO_PRESETS,
+  BlenderAssetJobOrderSchema,
+  canRunBlenderJobMode,
   MAX_PIXEL_ART_TARGET_DIMENSION,
   PLAYABLE_AD_MODES,
   PROP_3D_PRESETS,
@@ -67,12 +84,14 @@ const DEFAULT_PROTOCOL_VERSION = "2025-06-18";
 export const PRESSMAKE_MCP_INSTRUCTIONS = [
   "Press Make local studio MCP server: inspect, edit, playtest, roll back, list $skills, process pixel/sprite assets, synthesize procedural WAV audio & 3D .glb props, and export verified games (including MRAID playable ad HTML).",
   "Every mutating tool executes inside an isolated candidate workspace and must pass Press Make's build + dual-viewport playtest gate before committing an immutable CAS revision.",
+  "Only use tools listed by this CLI. Probe blender_capabilities before local jobs. Voxa3D and ElevenLabs require Desktop.",
   "Call pressmake_project_info first to see engineId, current revision, tuning config, design constraints, and asset slots.",
 ].join("\n");
 
 const MCP_EXPORT_DIR = ".pressmake/exports";
 const NON_BLANK = { type: "string", pattern: "\\S" } as const;
 
+const glbPath = { ...NON_BLANK, maxLength: 256, description: "Project-relative GLB under assets/. Use a new path for output." };
 export const PRESSMAKE_MCP_TOOLS: McpToolSpec[] = [
   {
     name: "pressmake_project_info",
@@ -293,6 +312,44 @@ export const PRESSMAKE_MCP_TOOLS: McpToolSpec[] = [
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
   {
+    name: "blender_capabilities",
+    description: "Probe local headless Blender, glTF exporter and OS sandbox. Scripts require os-sandbox-verified.",
+    inputSchema: { type: "object", properties: { verifySandbox: { type: "boolean" } }, additionalProperties: false },
+  },
+  {
+    name: "run_blender_asset_job",
+    description: "Build a PBR GLB with local Blender and verify a new revision. Supply scriptSource or recipeId. Draco defaults to true.",
+    inputSchema: {
+      type: "object", additionalProperties: false, required: ["outputPath"],
+      properties: {
+        outputPath: glbPath,
+        mode: { type: "string", enum: ["sandboxed-script", "parametric-library"] },
+        scriptSource: { ...NON_BLANK, maxLength: 131072, description: "Geometry only. Use bpy, bmesh and math. The host exports the model." },
+        recipeId: { type: "string", enum: [...BLENDER_SUPPORTED_RECIPES] },
+        preserveNodes: { type: "array", minItems: 1, maxItems: 64, items: { ...NON_BLANK, maxLength: 128 } },
+        seed: { type: "integer", minimum: 0, maximum: 1_000_000 },
+        draco: { type: "boolean" },
+      },
+    },
+  },
+  {
+    name: "materialize_art_kit",
+    description: "Copy verified offline kit IDs into assets/art-kit/ and verify a revision. Omit assetIds for all CC0 HDRIs and PBR maps.",
+    inputSchema: {
+      type: "object", additionalProperties: false, properties: {
+        assetIds: { type: "array", minItems: 1, maxItems: 32, items: { ...NON_BLANK, maxLength: 128 } },
+      },
+    },
+  },
+  {
+    name: "optimize_glb_asset",
+    description: "Optimize a self-contained GLB to a new asset, verify geometry, bounds, Draco coverage and commit a verified revision.",
+    inputSchema: {
+      type: "object", additionalProperties: false, required: ["inputPath", "outputPath"],
+      properties: { inputPath: glbPath, outputPath: glbPath, draco: { type: "boolean" } },
+    },
+  },
+  {
     name: "pressmake_generate_3d_prop",
     description:
       "Generate a self-contained procedural low-poly glTF 2.0 binary (.glb) 3D prop and commit a verified revision.",
@@ -350,6 +407,7 @@ export interface McpStudioSession {
   host: StudioHost;
   hasPlaytestRunner?: boolean;
   hasSimulateRunner?: boolean;
+  blenderWorkspace?: () => Promise<string>;
   getSnapshot: () => Promise<StudioProjectSnapshot>;
   close: () => Promise<void>;
 }
@@ -371,6 +429,7 @@ export async function createMcpStudioSession(
       ...(opts?.enginesOptions ? { enginesOptions: opts.enginesOptions } : {}),
       ...(opts?.simulateRunner ? { simulateGame: opts.simulateRunner } : {}),
     });
+  let scratch: Promise<string> | undefined;
   const opened = await host.openProject({ projectDir: checked, autoBootstrapV1: false });
   return {
     workspaceDir: opened.workspaceDir,
@@ -378,7 +437,15 @@ export async function createMcpStudioSession(
     hasPlaytestRunner,
     hasSimulateRunner,
     getSnapshot: () => host.getProjectState(),
-    close: () => host.closeProject(),
+    blenderWorkspace: () => scratch ??= createTempWorkspace("pressmake-cli-blender-"),
+    async close() {
+      try {
+        if (hasCustomHost) await host.closeProject();
+        else await host.close();
+      } finally {
+        if (scratch) await rm(await scratch, { recursive: true, force: true });
+      }
+    },
   };
 }
 
@@ -388,12 +455,179 @@ export interface DispatchMcpStudioToolOptions {
   simulateRunner?: McpSimulateRunner;
 }
 
+const LOCAL_WRITES = new Set(["materialize_art_kit", "run_blender_asset_job", "optimize_glb_asset"]);
+const desktopServices = new Map([
+  ["generate_3d_model", "Voxa3D"], ["generate_voxa3d", "Voxa3D"],
+  ["elevenlabs", "ElevenLabs"], ["generate_sfx", "ElevenLabs"], ["generate_audio", "ElevenLabs"],
+  ["generate_tts", "ElevenLabs"], ["generate_music", "ElevenLabs"], ["generate_sound_effect", "ElevenLabs"],
+]);
+
+function resolveCall(name: string, args: Record<string, unknown>) {
+  // Recognize Desktop actions from shared skills without advertising Desktop wrappers.
+  const { action, ...fields } = args;
+  if (name === "pressmake_context" && action === "blender_capabilities" ||
+      name === "pressmake_asset" && typeof action === "string" && LOCAL_WRITES.has(action)) {
+    return { name: action, args: fields };
+  }
+  const service = name === "pressmake_audio" && (action === "sfx" || action === "music" || action === "tts")
+    ? "ElevenLabs"
+    : name === "pressmake_generate_sfx" ? undefined
+      : desktopServices.get(name === "pressmake_asset" && typeof action === "string" ? action : name.replace(/^pressmake_/, ""));
+  if (service) {
+    const notice = { available: false, requiresDesktopHost: true, service, errorCode: "DESKTOP_HOST_REQUIRED",
+      error: `${service} requires the configured Desktop host. CLI cannot access Desktop credentials.` };
+    return { name, args, notice: { isError: true, content: [{ type: "text" as const, text: JSON.stringify(notice) }] } };
+  }
+  const local = name.replace(/^pressmake_/, "");
+  return { name: LOCAL_WRITES.has(local) || local === "blender_capabilities" ? local : name, args };
+}
+
+async function availableTools(session: McpStudioSession, overrides?: DispatchMcpStudioToolOptions) {
+  const writable = session.hasPlaytestRunner !== false;
+  const executor = writable ? session.host.getBlenderExecutor?.() : undefined;
+  const [blender, kit] = await Promise.all([
+    executor?.probeCapabilities({ verifySandbox: false }).catch(() => null),
+    writable && loadOfflineArtKitManifest().catch(() => null),
+  ]);
+  return PRESSMAKE_MCP_TOOLS.filter(({ name }) => {
+    if (name === "pressmake_playtest") return writable || Boolean(overrides?.playtestRunner);
+    if (name === "pressmake_simulate_game") return session.hasSimulateRunner !== false || Boolean(overrides?.simulateRunner);
+    if (name === "run_blender_asset_job") return blender?.available && blender.gltfExporterAvailable;
+    if (name === "materialize_art_kit") return Boolean(kit);
+    return writable || (!LOCAL_WRITES.has(name) && !["pressmake_write_and_verify", "pressmake_image_process",
+      "pressmake_generate_sfx", "pressmake_generate_3d_prop"].includes(name));
+  });
+}
+
+const assetLimit = 32 * 1024 * 1024;
+
+function assetPath(value: unknown) {
+  const relative = assertSafeRelativePosixPath(String(value));
+  if (!relative.startsWith("assets/") || !/\.glb$/i.test(relative)) {
+    throw new Error("Expected a relative .glb path under assets/");
+  }
+  return relative;
+}
+
+async function inspectAsset(bytes: Buffer, signal: AbortSignal) {
+  const report = await inspectGlbBufferAsync(bytes, {
+    signal, maxFileBytes: assetLimit, strictGeometry: { maxTriangles: 1_000_000, maxVertices: 3_000_000 },
+  });
+  if (!report.valid || !report.selfContained || !report.geometryVerified || !report.triangleCount ||
+      !report.bounds || ![...report.bounds.min, ...report.bounds.max, ...report.bounds.size].every(Number.isFinite)) {
+    throw new Error("Expected self-contained GLB with verified geometry and finite bounds");
+  }
+  const { doc } = readGlbDocument(bytes, assetLimit);
+  const sockets = [...collectGltfSceneNodes(doc).values()].flatMap(({ node, matrix }) =>
+    typeof node.name === "string" && /^socket[_.:-]/i.test(node.name)
+      ? [{ name: node.name, position: matrix.slice(12, 15) }] : []);
+  return { bytes: bytes.length, sha256: sha256Hex(bytes), triangleCount: report.triangleCount,
+    materialCount: report.materialCount, textureCount: report.textureCount, bounds: report.bounds,
+    sockets, draco: inspectGlbDracoCoverage(bytes), warnings: report.warnings };
+}
+
+async function stageLocalAsset(
+  session: McpStudioSession, name: string, args: Record<string, unknown>, dir: string, signal: AbortSignal,
+) {
+  signal.throwIfAborted();
+  const workspace = createRestrictedWorkspaceOps(dir);
+  const limits = { maxFileBytes: assetLimit, signal };
+  if (name === "materialize_art_kit") {
+    const { manifest } = await loadOfflineArtKitManifest({ signal });
+    const assetIds = Array.isArray(args.assetIds) ? args.assetIds.map(String)
+      : manifest.entries.filter(entry => entry.kind !== "model3d" && entry.license === "CC0-1.0").map(entry => entry.id);
+    for (const entry of manifest.entries) {
+      if (!assetIds.includes(entry.id) && !assetIds.includes(entry.relativePath)) continue;
+      const target = "assets/art-kit/" + entry.relativePath;
+      if (await workspaceFileIdentity(workspace.statFile, target) &&
+          sha256Hex(await workspace.readBytes(target, limits)) !== entry.sha256) {
+        throw new Error(`Art kit destination already contains a different asset: ${target}`);
+      }
+    }
+    const { copied, targetSubdir } = await materializeArtKitFiles({ projectDir: dir, assetIds, signal });
+    return { targetSubdir, copied, bytes: copied.reduce((sum, entry) => sum + entry.bytes, 0) };
+  }
+  const outputPath = assetPath(args.outputPath);
+  const draco = args.draco !== false;
+  let bytes: Buffer;
+  let evidence;
+  if (name === "optimize_glb_asset") {
+    const inputPath = assetPath(args.inputPath);
+    if (inputPath === outputPath) throw new Error("Use a new outputPath to preserve the original GLB");
+    const source = await workspace.readBytes(inputPath, limits);
+    const before = await inspectAsset(source, signal);
+    const optimized = await optimizeGlbZeroBlender(source, {
+      draco, requireDraco: draco, skipSimplify: true, textureEncoding: "preserve", signal,
+    });
+    bytes = Buffer.from(optimized.bytes);
+    evidence = { inputPath, originalBytes: before.bytes, originalTriangles: before.triangleCount,
+      optimizerVersion: BLENDER_GLB_OPTIMIZER_VERSION, optimizerWarnings: optimized.warnings };
+  } else {
+    const executor = session.host.getBlenderExecutor();
+    if (!executor || !session.blenderWorkspace) throw new Error("Local Blender executor unavailable");
+    const scriptSource = typeof args.scriptSource === "string" ? args.scriptSource : undefined;
+    if (Boolean(scriptSource) === Boolean(args.recipeId)) throw new Error("Supply exactly one of scriptSource or recipeId");
+    const mode = scriptSource ? "sandboxed-script" : "parametric-library";
+    if (args.mode && args.mode !== mode) throw new Error("Blender mode does not match the supplied source");
+    const order = BlenderAssetJobOrderSchema.parse({
+      jobId: randomUUID(), slotId: "model", mode, seed: args.seed ?? 0, originMode: "strict-original",
+      ...(scriptSource ? { scriptSourceSha256: sha256Hex(Buffer.from(scriptSource)) } : { recipeId: args.recipeId }),
+      preserveNodes: args.preserveNodes, offlineOnly: true, wallClockLimitSec: 120, maxOutputBytes: assetLimit,
+    });
+    const workspaceDir = await session.blenderWorkspace();
+    const receipt = await executor.runAssetJob(order, {
+      workspaceDir, outputRelDir: "assets/" + order.jobId, signal, ...(scriptSource ? { scriptSource } : {}),
+    });
+    if (receipt.status !== "completed") {
+      throw new Error([receipt.status, receipt.errorCode, receipt.errorMessage].filter(Boolean).join(" / "));
+    }
+    const lod = receipt.lodEntries.find(entry => entry.glbRelPath.endsWith("_lod0.glb"));
+    const selected = draco ? lod?.glbRelPath : receipt.rawGlbRelPath;
+    if (!selected) throw new Error("Blender did not produce the requested GLB");
+    bytes = await createRestrictedWorkspaceOps(workspaceDir).readBytes(selected, limits);
+    if (draco && sha256Hex(bytes) !== lod?.glbSha256Hex) throw new Error("Blender GLB hash mismatch");
+    evidence = { jobKey: receipt.jobKey, blenderVersion: receipt.blenderVersion, sandboxMode: receipt.sandboxMode,
+      optimizerVersion: receipt.optimizerVersion, scriptSourceSha256: order.scriptSourceSha256,
+      preservedNodes: receipt.validation.preservedNodeNames, jobWarnings: receipt.warnings };
+  }
+  const result = await inspectAsset(bytes, signal);
+  if (draco && !result.draco.fullCoverage) throw new Error("Incomplete Draco compression");
+  await workspace.writeBytes(outputPath, bytes, { ...limits, expectedBaseHash: null });
+  return { outputPath, ...result, ...evidence };
+}
+
+async function writeLocalAsset(
+  session: McpStudioSession, snap: StudioProjectSnapshot, name: string,
+  args: Record<string, unknown>, signal?: AbortSignal,
+) {
+  // Share the Studio asset transaction. Only the staged runtime bytes may enter
+  // a verified revision. The generic binary writer is internal to StudioHost.
+  const { runVerifiedAssetWriteOp } = await import("../../packages/studio-host/dist/host/asset-ops.js");
+  const summary = name === "materialize_art_kit" ? "Import offline art kit assets"
+    : name === "optimize_glb_asset" ? "Optimize local GLB" : "Build local Blender model";
+  const host: Parameters<typeof runVerifiedAssetWriteOp>[0] = session.host["opsCtx"];
+  // CLI asset commits require dual-viewport evidence even for a single visual file.
+  return runVerifiedAssetWriteOp({
+    ...host,
+    runOrchestratedTurn: params => host.runOrchestratedTurn({ ...params, verificationTrack: "full_gate" }),
+  }, {
+    turnToken: randomUUID(), projectId: snap.project.projectId, projectSessionId: snap.projectSessionId,
+    expectedRevision: snap.pointers.previewRev ?? 0, expectedCasVersion: snap.pointers.casVersion,
+  }, summary, (dir, abort) =>
+    stageLocalAsset(session, name, args, dir, signal ? AbortSignal.any([signal, abort]) : abort));
+}
+
 export async function dispatchMcpStudioTool(
   session: McpStudioSession,
   name: string,
   args: Record<string, unknown>,
   signalOrOpts?: AbortSignal | DispatchMcpStudioToolOptions,
 ): Promise<McpToolCallResult> {
+  if (isRecord(args)) {
+    const call = resolveCall(name, args);
+    if (call.notice) return call.notice;
+    ({ name, args } = call);
+  }
   const tool = PRESSMAKE_MCP_TOOLS.find(candidate => candidate.name === name);
   if (!tool || !isRecord(args) || !matchesToolSchema(args, tool.inputSchema)) {
     const error = tool ? "Invalid tool arguments" : `Unknown Press Make MCP tool: ${name}`;
@@ -426,6 +660,29 @@ async function dispatchValidatedTool(
   });
 
   switch (name) {
+    case "blender_capabilities": {
+      const executor = session.host.getBlenderExecutor?.();
+      if (!executor) return reply(true, { available: false, headless: false, reason: "Local Blender disabled by host" });
+      const report = await executor.probeCapabilities({ verifySandbox: args.verifySandbox !== false, ...(signal ? { signal } : {}) });
+      return reply(true, { ...report, headless: report.available && report.gltfExporterAvailable,
+        canRunScripts: canRunBlenderJobMode(report, "sandboxed-script"), canCommit: session.hasPlaytestRunner !== false });
+    }
+    case "materialize_art_kit":
+    case "run_blender_asset_job":
+    case "optimize_glb_asset": {
+      if (session.hasPlaytestRunner === false) {
+        return reply(false, { errorCode: PLAYTEST_RUNNER_UNAVAILABLE_CODE, error: PLAYTEST_UNAVAILABLE_MESSAGE });
+      }
+      try {
+        const result = await writeLocalAsset(session, snap, name, args, signal);
+        if (!result.committed) return reply(false, result);
+        return reply(true, { committed: true, revision: result.revision?.revision, artifactDigestHex: result.artifact?.artifactDigestHex,
+          verification: result.evidence?.verificationLevel, verificationTrack: result.verificationTrack,
+          needsFullShipCheck: result.needsFullShipCheck, assetResult: result.assetResult });
+      } catch (error) {
+        return reply(false, { error: error instanceof Error ? error.message : String(error) });
+      }
+    }
     case "pressmake_project_info":
       return reply(true, {
         project: snap.project,
@@ -637,9 +894,15 @@ async function dispatchValidatedTool(
 
     case "pressmake_list_skills": {
       const res = await session.host.listProjectSkills(scope);
+      const tools = (await availableTools(session, dispatchOpts)).map(tool => tool.name);
       return reply(true, {
         count: res.skills.length,
-        skills: res.skills.map(({ content: _omitContent, body: _omitBody, ...meta }) => meta),
+        host: "cli", availableTools: tools,
+        desktopOnly: ["Voxa3D", "ElevenLabs"].map(service => ({ service, requiresDesktopHost: true })),
+        skills: res.skills.map(({ content: _omitContent, body: _omitBody, bodyPreview, ...meta }) => {
+          const mentioned = bodyPreview?.match(/\bpressmake_[a-z0-9_]+\b/g) ?? [];
+          return mentioned.some(tool => !tools.includes(tool)) ? meta : { ...meta, bodyPreview };
+        }),
       });
     }
 
@@ -780,11 +1043,14 @@ export function servePressMakeMcpStdio(params: {
       case "ping":
         return send({ id, result: {} });
       case "tools/list":
-        return send({ id, result: { tools: PRESSMAKE_MCP_TOOLS } });
+        return send({ id, result: { tools: await availableTools(params.session, params) } });
       case "tools/call": {
-        const tool = PRESSMAKE_MCP_TOOLS.find(({ name }) => name === rawParams.name);
-        const args = Object.hasOwn(rawParams, "arguments") ? rawParams.arguments : {};
-        if (!tool || !isRecord(args) || !matchesToolSchema(args, tool.inputSchema)) {
+        const input = Object.hasOwn(rawParams, "arguments") ? rawParams.arguments : {};
+        if (typeof rawParams.name !== "string" || !isRecord(input)) return error(id, -32602, "Invalid params");
+        const { name, args, notice } = resolveCall(rawParams.name, input);
+        if (notice) return send({ id, result: notice });
+        const tool = PRESSMAKE_MCP_TOOLS.find(tool => tool.name === name);
+        if (!tool || !matchesToolSchema(args, tool.inputSchema)) {
           return error(id, -32602, "Invalid params: unknown tool or invalid tool arguments");
         }
         let result: McpToolCallResult;
