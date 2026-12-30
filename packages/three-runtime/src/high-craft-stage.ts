@@ -56,9 +56,9 @@ function bakeSky(pmrem: THREE.PMREMGenerator, mood: ArtKitMood) {
       uniform vec3 zenith, horizon, sun, tint;
       void main() {
         vec3 d = normalize(ray);
-        float glare = max(0., dot(d, sun));
+        float glare = dot(d, sun);
         vec3 sky = mix(horizon, zenith, pow(max(0., d.y), .45));
-        sky += tint * (.27 * pow(glare, 24.) + 6. * smoothstep(.9996, .9999, glare));
+        sky += tint * (.27 * pow(max(0., glare), 24.) + 6. * smoothstep(.9996, .9999, glare));
         gl_FragColor = vec4(mix(zenith * .12, sky, smoothstep(-.12, .015, d.y)), 1.);
       }`,
   }));
@@ -215,7 +215,7 @@ export function createWetSlickMaterial(options: WetSlickOptions = {}): THREE.Mes
       float edge = .62 - length(bank * vec2(.87, 1.22)) + .95 * (film - .5);
       float feather = max(.055, fwidth(edge));
       float border = max(abs(uvWet.x), abs(uvWet.y));
-      diffuseColor.a *= smoothstep(0., feather, edge) * (1. - smoothstep(.82, 1., border));
+      diffuseColor.a *= smoothstep(0., 1., edge / feather) * (1. - smoothstep(.82, 1., border));
       if (diffuseColor.a < .002) discard;
     `).replace("#include <roughnessmap_fragment>", `
       #include <roughnessmap_fragment>
@@ -226,7 +226,7 @@ export function createWetSlickMaterial(options: WetSlickOptions = {}): THREE.Mes
         material.iridescenceThickness = 180. + 640. * film;
       #endif
     `).replace("#include <opaque_fragment>", `
-      float grazing = pow(1. - clamp(dot(normal, geometryViewDir), 0., 1.), 5.);
+      float grazing = pow(clamp(1. - dot(normal, geometryViewDir), 0., 1.), 5.);
       outgoingLight += slickSky * (.02 + .98 * grazing) * .26;
       #include <opaque_fragment>
     `);

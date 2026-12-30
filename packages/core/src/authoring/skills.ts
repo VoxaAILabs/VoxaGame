@@ -30,6 +30,7 @@ export function selectAuthoringSkills(input: {
   engineId: StudioEngineId;
   skeletonId: string;
   hasDesignFile?: boolean;
+  recoverV0312Skills?: boolean;
   archetypeId?: string;
   skills: readonly string[];
   turn: "create" | "edit" | "repair";
@@ -47,8 +48,9 @@ export function selectAuthoringSkills(input: {
   });
   if (route.engineId !== input.engineId) throw new Error("Skeleton does not match the requested engine");
   const selected = skillSlugs.flatMap(id => {
-    const skill = byId.get(id);
-    if (!skill || (skill.scope === "engine" && id !== ENGINE_CORE_SKILL[input.engineId])) return [];
+    const entry = byId.get(id);
+    if (!entry || (entry.scope === "engine" && id !== ENGINE_CORE_SKILL[input.engineId])) return [];
+    const skill = input.recoverV0312Skills && entry.v0312 ? { ...entry, ...entry.v0312 } : entry;
     return !skill.disableModelInvocation || explicit.includes(id) ? [skill] : [];
   });
   const summaries = automaticBriefs(selected, explicit, input.turn, new Set());

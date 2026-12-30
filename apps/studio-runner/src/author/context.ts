@@ -29,16 +29,19 @@ const previousVersions = ["cloud-play-direction", "cloud-v0.3.5", "cloud-v0.3.4"
 export function defaultComposeContext(input: Parameters<ComposeContext>[0], pinned?: string) {
   const current = compose(input);
   if (pinned && pinned !== current.policyDigest) {
+    // v0.3.12 used the current host with the same 3D skills as the older hosts.
+    const priorSkills = compose(input, "cloud-v0.3.12");
+    if (priorSkills.policyDigest === pinned) return priorSkills;
     if (input.edit === null && input.hasDesignFile !== false) {
       for (const previousHost of previousCreateHosts) {
-        const previous = compose(input, undefined, previousHost);
+        const previous = compose(input, "cloud-v0.3.12", previousHost);
         if (previous.policyDigest === pinned) return previous;
       }
     }
     // The first compact prompt also ran on roots without a design. Preserve
     // both its create and repair bytes, including the combined fingerprint.
     if (input.hasDesignFile === false || input.edit === null) {
-      const previous = compose({ ...input, hasDesignFile: true }, undefined, compactCreateHost);
+      const previous = compose({ ...input, hasDesignFile: true }, "cloud-v0.3.12", compactCreateHost);
       if (previous.policyDigest === pinned) return previous;
     }
     // v0.3.5 and v0.3.4 share the old host, but only v0.3.5 has rule guidance.
@@ -52,7 +55,8 @@ export function defaultComposeContext(input: Parameters<ComposeContext>[0], pinn
   return current;
 }
 
-function compose(input: Parameters<ComposeContext>[0], version?: typeof previousVersions[number], initialCreate = createHost) {
+function compose(input: Parameters<ComposeContext>[0], recovery?: typeof previousVersions[number] | "cloud-v0.3.12", initialCreate = createHost) {
+  const version = recovery === "cloud-v0.3.12" ? undefined : recovery;
   const oldHost = version === "cloud-play-direction" ? previousWithDirection : version ? previousHost : undefined;
   const sourceOnly = !version && input.hasDesignFile === false;
   const fresh = input.edit === null && !input.remix && (!input.skeleton || input.skeleton === "blank");
@@ -73,7 +77,7 @@ function compose(input: Parameters<ComposeContext>[0], version?: typeof previous
     maxTokens: 64_000,
   };
   const forPhase = (phase: NonNullable<AuthorContextInput["phase"]>) =>
-    composeAuthorContext({ ...common, phase, availableMedia: phase === "repair" ? [] : availableMedia }, "cloud", version);
+    composeAuthorContext({ ...common, phase, availableMedia: phase === "repair" ? [] : availableMedia }, "cloud", recovery);
   // Pin both legal phases up front. A compiler repair changes the prompt but
   // must not let a reclaimed job silently switch its policy or deployed routes.
   const initial = forPhase(input.edit === null ? "create" : "edit");
@@ -84,7 +88,7 @@ function compose(input: Parameters<ComposeContext>[0], version?: typeof previous
   const current = input.decisions?.length ? composeAuthorContext({
     ...common, phase: input.phase, edit: [...edits, ...input.decisions],
     availableMedia: input.phase === "repair" ? [] : availableMedia,
-  }, "cloud", version) : input.phase === "repair" ? repair : initial;
+  }, "cloud", recovery) : input.phase === "repair" ? repair : initial;
   // Add the shared rule instructions once. Keep the host policy stable for
   // outstanding author leases. The request digest binds the actual prompt.
   const guidance = !sourceOnly && version !== "cloud-v0.3.4" ? [

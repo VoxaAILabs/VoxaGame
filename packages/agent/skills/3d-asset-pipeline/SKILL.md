@@ -7,7 +7,7 @@ Use listed host tools only. Never launch Blender or Python directly or bypass is
 
 ## CLI MCP
 
-Read `pressmake_list_skills` availableTools. Writes require full `pressmake mcp`. Voxa3D and ElevenLabs require Desktop.
+Check the server's `tools/list` response. Writes require full `pressmake mcp`. Voxa3D and ElevenLabs require Desktop.
 
 - Probe `blender_capabilities`. Call `run_blender_asset_job` with a new `assets/*.glb` outputPath and a supported recipeId or, only after `os-sandbox-verified`, scriptSource using bpy, bmesh, math and PM_SEED. Host handles hashing and export. List required `Socket_*` nodes in preserveNodes. Set `draco: false` for raw PBR.
 - `optimize_glb_asset` takes inputPath and a new outputPath under assets/. Check committed and assetResult for bytes, triangles, bounds, sockets and Draco coverage.
