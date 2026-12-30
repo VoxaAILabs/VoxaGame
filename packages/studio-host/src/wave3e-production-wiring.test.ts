@@ -2338,6 +2338,9 @@ describe("Production receipt and asset regressions", () => {
 
     // 2. Explicit custom turnDeadlineMs still triggers budget stop cleanly with structured TIME_BUDGET_EXHAUSTED (not CANCELLED)
     const dir = await mkdtemp(path.join(os.tmpdir(), "w35-explicit-limit-"));
+    const partial = "// partial-before-explicit-limit\n";
+    const written = deferred();
+    let turnSignal: AbortSignal | undefined;
     const host = new StudioHost({
       playtest: makePassingPlaytest(),
       blenderExecutor: null,
@@ -2346,7 +2349,9 @@ describe("Production receipt and asset regressions", () => {
         return {
           ...base,
           async run(req) {
-            await writeFile(path.join(req.workspaceDir, "src/main.ts"), "// partial-before-explicit-limit\n", "utf8");
+            await writeFile(path.join(req.workspaceDir, "src/main.ts"), partial, "utf8");
+            turnSignal = req.signal;
+            written.release();
             return new Promise((resolve) => {
               const finishAborted = () => {
                 void base.exportSnapshot().then((snapshot) =>
@@ -2383,7 +2388,10 @@ describe("Production receipt and asset regressions", () => {
         skeletonId: "blank",
         autoBootstrapV1: false,
       });
-      const turnRes = await host.submitAgentTurn(
+      // The deadline also covers the live watcher's initial filesystem scan.
+      // Advance it only once the agent has actually written resumable bytes.
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const turn = host.submitAgentTurn(
         {
           projectId: project.project.projectId,
           projectSessionId: project.projectSessionId,
@@ -2395,10 +2403,18 @@ describe("Production receipt and asset regressions", () => {
         },
         { turnDeadlineMs: 40 },
       );
+      await Promise.race([written.wait, turn]);
+      vi.advanceTimersByTime(39);
+      expect(turnSignal?.aborted).toBe(false);
+      vi.advanceTimersByTime(1);
+      expect(turnSignal?.aborted).toBe(true);
+      const turnRes = await turn;
       expect(turnRes.committed).toBe(false);
       expect(turnRes.errorCode).toBe("TIME_BUDGET_EXHAUSTED");
       expect(turnRes.errorMessage).toContain("Creation deadline exceeded");
       expect(turnRes.resumableCandidate?.candidateSourceRev).toMatch(/^[0-9a-f]{64}$/);
+      const store = new LocalCasStore(path.join(dir, ".pressmake", "cas"));
+      expect(await store.readSourceFile(turnRes.resumableCandidate!.candidateSourceRev, "src/main.ts")).toBe(partial);
       const receipt = await loadCreationJobReceipt(dir);
       expect(receipt?.stage).toBe("stopped_with_gaps");
       expect(receipt?.unmetRequirements).toContain("Time budget reached");
@@ -2407,6 +2423,7 @@ describe("Production receipt and asset regressions", () => {
         outcome: "budget_exhausted",
       });
     } finally {
+      vi.useRealTimers();
       await host.close();
       await rm(dir, { recursive: true, force: true });
     }
