@@ -101,7 +101,7 @@ import { createDeterministicStudioSession } from "../project-lifecycle.js";
 import type { ActiveCreationJobEntry, OpenProjectSession, StudioHostOpsContext } from "./types.js";
 import { artifactSceneAudit } from "./turn-helpers/surface-feedback.js";
 import { confirmAuthorRun, parseReviewFailureNote } from "./turn-helpers/creation-metering.js";
-import { hasRegisteredVisualCritic } from "./turn-helpers/agent-turn.js";
+import { hasRegisteredVisualCritic } from "./project-visual-critic.js";
 import { evaluateExplicitFrameRateGaps } from "./turn-helpers/refinement-decision.js";
 
 const SLOT_ADOPTIONS_REL_PATH = "assets/slot-adoptions.json";
