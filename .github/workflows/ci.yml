@@ -54,12 +54,12 @@ jobs:
       browser_shards: ${{ steps.matrix.outputs.browser_shards }}
     steps:
       - name: Checkout repository history for diff planning
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           fetch-depth: 0
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: "22.23.3"
 
@@ -91,15 +91,15 @@ jobs:
         include: ${{ fromJSON(needs.plan.outputs.shared_builds) }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v5
         with:
           version: 10.33.0
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: "22.23.3"
           architecture: ${{ runner.arch == 'ARM64' && 'arm64' || 'x64' }}
@@ -117,7 +117,7 @@ jobs:
           node -e "const fs = require('node:fs'); fs.writeFileSync('dist.sha256', require('node:crypto').createHash('sha256').update(fs.readFileSync('dist.tgz')).digest('hex'))"
 
       - name: Publish this run's platform outputs
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: &build-name dist-${{ github.sha }}-${{ runner.os }}-${{ runner.arch }}-node22.23.3-pnpm10.33.0-${{ hashFiles('pnpm-lock.yaml') }}
           path: |
@@ -143,15 +143,15 @@ jobs:
         include: ${{ fromJSON(needs.plan.outputs.unit_shards) }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v5
         with:
           version: 10.33.0
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: "22.23.3"
           architecture: ${{ runner.arch == 'ARM64' && 'arm64' || 'x64' }}
@@ -168,7 +168,7 @@ jobs:
       - &download-build
         name: Download matching platform outputs
         if: contains(fromJSON(needs.plan.outputs.shared_labels), matrix.label)
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: *build-name
 
@@ -201,7 +201,7 @@ jobs:
 
       - name: Cache matching Chromium for Worker Bridge
         if: runner.os == 'macOS' || (runner.os == 'Windows' && runner.arch == 'X64')
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ${{ runner.temp }}/worker-chromium
           key: chromium-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
@@ -307,11 +307,11 @@ jobs:
       BLENDER_DMG: blender-5.3.0-macos-arm64.dmg
       BLENDER_SHA256: 2d802b54766741e612cead50b03ebbc8eb64dadc71eda932573d256b8a784720
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v5
         with:
           version: 10.33.0
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: "22.23.3"
           architecture: arm64
@@ -320,7 +320,7 @@ jobs:
       - *build-local
       - *download-build
       - *restore-build
-      - uses: actions/cache@v4
+      - uses: actions/cache@v5
         with:
           path: ${{ runner.temp }}/${{ env.BLENDER_DMG }}
           key: blender-${{ env.BLENDER_SHA256 }}
@@ -394,15 +394,15 @@ jobs:
         include: ${{ fromJSON(needs.plan.outputs.browser_shards) }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v5
         with:
           version: 10.33.0
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: "22.23.3"
           architecture: ${{ runner.arch == 'ARM64' && 'arm64' || 'x64' }}
@@ -413,7 +413,7 @@ jobs:
 
       - name: Cache full macOS Chromium for browser gates
         if: runner.os == 'macOS'
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ~/Library/Caches/ms-playwright
           key: browser-gates-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
@@ -486,17 +486,17 @@ jobs:
       verified_smoke_passed: ${{ steps.record-candidate.outputs.verified_smoke_passed }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v5
         with:
           version: 10.33.0
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: "22.23.3"
           architecture: ${{ runner.arch == 'ARM64' && 'arm64' || 'x64' }}
@@ -506,7 +506,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Download matching platform outputs
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: *build-name
 
@@ -633,20 +633,20 @@ jobs:
               needs.plan.outputs.platforms) }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           persist-credentials: false
 
       - name: Setup Node.js 22 (PR gate summary)
         if: github.event_name == 'pull_request'
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: "22.23.3"
 
       - name: Download Windows x64 shared build for digest verification
         id: download-pr-build
         if: github.event_name == 'pull_request' && needs.shared-build.result == 'success'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: dist-${{ github.sha }}-Windows-X64-node22.23.3-pnpm10.33.0-${{ hashFiles('pnpm-lock.yaml') }}
           path: pr-shared-build-check
@@ -683,13 +683,13 @@ jobs:
 
       - name: Setup pnpm
         if: github.event_name != 'pull_request'
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v5
         with:
           version: 10.33.0
 
       - name: Setup Node.js 22
         if: github.event_name != 'pull_request'
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: "22.23.3"
           architecture: ${{ runner.arch == 'ARM64' && 'arm64' || 'x64' }}
@@ -701,7 +701,7 @@ jobs:
 
       - name: Download matching platform outputs
         if: github.event_name != 'pull_request' && contains(fromJSON(needs.plan.outputs.shared_labels), matrix.label)
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: *build-name
 
