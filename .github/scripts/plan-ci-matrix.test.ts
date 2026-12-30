@@ -201,7 +201,7 @@ describe("plan-ci-matrix", () => {
       planCiMatrix({ eventName: "push", ref: "refs/tags/v1" }),
       planCiMatrix({ eventName: "workflow_dispatch", inputs: { full_ci: true } }),
     ]) expect(selected(plan)).toBe(true);
-    expect(tools).toContain("actions/cache@v4");
+    expect(tools).toContain("actions/cache@v5");
     expect(tools).toMatch(/BLENDER_SHA256: [0-9a-f]{64}\s/);
     expect(tools).toContain("shasum -a 256 -c -");
     expect(tools).toContain('cap.sandboxMode === "os-sandbox-verified"');
