@@ -380,7 +380,10 @@ jobs:
       host_3: ${{ matrix.hostPart == 3 && steps.shard.outcome || '' }}
       host_4: ${{ matrix.hostPart == 4 && steps.shard.outcome || '' }}
       isolated: ${{ matrix.hostPart == 2 && steps.isolated.outcome || '' }}
-      playtest: ${{ matrix.shard == 'playtest-core' && matrix.label == 'Windows x64' && steps.shard.outcome || '' }}
+      playtest_1: ${{ matrix.shard == 'playtest-core' && matrix.label == 'Windows x64' && matrix.playtestPart == 1 && steps.shard.outcome || '' }}
+      playtest_2: ${{ matrix.shard == 'playtest-core' && matrix.label == 'Windows x64' && matrix.playtestPart == 2 && steps.shard.outcome || '' }}
+      playtest_3: ${{ matrix.shard == 'playtest-core' && matrix.label == 'Windows x64' && matrix.playtestPart == 3 && steps.shard.outcome || '' }}
+      playtest_4: ${{ matrix.shard == 'playtest-core' && matrix.label == 'Windows x64' && matrix.playtestPart == 4 && steps.shard.outcome || '' }}
       workbench: ${{ matrix.shard == 'workbench-cli' && matrix.label == 'Windows x64' && steps.shard.outcome || '' }}
       templates: ${{ matrix.shard == 'host-templates' && steps.shard.outcome || '' }}
       e2e: ${{ matrix.shard == 'host-e2e' && steps.shard.outcome || '' }}
@@ -444,7 +447,13 @@ jobs:
         env:
           PRESSMAKE_WAVE3E: portable
           PRESSMAKE_HOST_CORE_SHARD_GROUPS: ${{ matrix.hostPart && '1' || '' }}
-        run: pnpm run ${{ matrix.script }} ${{ matrix.shard == 'host-core' && '--exclude packages/studio-host/src/studio-host.test.ts' || '' }} ${{ matrix.hostPart && format('--shard={0}/{1}', matrix.hostPart, matrix.hostParts) || '' }} ${{ runner.os == 'macOS' && (matrix.shard == 'workbench-cli' || matrix.shard == 'playtest-core') && '--no-file-parallelism' || '' }}
+          PRESSMAKE_PLAYTEST_CORE_SHARD_GROUPS: ${{ matrix.playtestPart && '1' || '' }}
+        run: >-
+          pnpm run ${{ matrix.script }}
+          ${{ matrix.playtestPart && format('--shard={0}/{1}', matrix.playtestPart, matrix.playtestParts) || '' }}
+          ${{ matrix.shard == 'host-core' && '--exclude packages/studio-host/src/studio-host.test.ts' || '' }}
+          ${{ matrix.hostPart && format('--shard={0}/{1}', matrix.hostPart, matrix.hostParts) || '' }}
+          ${{ runner.os == 'macOS' && (matrix.shard == 'workbench-cli' || matrix.shard == 'playtest-core') && '--no-file-parallelism' || '' }}
 
       - name: Isolate the real dual-viewport bootstrap, tuning and export cycle
         id: isolated

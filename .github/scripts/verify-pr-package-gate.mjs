@@ -10,7 +10,8 @@ const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
 // demonstrate that every physical shard and the isolated test actually ran.
 const REQUIRED_BROWSER_RESULTS = [
   "host_1", "host_2", "host_3", "host_4", "isolated",
-  "playtest", "workbench", "templates", "e2e", "mobile",
+  "playtest_1", "playtest_2", "playtest_3", "playtest_4",
+  "workbench", "templates", "e2e", "mobile",
 ];
 
 export function sha256File(filePath) {

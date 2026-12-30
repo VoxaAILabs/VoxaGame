@@ -5,6 +5,11 @@ import {
   HOST_CORE_ISOLATED_SHARD_INDEX,
   HOST_CORE_SHARD_COUNT,
 } from "./host-ci-groups.mjs";
+import {
+  PLAYTEST_CORE_SHARD_COUNT,
+  PLAYTEST_MOBILE_SHELL_TEST_FILE,
+  isPlaytestPilotTest,
+} from "./playtest-ci-groups.mjs";
 
 export const PLATFORM_LINUX_X64 = Object.freeze({
   label: "Linux x64",
@@ -55,22 +60,6 @@ export const PR_CORE_SHARD_DEFS = Object.freeze([
 export const ALL_SHARD_DEFS = Object.freeze([
   ...PR_CORE_SHARD_DEFS,
   ...HEAVY_EVAL_SHARDS,
-]);
-
-const PLAYTEST_MOBILE_SHELL_TEST_FILE = "packages/playtest/src/cloud-mobile-play-shell.test.ts";
-
-const PLAYTEST_PILOT_TEST_FILES = new Set([
-  "packages/playtest/src/original-3d-pilots.test.ts",
-  "packages/playtest/src/local-rule-puzzle-playable.test.ts",
-  "packages/playtest/src/starter-art-recipe-playable.test.ts",
-  "packages/playtest/src/harbor-post-playable.test.ts",
-  "packages/playtest/src/original-stage-second-sentence.test.ts",
-  "packages/playtest/src/f1-gates.browser.test.ts",
-  "packages/playtest/src/creator-chat-boundary.browser.test.ts",
-  "packages/playtest/src/f1-actor.browser.test.ts",
-  "packages/playtest/src/f1-audio.browser.test.ts",
-  "packages/playtest/src/f1-first-playable.browser.test.ts",
-  "packages/playtest/src/creator-chat-display.browser.test.ts",
 ]);
 
 const HEAVY_EVAL_TEST_FILES = new Set([
@@ -255,7 +244,7 @@ export function classifyChangedFile(rawPath) {
     if (file === PLAYTEST_MOBILE_SHELL_TEST_FILE) {
       return { tier: "targeted", shards: ["mobile-shell"], triggersPackageSmoke: false, reason: `playtest mobile shell spec (${file})` };
     }
-    if (PLAYTEST_PILOT_TEST_FILES.has(file)) {
+    if (isPlaytestPilotTest(file)) {
       return { tier: "targeted", shards: [], triggersPackageSmoke: false, reason: `heavy playtest pilot spec (deferred to release/nightly: ${file})` };
     }
     return { tier: "targeted", shards: ["playtest-core"], triggersPackageSmoke: false, reason: `playtest core (${file})` };
@@ -289,7 +278,8 @@ export function classifyChangedFile(rawPath) {
  * @typedef {{ label: string, os: string, platform: string, shard: string, script: string }} BrowserShard
  * @param {BrowserShard[]} browserShards
  * @returns {Array<BrowserShard & {
- *   hostPart: number | null, hostParts: number | null, displayName: string, runIsolatedStudioHost: boolean
+ *   hostPart: number | null, hostParts: number | null, playtestPart?: number, playtestParts?: number,
+ *   displayName: string, runIsolatedStudioHost: boolean
  * }>}
  */
 export function expandPhysicalBrowserShards(browserShards) {
@@ -306,15 +296,23 @@ export function expandPhysicalBrowserShards(browserShards) {
         };
       });
     }
-    return [
-      {
-        ...entry,
-        hostPart: null,
-        hostParts: null,
-        displayName: `${entry.label} · ${entry.shard}`,
-        runIsolatedStudioHost: entry.shard === "host-core",
-      },
-    ];
+    const whole = {
+      ...entry,
+      hostPart: null,
+      hostParts: null,
+      displayName: `${entry.label} · ${entry.shard}`,
+      runIsolatedStudioHost: entry.shard === "host-core",
+    };
+    if (entry.shard === "playtest-core" &&
+        (entry.label === PLATFORM_WINDOWS_X64.label || entry.label === PLATFORM_LINUX_X64.label)) {
+      return Array.from({ length: PLAYTEST_CORE_SHARD_COUNT }, (_, idx) => ({
+        ...whole,
+        playtestPart: idx + 1,
+        playtestParts: PLAYTEST_CORE_SHARD_COUNT,
+        displayName: `${whole.displayName} (${idx + 1}/${PLAYTEST_CORE_SHARD_COUNT})`,
+      }));
+    }
+    return [whole];
   });
 }
 
