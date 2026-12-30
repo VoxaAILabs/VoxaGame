@@ -16,6 +16,7 @@ import { createSlotAdoptionController } from "./slot-adoption/index.js";
 import { SingleStageController } from "./stage-controller.js";
 import { createViewportProjectionSync } from "./stage/viewport-projection.js";
 import { StageClipRecorder, type StageClip, type StageClipFrameSessionAdapter } from "./stage-recorder.js";
+import type { StageRecordingAudio } from "./stage-recording-audio.js";
 import { StageAnnotatorController, type AnnotatorTool } from "./stage-annotator.js";
 import { createStagePointEditController } from "./stage-point-edit.js";
 import { SceneInspectorController, type SceneInspectSnapshot } from "./scene-inspector.js";
@@ -406,7 +407,9 @@ interface DeferredMountRequest extends PreviewMountOptions {
 }
 
 interface ActiveStageRecording {
-  recorder: StageClipRecorder;
+  recorder: StageClipRecorder | null;
+  audio: StageRecordingAudio | null;
+  preview: PreviewSessionInfo;
   projectId: string;
   projectSessionId: string;
   projectName: string;
@@ -421,6 +424,7 @@ type PreviewStageContext = Pick<WorkbenchAppContext,
 
 export function createPreviewStage(context: PreviewStageContext) {
   const { dom, desktop, stage, shell, state } = context;
+  stage.bridge.setRecordingAudioEpochSource(() => stage.getMountGeneration());
 
   const {
     shell: shellState,
@@ -1284,6 +1288,7 @@ export function createPreviewStage(context: PreviewStageContext) {
   }
 
   function resetWave3Tools(): void {
+    cancelStageRecording();
     localState.pendingReselectEntityId = null;
     pauseWave3ForInactiveTab();
     slotAdoption.resetForProjectChange();
@@ -3997,25 +4002,28 @@ export function createPreviewStage(context: PreviewStageContext) {
 
   function isCurrentRecording(recording: ActiveStageRecording): boolean {
     return stageRecording === recording && shellState.activeTab === "game" && !projectState.projectSwitching &&
-      projectState.snapshot?.projectSessionId === recording.projectSessionId;
+      projectState.snapshot?.projectSessionId === recording.projectSessionId && stage.getCurrentPreview() === recording.preview;
   }
 
   function cancelStageRecording(): void {
     if (!stageRecording) return;
-    const { recorder } = stageRecording;
+    const { recorder, audio } = stageRecording;
     stageRecording = null;
-    recorder.cancel();
+    window.removeEventListener("pagehide", cancelStageRecording);
+    audio?.cancel();
+    recorder?.cancel();
     localState.stageRecordingSec = 0;
     shell.updateStatusChrome();
   }
 
   function finalizeStageRecording(recording: ActiveStageRecording): Promise<void> {
     if (recording.finalizing) return recording.finalizing;
-    if (!isCurrentRecording(recording)) return Promise.resolve();
+    if (stageRecording !== recording) return Promise.resolve();
     recording.finalizing = Promise.resolve().then(async () => {
       try {
         if (!isCurrentRecording(recording)) return;
-        const clip = await recording.recorder.stop();
+        recording.audio?.stop();
+        const clip = await recording.recorder?.stop();
         if (!isCurrentRecording(recording)) return;
         if (!clip) {
           shell.showToast(tr("录屏时长过短或已取消", "Recording was too short or cancelled"), 2400);
@@ -4054,7 +4062,7 @@ export function createPreviewStage(context: PreviewStageContext) {
           shell.showToast(tr(`保存录屏失败：${err instanceof Error ? err.message : String(err)}`, `Failed to save recording: ${err instanceof Error ? err.message : String(err)}`), 4000);
         }
       } finally {
-        if (isCurrentRecording(recording)) cancelStageRecording();
+        if (stageRecording === recording) cancelStageRecording();
       }
     });
     shell.updateStatusChrome();
@@ -4067,7 +4075,9 @@ export function createPreviewStage(context: PreviewStageContext) {
       return;
     }
     const snap = projectState.snapshot;
-    if (!snap || !stage.getCurrentPreview() || shellState.activeTab !== "game" || projectState.projectSwitching) return;
+    const preview = stage.getCurrentPreview();
+    if (!snap || !preview || preview.projectSessionId !== snap.projectSessionId ||
+        shellState.activeTab !== "game" || projectState.projectSwitching) return;
 
     const hasNativeSub =
       typeof desktop.startStageFrameCapture === "function" &&
@@ -4104,22 +4114,10 @@ export function createPreviewStage(context: PreviewStageContext) {
         }
       : undefined;
 
-    const recorder = new StageClipRecorder({
-      captureFrame: () => isCurrentRecording(recording) ? captureStageFreezeUrl() : Promise.resolve(null),
-      ...(frameSession ? { frameSession } : {}),
-      fps: frameSession ? 24 : 12,
-      maxDurationSec: 30,
-      onTick: (sec) => {
-        if (!isCurrentRecording(recording) || recording.finalizing) return;
-        localState.stageRecordingSec = sec;
-        shell.updateStatusChrome();
-      },
-      onAutoStop: () => {
-        if (isCurrentRecording(recording)) void finalizeStageRecording(recording);
-      },
-    });
     const recording: ActiveStageRecording = {
-      recorder,
+      recorder: null,
+      audio: null,
+      preview,
       projectId: snap.project.projectId,
       projectSessionId: snap.projectSessionId,
       projectName: snap.project.name,
@@ -4127,24 +4125,43 @@ export function createPreviewStage(context: PreviewStageContext) {
       finalizing: null,
     };
     stageRecording = recording;
+    window.addEventListener("pagehide", cancelStageRecording);
     localState.stageRecordingSec = 0;
     shell.updateStatusChrome();
     try {
-      const started = await recorder.start();
+      recording.audio = stage.bridge.startRecordingAudio(() =>
+        isCurrentRecording(recording) && !stage.isPreviewMuted() && !stage.isMuteAwaitingGesture());
+      const audioStream = recording.audio ? await recording.audio.ready : null;
       if (!isCurrentRecording(recording)) {
-        recorder.cancel();
+        if (stageRecording === recording) cancelStageRecording();
         return;
       }
-      if (!started) {
-        cancelStageRecording();
+      recording.recorder = new StageClipRecorder({
+        captureFrame: () => isCurrentRecording(recording) ? captureStageFreezeUrl() : Promise.resolve(null),
+        ...(frameSession ? { frameSession } : {}),
+        audioStream,
+        fps: frameSession ? 24 : 12,
+        maxDurationSec: 30,
+        onTick: (sec) => {
+          if (stageRecording !== recording || recording.finalizing) return;
+          if (!isCurrentRecording(recording)) return cancelStageRecording();
+          localState.stageRecordingSec = sec;
+          shell.updateStatusChrome();
+        },
+        onAutoStop: () => { void finalizeStageRecording(recording); },
+      });
+      const started = await recording.recorder.start();
+      if (!started || !isCurrentRecording(recording)) {
+        if (stageRecording === recording) cancelStageRecording();
         return;
       }
       recording.started = true;
       shell.updateStatusChrome();
       shell.showToast(tr("开始录制舞台实机画面（最长 30 秒，再次点击停止保存）", "Recording gameplay stage (max 30s — click again to stop & save)"), 2600);
     } catch (err) {
-      if (!isCurrentRecording(recording)) return;
-      cancelStageRecording();
+      const current = isCurrentRecording(recording);
+      if (stageRecording === recording) cancelStageRecording();
+      if (!current) return;
       shell.showToast(tr(`无法启动录屏：${err instanceof Error ? err.message : String(err)}`, `Could not start recording: ${err instanceof Error ? err.message : String(err)}`), 3600);
     }
   }
