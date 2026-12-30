@@ -1,6 +1,7 @@
 import { createRequire } from "node:module";
-import { describe, expect, it, vi } from "vitest";
-import { MessageChannel } from "node:worker_threads";
+import { fileURLToPath } from "node:url";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createAudioDirector } from "./audio-director.js";
 import {
   createStageDirectEditBridge,
   pickStageObjectsAt,
@@ -8,6 +9,9 @@ import {
   type StageEditablePropValue,
   type StageLivePatchEvent,
   type StagePortLike,
+  type StageRecordingAudioChunk,
+  type StageRecordingAudioControl,
+  type StageRecordingAudioSource,
 } from "./stage-bridge.js";
 
 function makeObjects(): StageDirectEditObject[] {
@@ -271,12 +275,11 @@ describe("createStageDirectEditBridge", () => {
     let req = 0;
     const patch = (value: Record<string, unknown>, revision: number) => new Promise<Record<string, unknown>>(resolve => {
       const reqId = `channel-${++req}`;
-      const receive = (message: Record<string, unknown>) => {
+      port1.onmessage = ({ data: message }) => {
         if (message.reqId !== reqId) return;
-        port1.off("message", receive);
+        port1.onmessage = null;
         resolve(message);
       };
-      port1.on("message", receive);
       port1.postMessage({ type: "pm:bridge:patch_object", reqId, objectId: "hero", patch: value,
         operationId: reqId, documentRevision: revision, applyPolicy: "live" });
     });
@@ -675,4 +678,352 @@ describe("createStageDirectEditBridge", () => {
     expect(liveEdit.ok).toBe(true);
     expect(liveEdit.appliedRevision).toBe(1);
   });
+});
+
+const binding = { sessionId: "project-session", epoch: 4 };
+const startAudio = {
+  type: "pm:bridge:recording_audio", ...binding, recordingId: 1, action: "start",
+} as const satisfies StageRecordingAudioControl;
+
+describe("opt-in stage recording audio", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  async function mount(optIn = true) {
+    vi.useFakeTimers();
+    const origin = "pressmake://workbench", nonce = "recording-test-nonce", parent = {};
+    const win = Object.assign(new EventTarget(), { parent, location: { hostname: "localhost", search: "?pm_bridge=1" } });
+    vi.stubGlobal("window", win);
+    vi.stubGlobal("fetch", async () => ({
+      ok: true, json: async () => ({ protocolVersion: 1, parentOrigin: origin, nonce }),
+    }));
+
+    const sinks: Sink[] = [];
+    class Sink {
+      port = { postMessage: vi.fn(), close: vi.fn(), onmessage: null as ((ev: { data: unknown }) => void) | null };
+      disconnect = vi.fn();
+      constructor(_ctx: unknown, _name: string, readonly options: AudioWorkletNodeOptions) { sinks.push(this); }
+    }
+    vi.stubGlobal("AudioWorkletNode", Sink);
+    const context = Object.assign(new EventTarget(), {
+      sampleRate: 48000, currentTime: 1, state: "running", audioWorklet: { addModule: vi.fn(async () => {}) },
+      resume: vi.fn(), close: vi.fn(),
+    });
+    const outputs = new Set<unknown>(["speakers"]);
+    const mix = {
+      context,
+      connect: (sink: Sink) => outputs.add(sink),
+      disconnect: vi.fn((sink?: Sink) => sink ? outputs.delete(sink) : outputs.clear()),
+    };
+    const invalidations = new Set<() => void>();
+    const source = {
+      getRecordingTapNode: vi.fn((): AudioNode | null => mix as unknown as AudioNode),
+      isMuted: vi.fn(() => false),
+      onRecordingTapInvalidated(listener: () => void) {
+        invalidations.add(listener);
+        return () => invalidations.delete(listener);
+      },
+    } satisfies StageRecordingAudioSource;
+    const bridge = createStageDirectEditBridge({ getObjects: () => [], ...(optIn ? { recordingAudio: source } : {}) });
+    const unmount = bridge.mountPreviewBridge();
+    await vi.advanceTimersByTimeAsync(0);
+    function connect(request: unknown = binding, token = nonce) {
+      const messages: unknown[] = [];
+      const port = Object.assign(new EventTarget(), {
+        onmessage: null as StagePortLike["onmessage"],
+        postMessage: vi.fn((message: unknown) => { messages.push(message); }),
+      });
+      win.dispatchEvent(Object.assign(new Event("message"), {
+        source: parent, origin, ports: [port],
+        data: { type: "pm:bridge:connect", protocolVersion: 1, nonce: token, recordingAudio: request },
+      }));
+      const send = (msg: unknown) => port.onmessage?.({ data: msg });
+      const chunks = () => messages.filter((msg): msg is StageRecordingAudioChunk =>
+        (msg as StageRecordingAudioChunk).type === "pm:bridge:recording_audio_pcm");
+      return { port, send, chunks, messages };
+    }
+    function expectReleased() {
+      expect([...outputs]).toEqual(["speakers"]);
+      expect(invalidations.size).toBe(0);
+      expect(context.resume).not.toHaveBeenCalled();
+      expect(context.close).not.toHaveBeenCalled();
+      for (const sink of sinks) {
+        expect(sink.port.onmessage).toBeNull();
+        expect(sink.port.postMessage).toHaveBeenCalledWith("stop");
+        expect(sink.port.close).toHaveBeenCalledOnce();
+        expect(sink.disconnect).toHaveBeenCalledOnce();
+        expect(mix.disconnect).toHaveBeenCalledWith(sink);
+      }
+    }
+    return { win, source, bridge, unmount, connect, sinks, context, invalidations, expectReleased, outputs };
+  }
+
+  const block = (index = 0, channels = 2, length = channels * 1024) => ({
+    data: { frame: 48000 + index * 1024, channels, samples: new Float32Array(length).fill(0.25) },
+  });
+
+  it("requires an authenticated port and matches session, epoch and recording", async () => {
+    const f = await mount();
+    const direct = createPortPair();
+    f.bridge.attachPort(direct.hostPort);
+    direct.sendToHost(startAudio);
+    f.connect(binding, "bad-token").send(startAudio);
+    for (const bad of [null, { sessionId: "", epoch: 4 }, { ...binding, epoch: -1 }]) {
+      const p = f.connect(bad);
+      expect(p.messages[0]).not.toHaveProperty("recordingAudio");
+      p.send(startAudio);
+    }
+    const p = f.connect();
+    expect(p.messages[0]).toMatchObject({ type: "pm:bridge:ready", recordingAudio: binding });
+    for (const invalid of [{ sessionId: "other" }, { epoch: 3 }, { recordingId: 0 }, { recordingId: 1.1 }, { action: "heartbeat" }]) {
+      p.send({ ...startAudio, ...invalid });
+    }
+    expect(f.source.getRecordingTapNode).not.toHaveBeenCalled();
+    p.send(startAudio);
+    p.send(startAudio);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.sinks).toHaveLength(1);
+    for (const mismatch of [{ epoch: 5 }, { sessionId: "other" }, { recordingId: 2 }]) {
+      p.send({ ...startAudio, action: "cancel", ...mismatch });
+    }
+    f.sinks[0]!.port.onmessage!(block());
+    expect(p.chunks()).toHaveLength(1);
+    expect(direct.clientMessages).toEqual([]);
+    f.bridge.dispose();
+    f.expectReleased();
+  });
+
+  it("does not advertise legacy games or create a locked director graph", async () => {
+    const f = await mount(false);
+    const p = f.connect();
+    p.send(startAudio);
+    expect(p.messages[0]).not.toHaveProperty("recordingAudio");
+    expect(f.sinks).toHaveLength(0);
+    f.bridge.dispose();
+    const createContext = vi.fn(() => null);
+    const director = createAudioDirector({ createContext });
+    expect(director.getRecordingTapNode()).toBeNull();
+    expect(createContext).not.toHaveBeenCalled();
+  });
+
+  it("bounds frame size, channels and rate, preserving audio timestamps across dropped chunks", async () => {
+    const f = await mount();
+    const p = f.connect();
+    p.send(startAudio);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(p.messages.at(-1)).toMatchObject({ status: "started", ...binding, recordingId: 1 });
+    const sink = f.sinks[0]!;
+    expect(sink.options).toMatchObject({ numberOfOutputs: 0, channelCount: 2, channelCountMode: "clamped-max" });
+    const deliver = sink.port.onmessage!;
+    for (const bad of [block(-1), block(0, 3), block(0, 1, 1025), block(0, 2, 1024)]) deliver(bad);
+    expect(p.chunks()).toHaveLength(0);
+    deliver(block(0, 1));
+    deliver(block(0));
+    for (let i = 1; i < 60; i++) deliver(block(i));
+    expect(p.chunks()).toHaveLength(50);
+    expect(p.chunks()[0]).toMatchObject({ ...binding, recordingId: 1, timestampMs: 0, channels: 1, sampleRate: 48000 });
+    expect(p.chunks()[1]!.samples[0]).toBe(0.25);
+    expect(p.chunks()[1]!.channels).toBe(2);
+    await vi.advanceTimersByTimeAsync(1000);
+    deliver(block(60));
+    expect(p.chunks().at(-1)!.timestampMs).toBe(1280);
+    f.bridge.dispose();
+    f.expectReleased();
+  });
+
+  it.each(["stop", "cancel", "restart", "teardown", "dispose", "unmount", "replace", "close", "messageerror",
+    "mute", "suspend", "pagehide", "timeout", "send error"])("disconnects only the tap on %s and drops queued PCM", async reason => {
+    const f = await mount();
+    const p = f.connect();
+    p.send(startAudio);
+    await vi.advanceTimersByTimeAsync(0);
+    const queued = f.sinks[0]!.port.onmessage!;
+    expect(f.outputs.has(f.sinks[0])).toBe(true);
+    if (reason === "dispose") f.bridge.dispose();
+    else if (reason === "unmount") f.unmount();
+    else if (reason === "replace") f.connect({ ...binding, epoch: 5 });
+    else if (reason === "close" || reason === "messageerror") p.port.dispatchEvent(new Event(reason));
+    else if (reason === "pagehide") f.win.dispatchEvent(new Event(reason));
+    else if (reason === "timeout") {
+      await vi.advanceTimersByTimeAsync(2000);
+      p.send({ ...startAudio, action: "heartbeat" });
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(f.outputs.size).toBe(2);
+      p.send({ ...startAudio, epoch: 3, action: "heartbeat" });
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(p.messages.at(-1)).toMatchObject({ status: "timeout" });
+    } else if (reason === "mute") {
+      f.source.isMuted.mockReturnValue(true);
+      for (const invalidate of f.invalidations) invalidate();
+      f.source.isMuted.mockReturnValue(false);
+      expect(p.messages.at(-1)).toMatchObject({ status: "muted" });
+    } else if (reason === "suspend") {
+      f.context.state = "suspended";
+      f.context.dispatchEvent(new Event("statechange"));
+    } else if (reason === "send error") {
+      p.port.postMessage.mockImplementationOnce(() => { throw new Error("port lost"); });
+      queued(block());
+    } else if (reason === "stop" || reason === "cancel") {
+      p.send({ ...startAudio, action: reason });
+      expect(p.messages.at(-1)).toMatchObject({ status: reason === "stop" ? "stopped" : "cancelled" });
+    } else p.send({ type: "pm:bridge:" + reason });
+    f.expectReleased();
+    queued(block(1));
+    p.send(startAudio);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(p.chunks()).toHaveLength(0);
+    expect(f.sinks).toHaveLength(1);
+    f.bridge.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("never revives a cancelled or superseded tap after worklet registration resolves", async () => {
+    let finish!: () => void;
+    const f = await mount();
+    f.context.audioWorklet.addModule.mockImplementation(() => new Promise<void>(resolve => { finish = resolve; }));
+    const old = f.connect();
+    old.send(startAudio);
+    await vi.advanceTimersByTimeAsync(0);
+    const p = f.connect();
+    p.send(startAudio);
+    p.send({ ...startAudio, action: "cancel" });
+    p.send({ ...startAudio, recordingId: 2 });
+    p.send({ ...startAudio, action: "stop" });
+    finish();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.context.audioWorklet.addModule).toHaveBeenCalledOnce();
+    expect(f.sinks).toHaveLength(1);
+    f.sinks[0]!.port.onmessage!(block());
+    expect(p.chunks()[0]).toMatchObject({ recordingId: 2 });
+    expect(old.chunks()).toHaveLength(0);
+    f.bridge.dispose();
+    f.expectReleased();
+  });
+
+  it("enforces the hard deadline even with valid heartbeats", async () => {
+    const f = await mount();
+    const p = f.connect();
+    p.send(startAudio);
+    for (let seconds = 2; seconds <= 64; seconds += 2) {
+      await vi.advanceTimersByTimeAsync(2000);
+      p.send({ ...startAudio, action: "heartbeat" });
+    }
+    expect(f.outputs.size).toBe(2);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(p.messages.at(-1)).toMatchObject({ status: "timeout" });
+    f.expectReleased();
+    f.bridge.dispose();
+  });
+
+  it("rechecks mute before every send even if a game missed its notification", async () => {
+    const f = await mount();
+    const p = f.connect();
+    p.send(startAudio);
+    await vi.advanceTimersByTimeAsync(0);
+    f.source.isMuted.mockReturnValue(true);
+    f.sinks[0]!.port.onmessage!(block());
+    expect(p.messages.at(-1)).toMatchObject({ status: "muted" });
+    expect(p.chunks()).toEqual([]);
+    f.expectReleased();
+    f.bridge.dispose();
+  });
+
+  it.each(["muted", "locked", "unsupported", "high rate", "rejected", "throwing source"])(
+    "falls back to video only when %s", async reason => {
+      const f = await mount();
+      if (reason === "muted") f.source.isMuted.mockReturnValue(true);
+      if (reason === "locked") f.source.getRecordingTapNode.mockReturnValue(null);
+      if (reason === "unsupported") vi.stubGlobal("AudioWorkletNode", undefined);
+      if (reason === "high rate") f.context.sampleRate = 96000;
+      if (reason === "rejected") f.context.audioWorklet.addModule.mockRejectedValue(new Error("CSP"));
+      if (reason === "throwing source") f.source.getRecordingTapNode.mockImplementation(() => { throw new Error("gone"); });
+      const p = f.connect();
+      p.send(startAudio);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(p.messages.at(-1)).toMatchObject({ status: reason === "muted" ? "muted" : "unsupported" });
+      expect(f.sinks).toHaveLength(0);
+      expect(p.chunks()).toHaveLength(0);
+      f.expectReleased();
+      f.bridge.dispose();
+    },
+  );
+});
+
+it("streams real post-limiter stereo through an authenticated Chromium iframe and cuts off at mute", async () => {
+  const { chromium, resolveChromiumBinary } = await import("../../playtest/src/browser.js");
+  const { build } = createRequire(new URL("../../engines/three-3d/package.json", import.meta.url))("esbuild");
+  const bundle = await build({
+    entryPoints: [fileURLToPath(new URL("./index.ts", import.meta.url))],
+    bundle: true, write: false, globalName: "sdk",
+  });
+  const { executablePath } = await resolveChromiumBinary();
+  const browser = await chromium.launch({ headless: true, chromiumSandbox: true, ...(executablePath ? { executablePath } : {}) });
+  try {
+    const page = await browser.newPage();
+    const origin = "http://127.0.0.1:4123", nonce = "browser-recording-test";
+    await page.route(origin + "/**", route => route.fulfill({
+      contentType: "text/html",
+      body: route.request().url() === origin + "/" ? '<iframe src="/game?pm_bridge=1"></iframe>' : "<button>Play</button>",
+    }));
+    await page.goto(origin);
+    const frame = page.frames()[1]!;
+    await frame.addScriptTag({ content: bundle.outputFiles[0].text });
+    await frame.evaluate(({ nonce, origin }) => {
+      const { sdk } = window as unknown as { sdk: typeof import("./index.js") };
+      window.fetch = async () => Response.json({ protocolVersion: 1, parentOrigin: origin, nonce });
+      const context = new AudioContext({ sampleRate: 48000 });
+      const borrowed = context as unknown as import("./audio-director.js").AudioContextLike;
+      const director = sdk.createAudioDirector({ context: borrowed });
+      const bridge = sdk.createStageDirectEditBridge({ getObjects: () => [], recordingAudio: director, testParentOrigin: origin });
+      bridge.mountPreviewBridge();
+      document.querySelector("button")!.onclick = async () => {
+        await director.unlock();
+        const external = sdk.createAudioDirector({ context: borrowed, output: () => borrowed.destination });
+        await external.unlock();
+        if (external.getRecordingTapNode()) throw new Error("Bypassed the engine mute path");
+        await external.dispose();
+        const buffer = context.createBuffer(2, 4800, 48000);
+        buffer.getChannelData(0).fill(0.01);
+        buffer.getChannelData(1).fill(-0.01);
+        director.registerBuffer("stereo", buffer, { loop: true });
+        director.play("stereo");
+        Object.assign(window, { director });
+      };
+    }, { nonce, origin });
+    await frame.locator("button").click();
+    await frame.waitForFunction("window.director");
+    const result = await page.evaluate(({ nonce, binding, startAudio }) => new Promise((resolve, reject) => {
+      const game = document.querySelector("iframe")!.contentWindow! as Window & { director: ReturnType<typeof createAudioDirector> };
+      const { port1, port2 } = new window.MessageChannel();
+      const timer = setTimeout(() => reject(new Error("No recorded stereo samples")), 5000);
+      let peak = 0, muted = false, late = 0;
+      port1.onmessage = ({ data }) => {
+        if (data.type === "pm:bridge:ready") port1.postMessage(startAudio);
+        if (data.type === "pm:bridge:recording_audio_pcm") {
+          if (muted) late++;
+          if (!(data.samples instanceof Float32Array) || data.samples.length !== 2048 || data.channels !== 2) {
+            reject(new Error("Expected a stereo Float32Array"));
+          }
+          for (let i = 0; i < data.samples.length; i += 2) peak = Math.max(peak, Math.min(data.samples[i], -data.samples[i + 1]));
+          if (peak > 0) game.director.setMuted(true);
+        }
+        if (data.type === "pm:bridge:recording_audio_status" && data.status !== "started") {
+          if (data.status !== "muted") return reject(new Error(data.status));
+          muted = true;
+          clearTimeout(timer);
+          setTimeout(() => {
+            port1.close();
+            resolve({ peak, late, muted: game.director.isMuted(), released: game.director.getRecordingTapNode() === null });
+          }, 120);
+        }
+      };
+      game.postMessage({ type: "pm:bridge:connect", nonce, protocolVersion: 1, recordingAudio: binding }, location.origin, [port2]);
+    }), { nonce, binding, startAudio });
+    expect(result).toEqual({ peak: expect.any(Number), late: 0, muted: true, released: true });
+    expect((result as { peak: number }).peak).toBeGreaterThan(0);
+  } finally {
+    await browser.close();
+  }
 });
