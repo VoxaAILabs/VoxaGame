@@ -1183,7 +1183,7 @@ const PLAY_SHELL_STYLES = `
   .pm-play-nav:has(.pm-remix-action,.pm-attribution-bar) .pm-play-nav-in{height:54px}
 }
 .pm-page-play{--c-text-2:#b0b2bc;--c-text-3:#a3a5af}
-.pm-play-nav:has(.pm-remix-action){position:relative}
+.pm-play-nav:has(.pm-remix-action){position:relative;border:0;box-shadow:inset 0 -1px var(--c-line)}
 .pm-play-nav:has(.pm-remix-action,.pm-attribution-bar) .pm-play-by{color:#a9abb2;flex-shrink:1}
 .pm-attribution-bar{
   display:flex;align-items:center;gap:4px;max-width:100%;width:fit-content;
@@ -1194,8 +1194,8 @@ const PLAY_SHELL_STYLES = `
 .pm-source-author{flex-shrink:3}
 .pm-remix-action{
   display:inline-flex;align-items:center;justify-content:center;gap:6px;
-  height:44px;padding:0 16px;border-radius:999px;background:#f5f5f7;color:#111216;
-  font-size:14px;font-weight:600;white-space:nowrap;touch-action:manipulation;
+  height:30px;padding:0 12px;border-radius:999px;background:#f5f5f7;color:#111216;
+  font-size:13px;font-weight:600;white-space:nowrap;touch-action:manipulation;
 }
 .pm-remix-action:hover{background:#dedee3}
 .pm-remix-action:focus-visible{outline:3px solid #75baff;outline-offset:3px}
@@ -1358,7 +1358,7 @@ body.pm-fs-open{position:fixed;inset:0;overflow:hidden;overscroll-behavior:none}
     gap:4px;
   }
   .pm-play-stat{height:44px;padding:0 4px}
-  .pm-remix-action{padding:0 14px}
+  .pm-remix-action{height:44px;padding:0 14px;font-size:14px}
   .pm-back-link,.pm-signin-btn,.pm-play-act,.pm-play-act.pm-like-btn{
     min-width:44px;
     min-height:44px;
@@ -1408,7 +1408,7 @@ body.pm-fs-open{position:fixed;inset:0;overflow:hidden;overscroll-behavior:none}
     max-width:calc(100% - 24px - env(safe-area-inset-left) - env(safe-area-inset-right));
   }
 
-  /* Compact single-row mobile portrait top bar (~50px) */
+  /* Compact single-row mobile portrait top bar */
   @media (max-width:640px) and (orientation:portrait){
     .pm-play-nav-in{
       display:flex;
@@ -1425,6 +1425,8 @@ body.pm-fs-open{position:fixed;inset:0;overflow:hidden;overscroll-behavior:none}
     .pm-play-fs-btn,.pm-play-more-btn,.pm-play-act.pm-unpublish{padding:0}
     .pm-play-act.pm-unpublish span{display:none}
     .pm-play-more-btn{display:inline-flex}
+    .pm-play-nav-in:has(.pm-remix-action){padding-block:6px}
+    .pm-play-actions:has(.pm-remix-action){gap:8px}
     .pm-play-actions:has(.pm-remix-action) :is(.pm-like-btn,.pm-play-fs-btn){display:none}
     .pm-play-nav:has(.pm-remix-action) .pm-play-left{min-width:0;flex:1}
   }
