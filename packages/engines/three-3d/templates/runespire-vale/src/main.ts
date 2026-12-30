@@ -432,6 +432,7 @@ async function bootstrap(): Promise<void> {
 
   // Mount Battle HUD View inside #hud-root
   const hud = createRunespireHudView({
+    onPause: () => audioSynth.mixer.invalidateRecordingTap(),
     onCommand: dispatchCommand,
     onAimPreviewChange: (preview) => {
       if (disposed || externalPaused) return;
@@ -992,6 +993,12 @@ async function bootstrap(): Promise<void> {
       overrideAimPreview = null;
       lastAimPreview = null;
       input.clearInputs();
+    },
+    recordingAudio: {
+      isMuted: () => audioSynth.isMuted(),
+      getRecordingTapNode: () => disposed || externalPaused || hud.getActivePanel() === "pause"
+        ? null : audioSynth.mixer.getRecordingTapNode(),
+      onRecordingTapInvalidated: listener => audioSynth.mixer.onRecordingTapInvalidated(listener),
     },
     suspendAudio: () => {
       audioSynth.setMuted(true);

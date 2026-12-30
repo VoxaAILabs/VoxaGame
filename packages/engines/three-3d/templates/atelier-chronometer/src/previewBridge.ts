@@ -1,4 +1,4 @@
-import { createStageDirectEditBridge } from "@pressmake/game-sdk";
+import { createStageDirectEditBridge, type StageDirectEditBridge } from "@pressmake/game-sdk";
 import type { SimulationState, Tuning } from "./types.ts";
 
 export const TRUSTED_WORKBENCH_ORIGIN = "pressmake://workbench" as const;
@@ -10,7 +10,6 @@ export const CLEAN_COVER_EVENTS = {
 };
 
 const CLEAN_COVER_WATCHDOG_MS = 12000;
-const PROJECTION_INTERVAL_MS = 100;
 
 export interface TuningSpecLike {
   readonly key: string;
@@ -20,12 +19,6 @@ export interface TuningSpecLike {
   readonly step?: number;
 }
 
-interface BridgeHandshakeMeta {
-  protocolVersion: 1;
-  nonce: string;
-  parentOrigin: string;
-}
-
 export interface PreviewBridgeDeps {
   getState: () => SimulationState;
   getTuning: () => Tuning;
@@ -33,6 +26,7 @@ export interface PreviewBridgeDeps {
   specs: readonly TuningSpecLike[];
   isReady: () => boolean;
   clearInputs: () => void;
+  recordingAudio: StageDirectEditBridge.RecordingAudioSource;
   suspendAudio: () => void;
   restartRun: (seed?: number, autoPlay?: boolean) => void;
   enterCleanCover: () => void;
@@ -58,7 +52,6 @@ function isAllowedCleanCoverOrigin(origin: string, ownOrigin: string | undefined
 export function initAtelierPreviewBridge(deps: PreviewBridgeDeps): () => void {
   if (typeof window === "undefined") return () => {};
 
-  let disposed = false;
   let cleanCoverWatchdog: number | null = null;
   let activeCleanCoverRequestId: string | null = null;
 
@@ -153,159 +146,26 @@ export function initAtelierPreviewBridge(deps: PreviewBridgeDeps): () => void {
   const shouldConnectWorkbench =
     isFramed && isLocalPreviewBridgeHost(window.location.hostname) && query.get("pm_bridge") === "1";
 
-  let activePort: MessagePort | null = null;
-  let projTimer: number | null = null;
-  let meta: BridgeHandshakeMeta | null = null;
-  let tuningBridge: ReturnType<typeof createStageDirectEditBridge> | null = null;
+  const bridge = shouldConnectWorkbench ? createStageDirectEditBridge({
+    recordingAudio: deps.recordingAudio,
+    getObjects: () => [],
+    applyInitialEditableDocument: false,
+    tuningSpecs: deps.specs,
+    getTuning: () => ({ ...deps.getTuning() }),
+    onLiveTuningPatch: (patch) => deps.applyTuningPatch(patch as Partial<Tuning>),
+    clearInputs: deps.clearInputs,
+    suspendAudio: deps.suspendAudio,
+    onRestart: deps.restartRun,
+    isReady: deps.isReady,
+    getStateSummary: deps.getState,
+  }) : null;
+  bridge?.mountPreviewBridge();
 
-  const stopPort = () => {
-    if (projTimer !== null) {
-      window.clearInterval(projTimer);
-      projTimer = null;
-    }
-    if (activePort) {
-      activePort.onmessage = null;
-      activePort.close();
-      activePort = null;
-    }
-  };
-
-  const buildProjection = () => {
-    const s = deps.getState();
-    return {
-      appliedRevision: tuningBridge?.getAppliedRevision() ?? 0,
-      type: "pm:bridge:projection",
-      protocolVersion: 1,
-      phase: s.phase,
-      tick: s.tick,
-      seed: s.seed,
-      sceneId: s.sceneId,
-      score: s.score,
-      selectedObjectId: null,
-      viewport: {
-        cssWidth: window.innerWidth,
-        cssHeight: window.innerHeight,
-        dpr: window.devicePixelRatio || 1,
-      },
-      objects: [],
-    };
-  };
-
-  const pushProjection = () => {
-    if (!activePort || disposed || !deps.isReady()) return;
-    activePort.postMessage(buildProjection());
-  };
-
-  const onWorkbenchConnect = (ev: MessageEvent) => {
-    if (disposed || !meta || !tuningBridge) return;
-    const payload = ev.data as Record<string, unknown> | null;
-    if (
-      ev.source !== window.parent ||
-      meta.parentOrigin !== TRUSTED_WORKBENCH_ORIGIN ||
-      ev.origin !== meta.parentOrigin ||
-      ev.ports.length !== 1 ||
-      !payload ||
-      payload.type !== "pm:bridge:connect" ||
-      payload.protocolVersion !== 1 ||
-      payload.nonce !== meta.nonce
-    ) {
-      return;
-    }
-
-    stopPort();
-    const port = ev.ports[0]!;
-    activePort = port;
-    port.onmessage = (msgEv: MessageEvent) => {
-      if (disposed || activePort !== port) return;
-      const msg = msgEv.data as Record<string, unknown> | null;
-      if (!msg || typeof msg !== "object") return;
-      const reqId = typeof msg.reqId === "string" ? msg.reqId : undefined;
-      if (tuningBridge?.handleTuningMessage(msg, port, buildProjection)) return;
-
-      if (msg.type === "pm:bridge:restart") {
-        deps.clearInputs();
-        deps.suspendAudio();
-        const seed = typeof msg.seed === "number" && Number.isSafeInteger(msg.seed) ? msg.seed : undefined;
-        const autoPlay = typeof msg.autoPlay === "boolean" ? msg.autoPlay : true;
-        deps.restartRun(seed, autoPlay);
-        const s = deps.getState();
-        port.postMessage({
-          type: "pm:bridge:restarted",
-          reqId,
-          seed: s.seed,
-          sceneId: s.sceneId,
-          phase: s.phase,
-          tick: s.tick,
-        });
-        pushProjection();
-      } else if (msg.type === "pm:bridge:request_projection") {
-        pushProjection();
-      } else if (msg.type === "pm:bridge:teardown") {
-        deps.clearInputs();
-        deps.suspendAudio();
-        port.postMessage({ type: "pm:bridge:torn_down", reqId });
-        cleanup();
-      }
-    };
-
-    port.start();
-    const s = deps.getState();
-    port.postMessage({
-      type: "pm:bridge:ready",
-      protocolVersion: 1,
-      nonce: meta.nonce,
-      sceneId: s.sceneId,
-      seed: s.seed,
-      phase: s.phase,
-      tuningReadback: true,
-      tuning: { ...deps.getTuning() },
-    });
-    pushProjection();
-    projTimer = window.setInterval(pushProjection, PROJECTION_INTERVAL_MS);
-  };
-
-  if (shouldConnectWorkbench) {
-    tuningBridge = createStageDirectEditBridge({
-      getObjects: () => [],
-      applyInitialEditableDocument: false,
-      tuningSpecs: deps.specs,
-      getTuning: () => ({ ...deps.getTuning() }),
-      onLiveTuningPatch: (patch) => deps.applyTuningPatch(patch as Partial<Tuning>),
-    });
-    window.addEventListener("message", onWorkbenchConnect);
-
-    void (async () => {
-      try {
-        const res = await fetch("./__pm_bridge_nonce", { credentials: "omit", cache: "no-store" });
-        if (!res.ok || disposed) return;
-        const body = (await res.json()) as Partial<BridgeHandshakeMeta>;
-        if (
-          body.protocolVersion !== 1 ||
-          typeof body.nonce !== "string" ||
-          body.nonce.length < 16 ||
-          body.parentOrigin !== TRUSTED_WORKBENCH_ORIGIN
-        ) {
-          return;
-        }
-        if (disposed) return;
-        meta = { protocolVersion: 1, nonce: body.nonce, parentOrigin: body.parentOrigin };
-        window.parent.postMessage({ type: "pm:bridge:available", protocolVersion: 1 }, meta.parentOrigin);
-      } catch {
-        // Dormant when nonce endpoint is absent
-      }
-    })();
-  }
-
-  const cleanup = () => {
-    disposed = true;
+  return () => {
     stopWatchdog();
-    tuningBridge?.dispose();
+    bridge?.dispose();
     window.removeEventListener(CLEAN_COVER_EVENTS.requestHideHud, onCleanCoverCustomHide);
     window.removeEventListener(CLEAN_COVER_EVENTS.restoreHud, onCleanCoverCustomRestore);
     window.removeEventListener("message", onCleanCoverMessage);
-    window.removeEventListener("message", onWorkbenchConnect);
-    stopPort();
   };
-
-  return cleanup;
 }

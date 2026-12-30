@@ -2,6 +2,7 @@ import { handleStageRetry, type StageRetry } from "@pressmake/game-sdk/recent-pl
 import {
   createStageDirectEditBridge,
   pickStageObjectsAt,
+  type StageDirectEditBridge,
   type StageDirectEditObject,
   type StageEditablePropValue,
 } from "@pressmake/game-sdk";
@@ -35,6 +36,7 @@ export interface BridgeControllerDeps {
   onObjectPropPatch?: (objectId: string, patch: Record<string, StageEditablePropValue>) => void;
   clearInputs: () => void;
   suspendAudio: () => void;
+  recordingAudio?: StageDirectEditBridge.RecordingAudioSource;
   restartRun: (seed?: number, autoPlay?: boolean) => void;
 }
 
@@ -129,7 +131,33 @@ export function initDormantPreviewBridge(deps: BridgeControllerDeps): () => void
     ...(deps.isReady ? { isReady: deps.isReady } : {}),
     clearInputs: deps.clearInputs,
     suspendAudio: deps.suspendAudio,
+    ...(deps.recordingAudio ? { recordingAudio: deps.recordingAudio } : {}),
   });
+
+  if (deps.recordingAudio) {
+    // Keep the retry tape scoped to the authenticated SDK port, including reconnects.
+    const { attachPort, buildProjection } = bridge;
+    bridge.buildProjection = () => ({ ...buildProjection(), recentTake: deps.recent?.take() });
+    bridge.attachPort = (port, onDetach) => {
+      deps.recent?.connect(true);
+      const detach = attachPort(port, () => {
+        deps.recent?.connect(false);
+        onDetach?.();
+      });
+      const receive = port.onmessage;
+      port.onmessage = event => {
+        const msg = event.data as Record<string, unknown> | null;
+        if (msg && handleStageRetry(msg, port, deps.recent, deps.sim.state, bridge.getAppliedRevision())) {
+          port.postMessage(bridge.buildProjection());
+        } else {
+          receive?.call(port, event);
+        }
+      };
+      return detach;
+    };
+    bridge.mountPreviewBridge();
+    return () => bridge.dispose();
+  }
 
   const stopPort = () => {
     deps.recent?.connect(false);

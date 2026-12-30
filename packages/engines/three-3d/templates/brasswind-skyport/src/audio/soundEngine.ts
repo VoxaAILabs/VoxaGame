@@ -29,6 +29,7 @@ export class SkyportSoundEngine {
   private windGain: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
 
+  private disposed = false;
   private muted = false;
   private unlocked = false;
   private cueCount = 0;
@@ -43,8 +44,26 @@ export class SkyportSoundEngine {
   private readonly musicScale = [349.23, 392.0, 440.0, 523.25, 587.33, 659.25, 783.99, 880.0];
   private readonly musicPattern = [0, 2, 4, 3, 5, 4, 2, 1, 0, 3, 5, 7, 6, 4, 3, 2];
 
+  private readonly recordingEvents = new EventTarget();
+
+  public onRecordingTapInvalidated(listener: () => void) {
+    this.recordingEvents.addEventListener("invalidate", listener, { once: true });
+    return () => this.recordingEvents.removeEventListener("invalidate", listener);
+  }
+
+  public invalidateRecordingTap(): void {
+    this.recordingEvents.dispatchEvent(new Event("invalidate"));
+  }
+
+  constructor(private readonly paused: () => boolean = () => false) {}
+
+  public getRecordingTapNode() {
+    return !this.disposed && !this.muted && !this.paused() && this.unlocked && this.ctx?.state === "running"
+      ? this.analyser : null;
+  }
+
   public unlock(): void {
-    if (this.muted || typeof window === "undefined") return;
+    if (this.disposed || this.muted || typeof window === "undefined") return;
     if (!this.ctx) {
       const AudioCtor = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
       if (!AudioCtor) return;
@@ -147,6 +166,7 @@ export class SkyportSoundEngine {
 
   public setMuted(mute: boolean): void {
     this.muted = mute;
+    if (mute) this.invalidateRecordingTap();
     if (this.masterGain && this.ctx) {
       this.masterGain.gain.setTargetAtTime(mute ? 0 : 0.72, this.ctx.currentTime, 0.04);
     }
@@ -162,12 +182,15 @@ export class SkyportSoundEngine {
   }
 
   public suspend(): void {
+    this.invalidateRecordingTap();
     if (this.ctx && this.ctx.state === "running") {
       void this.ctx.suspend().catch(() => {});
     }
   }
 
   public dispose(): void {
+    this.disposed = true;
+    this.invalidateRecordingTap();
     for (const id of this.pendingTimers) {
       window.clearTimeout(id);
     }

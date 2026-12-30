@@ -267,6 +267,7 @@ async function boot(root: HTMLElement) {
         spec.type === "number" || spec.type === "boolean",
     );
   const stageBridge = createStageDirectEditBridge({
+    recordingAudio: ui.recordingAudio,
     getObjects: () => game!.getProjectionObjects(),
     tuningSpecs,
     getTuning: () => game!.getTuning(),

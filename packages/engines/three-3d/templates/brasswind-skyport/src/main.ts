@@ -58,7 +58,6 @@ const course = new SkyportCourse();
 const bike = new BrassClockworkBike(builder);
 const train = new BrassSteamSkyTrain(builder);
 const skiff = new SkySkiffRig(builder);
-const sound = new SkyportSoundEngine();
 
 // Commit all 3 layers (Lower Bike Quarter, Mid-Level Rail Viaduct & 3-Car Train, Upper Metropolis & Skiff)
 builder.commitToScene(skyRenderer.scene, skyRenderer.surfaceMaterial);
@@ -128,6 +127,7 @@ const spawnAndPatrolAudit = (() => {
 })();
 
 const state: RunState = createInitialState(DEFAULT_SEED, "relay", "bike");
+const sound = new SkyportSoundEngine(() => state.phase === "paused");
 
 interface CarPoseSnap {
   x: number;
@@ -723,8 +723,10 @@ function restartGame(seed = state.seed, autoPlay = true): void {
 function togglePause(): void {
   sound.unlock();
   sound.playUiClick();
-  if (state.phase === "playing") state.phase = "paused";
-  else if (state.phase === "paused") state.phase = "playing";
+  if (state.phase === "playing") {
+    state.phase = "paused";
+    sound.invalidateRecordingTap();
+  } else if (state.phase === "paused") state.phase = "playing";
   syncHudNow();
 }
 
@@ -1841,6 +1843,7 @@ const cleanupBridge = initDormantPreviewBridge({
   projectObjects,
   clearInputs: clearAllInputs,
   suspendAudio: () => sound.suspend(),
+  recordingAudio: sound,
   restartRun: (seed, autoPlay) => restartGame(seed ?? state.seed, autoPlay ?? true),
   enterCleanCover: () => {
     cleanCoverActive = true;

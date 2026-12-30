@@ -1,7 +1,10 @@
 import {garage} from './garage'
 import {rand} from './paint'
-export function motor(initialHostMuted = false){
+export function motor(initialHostMuted = false,paused=()=>false){
  let ctx:AudioContext|undefined,master:GainNode,tone:GainNode,wind:GainNode,skid:GainNode,filter:BiquadFilterNode,prev=0
+ const recordingEvents=new EventTarget()
+ const invalidateRecording=()=>recordingEvents.dispatchEvent(new Event('invalidate'))
+ let disposed=false
  let userMuted=false,hostMuted=initialHostMuted
  let os:OscillatorNode[]=[]
  const isMuted=()=>hostMuted||userMuted
@@ -19,7 +22,7 @@ export function motor(initialHostMuted = false){
   }
  }
  function start(){
-  if(isMuted())return
+  if(disposed||isMuted())return
   if(ctx){if(ctx.state==='suspended')void ctx.resume().catch(()=>{});return}
   const AudioCtx=globalThis.AudioContext||(globalThis as unknown as {webkitAudioContext?:typeof AudioContext}).webkitAudioContext
   if(!AudioCtx)return
@@ -50,16 +53,27 @@ export function motor(initialHostMuted = false){
  }
  function setMuted(muted:boolean){
   hostMuted=muted
+  if(muted)invalidateRecording()
   syncOutput(false)
  }
  function toggle(){
   userMuted=!userMuted
+  if(userMuted)invalidateRecording()
   if(!isMuted())start()
   syncOutput(false)
   return isMuted()
  }
  return {
   start,sound,setMuted,toggle,isMuted,
+  invalidateRecording,
+  recordingAudio:{
+    isMuted,
+    getRecordingTapNode:()=>!disposed&&!paused()&&!isMuted()&&ctx?.state==='running'?master:null,
+    onRecordingTapInvalidated(listener:()=>void){
+      recordingEvents.addEventListener('invalidate',listener,{once:true})
+      return ()=>recordingEvents.removeEventListener('invalidate',listener)
+    }
+  },
   context:()=>ctx,
   draw(a:any,rpm:number,gas:boolean){
    if(!ctx)return
@@ -80,7 +94,9 @@ export function motor(initialHostMuted = false){
   },
   dispose(){
    const c=ctx
+   disposed=true
    ctx=undefined
+   invalidateRecording()
    os=[]
    if(c)void c.close().catch(()=>{})
   }

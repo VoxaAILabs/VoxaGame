@@ -97,6 +97,23 @@ export interface DashAudioOptions {
 
 export class DashAudio {
   private readonly director: AudioDirector;
+  private readonly recordingEvents = new EventTarget();
+  private closed = false;
+  private recordingSuspended = true;
+
+  getRecordingTapNode() {
+    return this.closed || this.recordingSuspended ? null : this.director.getRecordingTapNode();
+  }
+
+  onRecordingTapInvalidated(listener: () => void) {
+    const unsubscribe = this.director.onRecordingTapInvalidated(listener);
+    this.recordingEvents.addEventListener("invalidate", listener, { once: true });
+    return () => {
+      unsubscribe();
+      this.recordingEvents.removeEventListener("invalidate", listener);
+    };
+  }
+
   private rawCtx: AudioContext | null = null;
   private poolsRegistered = false;
   private unlockAttempted: boolean;
@@ -123,6 +140,7 @@ export class DashAudio {
   }
 
   unlock(): Promise<boolean> {
+    this.recordingSuspended = false;
     this.unlockAttempted = true;
     const res = this.jumpEvent?.unlock() ?? this.director.unlock();
     this.ensurePools();
@@ -130,6 +148,8 @@ export class DashAudio {
   }
 
   suspendAll(): void {
+    this.recordingSuspended = true;
+    this.recordingEvents.dispatchEvent(new Event("invalidate"));
     this.jumpEvent?.cancelPending();
     this.chimeIdx = 0;
     this.director.stopAll();
@@ -147,6 +167,7 @@ export class DashAudio {
   }
 
   close(): void {
+    this.closed = true;
     this.suspendAll();
     try {
       if (this.rawCtx && this.rawCtx.state !== "closed") {

@@ -125,6 +125,7 @@ p{font-size:14px;color:#b9cfdd;margin-bottom:28px}
  }
  /* Keep the controls and pause overlay anchored to the viewport. */
  #operation.team #quick,#operation.team #result{position:fixed}
+ #result section{max-width:calc(100vw - var(--bay-left,0px) - var(--bay-right,0px))}
  #operation>div:has(>#stick){position:fixed;inset:0 var(--bay-right) var(--bay-bottom) var(--bay-left)}
 }
 

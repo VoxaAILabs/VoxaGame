@@ -1,4 +1,4 @@
-import { createStageDirectEditBridge } from "@pressmake/game-sdk";
+import { createStageDirectEditBridge, type StageDirectEditBridge } from "@pressmake/game-sdk";
 import { handleStageRetry, type StageRetry } from "@pressmake/game-sdk/recent-play";
 import type { LiveArtRecipeDescriptor, LiveArtRecipePatchResponse } from "@pressmake/three-runtime/live-art-recipe";
 import type { Run, Tuning } from "./state.ts";
@@ -15,12 +15,6 @@ export interface TuningSpecLike {
   step?: number;
 }
 
-interface BridgeHandshakeMeta {
-  protocolVersion: 1;
-  nonce: string;
-  parentOrigin: string;
-}
-
 export interface BridgeControllerDeps {
   recent?: StageRetry;
   getRun: () => Run;
@@ -35,11 +29,12 @@ export interface BridgeControllerDeps {
     meta?: { documentRevision?: number; operationId?: string; applyPolicy?: "live" | "next_restart" },
   ) => LiveArtRecipePatchResponse | null;
   clearInputs: () => void;
+  recordingAudio: StageDirectEditBridge.RecordingAudioSource;
+  togglePreviewMute: (event: KeyboardEvent) => void;
   suspendAudio: () => void;
   restartRun: (seed?: number, autoPlay?: boolean) => void;
 }
 
-const PROJECTION_INTERVAL_MS = 80;
 const PICK_HIT_PADDING = 0.018;
 
 function isLocalPreviewBridgeHost(hostname: string): boolean {
@@ -86,236 +81,61 @@ export function initDormantPreviewBridge(deps: BridgeControllerDeps): () => void
     return () => {};
   }
 
-  let disposed = false;
-  let activePort: MessagePort | null = null;
-  let projTimer: number | null = null;
-  let meta: BridgeHandshakeMeta | null = null;
-  let selectedObjectId: string | null = null;
-
-  const stopPort = () => {
-    deps.recent?.connect(false);
-    if (projTimer !== null) {
-      window.clearInterval(projTimer);
-      projTimer = null;
-    }
-    if (activePort) {
-      activePort.onmessage = null;
-      activePort.close();
-      activePort = null;
-    }
-  };
-
-  const cleanup = () => {
-    disposed = true;
-    tuning.dispose();
-    window.removeEventListener("message", onWindowMessage);
-    window.removeEventListener("pagehide", cleanup);
-    stopPort();
-  };
-
-  const tuning = createStageDirectEditBridge({
-    getObjects: () => [],
+  const bridge = createStageDirectEditBridge({
+    recordingAudio: deps.recordingAudio,
+    getObjects: deps.projectObjects,
     applyInitialEditableDocument: false,
     tuningSpecs: deps.specs,
     getTuning: () => ({ ...deps.getTuning() }),
     onLiveTuningPatch: patch => deps.applyTuningPatch(patch as Partial<Tuning>),
-  });
-  const projection = () => {
-    const s = deps.getRun();
-    return {
-      appliedRevision: tuning.getAppliedRevision(),
-      recentTake: deps.recent?.take(),
-      type: "pm:bridge:projection",
-      protocolVersion: 1,
-      phase: s.phase,
-      tick: s.tick,
-      seed: s.seed,
-      sceneId: s.sceneId,
-      score: s.pile.order.length,
-      ringsPassed: s.pile.order.length,
-      totalRings: RIDER_STOPS.length,
-      hull: 100,
-      maxHull: 100,
-      boostCharge: 1,
-      selectedObjectId,
-      viewport: { cssWidth: window.innerWidth, cssHeight: window.innerHeight, dpr: window.devicePixelRatio || 1 },
-      objects: deps.projectObjects(),
-    };
-  };
-  const pushProjection = () => {
-    if (!activePort || disposed || (deps.isReady && !deps.isReady())) return;
-    activePort.postMessage(projection());
-  };
-
-  const handlePortMessage = (ev: MessageEvent) => {
-    if (disposed || !activePort) return;
-    const msg = ev.data as Record<string, unknown> | null;
-    if (!msg || typeof msg !== "object") return;
-    const reqId = typeof msg.reqId === "string" ? msg.reqId : undefined;
-
-    if (tuning.handleTuningMessage(msg, activePort, projection)) return;
-    if (handleStageRetry(msg, activePort, deps.recent, deps.getRun(), tuning.getAppliedRevision())) {
-      pushProjection();
-      return;
-    }
-    if (msg.type === "pm:bridge:patch_object") {
-      const objectId = typeof msg.objectId === "string" ? msg.objectId : "";
-      const documentRevision =
-        typeof msg.documentRevision === "number" && Number.isSafeInteger(msg.documentRevision) && msg.documentRevision >= 0
-          ? msg.documentRevision
-          : undefined;
-      const operationId = typeof msg.operationId === "string" && msg.operationId.trim() ? msg.operationId.trim() : undefined;
-      const applyPolicy = msg.applyPolicy === "next_restart" ? "next_restart" : "live";
-      const patched = deps.applyObjectPatch?.(objectId, (msg.patch ?? {}) as Record<string, unknown>, {
-        ...(documentRevision !== undefined ? { documentRevision } : {}),
-        ...(operationId ? { operationId } : {}),
-        applyPolicy,
-      });
-      if (patched) {
-        activePort.postMessage({
-          type: "pm:bridge:object_patched",
-          ...(reqId ? { reqId } : {}),
-          ok: patched.ok,
-          objectId: patched.objectId,
-          appliedKeys: patched.appliedKeys,
-          rejectedKeys: patched.rejectedKeys,
-          props: patched.props,
-          appliedRevision: patched.appliedRevision,
-          applyPolicy: patched.applyPolicy,
-          ...(patched.operationId ? { operationId: patched.operationId } : {}),
-          ...(patched.error ? { error: patched.error } : {}),
-          ack: patched.ack,
-        });
-      } else {
-        const error = `Unknown editable object "${objectId}"`;
-        activePort.postMessage({
-          type: "pm:bridge:object_patched",
-          ...(reqId ? { reqId } : {}),
-          ok: false,
-          objectId,
-          appliedKeys: [],
-          rejectedKeys: Object.keys((msg.patch ?? {}) as Record<string, unknown>),
-          props: {},
-          appliedRevision: documentRevision ?? 0,
-          applyPolicy,
-          ...(operationId ? { operationId } : {}),
-          error,
-          ack: {
-            ok: false,
-            ...(operationId ? { operationId } : {}),
-            appliedRevision: documentRevision ?? 0,
-            entityId: objectId || "unknown",
-            appliedProps: {},
-            applyPolicy,
-            error,
-          },
-        });
-      }
-      pushProjection();
-    } else if (msg.type === "pm:bridge:pick") {
-      const normX = typeof msg.normX === "number" ? msg.normX : Number.NaN;
-      const normY = typeof msg.normY === "number" ? msg.normY : Number.NaN;
-      const objects = deps.projectObjects();
-      const hit = hitTestObjectRefs(objects, normX, normY);
-      selectedObjectId = hit?.objectId ?? null;
-      activePort.postMessage({
-        type: "pm:bridge:picked",
-        reqId,
-        normX,
-        normY,
-        object: hit,
-      });
-      pushProjection();
-    } else if (msg.type === "pm:bridge:select") {
-      selectedObjectId = typeof msg.objectId === "string" &&
-        deps.projectObjects().some((object) => object.objectId === msg.objectId) ? msg.objectId : null;
-      activePort.postMessage({ type: "pm:bridge:selected", reqId, selectedObjectId });
-      pushProjection();
-    } else if (msg.type === "pm:bridge:restart") {
-      deps.clearInputs();
-      deps.suspendAudio();
-      selectedObjectId = null;
-      const seed = typeof msg.seed === "number" && Number.isSafeInteger(msg.seed) ? msg.seed : undefined;
-      const autoPlay = typeof msg.autoPlay === "boolean" ? msg.autoPlay : true;
-      deps.restartRun(seed, autoPlay);
+    onLiveObjectPatch: (objectId, patch, meta) => deps.applyObjectPatch?.(objectId, patch, meta) ?? { ok: false },
+    clearInputs: deps.clearInputs,
+    suspendAudio: deps.suspendAudio,
+    onRestart: deps.restartRun,
+    ...(deps.isReady ? { isReady: deps.isReady } : {}),
+    getStateSummary: () => {
       const s = deps.getRun();
-      activePort.postMessage({
-        type: "pm:bridge:restarted",
-        reqId,
-        seed: s.seed,
-        sceneId: s.sceneId,
-        phase: s.phase,
-        tick: s.tick,
-      });
-      pushProjection();
-    } else if (msg.type === "pm:bridge:request_projection") {
-      pushProjection();
-    } else if (msg.type === "pm:bridge:teardown") {
-      deps.clearInputs();
-      deps.suspendAudio();
-      activePort.postMessage({ type: "pm:bridge:torn_down", reqId });
-      cleanup();
+      return {
+        phase: s.phase, tick: s.tick, seed: s.seed, sceneId: s.sceneId,
+        score: s.pile.order.length, ringsPassed: s.pile.order.length, totalRings: RIDER_STOPS.length,
+        hull: 100, maxHull: 100, boostCharge: 1,
+      };
+    },
+  });
+  bridge.pickAt = (x, y) => hitTestObjectRefs(deps.projectObjects(), x, y);
+
+  const onPreviewKey = (event: KeyboardEvent) => {
+    if (event.isTrusted && event.code === "KeyM" && !event.repeat && !event.metaKey && !event.ctrlKey && !event.altKey) {
+      deps.togglePreviewMute(event);
     }
   };
-
-  const onWindowMessage = (ev: MessageEvent) => {
-    if (disposed || !meta) return;
-    const payload = ev.data as Record<string, unknown> | null;
-    if (
-      ev.source !== window.parent ||
-      meta.parentOrigin !== TRUSTED_WORKBENCH_ORIGIN ||
-      ev.origin !== meta.parentOrigin ||
-      ev.ports.length !== 1 ||
-      !payload ||
-      payload.type !== "pm:bridge:connect" ||
-      payload.protocolVersion !== 1 ||
-      payload.nonce !== meta.nonce
-    ) {
-      return;
-    }
-    stopPort();
-    const port = ev.ports[0]!;
-    activePort = port;
-    port.onmessage = ev => { if (activePort === port) handlePortMessage(ev); };
+  // Keep the retry tape scoped to the authenticated SDK port, including reconnects.
+  const { attachPort, buildProjection } = bridge;
+  bridge.buildProjection = () => ({ ...buildProjection(), recentTake: deps.recent?.take() });
+  bridge.attachPort = (port, onDetach) => {
     deps.recent?.connect(true);
-    port.start();
-    port.postMessage({
-      type: "pm:bridge:ready",
-      protocolVersion: 1,
-      nonce: meta.nonce,
-      sceneId: deps.getRun().sceneId,
-      seed: deps.getRun().seed,
-      phase: deps.getRun().phase,
-      tuningReadback: true,
-      tuning: { ...deps.getTuning() },
+    window.addEventListener("keydown", onPreviewKey);
+    const detach = attachPort(port, () => {
+      deps.recent?.connect(false);
+      window.removeEventListener("keydown", onPreviewKey);
+      onDetach?.();
     });
-    pushProjection();
-    projTimer = window.setInterval(pushProjection, PROJECTION_INTERVAL_MS);
-  };
-
-  window.addEventListener("message", onWindowMessage);
-  window.addEventListener("pagehide", cleanup, { once: true });
-
-  void (async () => {
-    try {
-      const res = await fetch("./__pm_bridge_nonce", { credentials: "omit", cache: "no-store" });
-      if (!res.ok || disposed) return;
-      const body = (await res.json()) as Partial<BridgeHandshakeMeta>;
-      if (
-        body.protocolVersion !== 1 ||
-        typeof body.nonce !== "string" ||
-        body.nonce.length < 16 ||
-        body.parentOrigin !== TRUSTED_WORKBENCH_ORIGIN
-      ) {
-        return;
+    const receive = port.onmessage;
+    port.onmessage = event => {
+      const msg = event.data as Record<string, unknown> | null;
+      if (msg && handleStageRetry(msg, port, deps.recent, deps.getRun(), bridge.getAppliedRevision())) {
+        port.postMessage(bridge.buildProjection());
+      } else {
+        receive?.call(port, event);
       }
-      if (disposed) return;
-      meta = { protocolVersion: 1, nonce: body.nonce, parentOrigin: body.parentOrigin };
-      window.parent.postMessage({ type: "pm:bridge:available", protocolVersion: 1 }, meta.parentOrigin);
-    } catch {
-      // Dormant when nonce endpoint is absent
-    }
-  })();
-
+    };
+    return detach;
+  };
+  bridge.mountPreviewBridge();
+  const cleanup = () => {
+    window.removeEventListener("pagehide", cleanup);
+    bridge.dispose();
+  };
+  window.addEventListener("pagehide", cleanup, { once: true });
   return cleanup;
 }

@@ -63,6 +63,7 @@ import type { AudioBusKind, AudioMixerSettings } from "../audio/game-audio-mixer
 import { type OverlayPanelId, RunespireOverlays } from "./overlays.ts";
 
 export interface HudViewCallbacks {
+  readonly onPause?: () => void;
   readonly onCommand?: (cmd: SimCommand) => void;
   readonly onAimPreviewChange?: (preview: ActiveAimPreview | null) => void;
   readonly onPlayAgain?: () => void;
@@ -813,6 +814,7 @@ export class RunespireHudView implements IHudView {
       this.setAudioPopoverOpen(false);
     }
     this.overlays?.openPanel(panel);
+    if (panel === "pause") this.callbacks.onPause?.();
   }
 
   public setAudioPopoverOpen(open: boolean): void {
