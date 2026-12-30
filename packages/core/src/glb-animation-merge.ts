@@ -861,8 +861,26 @@ function buildStrictBaseNodeResolver(baseDoc: Document) {
   };
 }
 
+function selectDonorAnimation(doc: Document, clipName: string) {
+  const animations = doc.getRoot().listAnimations().filter((anim) => anim.listChannels().length > 0);
+  if (animations.length === 0) {
+    throw new Error(`Donor GLB for clip "${clipName}" contains no animation channels`);
+  }
+  // Single-clip providers may use a different name from the requested action.
+  if (animations.length === 1) return animations[0]!;
+
+  const matches = animations.filter((anim) => anim.getName() === clipName);
+  if (matches.length === 0) {
+    throw new Error(`Multi-clip donor GLB has no exact match for clip "${clipName}"`);
+  }
+  if (matches.length > 1) {
+    throw new Error(`Multi-clip donor GLB has ambiguous matches for clip "${clipName}"`);
+  }
+  return matches[0]!;
+}
+
 /**
- * Merges animation clips from one or more single-clip GLB artifacts into a base rigged GLB
+ * Merges one animation per donor GLB into a base rigged GLB
  * in pure JS/WASM (zero Blender), preserving original mesh, materials, textures, skin, and IBMs.
  * Uses strict 1-to-1 semantic/hierarchy node mapping and fails closed on any unmappable or dropped track.
  */
@@ -906,14 +924,7 @@ export async function mergeGlbAnimations(
 
     const donorDoc = await readOptimizationDocument(io, donor.bytes);
     validateOptimizationGeometry(donorDoc);
-    const donorAnims = donorDoc.getRoot().listAnimations();
-    const sourceAnim =
-      donorAnims.find((anim) => anim.listChannels().length > 0) ?? donorAnims[0];
-    if (!sourceAnim || sourceAnim.listChannels().length === 0) {
-      throw new Error(`Donor GLB for clip "${desiredName}" contains no animation channels`);
-    }
-
-    const channels = sourceAnim.listChannels();
+    const channels = selectDonorAnimation(donorDoc, desiredName).listChannels();
     const donorTargets = new Set<GltfNode>();
     for (const channel of channels) {
       const donorTarget = channel.getTargetNode();
@@ -932,7 +943,7 @@ export async function mergeGlbAnimations(
       desiredName,
     );
     const clonedAccessors = new Map<Accessor, Accessor>();
-    const cloneAccessor = (src: Accessor, label: string, checkTimestamps = false): Accessor => {
+    const cloneAccessor = (src: Accessor, label: string): Accessor => {
       const cached = clonedAccessors.get(src);
       if (cached) return cached;
       const arr = src.getArray();
@@ -941,19 +952,6 @@ export async function mergeGlbAnimations(
       }
       if (arr instanceof Float32Array && arr.some((v) => !Number.isFinite(v))) {
         throw new Error(`Donor clip "${desiredName}" has non-finite animation values (${label})`);
-      }
-      if (checkTimestamps) {
-        let last = -1;
-        for (let i = 0; i < arr.length; i++) {
-          const t = Number(arr[i]);
-          if (!Number.isFinite(t) || t < 0 || t <= last) {
-            throw new Error(`Donor clip "${desiredName}" has non-monotonic animation timestamps`);
-          }
-          last = t;
-        }
-        if (last <= 0) {
-          throw new Error(`Donor clip "${desiredName}" has zero animation duration`);
-        }
       }
       const copy = baseDoc
         .createAccessor(label)
@@ -967,6 +965,8 @@ export async function mergeGlbAnimations(
 
     const destAnim = baseDoc.createAnimation(desiredName);
     const seenTargets = new Set<string>();
+    const validatedInputs = new Set<Accessor>();
+    let clipDuration = 0;
     const baseNodeList = baseDoc.getRoot().listNodes();
     let boundChannels = 0;
 
@@ -995,6 +995,12 @@ export async function mergeGlbAnimations(
           throw new Error(`Donor clip "${desiredName}" sampler is missing input or output accessor`);
         }
         const interpolation = sampler.getInterpolation();
+        if (interpolation !== "LINEAR" && interpolation !== "STEP" && interpolation !== "CUBICSPLINE") {
+          throw new Error(`Donor clip "${desiredName}" has unsupported interpolation "${interpolation}"`);
+        }
+        if (interpolation === "CUBICSPLINE" && srcInput.getCount() < 2) {
+          throw new Error(`Donor clip "${desiredName}" CUBICSPLINE sampler requires at least two keyframes`);
+        }
         const expectedOutputType =
           targetPath === "rotation"
             ? "VEC4"
@@ -1006,17 +1012,28 @@ export async function mergeGlbAnimations(
             `Donor clip "${desiredName}" sampler accessor type mismatch for "${baseTarget.getName()}:${targetPath}"`,
           );
         }
-        const expectedCount =
-          interpolation === "CUBICSPLINE" && targetPath !== "weights"
-            ? srcInput.getCount() * 3
-            : srcInput.getCount();
-        if (targetPath !== "weights" && srcOutput.getCount() !== expectedCount) {
+        const valuesPerKey = targetPath === "weights"
+          ? baseTarget.getMesh()?.listPrimitives()[0]?.listTargets().length ?? 0
+          : 1;
+        const expectedCount = srcInput.getCount() * valuesPerKey * (interpolation === "CUBICSPLINE" ? 3 : 1);
+        if (!valuesPerKey || srcOutput.getCount() !== expectedCount) {
           throw new Error(
             `Donor clip "${desiredName}" sampler keyframe count mismatch (${srcOutput.getCount()} vs ${expectedCount}) for "${baseTarget.getName()}:${targetPath}"`,
           );
         }
 
-        const inputCopy = cloneAccessor(srcInput, `${desiredName}_times`, true);
+        const inputCopy = cloneAccessor(srcInput, `${desiredName}_times`);
+        if (!validatedInputs.has(srcInput)) {
+          let last = -1;
+          for (const time of inputCopy.getArray()!) {
+            if (!Number.isFinite(time) || time < 0 || time <= last) {
+              throw new Error(`Donor clip "${desiredName}" has non-monotonic animation timestamps`);
+            }
+            last = time;
+          }
+          clipDuration = Math.max(clipDuration, last);
+          validatedInputs.add(srcInput);
+        }
         const nodeTransform = rootTransformByBaseNode.get(baseTarget);
         const isRootTarget =
           baseTarget === nodeTransform?.rootBase || baseSkeletonRoots.has(baseTarget);
@@ -1130,7 +1147,7 @@ export async function mergeGlbAnimations(
             .setArray(transformed)
             .setBuffer(buffer);
         } else {
-          outputCopy = cloneAccessor(srcOutput, `${desiredName}_${targetPath}`, false);
+          outputCopy = cloneAccessor(srcOutput, `${desiredName}_${targetPath}`);
         }
 
         const destSampler = baseDoc
@@ -1152,6 +1169,9 @@ export async function mergeGlbAnimations(
         throw new Error(
           `Donor clip "${desiredName}" dropped channels (${boundChannels}/${channels.length})`,
         );
+      }
+      if (clipDuration <= 0) {
+        throw new Error(`Donor clip "${desiredName}" has zero animation duration`);
       }
     } catch (err) {
       destAnim.dispose();

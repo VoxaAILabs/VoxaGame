@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { Document, NodeIO } from "@gltf-transform/core";
+import { type Animation, Document, NodeIO } from "@gltf-transform/core";
 import { ALL_EXTENSIONS } from "@gltf-transform/extensions";
 import {
   getDracoDecoderModule,
@@ -14,7 +14,7 @@ import {
   runLocalHumanoidAutoRig,
 } from "./index.js";
 import { buildStaticHumanoidGlb } from "./humanoid-rig/test-fixtures.js";
-import { buildVoxa52BoneHumanoidGlb } from "./humanoid-glb.fixture.js";
+import { buildAnimatedSkinnedHumanoidGlb, buildVoxa52BoneHumanoidGlb } from "./humanoid-glb.fixture.js";
 
 const tempDirs: string[] = [];
 
@@ -50,6 +50,140 @@ async function makeRiggedWithSingleClip(
   }
   return io.writeBinary(doc);
 }
+
+describe("GLB donor clip selection and timing", () => {
+  const io = new NodeIO();
+  const baseBytes = buildVoxa52BoneHumanoidGlb({ includeAnimations: false });
+  const donorBytes = buildVoxa52BoneHumanoidGlb({ horizontalDriftMeters: 2.94 });
+
+  async function merge(bytes: Uint8Array, clipName = "idle", baseRiggedBytes: Uint8Array = baseBytes) {
+    const merged = await mergeGlbAnimations({ baseRiggedBytes, donors: [{ clipName, bytes }] });
+    const animations = (await io.readBinary(merged.bytes)).getRoot().listAnimations();
+    expect(animations.map((anim) => anim.getName())).toEqual([clipName]);
+    return tracks(animations[0]!);
+  }
+
+  function tracks(animation: Animation) {
+    return animation.listChannels().map((channel) => {
+      const sampler = channel.getSampler()!;
+      return {
+        node: channel.getTargetNode()!.getName(),
+        path: channel.getTargetPath(),
+        interpolation: sampler.getInterpolation(),
+        times: Array.from(sampler.getInput()!.getArray()!),
+        values: Array.from(sampler.getOutput()!.getArray()!),
+      };
+    });
+  }
+
+  it("selects idle after drive, preserving the requested bones and motion", async () => {
+    const animations = (await io.readBinary(donorBytes)).getRoot().listAnimations();
+    expect(animations.map((anim) => anim.getName())).toEqual(["drive", "idle"]);
+    const actual = await merge(donorBytes);
+    expect(actual.map((track) => track.node)).toEqual(["bone_0", "bone_5"]);
+    expect(actual).toEqual(tracks(animations[1]!));
+  });
+
+  it("renames a sole nonempty animation even alongside an empty clip", async () => {
+    const doc = await io.readBinary(donorBytes);
+    const [drive, idle] = doc.getRoot().listAnimations();
+    for (const channel of drive!.listChannels()) channel.dispose();
+    expect(await merge(await io.writeBinary(doc), "rest")).toEqual(tracks(idle!));
+  });
+
+  it("rejects a missing exact name in a multi-clip donor", async () => {
+    await expect(merge(donorBytes, "Idle")).rejects.toThrow(/no exact match.*"Idle"/i);
+  });
+
+  it("rejects duplicate matches in a multi-clip donor", async () => {
+    const doc = await io.readBinary(donorBytes);
+    doc.getRoot().listAnimations()[0]!.setName("idle");
+    await expect(merge(await io.writeBinary(doc))).rejects.toThrow(/ambiguous.*"idle"/i);
+  });
+
+  async function idleWithScale() {
+    const doc = await io.readBinary(donorBytes);
+    const [drive, idle] = doc.getRoot().listAnimations();
+    drive!.dispose();
+    const bone = doc.getRoot().listNodes().find((node) => node.getName() === "bone_5")!;
+    const buffer = doc.getRoot().listBuffers()[0]!;
+    const input = doc.createAccessor().setType("SCALAR").setArray(new Float32Array([0])).setBuffer(buffer);
+    const output = doc.createAccessor().setType("VEC3").setArray(new Float32Array([1, 1.25, 1])).setBuffer(buffer);
+    const scale = doc.createAnimationSampler().setInput(input).setOutput(output);
+    idle!.addSampler(scale).addChannel(
+      doc.createAnimationChannel().setTargetNode(bone).setTargetPath("scale").setSampler(scale),
+    );
+    return { doc, idle: idle!, scale, input, output };
+  }
+
+  it.each(["LINEAR", "STEP"] as const)("keeps a constant %s scale track alongside two seconds of motion", async (mode) => {
+    const { doc, idle, scale } = await idleWithScale();
+    scale.setInterpolation(mode);
+    const actual = await merge(await io.writeBinary(doc));
+    expect(actual).toEqual(tracks(idle));
+    expect(actual[0]!.times).toEqual([0, 1, 2]);
+    expect(actual[2]).toEqual({
+      node: "bone_5", path: "scale", interpolation: mode, times: [0], values: [1, 1.25, 1],
+    });
+  });
+
+  it("rejects a zero-duration clip even if unreferenced samplers have positive duration", async () => {
+    const { doc, idle } = await idleWithScale();
+    for (const channel of idle.listChannels()) {
+      if (channel.getTargetPath() !== "scale") channel.dispose();
+    }
+    await expect(merge(await io.writeBinary(doc))).rejects.toThrow(/zero animation duration/);
+  });
+
+  it("rejects one cubic key even with both tangents and other moving channels", async () => {
+    const { doc, scale, output } = await idleWithScale();
+    scale.setInterpolation("CUBICSPLINE");
+    output.setArray(new Float32Array([0, 0, 0, 1, 1.25, 1, 0, 0, 0]));
+    await expect(merge(await io.writeBinary(doc))).rejects.toThrow(/CUBICSPLINE.*at least two/);
+  });
+
+  it("rejects cubic keys missing their tangents", async () => {
+    const { doc, scale, input, output } = await idleWithScale();
+    scale.setInterpolation("CUBICSPLINE");
+    input.setArray(new Float32Array([0, 1]));
+    output.setArray(new Float32Array([1, 1, 1, 1, 1.25, 1]));
+    await expect(merge(await io.writeBinary(doc))).rejects.toThrow(/keyframe count mismatch/);
+  });
+
+  it("requires cubic values and tangents for every morph weight", async () => {
+    const doc = await io.readBinary(buildAnimatedSkinnedHumanoidGlb());
+    const mesh = doc.getRoot().listMeshes()[0]!.setWeights([0, 0]);
+    const primitive = mesh.listPrimitives()[0]!;
+    primitive.addTarget(primitive.listTargets()[0]!.clone());
+    const idle = doc.getRoot().listAnimations()[0]!;
+    const weights = idle.listChannels().find((channel) => channel.getTargetPath() === "weights")!.getSampler()!;
+    weights.setInterpolation("CUBICSPLINE");
+    // Three keys, two weights each, with in/value/out samples per key.
+    const samples = new Float32Array([
+      0, 0, 0.25, 0.5, 0, 0,
+      0, 0, 0.75, 0.5, 0, 0,
+      0, 0, 0.25, 0.5, 0, 0,
+    ]);
+    weights.getOutput()!.setArray(samples);
+    const base = await io.writeBinary(doc);
+    expect(await merge(base, "Idle", base)).toEqual(tracks(idle));
+    weights.getOutput()!.setArray(samples.slice(0, 9));
+    await expect(merge(await io.writeBinary(doc), "Idle", base)).rejects.toThrow(/keyframe count mismatch/);
+  });
+
+  it("still validates timestamps on later tracks after finding positive duration", async () => {
+    const { doc, input, output } = await idleWithScale();
+    input.setArray(new Float32Array([0, 0]));
+    output.setArray(new Float32Array([1, 1, 1, 1, 1.25, 1]));
+    await expect(merge(await io.writeBinary(doc))).rejects.toThrow(/non-monotonic animation timestamps/);
+  });
+
+  it("rejects non-finite constant values", async () => {
+    const { doc, output } = await idleWithScale();
+    output.setArray(new Float32Array([1, NaN, 1]));
+    await expect(merge(await io.writeBinary(doc))).rejects.toThrow(/non-finite animation values/);
+  });
+});
 
 describe("Zero-Blender multi-clip GLB animation merging & Draco equivalence", () => {
   it("merges single-clip animated GLBs into a rigged base GLB, passes Draco equivalence gate, and preserves cloud-rig contract", async () => {
