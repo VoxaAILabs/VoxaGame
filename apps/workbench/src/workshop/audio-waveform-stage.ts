@@ -79,7 +79,15 @@ export function createAudioWaveformStageController(
   let audioWaveformStartedAt = 0;
   let audioWaveformSource: AudioBufferSourceNode | null = null;
   let audioWaveformRaf: number | null = null;
-  let audioWaveformDecodeFailed = false;
+  type AudioLoad = {
+    key: string;
+    isCurrent(): boolean;
+    read: { bytes: number; promise: Promise<void> } | null;
+    item: AudioStageItem | null;
+    decoding: boolean;
+    fallback: HTMLAudioElement | null;
+  };
+  let audioLoad: AudioLoad | null = null;
   let audioWaveformScrubbing = false;
   let audioWaveformResizeObserver: ResizeObserver | null = null;
   let audioThemeObserver: MutationObserver | null = null;
@@ -176,6 +184,12 @@ export function createAudioWaveformStageController(
   }
 
   function stopAudioStagePlayback(resetPos = false): void {
+    stopAudioSources(resetPos);
+    syncAudioStageControls();
+    drawAudioWaveform();
+  }
+
+  function stopAudioSources(resetPos: boolean): void {
     if (audioWaveformRaf !== null) {
       cancelAnimationFrame(audioWaveformRaf);
       audioWaveformRaf = null;
@@ -197,19 +211,35 @@ export function createAudioWaveformStageController(
     }
     audioWaveformPlaying = false;
     audioWaveformOffsetSec = resetPos ? 0 : currentTime;
-    const fallbackAudio = document.getElementById("audio-stage-fallback-audio") as HTMLAudioElement | null;
+    const fallbackAudio = audioLoad?.fallback;
     if (fallbackAudio && !fallbackAudio.paused) {
       fallbackAudio.pause();
       if (resetPos) fallbackAudio.currentTime = 0;
     }
-    syncAudioStageControls();
-    drawAudioWaveform();
+  }
+
+  function readyAudioItem(): AudioStageItem | null {
+    const load = audioLoad;
+    const item = load?.item;
+    if (!load || !item || load.read || !load.isCurrent() || item !== localState.audioStageItem ||
+        item.key !== load.key || (load.key.startsWith("file:") && load.key !== `file:${item.relPath}`)) return null;
+    const fallback = load.fallback;
+    if (audioWaveformBuffer) return item;
+    return fallback && !fallback.error && fallback.src === item.dataUrl ? item : null;
+  }
+
+  function reusableAudioItem(load: AudioLoad): AudioStageItem | null {
+    return load.decoding ? load.item : readyAudioItem();
   }
 
   function syncAudioStageControls(): void {
-    const item = localState.audioStageItem;
+    if (audioLoad && !audioLoad.isCurrent()) {
+      // A candidate save can advance the revision before adoptRegenCandidate resumes.
+      resetAudioLoad(audioRegenBusy && pendingRegenCandidate !== null && !projectState.projectSwitching);
+    }
+    const item = readyAudioItem();
     const snap = projectState.snapshot;
-    const hasDecoded = Boolean(audioWaveformBuffer);
+    const hasDecoded = Boolean(item && audioWaveformBuffer);
     const playBtn = document.getElementById("btn-audio-wave-play") as HTMLButtonElement | null;
     const loopBtn = document.getElementById("btn-audio-wave-loop") as HTMLButtonElement | null;
     const regenBtn = document.getElementById("btn-audio-wave-regen") as HTMLButtonElement | null;
@@ -220,10 +250,10 @@ export function createAudioWaveformStageController(
     const waveControls = document.getElementById("audio-waveform-controls");
 
     if (stageHead) {
-      stageHead.classList.toggle("hidden", !item);
+      stageHead.classList.toggle("hidden", !audioLoad);
     }
     if (waveControls) {
-      waveControls.classList.toggle("hidden", !item || audioWaveformDecodeFailed);
+      waveControls.classList.toggle("hidden", !hasDecoded);
     }
     if (canvas) {
       canvas.classList.toggle("hidden", !hasDecoded);
@@ -243,7 +273,7 @@ export function createAudioWaveformStageController(
     if (regenBtn) {
       const original = audioRegenOriginalItem ?? item;
       const canRegenerate = Boolean(
-        original && resolveAudioRegenMeta(original) &&
+        item && original && resolveAudioRegenMeta(original) &&
         snap && !pendingAudioJob && !audioRegenAuditioningCandidate &&
         !projectState.projectSwitching &&
         !audioRegenBusy &&
@@ -344,6 +374,7 @@ export function createAudioWaveformStageController(
     audioWaveformRaf = null;
     if (!audioWaveformPlaying || !audioWaveformBuffer) return;
     syncAudioStageControls();
+    if (!audioWaveformPlaying) return;
     drawAudioWaveform();
     audioWaveformRaf = requestAnimationFrame(tickAudioWaveformLoop);
   }
@@ -361,12 +392,11 @@ export function createAudioWaveformStageController(
   }
 
   function startAudioStagePlayback(fromOffsetSec?: number): void {
-    if (audioWaveformDecodeFailed) {
-      const fallbackAudio = document.getElementById("audio-stage-fallback-audio") as HTMLAudioElement | null;
-      if (fallbackAudio && fallbackAudio.src) {
-        if (fallbackAudio.paused) void fallbackAudio.play().catch(() => {});
-        else fallbackAudio.pause();
-      }
+    if (!readyAudioItem()) return;
+    const fallbackAudio = audioLoad?.fallback;
+    if (fallbackAudio) {
+      if (fallbackAudio.paused) void fallbackAudio.play().catch(() => {});
+      else fallbackAudio.pause();
       return;
     }
     if (!audioWaveformBuffer) return;
@@ -432,13 +462,14 @@ export function createAudioWaveformStageController(
   }
 
   function toggleAudioWaveformLoop(): void {
+    if (!readyAudioItem() || !audioWaveformBuffer) return;
     audioWaveformLoop = !audioWaveformLoop;
     if (audioWaveformSource) audioWaveformSource.loop = audioWaveformLoop;
     syncAudioStageControls();
   }
 
   function seekAudioStageToNormalized(norm01: number): void {
-    if (!audioWaveformBuffer || audioWaveformBuffer.duration <= 0) return;
+    if (!readyAudioItem() || !audioWaveformBuffer || audioWaveformBuffer.duration <= 0) return;
     const clamped = Math.max(0, Math.min(1, norm01));
     const targetSec = clamped * audioWaveformBuffer.duration;
     if (audioWaveformPlaying) {
@@ -497,7 +528,7 @@ export function createAudioWaveformStageController(
         candidate.outputPath?.toLowerCase().endsWith(candidate.extension));
       adoptBtn.textContent = canAdoptSlot ? tr("使用", "Use") : canSave ? tr("保存样品", "Save Sample") : tr("用到游戏里", "Use in Game");
       adoptBtn.setAttribute("aria-label", adoptBtn.textContent);
-      adoptBtn.disabled = audioRegenBusy || (!candidate.mediaJobId && !canSave);
+      adoptBtn.disabled = audioRegenBusy || !readyAudioItem() || (!candidate.mediaJobId && !canSave);
     }
     if (dismissBtn) {
       dismissBtn.disabled = audioRegenBusy;
@@ -522,9 +553,7 @@ export function createAudioWaveformStageController(
 
   async function handleRegenerateCurrentAudio(): Promise<{ ok: boolean; operationId?: string }> {
     const snap = projectState.snapshot;
-    const baseItem = audioRegenAuditioningCandidate && audioRegenOriginalItem
-      ? audioRegenOriginalItem
-      : localState.audioStageItem;
+    const baseItem = readyAudioItem();
     if (!snap || !baseItem || audioRegenBusy || pendingAudioJob || audioRegenAuditioningCandidate ||
         localState.ttsBusy || localState.aiAudioBusy || localState.sfxRequest || projectState.projectSwitching) {
       return { ok: false };
@@ -808,7 +837,7 @@ export function createAudioWaveformStageController(
   }
 
   async function toggleRegenCandidateAudition(): Promise<void> {
-    if (!pendingRegenCandidate || audioRegenBusy || projectState.projectSwitching) return;
+    if (!pendingRegenCandidate || audioRegenBusy || !audioLoad?.isCurrent()) return;
     if (audioRegenAuditioningCandidate && audioRegenOriginalItem) {
       audioRegenAuditioningCandidate = false;
       await loadAudioIntoWaveformStage(audioRegenOriginalItem, { autoPlay: false, preserveRegen: true });
@@ -824,7 +853,7 @@ export function createAudioWaveformStageController(
   async function adoptRegenCandidate(): Promise<boolean> {
     const snap = projectState.snapshot;
     const candidate = pendingRegenCandidate;
-    if (!snap || !candidate || audioRegenBusy || projectState.projectSwitching || shell.isAnyWriteRunning()) return false;
+    if (!snap || !candidate || audioRegenBusy || !readyAudioItem() || shell.isAnyWriteRunning()) return false;
     const { projectSessionId } = snap;
     const isCurrent = () => projectState.snapshot?.projectSessionId === projectSessionId && !projectState.projectSwitching;
     const declaredSlot = candidate.slotId
@@ -904,7 +933,7 @@ export function createAudioWaveformStageController(
       if (meta) rememberAudioRegenMeta(localState, adoptedItem.key, { ...meta, outputPath: adoptedPath });
       resetRegeneration();
       await loadAudioIntoWaveformStage(adoptedItem, { autoPlay: false, preserveRegen: true });
-      if (!isCurrent()) return false;
+      if (!isCurrent() || !audioLoad?.isCurrent() || audioLoad.item !== adoptedItem) return false;
       callbacks.resetWorkspaceMedia();
       void callbacks.refreshWorkspaceMediaSection();
       if (!slot) callbacks.insertInstructionIntoComposer(buildAudioToChatPrompt({ relPath: adoptedPath, label: candidate.item.title }), adoptedPath);
@@ -1096,60 +1125,76 @@ export function createAudioWaveformStageController(
     }
   }
 
-  function clearAudioWaveformStage(emptyTitle?: string, emptySub?: string): void {
+  function resetAudioLoad(preserveRegen = false): void {
     localState.audioStageLoadSeq++;
-    resetRegeneration();
-    clearAudioRegenMeta(localState);
-    stopAudioStagePlayback(true);
+    if (!preserveRegen) resetRegeneration();
+    stopAudioSources(true);
+    audioLoad = null;
     localState.audioStageItem = null;
     syncSfxActions();
     renderAudioStageProvenanceBadge(null);
     clearPlaybackFallbackWarning();
     audioWaveformBuffer = null;
     audioWaveformPeaks = [];
-    audioWaveformDecodeFailed = false;
+    audioWaveformScrubbing = false;
+    document.getElementById("audio-waveform-empty")?.classList.add("hidden");
+    document.getElementById("audio-waveform-fallback")?.classList.add("hidden");
+    const fallback = document.getElementById("audio-stage-fallback-audio") as HTMLAudioElement | null;
+    if (fallback?.src) {
+      fallback.removeAttribute("src");
+      fallback.load();
+    }
+  }
+
+  function beginAudioLoad(snap: NonNullable<typeof projectState.snapshot>, key: string, preserveRegen = false): AudioLoad {
+    resetAudioLoad(preserveRegen);
+    localState.audioStageSelectedKey = key;
+    const seq = localState.audioStageLoadSeq;
+    const { projectSessionId, project: { projectId }, pointers: { previewRev, casVersion } } = snap;
+    audioLoad = {
+      key, read: null, item: null, decoding: false, fallback: null,
+      isCurrent() {
+        const current = projectState.snapshot;
+        return seq === localState.audioStageLoadSeq && key === localState.audioStageSelectedKey &&
+          !projectState.projectSwitching && current?.projectSessionId === projectSessionId &&
+          current.project.projectId === projectId && current.pointers.previewRev === previewRev &&
+          current.pointers.casVersion === casVersion;
+      },
+    };
+    return audioLoad;
+  }
+
+  function clearAudioWaveformStage(emptyTitle?: string, emptySub?: string): void {
+    resetAudioLoad();
+    clearAudioRegenMeta(localState);
     const titleEl = document.getElementById("audio-stage-title");
     const metaEl = document.getElementById("audio-stage-meta");
     const emptyEl = document.getElementById("audio-waveform-empty");
     const emptyTitleEl = document.getElementById("audio-waveform-empty-title");
     const emptySubEl = document.getElementById("audio-waveform-empty-sub");
-    const fallbackWrap = document.getElementById("audio-waveform-fallback");
-    const fallbackAudio = document.getElementById("audio-stage-fallback-audio") as HTMLAudioElement | null;
     if (titleEl) titleEl.textContent = tr("音频预览", "Audio Preview");
     if (metaEl) metaEl.textContent = tr("选择左侧音频或在下方合成、生成，点击波形任意位置跳转试听", "Select audio on the left or create below; click waveform to scrub");
     if (emptyTitleEl) emptyTitleEl.textContent = emptyTitle ?? tr("音频预览", "Audio Preview");
     if (emptySubEl) emptySubEl.textContent = emptySub ?? tt("audio.emptySub");
     emptyEl?.classList.remove("hidden");
-    fallbackWrap?.classList.add("hidden");
-    if (fallbackAudio) {
-      fallbackAudio.pause();
-      fallbackAudio.removeAttribute("src");
-      fallbackAudio.load();
-    }
     syncAudioStageControls();
   }
 
-  async function loadAudioIntoWaveformStage(
-    item: AudioStageItem,
-    opts?: { autoPlay?: boolean; fallbackAudioEl?: HTMLAudioElement; preserveRegen?: boolean },
-  ): Promise<void> {
-    if (projectState.projectSwitching) return;
-    const projectSessionId = projectState.snapshot?.projectSessionId;
-    const projectId = projectState.snapshot?.project.projectId;
-    if (!opts?.preserveRegen) resetRegeneration();
-    stopAudioStagePlayback(true);
+  type AudioLoadOptions = { autoPlay?: boolean; fallbackAudioEl?: HTMLAudioElement; preserveRegen?: boolean };
+
+  async function loadAudioIntoWaveformStage(item: AudioStageItem, opts?: AudioLoadOptions): Promise<void> {
+    const snap = projectState.snapshot;
+    if (!snap || projectState.projectSwitching) return;
+    await decodeAudioStageItem(beginAudioLoad(snap, item.key, opts?.preserveRegen), item, opts);
+  }
+
+  async function decodeAudioStageItem(load: AudioLoad, item: AudioStageItem, opts?: AudioLoadOptions): Promise<void> {
+    if (!load.isCurrent()) return;
     const currentPlaybackEpoch = playbackEpoch;
     const autoPlay = () => opts?.autoPlay && currentPlaybackEpoch === playbackEpoch;
-    const loadSeq = ++localState.audioStageLoadSeq;
-    const isCurrent = () => loadSeq === localState.audioStageLoadSeq &&
-      !projectState.projectSwitching && projectState.snapshot?.projectSessionId === projectSessionId &&
-      projectState.snapshot?.project.projectId === projectId;
-    localState.audioStageSelectedKey = item.key;
+    load.item = item;
     localState.audioStageItem = item;
     syncSfxActions();
-    audioWaveformBuffer = null;
-    audioWaveformPeaks = [];
-    audioWaveformDecodeFailed = false;
 
     const titleEl = document.getElementById("audio-stage-title");
     const metaEl = document.getElementById("audio-stage-meta");
@@ -1182,10 +1227,10 @@ export function createAudioWaveformStageController(
     syncAudioStageControls();
 
     const applyFallback = () => {
-      if (!isCurrent()) return;
+      if (!load.isCurrent()) return;
       audioWaveformBuffer = null;
       audioWaveformPeaks = [];
-      audioWaveformDecodeFailed = true;
+      load.fallback = opts?.fallbackAudioEl ?? fallbackAudio;
       if (opts?.fallbackAudioEl) {
         opts.fallbackAudioEl.classList.remove("hidden");
         if (autoPlay()) {
@@ -1208,9 +1253,10 @@ export function createAudioWaveformStageController(
       applyFallback();
       return;
     }
+    load.decoding = true;
     try {
       const decoded = await ctx.decodeAudioData(arrayBuffer.slice(0));
-      if (!isCurrent()) return;
+      if (!load.isCurrent()) return;
       const chCount = Math.max(1, decoded.numberOfChannels);
       let mono: Float32Array;
       if (chCount === 1) {
@@ -1225,7 +1271,6 @@ export function createAudioWaveformStageController(
       }
       audioWaveformBuffer = decoded;
       audioWaveformPeaks = computeWaveformPeaks(mono, 84);
-      audioWaveformDecodeFailed = false;
       audioWaveformOffsetSec = 0;
       item.durationSec = decoded.duration;
       emptyEl?.classList.add("hidden");
@@ -1251,14 +1296,28 @@ export function createAudioWaveformStageController(
       }
     } catch {
       applyFallback();
+    } finally {
+      load.decoding = false;
     }
   }
 
   async function selectWorkspaceAudioFile(file: WorkspaceFileEntry): Promise<void> {
     const snap = projectState.snapshot;
-    if (!snap || projectState.projectSwitching) return;
+    if (!snap || projectState.projectSwitching) {
+      syncAudioStageControls();
+      return;
+    }
     const key = `file:${file.path}`;
-    localState.audioStageSelectedKey = key;
+    const cacheKey = mediaCacheKey(snap, file.path);
+    const preview = localState.mediaPreviewCache.get(cacheKey);
+    const cached = preview?.bytes === file.bytes ? preview : null;
+    const current = audioLoad?.key === key && audioLoad.isCurrent() ? audioLoad : null;
+    if (current?.read?.bytes === file.bytes && !cached) return current.read.promise;
+    const reusable = current && reusableAudioItem(current);
+    if (reusable && cached?.dataUrl === reusable.dataUrl) return;
+
+    // Refresh clears the cache. Keep a live decode until the new read tells us whether the bytes changed.
+    const load = current && reusable?.bytes === file.bytes && !cached ? current : beginAudioLoad(snap, key);
     renderAudioStudioShelf();
 
     const slotLabelByPath = new Map(
@@ -1275,21 +1334,23 @@ export function createAudioWaveformStageController(
     }
     if (metaEl) metaEl.textContent = tr(`正在加载 ${file.path}（${formatBytes(file.bytes)}）…`, `Loading ${file.path} (${formatBytes(file.bytes)})…`);
 
-    const loadSeq = ++localState.audioStageLoadSeq;
-    const cacheKey = mediaCacheKey(snap, file.path);
-    const cached = localState.mediaPreviewCache.get(cacheKey);
     const applyPayload = (payload: WorkspaceMediaAssetPreview) => {
-      if (loadSeq !== localState.audioStageLoadSeq || !shell.isCurrentWorkspaceRevision(snap)) return;
+      if (!load.isCurrent() || !shell.isCurrentWorkspaceRevision(snap)) return;
       if (!payload.dataUrl) {
+        localState.mediaPreviewCache.delete(cacheKey);
         clearAudioWaveformStage(displayTitle, tr(`${formatBytes(file.bytes)} · 暂无法读取音频预览`, `${formatBytes(file.bytes)} · Audio preview unavailable`));
         return;
       }
-      if (localState.audioStageItem?.key === key && localState.audioStageItem.dataUrl === payload.dataUrl) {
-        if (titleEl) titleEl.textContent = localState.audioStageItem.title;
-        if (metaEl) metaEl.textContent = localState.audioStageItem.meta;
+      localState.mediaPreviewCache.set(cacheKey, payload);
+      const existing = reusableAudioItem(load);
+      if (existing?.dataUrl === payload.dataUrl) {
+        if (titleEl) titleEl.textContent = existing.title;
+        if (metaEl) metaEl.textContent = existing.meta;
+        syncAudioStageControls();
+        drawAudioWaveform();
         return;
       }
-      void loadAudioIntoWaveformStage({
+      void decodeAudioStageItem(load.item ? beginAudioLoad(snap, key) : load, {
         key,
         title: displayTitle,
         relPath: file.path,
@@ -1306,19 +1367,29 @@ export function createAudioWaveformStageController(
       return;
     }
 
-    try {
-      const payload = await desktop.readWorkspaceMediaAsset({
-        projectId: snap.project.projectId,
-        projectSessionId: snap.projectSessionId,
-        relPath: file.path,
-      });
-      if (loadSeq !== localState.audioStageLoadSeq || !shell.isCurrentWorkspaceRevision(snap)) return;
-      localState.mediaPreviewCache.set(cacheKey, payload);
-      applyPayload(payload);
-    } catch (err) {
-      if (loadSeq !== localState.audioStageLoadSeq) return;
+    const onReadError = () => {
+      if (!load.isCurrent() || !shell.isCurrentWorkspaceRevision(snap)) return;
       clearAudioWaveformStage(tr("加载音频失败", "Failed to load audio"), tr("无法读取当前文件的音频预览", "Could not read audio preview for this file"));
-    }
+    };
+    const read = async () => {
+      let payload: WorkspaceMediaAssetPreview;
+      try {
+        payload = await desktop.readWorkspaceMediaAsset({
+          projectId: snap.project.projectId,
+          projectSessionId: snap.projectSessionId,
+          relPath: file.path,
+        });
+      } catch {
+        onReadError();
+        return;
+      } finally {
+        load.read = null;
+      }
+      applyPayload(payload);
+    };
+    load.read = { bytes: file.bytes, promise: read() };
+    syncAudioStageControls();
+    return load.read.promise;
   }
 
   function createAudioShelfThumbIcon(variant: "audio" | "pending" | "ready"): HTMLSpanElement {
@@ -1397,6 +1468,7 @@ export function createAudioWaveformStageController(
   }
 
   function renderAudioStudioShelf(): void {
+    if (audioLoad && !audioLoad.isCurrent()) syncAudioStageControls();
     const list = document.getElementById("audio-studio-shelf-list");
     const countEl = document.getElementById("audio-studio-shelf-count");
     const newBtn = document.getElementById("btn-audio-studio-new");
@@ -1442,6 +1514,7 @@ export function createAudioWaveformStageController(
           variant: "audio",
           onClick: () => {
             if (projectState.snapshot?.projectSessionId !== snap?.projectSessionId) return;
+            if (audioLoad?.isCurrent() && reusableAudioItem(audioLoad) === mem) return;
             void loadAudioIntoWaveformStage(mem);
           },
         }),
@@ -1507,7 +1580,7 @@ export function createAudioWaveformStageController(
   }
 
   function handleAudioStageToChat(): void {
-    const item = localState.audioStageItem;
+    const item = readyAudioItem();
     if (!item || !projectState.snapshot) return;
     const instruction = buildAudioToChatPrompt({
       relPath: item.relPath ?? null,
