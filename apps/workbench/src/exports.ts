@@ -1370,6 +1370,7 @@ export function createExportPopover(
       legacyDetails: document.getElementById("cloud-publish-selfhost-details") as HTMLDetailsElement | null,
       legacyFooterElements: [dom.btnCloudPublishRun, dom.cloudPublishStatus],
       bridge: cloudBridge,
+      platformPublish: desktop.platformPublish,
       getTarget: getCloudPublishTargetInfo,
       getDraftContext: getCloudPublishDraftContext,
       getProjectScope: () => {

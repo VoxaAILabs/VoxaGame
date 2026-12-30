@@ -19,6 +19,7 @@ const staticFiles = [
   "session/object-inspector.css",
   "studio-ux/studio-ux.css",
   "cloud-publish/cloud-publish.css",
+  "platform-publish/panel.css",
   "cloud-community/cloud-community.css",
   "version-history/version-history-ux.css",
   "model-switcher/model-switcher.css",

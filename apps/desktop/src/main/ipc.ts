@@ -236,6 +236,7 @@ import {
 import { CLOUD_SESSION_SECRET_KEY } from "./cloud-auth-manager.js";
 import type { DesktopGodotService } from "./godot-service.js";
 import { RecentProjectsStore, listAllProjects, type RecentProjectRecord } from "./recent-projects.js";
+import { registerPlatformPublishIpc } from "./platform-publish/register.js";
 import { registerCloudPublishIpc } from "./cloud-publish-ipc.js";
 import { systemUiLocale } from "../shared/ui-language.js";
 import { ENSURE_V1_BOOTSTRAPPED_RPC_TIMEOUT_MS, type StudioWorkerBridge } from "./worker-bridge.js";
@@ -4249,6 +4250,7 @@ export function registerDesktopIpc(params: {
     return { delivered: false as const };
   });
 
+  registerPlatformPublishIpc({ handle, userDataDir, currentSessionFor, getProject: () => activeProject, worker: params.worker, mainWindow: params.mainWindow });
   const cloudIpc = registerCloudPublishIpc({
     userDataDir,
     appVersion: typeof app.getVersion === "function" ? app.getVersion() : "unknown",

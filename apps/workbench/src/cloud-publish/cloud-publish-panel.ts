@@ -36,6 +36,7 @@ import {
   type CloudVisibility,
   type PressMakeCloudDesktopBridge,
 } from "@pressmake/cloud-contract";
+import { mountPlatformPublish } from "../platform-publish/panel.js";
 import { tr } from "../i18n/runtime-locale.js";
 import type { I18nKey, I18nParams } from "../i18n.js";
 import {
@@ -225,6 +226,7 @@ export interface CloudPublishDraftContext {
 export type ExportFeedback = (message: string, role: "alert" | "status") => void;
 
 export interface CloudPublishPanelOptions {
+  readonly platformPublish?: import("../types.js").PressMakeDesktopBridge["platformPublish"];
   readonly container: HTMLElement | null;
   readonly modeBar?: HTMLElement | null;
   readonly legacyHost?: HTMLElement | null;
@@ -3295,6 +3297,7 @@ export class CloudPublishPanel {
       list.appendChild(item);
     }
 
+    mountPlatformPublish(list, this.opts);
     return list;
   }
 

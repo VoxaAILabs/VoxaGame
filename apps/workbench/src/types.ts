@@ -92,6 +92,7 @@ import type {
   UserPromptImageAttachment,
   WorkspaceEditConflict,
 } from "@pressmake/protocol";
+import type { PlatformPlan, PlatformIssue, PlatformErrorCode } from "@pressmake/protocol";
 import type {
   CoreWebExportTarget,
   ExportTargetProfile,
@@ -852,7 +853,40 @@ export interface RenameInactiveProjectResult {
   updatedAt: string;
 }
 
+// The desktop and browser builds have separate source roots. Keep this projection browser-only.
+export interface PublishSettings {
+  orientation?: "portrait" | "landscape" | undefined;
+  appId?: string | undefined;
+  devId?: string | undefined;
+}
+export type PlatformPublishRequest = Pick<PlatformPlan,
+  "projectId" | "projectSessionId" | "revision" | "casVersion" | "artifactDigestHex" | "target"> &
+  { idempotencyKey: string } & (
+    | { action: "inspect" | "cancel" }
+    | { action: "saveConfig"; config: PublishSettings }
+    | { action: "export"; planId: string }
+    | { action: "reveal" | "preview" | "upload"; receiptId: string }
+    | { action: "openTool"; receiptId: string; pick?: boolean }
+    | { action: "portal"; page: "developer" | "download" }
+  );
+export interface PublishCapabilities {
+  folder: true;
+  portal: true;
+  openTool: boolean;
+  preview: boolean;
+  upload: boolean;
+  tool: "available" | "missing" | "tmaOnly" | "manual";
+}
+export type PublishFailure = PlatformErrorCode | "NO_TOOL" | "PORT_CLOSED" | "SIGN_IN" | "TOOL_FAILED"
+  | "TIMEOUT" | "DUPLICATE" | "UNCONFIRMED" | "NO_H5" | "NETWORK";
+export type PlatformPublishResult =
+  | { ok: false; code: PublishFailure; issues?: PlatformIssue[] }
+  | { ok: true; action: "inspect" | "saveConfig"; plan: PlatformPlan; config: PublishSettings; capabilities: PublishCapabilities }
+  | { ok: true; action: "export"; plan: PlatformPlan; receiptId: string; capabilities: PublishCapabilities; fileCount: number; bytes: number }
+  | { ok: true; action: "reveal" | "openTool" | "portal" | "cancel" | "preview" | "upload"; remoteId?: string };
+
 export interface PressMakeDesktopBridge extends Partial<PressMakeCloudDesktopBridge>, Partial<Local3dApi> {
+  platformPublish?(request: PlatformPublishRequest): Promise<PlatformPublishResult>;
   getDesktopInfo(): Promise<DesktopInfo>;
   getSystemLanguage?(): Promise<string | null>;
   getHostStatus(): Promise<Record<string, unknown>>;

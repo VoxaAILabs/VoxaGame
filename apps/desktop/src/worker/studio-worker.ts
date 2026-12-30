@@ -29,6 +29,7 @@ import {
   type TtsGenerationResult,
 } from "@pressmake/protocol";
 import {
+  miniAdapters,
   ProduceUiSkinRequestSchema,
   StudioHost,
   makeInitialEmptySessionSnapshot,
@@ -1183,6 +1184,7 @@ export function attachStudioHost(
         );
       case "exportSourceZip":
         return host.exportSourceZip(req.params as Parameters<StudioHost["exportSourceZip"]>[0]);
+      case "platformExport": return host.platformExport(req.params as Parameters<StudioHost["platformExport"]>[0], miniAdapters);
       case "exportTargetPackage": {
         const raw = req.params as Record<string, unknown> | undefined;
         if (raw && typeof raw.authorizedExportRoot === "string") {

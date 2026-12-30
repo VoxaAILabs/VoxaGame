@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { PlatformPlanSchema, type PlatformPlan, type PlatformErrorCode, type PlatformIssue, type PublishTarget } from "@pressmake/protocol";
 import {
   CLOUD_FEED_SORT_VALUES,
   CLOUD_FEED_TIME_RANGE_VALUES,
@@ -134,7 +135,54 @@ export function isTrustedWorkbenchUrl(rawUrl: string): boolean {
   }
 }
 
+// The renderer can name a revision and a Main-issued receipt, never a path or a credential.
+const platformBinding = PlatformPlanSchema.pick({
+  projectId: true, projectSessionId: true, revision: true, casVersion: true, artifactDigestHex: true, target: true,
+}).extend({ idempotencyKey: z.string().uuid() }).strict();
+export const PublishSettingsSchema = z.object({
+  orientation: z.enum(["portrait", "landscape"]).optional(),
+  appId: z.string().regex(/^(?:wx[\da-fA-F]{16}|tt[a-zA-Z0-9]{16,32}|[1-9]\d{0,18})$/).optional(),
+  devId: z.string().regex(/^[1-9]\d{0,18}$/).optional(),
+}).strict();
+export type PublishSettings = z.infer<typeof PublishSettingsSchema>;
+const release = platformBinding.extend({ receiptId: z.string().uuid() });
+export const PlatformPublishRequestSchema = z.discriminatedUnion("action", [
+  platformBinding.extend({ action: z.literal("inspect") }),
+  platformBinding.extend({ action: z.literal("saveConfig"), config: PublishSettingsSchema }),
+  platformBinding.extend({ action: z.literal("export"), planId: PlatformPlanSchema.shape.planId }),
+  release.extend({ action: z.literal("reveal") }),
+  release.extend({ action: z.literal("openTool"), pick: z.boolean().optional() }),
+  release.extend({ action: z.literal("preview") }),
+  release.extend({ action: z.literal("upload") }),
+  platformBinding.extend({ action: z.literal("portal"), page: z.enum(["developer", "download"]) }),
+  platformBinding.extend({ action: z.literal("cancel") }),
+]).refine(req => req.action !== "saveConfig" || validSettings(req.target, req.config));
+
+export function validSettings(target: PublishTarget, config: PublishSettings) {
+  const { appId, devId } = config;
+  if (target === "taptap-h5") return !appId || /^\d+$/.test(appId);
+  return !devId && (!appId || appId.startsWith(target === "wechat-minigame" ? "wx" : "tt"));
+}
+
+export type PlatformPublishRequest = z.infer<typeof PlatformPublishRequestSchema>;
+export interface PublishCapabilities {
+  folder: true;
+  portal: true;
+  openTool: boolean;
+  preview: boolean;
+  upload: boolean;
+  tool: "available" | "missing" | "tmaOnly" | "manual";
+}
+export type PublishFailure = PlatformErrorCode | "NO_TOOL" | "PORT_CLOSED" | "SIGN_IN" | "TOOL_FAILED"
+  | "TIMEOUT" | "DUPLICATE" | "UNCONFIRMED" | "NO_H5" | "NETWORK";
+export type PlatformPublishResult =
+  | { ok: false; code: PublishFailure; issues?: PlatformIssue[] }
+  | { ok: true; action: "inspect" | "saveConfig"; plan: PlatformPlan; config: PublishSettings; capabilities: PublishCapabilities }
+  | { ok: true; action: "export"; plan: PlatformPlan; receiptId: string; capabilities: PublishCapabilities; fileCount: number; bytes: number }
+  | { ok: true; action: "reveal" | "openTool" | "portal" | "cancel" | "preview" | "upload"; remoteId?: string };
+
 export const IPC_CHANNELS = {
+  platformPublish: "pressmake:platformPublish",
   getDesktopInfo: "pressmake:getDesktopInfo",
   getSystemLanguage: "pressmake:getSystemLanguage",
   getHostStatus: "pressmake:getHostStatus",
@@ -1042,6 +1090,7 @@ export interface MainToWorkerRpcRequest {
     | "exportRevisionZip"
     | "exportSingleFileHtml"
     | "exportSourceZip"
+    | "platformExport"
     | "exportTargetPackage"
     | "checkGodotDesktopTemplates"
     | "exportGodotDesktop"
