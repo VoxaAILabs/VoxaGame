@@ -267,6 +267,7 @@ if (root) {
   let pointerActive = false;
 
   // Web Audio feedback state
+  let audioUnlocked = false;
   let audioCueCount = 0;
   let audioPeakDelta = 0;
   let audioOutputPeak = 0;
@@ -396,6 +397,8 @@ if (root) {
 
   game = createOriginalThreeGame({
     container: root,
+    // Request the runtime's gesture-unlocked context for our own procedural cues.
+    onAudioUnlock(audio) { audioUnlocked = Boolean(audio); },
     lookSpec,
     config: configData,
     title: "雨夜屋顶送信",
@@ -881,7 +884,7 @@ if (root) {
           delivered,
           score,
           audioMuted: false,
-          audioUnlocked: Boolean(ctx.audioContext),
+          audioUnlocked,
           audioContextState: ctx.audioContext?.state ?? "suspended",
           audioCueCount,
           audioPeakDelta,
@@ -1100,6 +1103,7 @@ if (root) {
   let pointerNormY = 0.52;
 
   // Audio telemetry
+  let audioUnlocked = false;
   let audioCueCount = 0;
   let audioPeakDelta = 0;
   let audioOutputPeak = 0;
@@ -1207,6 +1211,7 @@ if (root) {
 
   game = createOriginalThreeGame({
     container: root,
+    onAudioUnlock(audio) { audioUnlocked = Boolean(audio); },
     lookSpec,
     config: configData,
     title: "转盘黏土陶艺",
@@ -1467,7 +1472,7 @@ if (root) {
           vesselShapedAndGlazed,
           score,
           audioMuted: false,
-          audioUnlocked: Boolean(ctx.audioContext),
+          audioUnlocked,
           audioContextState: ctx.audioContext?.state ?? "suspended",
           audioCueCount,
           audioPeakDelta,
@@ -1744,8 +1749,13 @@ describe("Step 1 E2E Pilots — Original Three.js 3D Foundation (Dual-Viewport C
       await page.goto(`${pathToFileURL(untouchedHtml).href}?seed=0&scene=main`, { waitUntil: "domcontentloaded" });
       await page.waitForFunction("window.__PRESSMAKE__?.isReady() === true", undefined, { timeout: 30_000 });
       const untouchedPick = await page.evaluate("window.__PRESSMAKE__.pickAtNormalized(0.5, 0.5)");
-      expect(untouchedPick).toBeNull();
-      expect(await page.evaluate("window.__PRESSMAKE_SCENE_PROBE__.scene.children.length")).toBe(0);
+      // The untouched starter now supplies its own playable token.
+      expect(untouchedPick).toMatchObject({ objectId: "player", kind: "player", visible: true });
+      expect(await page.evaluate("window.__PRESSMAKE__.pickAtNormalized(0.05, 0.05)")).toBeNull();
+      expect(await page.evaluate(`(() => {
+        const probe = window.__PRESSMAKE_SCENE_PROBE__;
+        return probe.scene.children.includes(probe.getHeroObject());
+      })()`)).toBe(true);
       expect(await page.evaluate("window.__PRESSMAKE__.getSnapshot().metrics.lookPreset")).toBe("self-managed");
       await page.locator("#btn-start").click();
       await page.locator("#btn-hud-restart").click();

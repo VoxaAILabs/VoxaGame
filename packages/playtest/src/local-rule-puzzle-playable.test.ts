@@ -11,6 +11,7 @@ import {
   type ProjectMeta,
 } from "@pressmake/protocol";
 import { chromiumPlatformArgs, chromiumRenderingArgs, resolveChromiumBinary } from "./browser.js";
+import { expectProceduralPilotQuality } from "./fixtures/procedural-pilot-quality.js";
 import { decodeStandardPngRgba } from "./png.js";
 import {
   HOST_AUDIO_SILENCE_PEAK,
@@ -965,7 +966,7 @@ describe("Local Rule-Puzzle Pilot — Real Zero-Key StudioHost v1 Promotion & Du
           expect(gate, diag).toEqual({ promotable: true, reasons: [] });
           expect(evidence.promotable, diag).toBe(true);
           expect(evidence.verificationLevel, diag).toBe("gameplay_verified");
-          expect(evidence.qualityAssessment?.tier, diag).toBe("deliverable");
+          expectProceduralPilotQuality(evidence, diag);
           for (const viewport of ["desktop", "mobile"]) {
             expect(evidence.assertions.find(a => a.viewportId === viewport && a.id === "real_input_moves_player"), diag)
               .toMatchObject({ passed: true, tick: expect.any(Number) });

@@ -101,11 +101,15 @@ function observeDelivery(token: string, expected: Delivery) {
   if (!focused() || ("code" in expected &&
       document.activeElement?.matches("input,textarea,select,[contenteditable=true]"))) throw Error("Lost replay focus");
   const hit = ({ x, y }: Pixel) => {
-    const [el, ...behind] = document.elementsFromPoint(x, y);
+    // Match locate() and release. At fractional text boundaries Chromium's
+    // paint stack can start with the button while the pointer hits its label.
+    const el = document.elementFromPoint(x, y);
     const controls = "button,[role=button],canvas,[data-pm-action],[data-pm-control],[data-pm-gesture-zone],[data-voxa-action]";
     if (!el || el.closest(":disabled,[aria-disabled=true],[inert]") ||
         !el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) ||
-        (!el.closest(controls) && behind.some(other => other.matches(controls)))) throw Error("Blocked replay target");
+        (!el.closest(controls) && document.elementsFromPoint(x, y).some(other => other.matches(controls)))) {
+      throw Error("Blocked replay target");
+    }
     return el;
   };
   const contacts = "contacts" in expected ? expected.contacts.map(({ from, to }) =>

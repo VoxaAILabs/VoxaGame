@@ -314,10 +314,14 @@ function makeThreeGameArtifactHtml(opts: {
               state.phase = "cleared";
               state.ringsPassed = 3;
               state.recentEvents = ["finish_crossed"];
-              showOutcome();
             }
           }
         }
+      }
+      // Crossing stops the simulation immediately. Keep held touch targets
+      // reachable through release before the modal covers the track.
+      if (state.phase === "cleared" && shellOutcome.hidden && (touchBar.hidden || (!input.gas && !input.right))) {
+        showOutcome();
       }
       ctx.fillStyle = "#102840";
       ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -734,7 +738,7 @@ describe("Item 99 Lane A — Real Chromium Browser Gates", () => {
         expect(run.pageErrorCount).toBe(0);
       }
 
-      // 2. All 4 negative failure modes MUST FAIL gate!
+      // 2. All five negative failure modes must fail the gate.
       const singleTerminalProfile = makeBaseProfile({ terminalPlaytest: finiteContract });
       for (const mode of ["error-on-finish", "duplicate-dialog", "broken-restart", "fake-setup-phase", "setup-arms-auto-finish"] as const) {
         const badArt = await buildSealedHtmlArtifact(tmpDir, mode, makeThreeGameArtifactHtml({ terminalMode: mode }));
