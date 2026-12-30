@@ -52,6 +52,7 @@ import type {
   WorkbenchSurface,
 } from "./types.js";
 import { readCachedRailProjects, writeCachedRailProjects } from "./rail-projects-cache.js";
+import { createResumeProjectController } from "./session/resume-project.js";
 import {
   clearElementChildren,
   createBlankStartCard,
@@ -3955,13 +3956,25 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
     }
   }
 
+  const resumeProject = createResumeProjectController({
+    desktop, shell, projectState,
+    normalizePath: normalizeRenameDirKey,
+    getSwitchGen: () => projectSwitchGen,
+    resume: () => { if (getSurface() !== "workspace") closeWelcome(); },
+    open: openFreshProject,
+  });
+
   async function openProjectByPath(projectDir: string, opts?: { preserveView?: true; resumeIfCurrent?: true }): Promise<void> {
     cancelWelcomePreparation("project_switch");
     if (projectState.projectSwitching) return;
-    if (opts?.resumeIfCurrent && projectDir === projectState.snapshot?.workspaceDir) {
-      if (getSurface() !== "workspace") closeWelcome();
-      return;
-    }
+    if (opts?.resumeIfCurrent) return resumeProject(projectDir);
+    return openFreshProject(projectDir, opts);
+  }
+
+  async function openFreshProject(projectDir: string, opts?: {
+    preserveView?: true;
+    acceptReplacement?(snap: StudioProjectSnapshot): boolean;
+  }): Promise<void> {
     if (shell.isAnyWriteRunning()) return;
     if (!opts?.preserveView) closeNewProjectModal();
     const switchGen = ++projectSwitchGen;
@@ -3978,6 +3991,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
       workspaceStageMount?.controller.abort();
       const snap = await desktop.openProject({ projectDir, autoBootstrapV1: false });
       if (switchGen !== projectSwitchGen) return;
+      if (opts?.acceptReplacement && !opts.acceptReplacement(snap)) return;
       opened = true;
       context.preview.discardDeferredMount();
       context.stream.clearHistory();
@@ -4022,6 +4036,11 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
         });
       };
 
+      // Rebinding a lost session must not repeat an unfinished pilot build, even on a deferred mount.
+      if (opts?.acceptReplacement && snap.pointers.previewRev === null && isLocalPlayablePilotProject(snap)) {
+        launchParallelPostSwitchTasks();
+        return;
+      }
       if (preserveView() && !canShowWorkspaceStage()) {
         launchParallelPostSwitchTasks();
         if (!isBlankUninitializedProject(snap) && !snap.interruptedBeforeV1 &&
@@ -4156,6 +4175,11 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
       context.settings.renderGodotUi();
     } catch (err) {
       if (switchGen !== projectSwitchGen) return;
+      // An inconclusive replacement must not clear the retained snapshot via refreshSnapshot.
+      if (opts?.acceptReplacement) {
+        shell.showToast(err instanceof Error ? err.message : String(err), 4200);
+        return;
+      }
       // A cancelled Welcome request may have left its newly created project
       // active in the host. Never activate it while recovering the previous view.
       if (opts?.preserveView && !opened) {
