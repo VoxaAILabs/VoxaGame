@@ -146,6 +146,14 @@ describe("@pressmake/cli — local zero-cloud-compute workflow, repeat-init guar
       expect(res.exitCode, args.join(" ")).toBe(1);
       expect(res.stderr).toMatch(/argument|requires|duplicate|expected|unknown/i);
     }
+    const byo = ["publish", absent, "--target=byo-zip"];
+    expect(await runCliCommand(byo)).toMatchObject({ exitCode: 1, stderr: expect.stringMatching(/--out .*required/) });
+    expect(await runCliCommand([...byo, "--out=game.zip.bak"])).toMatchObject({
+      exitCode: 1, stderr: expect.stringMatching(/--out must end with \.zip/),
+    });
+    expect(await runCliCommand([...byo, "--out", path.join(absent, ".pressmake/cas/out.zip")])).toMatchObject({
+      exitCode: 1, stderr: expect.stringMatching(/must stay in \.pressmake\/exports/),
+    });
     for (const raw of ["1.5", "not-a-seed", "9007199254740992"]) {
       const res = await runCliCommand(["playtest", absent, "--seed", raw, "--json"]);
       expect(res.exitCode).toBe(1);
@@ -504,6 +512,81 @@ describe("@pressmake/cli — local zero-cloud-compute workflow, repeat-init guar
       expect(symRun.stdout).toContain("Press Make CLI");
     }
   }, 300_000);
+
+  it("Wave 4: protects dirty source and project state when validating offline export destinations", async () => {
+    const dir = path.join(tmpDir, "game");
+    const fixture = new URL("../../packages/studio-host/dist/session/handoff-playtest.fixture.js", import.meta.url);
+    const { makePassingPlaytest } = await import(fixture.href);
+    const host = new StudioHost({ playtest: makePassingPlaytest() });
+    try {
+      const snapshot = await host.createProject({
+        targetDir: dir, name: "Exports", engineId: "phaser-2d", skeletonId: "pixel-dash", autoBootstrapV1: false,
+      });
+      const v1 = await host.ensureV1Bootstrapped({ projectId: snapshot.project.projectId });
+      expect(v1?.committed).toBe(true);
+      expect((await host.getProjectState()).pointers).toMatchObject({ previewRev: 1, publishedRev: null });
+    } finally { await host.close(); }
+
+    await appendFile(path.join(dir, "index.html"), "<!-- unsaved entry -->");
+    await writeFile(path.join(dir, "src/template.html"), "dirty template");
+    await writeFile(path.join(dir, "src/assets.zip"), "dirty assets");
+    await writeFile(path.join(dir, "source.zip"), "dirty archive");
+    const linked = path.join(tmpDir, "linked");
+    await symlink(path.join(dir, ".pressmake/cas"), linked, process.platform === "win32" ? "junction" : "dir");
+    const protectedFiles = [
+      "index.html", "src/template.html", "src/assets.zip", "source.zip", ".pressmake/project.json", ".pressmake/ledger.sqlite",
+    ];
+    const before = await Promise.all(protectedFiles.map(file => readFile(path.join(dir, file))));
+    const publish = ["publish", dir, "--target", "byo-zip", "--out"];
+    const html = ["export", dir, "--format=single-html", "--out"];
+    for (const [command, dest, reason] of [
+      [publish, "index.html", /\.zip/],
+      [publish, ".pressmake/project.json", /\.zip/],
+      [publish, ".pressmake/ledger.sqlite", /\.zip/],
+      [publish, ".pressmake/cas/out.zip", /\.pressmake/],
+      [publish, ".pressmake/exports/../ledger.zip", /\.pressmake/],
+      [publish, ".PRESSMAKE/exports-old/out.ZIP", /\.pressmake/],
+      [publish, "../other/.pressmake/cas/out.zip", /\.pressmake/],
+      [publish, "source.zip", /source/],
+      [publish, "src/assets.zip", /source/],
+      [publish, "src/new/out.zip", /source/],
+      [publish, "../linked/out.zip", /symlink/i],
+      [html, "src/template.html", /source/],
+      [html, "index.html", /index\.html/],
+      [html, ".pressmake/cas/out.html", /\.pressmake/],
+    ] as const) {
+      const result = await runCliCommand([...command, `${dir}/${dest}`]);
+      expect(result.exitCode, dest).toBe(1);
+      expect(result.stderr, dest).toMatch(reason);
+      for (const [i, file] of protectedFiles.entries()) {
+        expect((await readFile(path.join(dir, file))).equals(before[i]!), `${dest} changed ${file}`).toBe(true);
+      }
+    }
+    expect(await readdir(path.join(dir, ".pressmake/cas"))).not.toContain("out.zip");
+    expect(await readdir(tmpDir)).not.toContain("other");
+    expect(await readdir(path.join(dir, "src"))).not.toContain("new");
+    const status = await runCliCommand(["status", dir]);
+    expect(status.exitCode, status.stderr).toBe(0);
+    expect(status.stdout).toContain("Publish: (unpublished)");
+
+    const output = path.join(dir, ".pressmake/exports/game.zip");
+    const first = await runCliCommand([...publish, output]);
+    expect(first.exitCode, first.stderr).toBe(0);
+    expect(extractZipEntries(await readFile(output)).has("Launch-macOS.command")).toBe(false);
+    for (const dest of [output, path.join(tmpDir, "game-release", "game.ZIP")]) {
+      const result = await runCliCommand([...publish, dest, "--include-launchers"]);
+      expect(result.exitCode, result.stderr).toBe(0);
+      const entries = extractZipEntries(await readFile(dest));
+      expect(entries.get("index.html")!.toString()).not.toContain("unsaved entry");
+      for (const name of [PUBLISH_RELEASE_MARKER_PATH, "Launch-macOS.command", "Launch-Linux.sh", "Launch-Windows.bat", "README-PLAY.txt"]) {
+        expect(entries.has(name), name).toBe(true);
+      }
+    }
+    const { ledger, project } = await openLocalProject(dir);
+    try {
+      expect(ledger.getProject(project.projectId)!.pointers).toMatchObject({ previewRev: 1, publishedRev: null });
+    } finally { ledger.close(); }
+  }, 60_000);
 
   it("Wave 4: supports real deploy targets (byo-zip, mocked s3-r2 --no-verify-live, fail-closed env guards) and Playwright-free mcp-core/mcp-entry", async () => {
     const png1x1 = encodePngRgba({ width: 1, height: 1, rgba: new Uint8Array([34, 211, 238, 255]) });
