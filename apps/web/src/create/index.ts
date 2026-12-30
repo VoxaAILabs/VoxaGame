@@ -2,7 +2,6 @@ import { parseCreatePath } from "@pressmake/cloud-contract";
 import {
   createCloudStudioTransport,
   createStudioRuntime,
-  type CloudStudioTransport,
   type RemixProvenanceInfo,
   type StudioPublishInput,
   type StudioPublishResult,
@@ -12,11 +11,8 @@ import {
 import { studioTextProviders } from "@pressmake/protocol/studio";
 import { PlayReleaseIdSchema } from "@pressmake/protocol/play";
 import { resolveCreateLocale, type CreateMessageBundle, type StudioLocale } from "./i18n.js";
-import {
-  OFFICIAL_STUDIO_TEMPLATES,
-  resolveFallbackRemixProvenance,
-  type OfficialStudioTemplate,
-} from "./templates.js";
+import { lookupRemix } from "./remix-lookup.js";
+import { OFFICIAL_STUDIO_TEMPLATES, type OfficialStudioTemplate } from "./templates.js";
 import { mountCreateWorkbench, type CreateWorkbenchHandle } from "./workbench-view.js";
 import { suggestedEdit } from "./instant/catalog.js";
 
@@ -78,9 +74,8 @@ function resolveMountDocument(root: HTMLElement, explicitDoc?: Document): Docume
   return null;
 }
 
-function isMountableContainer(root: HTMLElement | null | undefined, doc: Document | null): boolean {
+function isMountableContainer(root: HTMLElement | null | undefined): boolean {
   return Boolean(
-    doc &&
     root &&
     typeof (root as Partial<HTMLElement>).appendChild === "function" &&
     typeof (root as Partial<HTMLElement>).removeChild === "function",
@@ -96,19 +91,30 @@ function isMountableContainer(root: HTMLElement | null | undefined, doc: Documen
  */
 export async function openCreate(root: HTMLElement, url: URL, options: OpenCreateOptions = {}): Promise<number> {
   const doc = resolveMountDocument(root, options.document);
-  if (!isMountableContainer(root, doc)) {
+  if (!doc || !isMountableContainer(root)) {
     root.textContent = "Create is unavailable";
     return 503;
   }
 
   const path = parseCreatePath(url.pathname);
-  if (!path || path.kind === "preview") return 404;
-  const route = parseCreateRoute(url, options.locale ?? doc?.documentElement?.lang ?? null);
+  if (!path || path.kind === "preview" || options.signal?.aborted) return 404;
+  const route = parseCreateRoute(url, options.locale ?? doc.documentElement?.lang ?? null);
+  const locale = () => {
+    const shell = doc.getElementById?.("vg-context") && doc.documentElement.lang;
+    return options.locale ?? (shell === "zh-CN" || shell === "en-US" ? shell : route.locale);
+  };
   const transport: StudioTransport =
     options.transport ??
     createCloudStudioTransport({
       baseOrigin: url.origin,
     });
+
+  let provenance: RemixProvenanceInfo | null = null;
+  if (path.kind === "create" && url.searchParams.has("remix")) {
+    provenance = await lookupRemix({ root, doc, url, locale, releaseId: route.remixReleaseId, transport, options });
+    if (options.signal?.aborted) return 404;
+    if (!provenance) return 200;
+  }
 
   // Only the Worker-rendered shell can opt in. Never infer the policy from a grant URL.
   const previewDomain = root.getAttribute("data-preview-domain");
@@ -139,36 +145,7 @@ export async function openCreate(root: HTMLElement, url: URL, options: OpenCreat
     ...(options.onPublish ? { onPublish: options.onPublish } : {}),
   });
 
-  if (route.remixReleaseId) {
-    // Strictly read-only GET lookup: never invokes POST /forks or charges credits on GET /create?remix=...
-    const lookupSignal = options.signal ?? new AbortController().signal;
-    let provenance: RemixProvenanceInfo | null = null;
-    try {
-      if (options.fetchRemixProvenance) {
-        provenance = await options.fetchRemixProvenance(route.remixReleaseId, lookupSignal);
-      } else if (
-        "fetchRemixProvenance" in transport &&
-        typeof (transport as CloudStudioTransport).fetchRemixProvenance === "function"
-      ) {
-        provenance = await (transport as CloudStudioTransport)
-          .fetchRemixProvenance(route.remixReleaseId, lookupSignal)
-          .catch(() => null);
-      }
-    } catch {
-      provenance = null;
-    }
-    if (!provenance && !options.fetchRemixProvenance) {
-      provenance = resolveFallbackRemixProvenance(route.remixReleaseId);
-    }
-    if (provenance) {
-      runtime.prepareRemix(provenance);
-    }
-  }
-
-  if (options.signal?.aborted) {
-    runtime.dispose();
-    return 404;
-  }
+  if (provenance) runtime.prepareRemix(provenance);
   const query = new URLSearchParams();
   if (route.templateId && OFFICIAL_STUDIO_TEMPLATES.some((t) => t.templateId === route.templateId))
     query.set("template", route.templateId);
@@ -178,21 +155,15 @@ export async function openCreate(root: HTMLElement, url: URL, options: OpenCreat
   const handle = mountCreateWorkbench({
     ...(path.kind === "project" ? { projectId: path.projectId } : {}),
     ...(route.templateId ? { templateId: route.templateId } : {}),
-    ...(route.remixReleaseId || (path.kind === "create" && url.searchParams.has("remix"))
-      ? { remixReleaseId: route.remixReleaseId ?? "invalid" } : {}),
+    ...(route.remixReleaseId ? { remixReleaseId: route.remixReleaseId } : {}),
     loginTo,
     ...(options.onCreated ? { onCreated: options.onCreated } : {}),
     ...(options.onAccessLost ? { onAccessLost: options.onAccessLost } : {}),
     root,
     runtime,
     usePreviewMount: previewPolicy?.allowSameSite === true,
-    document: doc!,
-    locale:
-      options.locale ??
-      (doc?.getElementById?.("vg-context") &&
-      (doc.documentElement.lang === "zh-CN" || doc.documentElement.lang === "en-US")
-        ? doc.documentElement.lang
-        : route.locale),
+    document: doc,
+    locale: locale(),
     ...(options.localeOverrides ? { localeOverrides: options.localeOverrides } : {}),
     templates: options.templates ?? OFFICIAL_STUDIO_TEMPLATES,
     ...(options.playFeedHref ? { playFeedHref: options.playFeedHref } : {}),

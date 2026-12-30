@@ -425,7 +425,50 @@ it("refreshes an obsolete decision and never rebinds a saved answer to a new que
   next.dispose();
 });
 
-it("keeps the release, guest idea and explicit submission across a remix sign-in", async () => {
+it("rechecks the release after a transport failure and sends one authorized copy on consent", async () => {
+  const {env, transport, find} = setup();
+  const releaseId = "pixel0000001", expectedManifestDigest = "9".repeat(64);
+  const url = new URL("https://play.bigsmart.cc/create?remix=" + releaseId + "&lang=zh");
+  const fetch = vi.fn<typeof globalThis.fetch>().mockRejectedValueOnce(new TypeError("offline"))
+    .mockResolvedValueOnce(Response.json({ok: true, data: {
+      releaseId, expectedManifestDigest, title: "Moon", engine: "phaser-2d", coreAction: "Jump",
+      allowed: true, editableSnapshot: true,
+    }}))
+    .mockResolvedValueOnce(Response.json({ok: true, data: {
+      projectId: "draft", revision: 1, sourceReleaseId: releaseId, sourceManifestDigest: expectedManifestDigest,
+    }}));
+  const cloud = createCloudStudioTransport({fetchImpl: fetch});
+  transport.fetchRemixProvenance = cloud.fetchRemixProvenance;
+  transport.fork = cloud.fork;
+  const {t} = createCreateTranslator("zh-CN");
+  const first = openCreate(env.asRoot, url, {transport});
+  const status = env.root.querySelector('[role="status"]')!;
+  expect(status.textContent).toBe(t("remix.checking"));
+  await first;
+  expect(status.textContent).toBe(t("remix.checkFailed"));
+  expect(find("remix-fork-btn")).toBeNull();
+  const link = env.root.querySelector("a")!;
+  expect(link.textContent).toBe(t("home.retry"));
+  const retry = new URL(link.getAttribute("href")!, url);
+  expect(retry.href).toBe(url.href);
+  let view!: CreateWorkbenchHandle;
+  await openCreate(env.asRoot, retry, {transport, onMounted: handle => { view = handle; }});
+  await vi.waitFor(() => expect(find("remix-fork-btn")?.disabled).toBe(false));
+  expect(fetch.mock.calls.map(([, init]) => init?.method)).toEqual(["GET", "GET"]);
+  expect(transport.start).not.toHaveBeenCalled();
+  find("remix-fork-btn").click();
+  await vi.waitFor(() => expect(view.runtime.getSnapshot().remixForkStatus).toBe("forked"));
+  expect(fetch.mock.calls.map(([, init]) => init?.method)).toEqual(["GET", "GET", "POST"]);
+  const [path, init] = fetch.mock.calls[2]!;
+  expect(path).toBe("/api/v1/studio/forks");
+  expect(JSON.parse(String(init?.body))).toEqual({
+    commandId: expect.any(String), releaseId, expectedManifestDigest,
+  });
+  expect(transport.start).not.toHaveBeenCalled();
+  view.dispose();
+});
+
+it.each(["direct", "retry"])("keeps the release, guest idea and explicit submission across a remix sign-in (%s)", async mode => {
   const {env, transport, type, find, send} = setup();
   const releaseId = "game00000001", expectedManifestDigest = "a".repeat(64);
   const route = "/create?remix=" + releaseId;
@@ -434,9 +477,12 @@ it("keeps the release, guest idea and explicit submission across a remix sign-in
   const link = Object.assign(env.doc.createElement("a"), {href: ""});
   Object.assign(env.doc, {querySelector: (selector: string) => selector === ".vg-login" ? link : null});
   vi.mocked(transport.fetchMe).mockResolvedValueOnce({authenticated: false, user: null, loginUrl, balances: []});
-  transport.fetchRemixProvenance = vi.fn().mockResolvedValue({
+  const source = {
     releaseId, expectedManifestDigest, title: "Moon", engine: "phaser-2d", allowed: true, editableSnapshot: true,
-  });
+    contextualPromptStarter: "Jump higher",
+  };
+  transport.fetchRemixProvenance = vi.fn().mockResolvedValueOnce({ ...source, expectedManifestDigest: "b".repeat(64) })
+    .mockResolvedValue(source);
   transport.fork = vi.fn();
   const open = async () => {
     let handle!: CreateWorkbenchHandle;
@@ -449,10 +495,19 @@ it("keeps the release, guest idea and explicit submission across a remix sign-in
   type("  Add a second moon  ");
   link.click();
   guest.dispose();
+  if (mode === "retry") {
+    vi.mocked(transport.fetchRemixProvenance).mockRejectedValueOnce(new TypeError("offline"));
+    await openCreate(env.asRoot, url, {transport});
+    expect(env.root.querySelector("a")?.getAttribute("href")).toBe(route);
+    expect(transport.fetchMe).toHaveBeenCalledOnce();
+    expect(transport.start).not.toHaveBeenCalled();
+    expect(transport.fork).not.toHaveBeenCalled();
+  }
   const signed = await open();
   await vi.waitFor(() => expect(transport.listProjects).toHaveBeenCalled());
   expect(find("composer-input").value).toBe("  Add a second moon  ");
-  expect(transport.fetchRemixProvenance).toHaveBeenCalledTimes(2);
+  expect(transport.fetchRemixProvenance).toHaveBeenCalledTimes(mode === "retry" ? 3 : 2);
+  expect(transport.fetchMe).toHaveBeenLastCalledWith(expect.any(AbortSignal), route);
   expect(transport.start).not.toHaveBeenCalled();
   expect(transport.fork).not.toHaveBeenCalled();
   send();
@@ -460,6 +515,7 @@ it("keeps the release, guest idea and explicit submission across a remix sign-in
   expect(vi.mocked(transport.start).mock.calls[0]![0]).toMatchObject({
     kind: "remix", releaseId, expectedManifestDigest, prompt: "Add a second moon",
   });
+  expect(transport.fork).not.toHaveBeenCalled();
   signed.dispose();
 });
 
