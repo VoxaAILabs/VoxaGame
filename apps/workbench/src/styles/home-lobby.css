@@ -650,6 +650,25 @@ html[data-ui-mode="creator"] #appWindow[data-surface="workspace"][data-active-ta
   width: min(44.1vw, 920px);
   flex: none;
 }
+
+/* A restored image arrives before the saved draft is checked against IndexedDB.
+   Anchor the brief independently of the recovery card and let the text area
+   share a fixed amount of space with the thumbnails above the submit row. */
+.pm-home-brief:has(#welcome-original-recovery[data-recovery-stage="awaiting_connection"]:not(.hidden)) {
+  align-self: flex-start;
+  & #welcome-hero-form { height: clamp(204px, 16vw, 292px); }
+  & #inp-welcome-hero-idea { flex: 1 1 0; min-height: 0; }
+  & #home-attachments-slot .composer-attachments-row {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+  }
+
+  /* Keep the template shelf still when the full card becomes one saved line. */
+  --recovery-height: 118px;
+  & #welcome-original-recovery:not([data-recovery-compact]) { min-height: var(--recovery-height); }
+  & #welcome-original-recovery[data-recovery-compact] { margin-bottom: calc(var(--recovery-height) - 26px); }
+}
+
 #welcome-overlay .pm-hero-title {
   font-size: clamp(34px, 3.72vw, 78px);
   letter-spacing: -.048em;

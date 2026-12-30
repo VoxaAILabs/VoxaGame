@@ -947,6 +947,67 @@ it("preserves an offline original and its image through setup until the creator 
   }
 });
 
+it("keeps the Home submit target in place through image recovery, draft matching and edits", async () => {
+  const browser = await launchJourneyBrowser();
+  try {
+    const context = await browser.newContext(createWorkbenchContextOptions({
+      viewport: { width: 1360, height: 860 }, locale: "en-US",
+    }));
+    context.setDefaultTimeout(JOURNEY_ACTION_TIMEOUT_MS);
+    const activity: Activity[] = [];
+    const offline = await context.newPage();
+    await Promise.all([routeBuiltWorkbench(offline, activity), installFixtureHost(offline, activity)]);
+    await offline.goto(WORKBENCH_ORIGIN);
+    const prompt = "Create a pixel art rooftop runner under neon lights.";
+    const idea = offline.locator("#inp-welcome-hero-idea");
+    await idea.fill(prompt);
+    await offline.locator("#home-composer-tools-slot #inp-composer-file").setInputFiles({
+      name: "rooftop.png", mimeType: "image/png", buffer: REFERENCE_PNG,
+    });
+    await offline.locator("#home-attachments-slot .composer-att-chip").waitFor();
+    await idea.press("Enter");
+    await offline.locator("#ai-settings-modal.open").waitFor();
+    await offline.close();
+
+    // Reopen with a connected host and the same local storage and IndexedDB.
+    const page = await context.newPage();
+    await Promise.all([routeBuiltWorkbench(page, activity), installFixtureHost(page, activity, undefined, true)]);
+    await page.goto(WORKBENCH_ORIGIN);
+    const recovery = page.locator("#welcome-original-recovery");
+    const restore = recovery.locator('[data-welcome-recovery-action="restore_input"]');
+    const saved = recovery.locator(".welcome-draft-saved");
+    const input = page.locator("#inp-welcome-hero-idea");
+    const submit = page.locator("#btn-welcome-hero-create");
+    await restore.waitFor();
+    const target = await submit.boundingBox();
+    if (!target) throw new Error("Missing Home submit button");
+    await restore.click();
+    await saved.waitFor();
+    expect(await input.inputValue()).toBe(prompt);
+    expect((await recovery.boundingBox())?.height).toBe(26);
+    expect(await restore.count()).toBe(0);
+    expect(await submit.boundingBox()).toEqual(target);
+
+    await input.fill(prompt + " ");
+    await restore.waitFor();
+    expect(await submit.boundingBox()).toEqual(target);
+    await input.fill(prompt);
+    await saved.waitFor();
+    expect(await submit.boundingBox()).toEqual(target);
+    expect(await page.locator("#home-attachments-slot .composer-att-chip").count()).toBe(1);
+    expect(activity).toEqual([]);
+    // Use the original coordinates, so automatic locator retries cannot hide a moving button.
+    await page.mouse.click(target.x + target.width / 2, target.y + target.height / 2);
+    await expect.poll(() => activity.filter(call => call.kind === "turn").length).toBe(1);
+    expect(activity.filter(call => call.kind === "create")).toHaveLength(1);
+    const turn = activity.find(call => call.kind === "turn")!;
+    expect(turn.request.prompt).toBe(prompt);
+    expect(turn.request.userAttachments?.map(file => file.name)).toEqual(["rooftop.png"]);
+  } finally {
+    await browser.close();
+  }
+}, 45_000);
+
 it("restores a cancelled workspace-entry Home reference from IndexedDB after reload and degrades explicitly when it is missing", async () => {
   const browser = await launchJourneyBrowser();
   try {
