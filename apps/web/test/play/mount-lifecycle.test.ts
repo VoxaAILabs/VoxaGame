@@ -242,6 +242,56 @@ describe("Single-active mount invariant, generation state machine, and forced te
     controller.destroy();
   });
 
+  it.each(["blur", "hidden", "pagehide"])("drops a mid-swipe Play before publishing %s", async event => {
+    const clock = new FakePlayClock();
+    const cards = [makeFixtureCard(0), makeFixtureCard(1)];
+    const client = new FakePlayFeedClient({
+      pages: [{ batchId: "interrupted", catalogRevision: 1, nextCursor: null, cards }],
+    });
+    const mountFactory = new FakePlayMountFactory(clock);
+    const controller = new PlayFeedController({ client, mountFactory, clock });
+    await controller.start();
+    const mount = mountFactory.latestMount!;
+    mount.completeBoot();
+    controller.setAudioPreferredUnmuted(true);
+    expect(controller.beginDrag()).toBe(true);
+    controller.updateDrag(-90);
+    expect(controller.enterPlay()).toBe(true);
+    expect(controller.getState()).toMatchObject({ isDragging: true, dragOffsetPx: -90, opening: true });
+
+    // SET_MUTED and PAUSE can synchronously publish snapshots before the handler returns.
+    const published = vi.fn();
+    const unsubscribe = controller.subscribe(published);
+    published.mockClear();
+    const before = mount.receivedFromHost.length;
+    if (event === "blur") controller.handleWindowBlur();
+    else if (event === "hidden") controller.handleVisibilityChange(true);
+    else controller.handlePageHide();
+    unsubscribe();
+    expect(published).toHaveBeenCalled();
+    for (const [state] of published.mock.calls) {
+      expect(state).toMatchObject({
+        currentIndex: 0, activeMount: mount.identity, activeMountCount: 1, iframeRevealed: true,
+        mode: "browse", isDragging: false, dragOffsetPx: 0, opening: false, audioState: "muted",
+      });
+    }
+    if (event === "blur") controller.handleWindowFocus();
+    else controller.handleVisibilityChange(false);
+    await clock.advanceAndFlush(5000);
+    expect(controller.updateDrag(-350)).toBe(false);
+    expect(await controller.endDrag(-350, -700, 800)).toBe(false);
+    expect(mount.receivedFromHost.slice(before)).toMatchObject([
+      { type: "SET_MUTED", payload: { muted: true } }, { type: "PAUSE" },
+    ]);
+    expect(controller.enterPlay()).toBe(true);
+    expect(mount.receivedFromHost.filter(m => m.type === "START")).toHaveLength(1);
+    expect(controller.getState()).toMatchObject({
+      currentIndex: 0, mode: "play", phase: "playing", opening: false, audioState: "audible",
+    });
+    expect(mountFactory.liveMounts.size).toBe(1);
+    controller.destroy();
+  });
+
   it("rejects all A -> B -> A late callbacks, stale generations, and late mount resolutions", async () => {
     const clock = new FakePlayClock();
     const cards = [
