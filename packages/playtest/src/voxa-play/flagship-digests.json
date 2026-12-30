@@ -1,18 +1,19 @@
 {
   "current": {
     "atelier-chronometer": "3cc918c5efdd0e8d35eb0de55b77031f5d9ed552348a9ee63802c68d274eacc7",
-    "basalt-cove": "03646418b14039beb5f5ec84d83cff6ce74be30602e62bdc14fc66fb6df54f71",
+    "basalt-cove": "ea6f5faa2789b19575562a0578903fa2f2d7ec737a24672f25dd1b39beb8f025",
     "brasswind-skyport": "e4f3b264fb2e676783726b92ae0661a15fb6e1af78d3a8a2379cf827a308f077",
-    "breakwater-ops": "17515e0cacd0cb9857a0b7af2a82112a89436cbf05376a7b1e0e87e8d037356c",
+    "breakwater-ops": "59ad6be58b37498e907fbd3e908492042485639046d48479d2faced4c49ac2be",
     "gate-rush": "415af7cbf970d119740f9253356f864923133478e21c241e5cc7be3d0d161b0e",
     "open-world-racing": "0d5fdb775c361790533a3e6a53eaca5d7928e92112517731e5cdb52dd51ae8c8",
     "pixel-dash": "42cb413c96a7d3ba8cdb7fe0c0ad8d546708c4e15ec38fd312850b4294327895",
     "reedlight-post": "d7f969906511fd4c29f90d0308fe706d16ba831e98de306dc54c7e6dda76f586",
-    "runespire-vale": "269bd9272e8cbce76e22f975202bb1b33c0d62ac8cd563a3c7b46888fbea0eba"
+    "runespire-vale": "faeea726ab4330212d86d0c5d65d1c050cca38a640b205291d624db3808397dd"
   },
   "historical": {
     "00b4af920de1cef44c7d5b43f5a76b33b6c23c28538620a2b56af255bd9246f3": "runespire-vale",
     "0278495abab13562bb0815412efbb274c6668ccdb353e699d6dabf459b89e7cf": "pixel-dash",
+    "03646418b14039beb5f5ec84d83cff6ce74be30602e62bdc14fc66fb6df54f71": "basalt-cove",
     "081e23553b20c8e528413e704d78346561b9b608a8b46b634a6701cb98923bdf": "basalt-cove",
     "0906d09b8bf1c4bebf9715c5faafa5970011d835065709f83218b6fd2aee8b0b": "gate-rush",
     "095085c5208feb9bcb987baae481d62411b48ab2a4b9f8d3523544540c051667": "pixel-dash",
@@ -20,6 +21,7 @@
     "117f913a32c72b7b7c4b976122c0781e8706e4d9c4266e46dd30ce81dec8c8a3": "open-world-racing",
     "16d1b229e85d26687e2dda6457d609ed8cf5264389c8fd8993da4320b6df6bd6": "runespire-vale",
     "16fb5e9ffc4dda7cb7f97cfb75b3da86a9f3967c4645ae8fbdec19b3f709ea7a": "brasswind-skyport",
+    "17515e0cacd0cb9857a0b7af2a82112a89436cbf05376a7b1e0e87e8d037356c": "breakwater-ops",
     "1a3d4b9a8ceca8eab1e1cf231004c9d15ab2bda39c6bf65a69f26965fa5b9943": "breakwater-ops",
     "1b67e63593196a2560c2b496ff667d33884a36efcadb3b7e1063af42a6276e64": "pixel-dash",
     "1dcb48fc287892a4b014f13a7dd5f5e7240cd5834104d1a60529c029af56617c": "basalt-cove",
@@ -28,6 +30,7 @@
     "219c058beebe0b937ba4494dd537631216355580f8e5278a714ad0a981990f73": "basalt-cove",
     "21ac66b8c3df7377c848cb289fceaa27a64272e6a4bf91ef117a79997c15e2a4": "open-world-racing",
     "21bdeeb11b5fd0b6eeae4e0d98107d5c5236408993ef16480246a5ae41097815": "pixel-dash",
+    "269bd9272e8cbce76e22f975202bb1b33c0d62ac8cd563a3c7b46888fbea0eba": "runespire-vale",
     "2ca69a71224c6735576d8ffc06beb8de9e0594e2bc72cd84fb1f6df45bdbcccf": "runespire-vale",
     "2f326a664e7f7fc6e656e3de83522814fa7217d2904ff3fe7dcc7fcff5949f67": "runespire-vale",
     "36dec1855b947d88aa26effe5f277768671bc324cd241705117b3f91ca5fc134": "breakwater-ops",
