@@ -9,11 +9,7 @@
     "expected": "The GT accelerates and blue nitro exhaust lights up behind the car.",
     "metric": { "name": "nitroTriggered", "equals": true },
     "desktop": [{ "type": "key", "code": "KeyX", "holdMs": 480 }],
-    "mobile": [{
-      "type": "drag",
-      "from": { "target": "touch-boost" },
-      "to": { "target": "touch-boost" }
-    }]
+    "mobile": [{ "type": "tap", "at": { "target": "touch-boost" }, "holdMs": 480 }]
   },
   "keyChoices": [
     "Dual-profile rendering: desktop Forward+ (Metal/Vulkan) paired with Web GL Compatibility fallback so browser export stays crash-free",

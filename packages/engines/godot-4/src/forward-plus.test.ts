@@ -122,6 +122,8 @@ describe("Godot 4.7 Forward+ high-craft template & shader kit", () => {
     expect(dc.gameTitle).toBe("Apex Nightline FP+");
     expect(dc.engineId).toBe("godot-4");
     expect(dc.experienceProbe?.metric).toEqual({ name: "nitroTriggered", equals: true });
+    // A stationary press has no pointermove to verify as a drag.
+    expect(dc.experienceProbe?.mobile).toEqual([{ type: "tap", at: { target: "touch-boost" }, holdMs: 480 }]);
     const manifest = AssetsManifestSchema.parse(
       JSON.parse(await readFile(path.join(projectDir, "src/assets.manifest.json"), "utf8")),
     );
