@@ -794,6 +794,7 @@ export {
   mountOriginalThreeGame,
   type MountOriginalThreeGameOptions,
   type MountedOriginalThreeGameHandle,
+  type OriginalGameAudioController,
   type OriginalGameAudioTelemetry,
   type OriginalGameConfigInput,
   type OriginalGameNormalizedRect,
@@ -1055,3 +1056,16 @@ export {
 export * from "./layout-clearance.js";
 
 export { bakeSurfaceField, createAssetReviewCamera, createSurfaceStudy, type SurfaceField } from "./asset-detail.js";
+
+export {
+  applyArtKitEnvironment,
+  createWetSlickMaterial,
+  createDetachableDebrisSystem,
+  type ArtKitMood,
+  type ArtKitEnvironment,
+  type ArtKitEnvironmentOptions,
+  type WetSlickOptions,
+  type DebrisLaunch,
+  type DetachableDebrisOptions,
+  type DetachableDebrisSystem,
+} from "./high-craft-stage.js";

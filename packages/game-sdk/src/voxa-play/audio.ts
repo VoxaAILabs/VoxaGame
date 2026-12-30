@@ -32,6 +32,8 @@ export interface VoxaPlayAudioManagerOptions {
   readonly getAudioContexts?: () => readonly (VoxaPlayAudioContextLike | null | undefined)[];
   /** Return any HTMLMediaElements (music/sfx audio tags) managed by the game. */
   readonly getMediaElements?: () => readonly (VoxaPlayMediaElementLike | null | undefined)[];
+  /** Dedicated unity GainNode after the game mixer. Keep volume automation upstream. */
+  readonly getOutputGate?: () => Pick<GainNode, "gain"> | null | undefined;
   /** Sync mute state to the game's audio engine (cuts gain immediately when muted is true). */
   readonly onMuteChange?: (muted: boolean) => void;
   /** Invoked ONLY inside verified trusted user gestures to lazily create/unlock game audio. */
@@ -176,6 +178,17 @@ export function createVoxaPlayAudioManager(options: VoxaPlayAudioManagerOptions 
     return nextWire;
   };
 
+  const syncOutputGate = () => {
+    try {
+      const gain = options.getOutputGate?.()?.gain;
+      if (!gain) return;
+      gain.cancelScheduledValues(0);
+      gain.value = silent() ? 0 : 1;
+    } catch {
+      // A released graph must not prevent suspension or closing the context.
+    }
+  };
+
   const applyHardMute = (shouldMute: boolean): void => {
     const epoch = audioEpoch;
     try {
@@ -183,6 +196,7 @@ export function createVoxaPlayAudioManager(options: VoxaPlayAudioManagerOptions 
     } catch {
       // Audio hook errors cannot break lifecycle transitions.
     }
+    syncOutputGate();
     for (const media of collectMedia()) {
       if (epoch !== audioEpoch) break;
       try {
@@ -286,6 +300,8 @@ export function createVoxaPlayAudioManager(options: VoxaPlayAudioManagerOptions 
     } catch {
       return false;
     } finally {
+      // The hook may have constructed the output node after pause or teardown.
+      syncOutputGate();
       // A lazy engine may only expose its media or context as the hook settles.
       if (epoch !== audioEpoch && wasSilent && !silent()) {
         // A stale engine suspend may have changed the element's mute flag.
@@ -315,7 +331,9 @@ export function createVoxaPlayAudioManager(options: VoxaPlayAudioManagerOptions 
     hookUnlocked = false;
     applyHardMute(true);
     if (disposed || epoch !== audioEpoch) return lastWireState;
-    const pending = collectContexts().filter(ctx => ctx.state === "running")
+    // A mixer may swap graphs while voices are still draining in the previous one.
+    collectContexts();
+    const pending = [...trackedContexts].filter(ctx => ctx.state === "running")
       .map(ctx => changeContext(ctx, "suspend", epoch));
     if (suspendGame && options.onSuspend) pending.push(runHook(options.onSuspend));
     if (epoch === audioEpoch) evaluateStatus();
@@ -353,6 +371,7 @@ export function createVoxaPlayAudioManager(options: VoxaPlayAudioManagerOptions 
 
   // Enforce default mute on construction.
   if (muted) void cutOutput(audioEpoch, false);
+  else syncOutputGate();
 
   return {
     get muted() {

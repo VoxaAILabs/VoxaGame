@@ -1,7 +1,7 @@
 import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   PLAYTEST_SUITE_VERSION,
   type PlaytestEvidence,
@@ -164,6 +164,103 @@ describe("playtestCandidateWorkspace full-gate failure diagnostics", () => {
       createdAt: "2026-12-18T00:00:00.000Z",
     };
   }
+
+  it("passes bound three-viewport terminal evidence through the host and fails closed on missing controls", async () => {
+    const { expandRoundCheck, parseRoundCheck, roundReceipt } = await import(
+      new URL("../../../../agent/src/round-check.ts", import.meta.url).href);
+    const targetDir = await mkdtemp(path.join(os.tmpdir(), "pm-terminal-"));
+    tempDirs.push(targetDir);
+    let fault: "restart" | "idle" | "second" | undefined;
+    const host = new StudioHost({ playtest: {
+      suiteVersion: PLAYTEST_SUITE_VERSION,
+      async run(p) {
+        const { profile, seed, startSceneId: sceneId } = p;
+        const evidence = makeBaseEvidence({ artifactDigestHex: p.artifact.artifactDigestHex,
+          seed, startSceneId: sceneId, viewports: profile.viewports,
+          mandatoryAssertions: [...profile.mandatoryAssertions, "representative_action_replayed"],
+          overrides: {
+            gameplayMode: profile.gameplayMode ?? "action", verificationLevel: "gameplay_verified",
+            needsFullShipCheck: false, promotable: true, terminalPlaytest: profile.terminalPlaytest!,
+            experienceProbe: profile.experienceProbe!,
+          },
+        });
+        evidence.terminalEvidence = profile.viewports.map(({ id }) => {
+          const [before, outcome, restart] = ["before", "outcome", "restart"].map(s => "frames/" + id + "-" + s + ".png");
+          evidence.contactSheetPaths.push(before!, outcome!, restart!);
+          evidence.assertions.push({ id: "terminal_outcome_reachable", name: "Finish", viewportId: id,
+            mandatory: true, passed: true, screenshotPath: outcome!, screenshotSha256Hex: "2".repeat(64) });
+          return { viewportId: id, outcome: "cleared", reachedPhase: "cleared", sceneId, seed,
+            baselineTick: 2, transitionTick: 45, idleComparedTicks: 52, visibleOutcomeDialogCount: 1,
+            outcomeRestartClickable: true, restartedCleanly: true, postRestartSeed: seed,
+            postRestartTickAfterReset: 0, postRestartAdvancedTick: 4,
+            postRestartReplay: { startTick: 4, inputTick: 5, endTick: 52, phase: "cleared", seed, sceneId,
+              inputs: id === "desktop" ? [{ tick: 5, action: "key_down", key: "KeyJ" }] :
+                [{ tick: 5, action: "pointer_tap", xRatio: 0.5, yRatio: 0.5 }],
+              metric: { name: "laps", before: 0, after: 1 }, newEvents: ["goal"] },
+            beforeScreenshotPath: before!, beforeScreenshotSha256Hex: "1".repeat(64),
+            outcomeScreenshotPath: outcome!, outcomeScreenshotSha256Hex: "2".repeat(64),
+            postRestartScreenshotPath: restart!, postRestartScreenshotSha256Hex: "3".repeat(64),
+            consoleErrorCount: 0, pageErrorCount: 0, passed: true };
+        });
+        const run = evidence.terminalEvidence.at(-1)!;
+        if (fault === "second") delete run.postRestartReplay;
+        if (fault === "restart") delete run.postRestartAdvancedTick;
+        if (fault === "idle") delete run.idleComparedTicks;
+        return evidence;
+      },
+    } });
+    try {
+      await host.createProject({ targetDir, name: "Rounds", engineId: "phaser-2d", skeletonId: "blank", autoBootstrapV1: false });
+      const ops = (host as unknown as { opsCtx: StudioHostOpsContext }).opsCtx;
+      const session = ops.requireProject();
+      const policy = session.ledger.getProjectPolicy(session.project.projectId)!;
+      const mobile = [{ type: "tap", at: { x: 0.5, y: 0.5 } }];
+      const metric = { name: "laps", equals: 1 };
+      const probe = { action: "Jump", expected: "Cross the finish", metric,
+        desktop: [{ type: "key", code: "KeyJ" }], mobile, "mobile-landscape": mobile };
+      const file = path.join(targetDir, "design-constraints.json");
+      const design = { ...JSON.parse(await readFile(file, "utf8")), experienceProbe: probe };
+      const { plan, terminal } = expandRoundCheck(parseRoundCheck({ path: "primary",
+        moment: { id: "leap", action: "Jump", expected: "Leave the road" },
+        terminal: { action: "Jump", expected: "Win", outcome: "win", metric } }), design);
+      await writeFile(file, JSON.stringify({ ...design, terminalPlaytest: terminal }));
+      const profile = { ...policy.profile, viewports: [...policy.profile.viewports.filter(v => v.id !== "mobile-landscape"),
+        { id: "mobile-landscape" as const, width: 844, height: 390, hasTouch: true, isMobile: true }] };
+      vi.spyOn(session.ledger, "getProjectPolicy").mockReturnValue({ ...policy, profile });
+      const run = () => playtestCandidateWorkspaceOp(ops, { candidateWorkspaceDir: targetDir, seed: 73 });
+      const out = await run();
+      expect(out.promotable, out.summary).toBe(true);
+      expect(out.reviewContext).toMatchObject({ terminalEvidence: {
+        artifactDigestHex: out.artifactDigestHex, sourceRev: out.preparedSourceDigest, seed: 73,
+        runs: [{ viewportId: "desktop" }, { viewportId: "mobile" }, { viewportId: "mobile-landscape" }],
+      } });
+      expect(JSON.stringify(out.reviewContext)).not.toContain("ScreenshotPath");
+      expect(roundReceipt(plan, out)).toMatchObject({ terminal: { status: "verified" } });
+      // Simulate transport loss after the gate. A green aggregate cannot replace a lost field.
+      for (const field of ["postRestartReplay", "postRestartSeed", "postRestartTickAfterReset",
+        "postRestartAdvancedTick", "restartedCleanly", "idleComparedTicks", "outcomeScreenshotSha256Hex"]) {
+        const broken = JSON.parse(JSON.stringify(out));
+        delete broken.reviewContext.terminalEvidence.runs[2][field];
+        expect(roundReceipt(plan, broken), field).toMatchObject({ terminal: { status: "insufficient_evidence" } });
+      }
+      for (const patch of [{ artifactDigestHex: "f".repeat(64) }, { preparedSourceDigest: "e".repeat(64) },
+        { partial: true }, { evaluatedViewports: ["desktop", "mobile"] }, { promotable: false }]) {
+        expect(roundReceipt(plan, { ...out, ...patch })).toMatchObject({ terminal: { status: "insufficient_evidence" } });
+      }
+      for (const patch of [{ seed: 1 }, { sceneId: "other" }, { viewportId: "desktop" },
+        { reachedPhase: "failed" }, { idleComparedTicks: 51 }, { passed: false }]) {
+        const broken = JSON.parse(JSON.stringify(out));
+        Object.assign(broken.reviewContext.terminalEvidence.runs[2], patch);
+        expect(roundReceipt(plan, broken)).toMatchObject({ terminal: { status: "insufficient_evidence" } });
+      }
+      for (fault of ["second", "restart", "idle"] as const) {
+        const bad = await run();
+        expect(bad.promotable).toBe(false);
+        expect(bad.reviewContext).not.toHaveProperty("terminalEvidence");
+        expect(roundReceipt(plan, bad)).toMatchObject({ terminal: { status: "insufficient_evidence" } });
+      }
+    } finally { await host.closeProject(); }
+  }, 30_000);
 
   it("reports optional tuning gaps only from the prepared candidate without changing the gate", async () => {
     const targetDir = await mkdtemp(path.join(os.tmpdir(), "pm-feel-"));

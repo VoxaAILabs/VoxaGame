@@ -405,3 +405,21 @@ it("separates primary execution, selected frames, effective gate approval and te
     expect(failure(detail)).toMatchObject({ projectGate: "failed", terminal: { status: "insufficient_evidence" } });
   }
 });
+
+it("keeps a long checkpoint path confined to the finite replay and rejects invalid merged stages atomically", async () => {
+  const checkpoint = { type: "wait", checkpoint: "Lap 2", until: {
+    condition: { operator: "gte", metric: "lap", value: 2 }, timeoutMs: 9500,
+  } };
+  const route = (step: unknown) => [step, step, step, checkpoint, step, step, step];
+  const fullPath = { desktop: route(primary.desktop[0]), mobile: route(primary.mobile[0]) };
+  const { after, result } = await trial(saved, roundArgs({ ...check, terminal: { ...win, fullPath } }));
+  expect(result.ok, result.text).toBe(true);
+  expect(after.terminalPlaytest.outcomes[0]).toMatchObject(fullPath);
+  expect(after.experienceProbe).toEqual(primary);
+  expect(after.actionProbes[1].desktop).toEqual(primary.desktop);
+  expect((await trial(saved, roundArgs({ ...check, terminal: { ...win, append: {
+    desktop: [...Array(5).fill(primary.desktop[0]), checkpoint, primary.desktop[0]], mobile: fullPath.mobile,
+  } } }))).result.ok).toBe(false);
+  expect((await trial(saved, roundArgs({ ...check, terminal: { outcome: "endless",
+    recovery: { ...moment, id: "undo", metric: primary.metric, fullPath } } }))).result.ok).toBe(false);
+});
