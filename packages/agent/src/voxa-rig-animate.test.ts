@@ -9,6 +9,7 @@ import {
   createRestrictedWorkspaceOps,
   inspectGlbBufferAsync,
   MediaJobJournal,
+  mergeGlbAnimations,
   readGlbDocument,
   readOptimizationDocument,
   runLocalHumanoidAutoRig,
@@ -17,7 +18,8 @@ import { buildStaticHumanoidGlb, buildVoxa52BoneHumanoidGlb } from "@pressmake/c
 import { sha256Hex } from "@pressmake/protocol/node";
 import { Model3dGenerationRequestSchema } from "@pressmake/protocol";
 import { executeUnifiedHostTool, type UnifiedHostToolContext } from "./host-tools.js";
-import { generateModel3dWithJournal, resumeModel3dWithJournal } from "./tripo-meshy.js";
+import { downloadModel3dArtifact, generateModel3dWithJournal, resumeModel3dWithJournal } from "./tripo-meshy.js";
+import { VoxaPartStore } from "./voxa-part-store.js";
 import {
   DEFAULT_VOXA_MCP_URL,
   resolveVoxa3dFriendlyStatus,
@@ -96,6 +98,44 @@ function createJournal(): MediaJobJournal {
   const journal = new MediaJobJournal(":memory:");
   openJournals.push(journal);
   return journal;
+}
+
+function expectClipBindings(bytes: Uint8Array, expected: Record<string, string>, names: string[]) {
+  const { doc } = readGlbDocument(Buffer.from(bytes));
+  const asset = doc.asset as { extras: { pressmake: { cloudRig: { clipMap: unknown } } } };
+  expect(asset.extras.pressmake.cloudRig.clipMap).toEqual(expected);
+  expect((doc.animations as Array<{ name: string }>).map(clip => clip.name)).toEqual(names);
+}
+
+function promptProvider(fx: RealHumanoidRigFixtures) {
+  const prompts: string[] = [];
+  const assets: Record<string, Uint8Array> = {
+    base: fx.staticTPose, rig: fx.riggedNoAnim, anim_1: fx.singleClips.light_attack!, anim_2: fx.singleClips.heavy_attack!,
+  };
+  const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+    if (String(input).startsWith("https://cdn.voxa3d.ai/")) {
+      return new Response(new Uint8Array(assets[path.basename(String(input), ".glb")]!));
+    }
+    const rpc = JSON.parse(String(init?.body));
+    if (rpc.method === "tools/list") return mcpJsonResponse(rpc.id, {
+      tools: ["text_to_3d", "get_task", "rig_model", "animate_model"].map(name => ({ name })),
+    });
+    const { name, arguments: args } = rpc.params;
+    if (name === "get_task") {
+      const id = args.task_id;
+      return mcpJsonResponse(rpc.id, mcpToolResult({ id, status: "SUCCEEDED", model_id: "model_" + id,
+        model_urls: { glb: "https://cdn.voxa3d.ai/" + id + ".glb" } }));
+    }
+    if (name === "animate_model") {
+      prompts.push(args.prompt);
+      const id = "anim_" + prompts.length;
+      assets[id] ??= fx.singleClips.idle!;
+      return mcpJsonResponse(rpc.id, mcpToolResult({ id, status: "PENDING" }));
+    }
+    if (name !== "text_to_3d" && name !== "rig_model") throw new Error("Unexpected tool " + name);
+    return mcpJsonResponse(rpc.id, mcpToolResult({ id: name === "rig_model" ? "rig" : "base", status: "PENDING" }));
+  });
+  return { prompts, config: { protocol: "voxa-3d-mcp" as const, apiKey: "offline-fixture", fetchImpl } };
 }
 
 describe("Item 121 · Voxa3D cloud auto-rigging, animation, remesh & fallback", () => {
@@ -376,15 +416,15 @@ describe("Item 121 · Voxa3D cloud auto-rigging, animation, remesh & fallback", 
     expect(progressWarnings).toContain(VOXA_3D_PHASE_MESSAGES.animating);
     expect(resolveVoxa3dFriendlyStatus({ status: "running", warning: VOXA_3D_PHASE_MESSAGES.rigging })).toMatchObject({
       phase: "rigging",
-      label: "正在自动绑定骨骼",
+      label: "\u6b63\u5728\u81ea\u52a8\u7ed1\u5b9a\u9aa8\u9abc",
     });
     expect(resolveVoxa3dFriendlyStatus({ status: "running", warning: VOXA_3D_PHASE_MESSAGES.animating })).toMatchObject({
       phase: "animating",
-      label: "正在生成角色动作",
+      label: "\u6b63\u5728\u751f\u6210\u89d2\u8272\u52a8\u4f5c",
     });
     expect(resolveVoxa3dFriendlyStatus({ status: "running", warning: VOXA_3D_PHASE_MESSAGES.remeshing })).toMatchObject({
       phase: "remeshing",
-      label: "正在优化模型面数",
+      label: "\u6b63\u5728\u4f18\u5316\u6a21\u578b\u9762\u6570",
     });
   });
 
@@ -508,6 +548,106 @@ describe("Item 121 · Voxa3D cloud auto-rigging, animation, remesh & fallback", 
         heavy_attack: "heavy_attack",
       });
     }
+  });
+
+  it("keeps multilingual, punctuation and duplicate slots distinct through prompt deduplication and the clip cap", async () => {
+    const { prompts, config } = promptProvider(await getRealHumanoidFixtures());
+    const labels = [" \u8f7b\u51fb ", "\u91cd\u51fb", "spin!", "spin?", "hit", " hit ", "hit_2", "idle", "run", "walk"];
+    const result = await rigVoxaModel3dTask(config, "base", downloadModel3dArtifact, {
+      resumeState: { rigTaskId: "rig", voxaRiggedModelId: "model_rig" },
+      animationPrompts: [
+        ...labels.map((clipName, i) => ({ clipName, prompt: "motion " + i })),
+        { clipName: "overflow", prompt: "new motion" },
+        { clipName: "alias!", prompt: " motion 0 " },
+        { clipName: "hit", prompt: "motion 4" },
+        { clipName: " spin! ", prompt: "motion 2" },
+        { clipName: "__proto__", prompt: "motion 1" },
+      ],
+    });
+    expect(prompts).toEqual(labels.map((_, i) => "motion " + i));
+    expect(result.rigged).toBe(true);
+    expect(result.warning).toMatch(/capped at 10 clips.*\[overflow\]/);
+    const expected = {
+      "\u8f7b\u51fb": "custom_motion", "\u91cd\u51fb": "custom_motion_2", "spin!": "spin", "spin?": "spin_2",
+      hit: "hit", hit_3: "hit_2", hit_2: "hit_2_2", idle: "idle", run: "run", walk: "walk",
+      "alias!": "custom_motion", hit_4: "hit", "spin!_2": "spin", ["__proto__"]: "custom_motion_2",
+    };
+    expect(result.animationClipMap).toEqual(expected);
+    expectClipBindings(result.artifact!.bytes, expected, [
+      "custom_motion", "custom_motion_2", "spin", "spin_2", "hit", "hit_2", "hit_2_2", "idle", "run", "walk",
+    ]);
+  });
+
+  it("replays legacy prompt receipts with the exact settled GLB or new labels when unsettled, without submissions", async () => {
+    const fx = await getRealHumanoidFixtures();
+    const animationPrompts = [
+      { clipName: "\u8f7b\u51fb", prompt: "quick slash" },
+      { clipName: "\u91cd\u51fb", prompt: "heavy smash" },
+    ];
+    const names = ["custom_motion", "custom_motion_2"];
+    const expected = { "\u8f7b\u51fb": names[0]!, "\u91cd\u51fb": names[1]! };
+    const { config, prompts } = promptProvider(fx);
+    const dir = await mkdtemp(path.join(os.tmpdir(), "voxa-slots-"));
+    tempDirs.push(dir);
+    const dbPath = path.join(dir, "journal.sqlite");
+    const journal = new MediaJobJournal(dbPath);
+    const initial = await generateModel3dWithJournal({
+      projectId: "slots", journal, config, sleepImpl: async () => {},
+      request: {
+        idempotencyKey: "two-attacks", providerAccountId: "default", prompt: "fighter", assetProfile: "animated-humanoid",
+        mode: "text-to-3d", texture: true, pbr: true, rig: true, animationPrompts,
+      },
+    }).finally(() => journal.close());
+    expect(prompts).toEqual(["quick slash", "heavy smash"]);
+    expect(initial.outcome).toMatchObject({ outcome: "completed", rigged: true, animationClipMap: expected });
+    if (initial.outcome.outcome === "completed") expectClipBindings(initial.outcome.bytes, expected, names);
+
+    const reopened = new MediaJobJournal(dbPath);
+    openJournals.push(reopened);
+    const job = reopened.getJob(initial.job.jobId)!;
+    const saved = job.checkpoint!;
+    expect(saved.rigSettledResultHash).toMatch(/^[a-f0-9]{64}$/);
+    expect(saved.voxaAnimationSubtasks).toMatchObject(names.map((clipName, i) => ({
+      slot: "custom_motion", clipName, taskId: "anim_" + (i + 1), status: "completed",
+      idempotencyKey: job.jobId + ":anim:" + i + ":" + clipName,
+      artifact: { taskId: "anim_" + (i + 1) },
+    })));
+    const voxaPartStore = new VoxaPartStore(reopened, job, saved.rigInputGlbHash!, saved.rigActionSetFingerprint!);
+    config.fetchImpl.mockClear();
+    const resume = (rigSettledResultHash?: string) => rigVoxaModel3dTask(config, "base", downloadModel3dArtifact, {
+      animationPrompts, voxaPartStore, resumeState: { ...saved, rigSettledResultHash },
+    });
+
+    // Reconstruct the pre-fix hash independently, using the original last-write-wins metadata.
+    const donors = [fx.singleClips.light_attack!, fx.singleClips.heavy_attack!];
+    const legacyMap = { custom_motion: "custom_motion_2" };
+    const legacy = await mergeGlbAnimations({
+      baseRiggedBytes: fx.riggedNoAnim,
+      donors: donors.map((bytes, i) => ({ clipName: names[i]!, bytes })),
+      lockHorizontalRootMotion: true,
+      cloudRigMetadata: { provider: "voxa3d", rigTaskId: "rig", clipMap: legacyMap },
+    });
+    const restored = await resume(sha256Hex(legacy.bytes));
+    expect(restored.artifact?.contentHash).toBe(sha256Hex(legacy.bytes));
+    expect(restored.animationClipMap).toEqual(legacyMap);
+    expectClipBindings(restored.artifact!.bytes, legacyMap, names);
+
+    const updated = await resume();
+    expect(updated.animationClipMap).toEqual(expected);
+    expectClipBindings(updated.artifact!.bytes, expected, names);
+    const restarted = await resume(saved.rigSettledResultHash);
+    expect(restarted.artifact?.contentHash).toBe(saved.rigSettledResultHash);
+    expect(restarted.artifact?.contentHash).toBe(updated.artifact!.contentHash);
+    expect(restarted.animationClipMap).toEqual(expected);
+    expect(await resume("0".repeat(64))).toMatchObject({ rigged: false, rigFallbackReason: expect.stringMatching(/GLB changed/) });
+
+    // A damaged settled receipt must never turn a paid action back into a pending submission.
+    const first = saved.voxaAnimationSubtasks![0]!;
+    delete first.taskId;
+    delete first.artifact;
+    first.status = "pending";
+    expect(await resume(saved.rigSettledResultHash)).toMatchObject({ rigged: false });
+    expect(config.fetchImpl).not.toHaveBeenCalled();
   });
 
   it("runs remesh_model guardrail when rig_model rejects with 422 too_many_faces (>200k), then retries rig_model with new model_id and distinct idempotency_key", async () => {
