@@ -32,6 +32,7 @@ import { DesktopGodotService } from "./godot-service.js";
 import { registerDesktopIpc, type DesktopIpcController } from "./ipc.js";
 import { CLOUD_SESSION_STORAGE_FILENAME } from "./cloud-auth-manager.js";
 import { createElectronSecretStore } from "./secrets.js";
+import { WorkbenchWindowLifecycle } from "./window-lifecycle.js";
 import { watchWorkbenchDevReload } from "./workbench-dev-reload.js";
 import { StudioWorkerBridge } from "./worker-bridge.js";
 
@@ -53,6 +54,7 @@ const HAS_NOVICE_RUNNER = !IS_SMOKE_TEST && !IS_GPU_PROBE_SMOKE && app.commandLi
 const IS_NOVICE_JOURNEY = HAS_NOVICE_RUNNER && process.env.PRESSMAKE_NOVICE_JOURNEY === "1";
 const IS_NOVICE_STARTUP_PROBE = HAS_NOVICE_RUNNER && process.env.PRESSMAKE_NOVICE_STARTUP_PROBE === "1";
 const IS_ISOLATED_SMOKE = IS_SMOKE_TEST || IS_GPU_PROBE_SMOKE || IS_NOVICE_JOURNEY;
+const IS_INTERACTIVE = !IS_ISOLATED_SMOKE && !IS_NOVICE_STARTUP_PROBE && !app.commandLine.hasSwitch("headless");
 const FORCE_CANVAS2D = IS_SMOKE_TEST && !IS_GPU_PROBE_SMOKE && process.env.PRESSMAKE_FORCE_CANVAS2D === "1";
 
 if (IS_ISOLATED_SMOKE || IS_NOVICE_STARTUP_PROBE) {
@@ -177,9 +179,8 @@ function buildDesktopWorkbenchCsp(
 
 const WORKBENCH_CSP = buildDesktopWorkbenchCsp(DESKTOP_CLOUD_ORIGINS);
 
-let mainWindow: BrowserWindow | null = null;
+let windows: WorkbenchWindowLifecycle | undefined;
 let workerBridge: StudioWorkerBridge | null = null;
-let ipcController: DesktopIpcController | null = null;
 let activeGodotService: DesktopGodotService | null = null;
 let activeAutoUpdater: DesktopAutoUpdater | null = null;
 let gameServicesBroker: GameServicesBroker | null = null;
@@ -281,8 +282,10 @@ export function installPreviewPermissions(workbench: Session, getActivePreviewOr
   });
   return (wc: WebContents) => {
     owner = wc;
-    const clear = () => { gesture = undefined; };
+    gesture = undefined;
+    const clear = () => { if (owner === wc) gesture = undefined; };
     const record = () => {
+      if (owner !== wc) return;
       const frame = focusedPreview(wc);
       gesture = frame ? { frame, expires: performance.now() + 750, used: new Set() } : undefined;
     };
@@ -297,7 +300,10 @@ export function installPreviewPermissions(workbench: Session, getActivePreviewOr
     });
     wc.on("did-start-navigation", clear);
     wc.on("blur", clear);
-    wc.on("destroyed", clear);
+    wc.once("destroyed", () => {
+      clear();
+      if (owner === wc) owner = undefined;
+    });
   };
 }
 
@@ -316,6 +322,7 @@ function lockWorkbenchSession(
     resourceType: string;
     webContentsId?: number;
   }): string | null => {
+    const mainWindow = windows?.current?.win;
     if (!mainWindow || mainWindow.isDestroyed() || details.webContentsId !== mainWindow.webContents.id) return null;
     if (details.resourceType !== "xhr" && details.resourceType !== "webSocket") return null;
     const grant = getGameServicesGrant?.(details.initiatorOrigin);
@@ -545,11 +552,11 @@ async function bootstrapDesktopApp(): Promise<void> {
   const blockedWorkbenchRequests = new Set<string>();
   const bindPreviewPermissions = lockWorkbenchSession(
     workbench,
-    () => ipcController?.getActivePreviewOrigin() ?? null,
+    () => windows?.current?.ipc.getActivePreviewOrigin() ?? null,
     IS_SMOKE_TEST ? (url) => { blockedWorkbenchRequests.add(url); } : undefined,
-    (origin) => ipcController?.getPreviewGameServicesGrant(origin) ?? null,
+    (origin) => windows?.current?.ipc.getPreviewGameServicesGrant(origin) ?? null,
     cloudOrigins,
-    () => ipcController?.getPendingPreviewOrigin() ?? null,
+    () => windows?.current?.ipc.getPendingPreviewOrigin() ?? null,
   );
   registerWorkbenchProtocol(workbench, paths.rendererDir, cloudOrigins);
 
@@ -612,6 +619,7 @@ async function bootstrapDesktopApp(): Promise<void> {
     }),
   });
   const savedGodotPath = await godotService.getSavedGodotPath();
+  if (quittingAppConfirmed || quittingAppInProgress) return;
   const effectiveEnginesOptions = {
     ...paths.enginesOptions,
     extensionStoreDir: path.join(app.getPath("userData"), "approved-extensions"),
@@ -640,32 +648,79 @@ async function bootstrapDesktopApp(): Promise<void> {
   });
   workerBridge = worker;
   await worker.start();
+  if (quittingAppConfirmed || quittingAppInProgress) return;
 
   const managedProjectsRoot = process.env.PRESSMAKE_MANAGED_PROJECTS_ROOT
     ? path.resolve(process.env.PRESSMAKE_MANAGED_PROJECTS_ROOT)
     : path.join(app.getPath("documents"), "PressMakeProjects");
 
-  const { win, titleBarOverlayEnabled } = createWorkbenchWindow({
-    session: workbench,
-    preloadPath: paths.preloadPath,
-    showWindow: !IS_ISOLATED_SMOKE,
-    getAllowedPreviewOrigin: () => ipcController?.getActivePreviewOrigin() ?? null,
-    getPendingPreviewOrigin: () => ipcController?.getPendingPreviewOrigin() ?? null,
-    cloudOrigins,
+  const autoUpdater = new DesktopAutoUpdater({
+    currentVersion: typeof app.getVersion === "function" ? app.getVersion() : APP_VERSION_FALLBACK,
+    isPackaged: paths.isPackaged,
+    settingsFilePath: path.join(app.getPath("userData"), UPDATER_SETTINGS_FILENAME),
+    offlineVerification: Boolean(noviceOutboundGuard),
+    isCreationBusy: () => Boolean(windows?.current?.ipc.hasActiveMutatingTurn() || worker.hasActiveCreationWork()),
+    prepareForQuitAndInstall: async () => {
+      quittingAppConfirmed = true;
+      await stopDesktopServices();
+    },
   });
-  bindPreviewPermissions(win.webContents);
-  mainWindow = win;
+  activeAutoUpdater = autoUpdater;
 
-  // Ensure closing the main window on macOS deterministically closes any open project,
-  // shuts down its preview server, stops any launched Godot editor, and cleans up draft staging!
-  let cleaningUpClose = false;
-  win.on("close", (ev) => {
-    if (quittingAppConfirmed || IS_ISOLATED_SMOKE || IS_NOVICE_STARTUP_PROBE) return;
-    ev.preventDefault();
-    if (cleaningUpClose) return;
-    cleaningUpClose = true;
-    void (async () => {
-      if (ipcController?.hasActiveMutatingTurn() && !win.isDestroyed()) {
+  const lifecycle: WorkbenchWindowLifecycle = new WorkbenchWindowLifecycle({
+    platform: process.platform,
+    interactive: IS_INTERACTIVE,
+    isQuitting: () => quittingAppConfirmed || quittingAppInProgress,
+    create: () => {
+      const { win, titleBarOverlayEnabled } = createWorkbenchWindow({
+        session: workbench,
+        preloadPath: paths.preloadPath,
+        showWindow: IS_INTERACTIVE || IS_NOVICE_STARTUP_PROBE,
+        getAllowedPreviewOrigin: () => lifecycle.current?.ipc.getActivePreviewOrigin() ?? null,
+        getPendingPreviewOrigin: () => lifecycle.current?.ipc.getPendingPreviewOrigin() ?? null,
+        cloudOrigins,
+      });
+      bindPreviewPermissions(win.webContents);
+      const ipc = registerDesktopIpc({
+        mainWindow: win,
+        titleBarOverlayEnabled,
+        worker,
+        secretStore,
+        cloudSecretStore,
+        aiRuntime,
+        godotService,
+        autoUpdater,
+        managedProjectsRoot,
+        offlineVerification: Boolean(noviceOutboundGuard),
+        isPackaged: paths.isPackaged,
+        ...(paths.driveHelperPath ? { driveHelperPath: paths.driveHelperPath } : {}),
+        ...(paths.mcpCliPath ? { mcpCliPath: paths.mcpCliPath } : {}),
+        getGameServicesBroker: getOrStartGameServicesBroker,
+      });
+      return { win, ipc };
+    },
+    onLoaded: ({ win, ipc }) => {
+      if (!IS_ISOLATED_SMOKE) void ipc.probeGodotOnStartup().catch(() => {});
+      if (!IS_INTERACTIVE) return;
+      try {
+        const stopDevReload = watchWorkbenchDevReload({
+          isPackaged: app.isPackaged,
+          envFlag: process.env.PRESSMAKE_DEV_UI_WATCH,
+          rendererDir: paths.rendererDir,
+          onReload: () => {
+            if (lifecycle.current?.win === win && !lifecycle.pendingClose &&
+                !win.isDestroyed() && isTrustedWorkbenchUrl(win.webContents.getURL())) {
+              win.webContents.reloadIgnoringCache();
+            }
+          },
+        });
+        if (stopDevReload) win.once("closed", stopDevReload);
+      } catch (error) {
+        console.warn("[workbench] could not start renderer reload watch:", error);
+      }
+    },
+    confirmClose: async ({ win, ipc }) => {
+      if (ipc.hasActiveMutatingTurn() && !win.isDestroyed()) {
         const { response } = await dialog.showMessageBox(win, {
           type: "warning",
           buttons: ["继续等待完成", "中止任务并关闭"],
@@ -675,79 +730,28 @@ async function bootstrapDesktopApp(): Promise<void> {
           message: "当前有正在生成的游戏修改任务",
           detail: "现在关闭将中断本轮修改。已保存的版本不会丢失，下次打开项目可一键重试原提示词。",
         });
-        if (response !== 1) {
-          cleaningUpClose = false;
-          return;
-        }
+        return response === 1;
       }
-      ipcController?.dispose();
+      return true;
+    },
+    closeProject: async () => {
       await Promise.allSettled([
-        godotService.dispose(),
+        godotService.cancelInstall(),
+        godotService.stopEditorsForProject(),
         worker.call("closeProject"),
         stopGameServicesBroker(),
       ]);
-      if (!win.isDestroyed()) win.destroy();
-    })().catch(() => { cleaningUpClose = false; });
-  });
-
-  const autoUpdater = new DesktopAutoUpdater({
-    currentVersion: typeof app.getVersion === "function" ? app.getVersion() : APP_VERSION_FALLBACK,
-    isPackaged: paths.isPackaged,
-    settingsFilePath: path.join(app.getPath("userData"), UPDATER_SETTINGS_FILENAME),
-    offlineVerification: Boolean(noviceOutboundGuard),
-    isCreationBusy: () => Boolean(ipcController?.hasActiveMutatingTurn() || worker.hasActiveCreationWork()),
-    prepareForQuitAndInstall: async () => {
-      quittingAppConfirmed = true;
-      ipcController?.dispose();
-      await Promise.allSettled([godotService.dispose(), worker.stop(), stopGameServicesBroker()]);
     },
   });
-  activeAutoUpdater = autoUpdater;
-
-  ipcController = registerDesktopIpc({
-    mainWindow: win,
-    titleBarOverlayEnabled,
-    worker,
-    secretStore,
-    cloudSecretStore,
-    aiRuntime,
-    godotService,
-    autoUpdater,
-    managedProjectsRoot,
-    offlineVerification: Boolean(noviceOutboundGuard),
-    isPackaged: paths.isPackaged,
-    ...(paths.driveHelperPath ? { driveHelperPath: paths.driveHelperPath } : {}),
-    ...(paths.mcpCliPath ? { mcpCliPath: paths.mcpCliPath } : {}),
-    getGameServicesBroker: getOrStartGameServicesBroker,
-  });
-
-  await win.loadURL(`${WORKBENCH_ORIGIN}/index.html`);
-
-  if (!IS_ISOLATED_SMOKE) {
-    void ipcController.probeGodotOnStartup().catch(() => {});
-  }
-  if (!IS_ISOLATED_SMOKE && !IS_NOVICE_STARTUP_PROBE) {
-    void autoUpdater.start().catch(() => {});
+  windows = lifecycle;
+  await lifecycle.start();
+  if (IS_INTERACTIVE) {
+    if (!quittingAppConfirmed && !quittingAppInProgress) void autoUpdater.start().catch(() => {});
+    return;
   }
 
-  if (!IS_ISOLATED_SMOKE && !IS_NOVICE_STARTUP_PROBE) {
-    try {
-      const stopDevReload = watchWorkbenchDevReload({
-        isPackaged: app.isPackaged,
-        envFlag: process.env.PRESSMAKE_DEV_UI_WATCH,
-        rendererDir: paths.rendererDir,
-        onReload: () => {
-          if (!cleaningUpClose && !win.isDestroyed() && isTrustedWorkbenchUrl(win.webContents.getURL())) {
-            win.webContents.reloadIgnoringCache();
-          }
-        },
-      });
-      if (stopDevReload) win.once("closed", stopDevReload);
-    } catch (error) {
-      console.warn("[workbench] could not start renderer reload watch:", error);
-    }
-  }
-
+  if (!lifecycle.current) return;
+  const { win, ipc: ipcController } = lifecycle.current;
   if (noviceHarness && noviceOutboundGuard) {
     let ok: boolean;
     try {
@@ -808,21 +812,36 @@ async function bootstrapDesktopApp(): Promise<void> {
   }
 }
 
-app.on("second-instance", () => {
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.focus();
-  }
-});
+if (process.platform === "darwin") app.on("activate", () => windows?.activate());
+app.on("second-instance", () => windows?.activate());
 
 let quittingAppConfirmed = false;
 let quittingAppInProgress = false;
+let shutdown: Promise<void> | undefined;
+
+// Both app.quit() and the updater can re-enter before-quit after cleanup.
+function stopDesktopServices(workerDeadlineMs?: number): Promise<void> {
+  return shutdown ??= (async () => {
+    windows?.dispose();
+    const workers = Promise.allSettled([workerBridge?.stop(), stopGameServicesBroker()]);
+    let deadline: NodeJS.Timeout | undefined;
+    try {
+      await Promise.allSettled([
+        activeGodotService?.dispose(),
+        workerDeadlineMs === undefined ? workers : Promise.race([
+          workers,
+          new Promise<void>((resolve) => { deadline = setTimeout(resolve, workerDeadlineMs); }),
+        ]),
+      ]);
+    } finally {
+      clearTimeout(deadline);
+    }
+  })();
+}
+
 app.on("before-quit", (ev) => {
   if (quittingAppConfirmed || IS_ISOLATED_SMOKE || IS_NOVICE_STARTUP_PROBE) {
-    ipcController?.dispose();
-    void activeGodotService?.dispose().catch(() => {});
-    void stopGameServicesBroker();
-    void workerBridge?.stop().catch(() => {});
+    void stopDesktopServices();
     return;
   }
   ev.preventDefault();
@@ -830,7 +849,10 @@ app.on("before-quit", (ev) => {
   quittingAppInProgress = true;
   void (async () => {
     try {
-      if (ipcController?.hasActiveMutatingTurn() && mainWindow && !mainWindow.isDestroyed()) {
+      // Wait for a close dialog, but do not block quit on a draining worker.
+      if (windows?.current && windows.pendingClose) await windows.pendingClose;
+      const mainWindow = windows?.current?.win;
+      if (windows?.current?.ipc.hasActiveMutatingTurn() && mainWindow && !mainWindow.isDestroyed()) {
         const { response } = await dialog.showMessageBox(mainWindow, {
           type: "warning",
           buttons: ["继续等待完成", "中止任务并退出"],
@@ -845,41 +867,24 @@ app.on("before-quit", (ev) => {
           return;
         }
       }
-      ipcController?.dispose();
-      let deadline: NodeJS.Timeout | undefined;
-      try {
-        await Promise.allSettled([
-          activeGodotService?.dispose(),
-          Promise.race([
-            Promise.allSettled([workerBridge?.stop(), stopGameServicesBroker()]),
-            new Promise<void>((resolve) => { deadline = setTimeout(resolve, 3_000); }),
-          ]),
-        ]);
-      } finally {
-        clearTimeout(deadline);
-      }
-      quittingAppConfirmed = true;
-      app.quit();
+      await stopDesktopServices(3_000);
     } catch {
-      quittingAppConfirmed = true;
-      app.quit();
+      // Preserve quit even if the confirmation dialog fails.
     }
+    quittingAppConfirmed = true;
+    app.quit();
   })();
 });
 
 app.on("will-quit", () => {
+  quittingAppConfirmed = true;
   activeAutoUpdater?.dispose();
-  ipcController?.dispose();
+  void stopDesktopServices();
 });
 
 app.on("window-all-closed", () => {
   if (IS_NOVICE_JOURNEY || IS_NOVICE_STARTUP_PROBE) return;
-  void stopGameServicesBroker();
-  if (process.platform !== "darwin") {
-    app.quit();
-  } else {
-    void workerBridge?.call("closeProject").catch(() => {});
-  }
+  if (process.platform !== "darwin") app.quit();
 });
 
 void app.whenReady().then(async () => {
