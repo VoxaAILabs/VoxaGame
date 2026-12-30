@@ -541,7 +541,7 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
           checkpoint.toolErrors = (checkpoint.toolErrors ?? 0) + 1;
           return checkpoint.toolErrors;
         };
-        const rejectTarget = (result: { error: string; hint: string }) => {
+        const rejectBatch = (result: string | { error: string; hint: string }) => {
           countToolError();
           stop(result);
           return save({ stage: "editing" });
@@ -603,7 +603,7 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
           }
           const input = mediaInput(tool, vfs);
           if ("error" in input) {
-            await rejectTarget(input);
+            await rejectBatch(input);
             break;
           }
           await stagePreview();
@@ -618,8 +618,7 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
           if (tool.parentRevision !== job.baseRevision) throw Error("REVISION_CONFLICT");
           if (checkpoint.failedManifest === digest(checkpoint.manifest)) throw lastFailure(checkpoint);
           if (!hasWork()) {
-            stop("Customize gameplay or tuning before requesting a playtest.");
-            await save({ stage: "editing" });
+            await rejectBatch("Customize gameplay or tuning before requesting a playtest.");
             break;
           }
           stop({ requested: true, actionId: tool.actionId, seed: tool.seed });
@@ -637,12 +636,8 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
           executed = await vfs.execute(tool, lease.scene, signal, directionMode());
         } catch (error) {
           if (!(error instanceof EditRejected)) throw error;
-          if (error.detail && "error" in error.detail) {
-            await rejectTarget(error.detail);
-            break;
-          }
-          stop({ error: error.message, ...(error.detail ?? { hint: "Read the current source and revise the edit." }) });
-          await save({ stage: "editing" });
+          await rejectBatch(error.detail && "error" in error.detail ? error.detail :
+            { error: error.message, ...(error.detail ?? { hint: "Read the current source and revise the edit." }) });
           break;
         }
         const { output, change } = executed;
