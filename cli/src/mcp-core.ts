@@ -605,7 +605,12 @@ async function writeLocalAsset(
   const { runVerifiedAssetWriteOp } = await import("../../packages/studio-host/dist/host/asset-ops.js");
   const summary = name === "materialize_art_kit" ? "Import offline art kit assets"
     : name === "optimize_glb_asset" ? "Optimize local GLB" : "Build local Blender model";
-  return runVerifiedAssetWriteOp(session.host["opsCtx"], {
+  const host: Parameters<typeof runVerifiedAssetWriteOp>[0] = session.host["opsCtx"];
+  // CLI asset commits require dual-viewport evidence even for a single visual file.
+  return runVerifiedAssetWriteOp({
+    ...host,
+    runOrchestratedTurn: params => host.runOrchestratedTurn({ ...params, verificationTrack: "full_gate" }),
+  }, {
     turnToken: randomUUID(), projectId: snap.project.projectId, projectSessionId: snap.projectSessionId,
     expectedRevision: snap.pointers.previewRev ?? 0, expectedCasVersion: snap.pointers.casVersion,
   }, summary, (dir, abort) =>
@@ -672,7 +677,8 @@ async function dispatchValidatedTool(
         const result = await writeLocalAsset(session, snap, name, args, signal);
         if (!result.committed) return reply(false, result);
         return reply(true, { committed: true, revision: result.revision?.revision, artifactDigestHex: result.artifact?.artifactDigestHex,
-          verification: result.evidence?.verificationLevel, assetResult: result.assetResult });
+          verification: result.evidence?.verificationLevel, verificationTrack: result.verificationTrack,
+          needsFullShipCheck: result.needsFullShipCheck, assetResult: result.assetResult });
       } catch (error) {
         return reply(false, { error: error instanceof Error ? error.message : String(error) });
       }

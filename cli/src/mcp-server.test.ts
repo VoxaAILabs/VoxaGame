@@ -97,6 +97,7 @@ describe("@pressmake/cli local stdio MCP server", () => {
       const original = await readFile(path.join(projectDir, inputPath));
       const optimized = await call("optimize_glb_asset", { inputPath, outputPath });
       expect(optimized.error, JSON.stringify(optimized.data.error)).toBe(false);
+      expect(optimized.data.verificationTrack).toBe("full_gate");
       expect(optimized.data.assetResult).toMatchObject({
         outputPath, draco: { fullCoverage: true }, originalBytes: original.length,
         triangleCount: expect.any(Number), bounds: { size: expect.any(Array) },
