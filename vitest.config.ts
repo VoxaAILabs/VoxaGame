@@ -8,6 +8,13 @@ import {
   partitionHostCoreSpecs,
   type HostCoreShardSpec,
 } from "./.github/scripts/host-ci-groups.mjs";
+import {
+  assertPlaytestShard,
+  isPlaytestCoreShardGroupsEnabled,
+  parsePlaytestShardCliArg,
+  partitionPlaytestCoreSpecs,
+  type PlaytestShard,
+} from "./.github/scripts/playtest-ci-groups.mjs";
 
 const isCi = Boolean(process.env.CI);
 const isWindowsCi = isCi && process.platform === "win32";
@@ -24,7 +31,28 @@ const maxWorkers =
         : 4;
 
 const useHostCoreShardGroups = isHostCoreShardGroupsEnabled(process.env);
-const expectedHostCoreShard = useHostCoreShardGroups ? parseShardCliArg(process.argv) : null;
+const usePlaytestCoreShardGroups = isPlaytestCoreShardGroupsEnabled(process.env);
+if (useHostCoreShardGroups && usePlaytestCoreShardGroups) {
+  throw new Error("Cannot combine host-core and playtest-core shard groups.");
+}
+
+function createPlaytestCoreGroupSequencer(expected: PlaytestShard) {
+  return class PlaytestCoreGroupSequencer extends BaseSequencer {
+    constructor(ctx: Vitest) {
+      super(ctx);
+      assertPlaytestShard(ctx.config.shard, expected);
+    }
+
+    override async shard(files: TestSpecification[]): Promise<TestSpecification[]> {
+      const { index, count } = assertPlaytestShard(this.ctx.config.shard, expected);
+      return partitionPlaytestCoreSpecs(files, {
+        shardIndex: index,
+        shardCount: count,
+        repoRoot: this.ctx.config.root,
+      }).selected;
+    }
+  };
+}
 
 function createHostCoreGroupSequencer(expectedShard: HostCoreShardSpec) {
   return class HostCoreGroupSequencer extends BaseSequencer {
@@ -67,6 +95,12 @@ function createHostCoreGroupSequencer(expectedShard: HostCoreShardSpec) {
   };
 }
 
+const sequencer = useHostCoreShardGroups
+  ? createHostCoreGroupSequencer(parseShardCliArg())
+  : usePlaytestCoreShardGroups
+    ? createPlaytestCoreGroupSequencer(parsePlaytestShardCliArg())
+    : undefined;
+
 export default defineConfig({
   test: {
     include: [
@@ -81,8 +115,6 @@ export default defineConfig({
     maxWorkers,
     // Prevent concurrent headless Chromium browsers from starving 2-core software-rendered Windows CI VMs
     ...(isWindowsCi ? { fileParallelism: false, hookTimeout: 30_000 } : {}),
-    ...(useHostCoreShardGroups && expectedHostCoreShard
-      ? { sequence: { sequencer: createHostCoreGroupSequencer(expectedHostCoreShard) } }
-      : {}),
+    ...(sequencer ? { sequence: { sequencer } } : {}),
   },
 });

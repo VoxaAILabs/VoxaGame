@@ -44,7 +44,8 @@ const VALID_ARTIFACT = `dist-${VALID_SHA}-Windows-X64-node22.23.3-pnpm10.33.0-de
 const WINDOWS_BUILD = { label: "Windows x64", platform: "windows", os: "windows-latest" };
 const BROWSER_RESULTS = {
   host_1: "success", host_2: "success", host_3: "success", host_4: "success", isolated: "success",
-  playtest: "success", workbench: "success", templates: "success", e2e: "success", mobile: "success",
+  playtest_1: "success", playtest_2: "success", playtest_3: "success", playtest_4: "success",
+  workbench: "success", templates: "success", e2e: "success", mobile: "success",
 };
 const JOB_RESULTS = ["success", "failure", "cancelled", "skipped"] as const;
 type JobResult = (typeof JOB_RESULTS)[number];
@@ -402,12 +403,13 @@ describe("P1a ci.yml workflow & verify-pr-package-gate", () => {
       plan: { ...base.plan, sharedBuilds: [{ label: "macOS arm64" }] },
     }).ok).toBe(false);
     for (const key of Object.keys(BROWSER_RESULTS)) {
-      for (const badState of ["failure", "cancelled", "skipped", ""]) {
-        const result = evaluatePrPackageGate({
-          ...base,
-          browserResults: { ...BROWSER_RESULTS, [key]: badState },
-        });
+      for (const badState of ["failure", "cancelled", "skipped", "", undefined]) {
+        const browserResults: Record<string, string> = { ...BROWSER_RESULTS };
+        if (badState === undefined) delete browserResults[key];
+        else browserResults[key] = badState;
+        const result = evaluatePrPackageGate({ ...base, browserResults });
         expect(result.ok, `${key}=${badState}`).toBe(false);
+        expect(result.errors).toEqual([expect.stringContaining(`browser-gates.${key}:`)]);
       }
     }
     const browser = workflow.jobs["browser-gates"]!;
@@ -425,6 +427,22 @@ describe("P1a ci.yml workflow & verify-pr-package-gate", () => {
         }
       }
     }
+  });
+
+  it("binds each playtest output to one Windows x64 part and scopes selectors to the shard step", () => {
+    const browser = parseCiWorkflow().jobs["browser-gates"]!;
+    for (const part of [1, 2, 3, 4]) {
+      expect(browser.outputs![`playtest_${part}`]).toBe(
+        `\${{ matrix.shard == 'playtest-core' && matrix.label == 'Windows x64' && matrix.playtestPart == ${part} && steps.shard.outcome || '' }}`,
+      );
+    }
+    const shard = browser.steps!.find(step => step.id === "shard")!;
+    expect(shard.env!.PRESSMAKE_PLAYTEST_CORE_SHARD_GROUPS).toBe("${{ matrix.playtestPart && '1' || '' }}");
+    expect(shard.run).toContain(
+      "pnpm run ${{ matrix.script }} ${{ matrix.playtestPart && format('--shard={0}/{1}', matrix.playtestPart, matrix.playtestParts) || '' }}",
+    );
+    expect(shard.run).toContain("runner.os == 'macOS' && (matrix.shard == 'workbench-cli' || matrix.shard == 'playtest-core') && '--no-file-parallelism'");
+    expect(browser.steps!.filter(step => step.env?.PRESSMAKE_PLAYTEST_CORE_SHARD_GROUPS)).toEqual([shard]);
   });
 
   it("skips both candidate and package-and-smoke cleanly when not planned on PR or when workflow is cancelled", () => {

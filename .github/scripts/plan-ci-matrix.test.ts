@@ -42,9 +42,18 @@ function windowsHostCoreShards() {
   }));
 }
 
+function playtestCoreShards(platform: typeof WINDOWS_X64) {
+  return [1, 2, 3, 4].map((playtestPart) => ({
+    ...browserShard(platform, "playtest-core"),
+    playtestPart,
+    playtestParts: 4,
+    displayName: `${platform.label} · playtest-core (${playtestPart}/4)`,
+  }));
+}
+
 const fullPrBrowserShards = [
   ...windowsHostCoreShards(),
-  browserShard(WINDOWS_X64, "playtest-core"),
+  ...playtestCoreShards(WINDOWS_X64),
   browserShard(WINDOWS_X64, "workbench-cli"),
   browserShard(MACOS_ARM64, "host-templates"),
   browserShard(MACOS_ARM64, "host-e2e"),
@@ -431,7 +440,7 @@ describe("plan-ci-matrix", () => {
       changedFiles: ["packages/playtest/src/runner.ts"],
     });
     expect(playtestPlan.tier).toBe("targeted");
-    expect(playtestPlan.browser_shards).toEqual([browserShard(WINDOWS_X64, "playtest-core")]);
+    expect(playtestPlan.browser_shards).toEqual(playtestCoreShards(WINDOWS_X64));
 
     const cloudPlan = planCiMatrix({
       eventName: "pull_request",
@@ -450,6 +459,27 @@ describe("plan-ci-matrix", () => {
     });
     expect(agentCliPlan.tier).toBe("targeted");
     expect(agentCliPlan.browser_shards).toEqual([browserShard(WINDOWS_X64, "workbench-cli")]);
+  });
+
+  it.each([
+    ["pull_request", WINDOWS_X64],
+    ["push", LINUX_X64],
+  ] as const)("splits only playtest-core on a targeted %s and preserves shared builds", (eventName, platform) => {
+    const plan = planCiMatrix({ eventName, changedFiles: [
+      "packages/playtest/src/citrus-faults.browser.test.ts",
+      "packages/playtest/src/citrus-progressive-fixture.ts",
+    ] });
+    expect(plan.browser_shards).toEqual(playtestCoreShards(platform));
+    expect(plan.unit_shards).toHaveLength(eventName === "push" ? 2 : 1);
+    expect(sharedBuildPlatforms(plan)).toEqual([platform]);
+    expect(plan.run_package_and_smoke).toBe(false);
+    const workbench = planCiMatrix({ eventName, changedFiles: ["packages/playtest/src/workbench-platform-publish.test.ts"] });
+    expect(workbench.browser_shards).toEqual([browserShard(platform, "workbench-cli")]);
+
+    const full = planCiMatrix({ eventName, changedFiles: [".github/workflows/ci.yml"] });
+    expect(full.browser_shards).toHaveLength(12);
+    expect(full.browser_shards.filter((s) => s.shard === "playtest-core")).toEqual(playtestCoreShards(WINDOWS_X64));
+    expect(full.run_package_and_smoke).toBe(true);
   });
 
   it("retains the full host matrix and isolated checks for a push touching studio-host", () => {
@@ -481,7 +511,7 @@ describe("plan-ci-matrix", () => {
     expect(plan.platforms).toEqual([WINDOWS_X64]);
     expect(plan.browser_shards).toEqual([
       ...windowsHostCoreShards(),
-      browserShard(WINDOWS_X64, "playtest-core"),
+      ...playtestCoreShards(WINDOWS_X64),
       browserShard(MACOS_ARM64, "host-templates"),
       browserShard(MACOS_ARM64, "host-e2e"),
       browserShard(MACOS_ARM64, "mobile-shell"),
@@ -561,7 +591,7 @@ describe("plan-ci-matrix", () => {
     expect(manualFull.tier).toBe("full");
     expect(manualFull.browser_shards).toEqual([
       ...windowsHostCoreShards(),
-      browserShard(WINDOWS_X64, "playtest-core"),
+      ...playtestCoreShards(WINDOWS_X64),
       browserShard(WINDOWS_X64, "workbench-cli"),
       browserShard(LINUX_X64, "host-templates"),
       browserShard(LINUX_X64, "host-e2e"),
@@ -578,6 +608,7 @@ describe("plan-ci-matrix", () => {
     });
     expect(nightly.tier).toBe("full");
     expect(nightly.run_package_and_smoke).toBe(true);
+    expect(nightly.browser_shards).toHaveLength(14);
     expect(nightly.browser_shards).toEqual(manualFull.browser_shards);
 
     const allPlatforms = planCiMatrix({
@@ -630,6 +661,13 @@ describe("plan-ci-matrix", () => {
       "Windows arm64",
     ]);
     expect(releaseTag.browser_shards).toEqual(allPlatforms.browser_shards);
+    expect(releaseTag.browser_shards).toHaveLength(20);
+    expect(new Set(releaseTag.browser_shards.map(s => s.displayName)).size).toBe(20);
+    expect(releaseTag.browser_shards.filter(s => s.shard === "playtest-core")).toEqual([
+      browserShard(MACOS_ARM64, "playtest-core"),
+      ...playtestCoreShards(WINDOWS_X64),
+      browserShard(WINDOWS_ARM64, "playtest-core"),
+    ]);
   });
 
   it.each([
@@ -781,6 +819,7 @@ describe("plan-ci-matrix", () => {
     );
     for (const part of [1, 2, 3, 4]) {
       expect(hostSummary).toContain(`Windows x64 · host-core (${part}/4)`);
+      expect(hostSummary).toContain(`Windows x64 · playtest-core (${part}/4)`);
     }
   });
 
