@@ -130,32 +130,49 @@ it.each(["Enter", "Space"])("starts with %s without counting the start press or 
   }
 });
 
-// Observe each real destination connection in parallel. The simulation clock is controlled by
-// the mount, but the analyser history and the elapsed time below use the browser audio clock.
+// A suspended game context freezes its analyser history. Tap each destination in
+// parallel and let a single independent audio clock age out previous samples.
 const installMeter = `(() => {
   const meters = [];
+  let receiver;
   const connect = AudioNode.prototype.connect;
   AudioNode.prototype.connect = function (to, ...args) {
     const result = connect.call(this, to, ...args);
     if (to === this.context.destination) {
-      const meter = this.context.createAnalyser();
+      const sink = this.context.createMediaStreamDestination();
+      connect.call(this, sink, args[0] ?? 0);
+      if (!receiver) {
+        receiver = new AudioContext({ sinkId: { type: "none" } });
+        void receiver.resume();
+      }
+      const capture = receiver.createMediaStreamSource(sink.stream);
+      const meter = receiver.createAnalyser();
       meter.fftSize = 32768;
-      connect.call(this, meter);
-      meters.push(meter);
+      capture.connect(meter);
+      meters.push({ sink, capture, meter });
     }
     return result;
   };
   const samples = new Float32Array(32768);
   window.readOutput = () => {
     let peak = 0;
-    let seconds = 0;
-    for (const meter of meters) {
+    for (const { meter } of meters) {
       meter.getFloatTimeDomainData(samples);
       for (const value of samples) peak = Math.max(peak, Math.abs(value));
-      seconds = Math.max(seconds, meter.context.currentTime);
     }
-    return { peak, seconds };
+    return { peak, seconds: receiver?.currentTime ?? 0 };
   };
+  window.closeMeter = async () => {
+    window.removeEventListener("pagehide", window.closeMeter);
+    AudioNode.prototype.connect = connect;
+    const tracks = meters.flatMap(({ sink }) => sink.stream.getTracks());
+    for (const { capture } of meters) capture.disconnect();
+    for (const track of tracks) track.stop();
+    meters.length = 0;
+    await receiver?.close();
+    return receiver?.state === "closed" && tracks.every(track => track.readyState === "ended");
+  };
+  window.addEventListener("pagehide", window.closeMeter);
 })()`;
 
 it.each(["feed_desktop", "feed_portrait"] as const)(
@@ -187,12 +204,14 @@ it.each(["feed_desktop", "feed_portrait"] as const)(
       const audioPoll = { interval: 25, timeout: 5_000 };
       const measurePeak = async (baseline: number) => {
         let peak = 0;
+        let seconds = 0;
         await expect.poll(async () => {
           const sample = await output();
           peak = Math.max(peak, sample.peak);
-          return sample.seconds - baseline;
+          seconds = sample.seconds - baseline;
+          return seconds;
         }, audioPoll).toBeGreaterThan(0.3);
-        return peak;
+        return { peak, seconds };
       };
       const cdp = await context.newCDPSession(page);
       const touch = (type: "touchStart" | "touchMove" | "touchEnd" | "touchCancel", dx = 0) =>
@@ -265,6 +284,7 @@ it.each(["feed_desktop", "feed_portrait"] as const)(
         }
         expect(await child.locator("#btn-mute").getAttribute("aria-pressed")).toBe(String(muted));
         const before = await read();
+        if (resetBy === "replay") expect(before.metrics.audioContextState).toBe("running");
         expect(before).toMatchObject({
           phase: "playing", seed: 42, recentEvents: [],
           metrics: { score: 0, playerX: 0, playerZ: 0, audioMuted: muted, audioCueCount: 0, pulse: 0 },
@@ -289,7 +309,9 @@ it.each(["feed_desktop", "feed_portrait"] as const)(
         expect(dx).toBeGreaterThan(0);
         const grabCues = mobile && !muted ? 1 : 0;
         expect(moved).toMatchObject({ metrics: { score: 0, playerZ: 0, audioCueCount: grabCues }, recentEvents: [] });
-        const grabPeak = mobile ? await measurePeak(movementStart.seconds) : undefined;
+        expect(moved.metrics.audioContextState).toBe(muted ? "suspended" : "running");
+        const grab = mobile ? await measurePeak(movementStart.seconds) : undefined;
+        const grabPeak = grab?.peak;
         if (mobile && muted) expect(grabPeak).toBe(0);
         if (mobile && !muted) expect(grabPeak).toBeGreaterThan(0.0005);
         await page.clock.runFor(96);
@@ -312,7 +334,7 @@ it.each(["feed_desktop", "feed_portrait"] as const)(
           metrics: { score: 1, playerX: dx, playerZ: 0, pulse: 1, audioCueCount: muted ? 0 : grabCues + 1 },
           recentEvents: ["score"],
         });
-        const peak = await measurePeak(baseline.seconds);
+        const { peak, seconds } = await measurePeak(baseline.seconds);
         if (muted) expect(peak).toBe(0);
         else expect(peak).toBeGreaterThan(0.005);
         await page.clock.runFor(48);
@@ -327,7 +349,8 @@ it.each(["feed_desktop", "feed_portrait"] as const)(
         if (resetBy === "replay") await receive("REPLAYED", await send("REQUEST_REPLAY", { roundId: "next" }));
         if (resetBy === "bridge") await child.evaluate(() => (window as unknown as GameWindow).__PRESSMAKE__.restart(7));
         const reset = await read();
-        results.push({ resetBy, dx, score: confirmed.metrics.score, muted, peak, grabPeak, ticks: [held.tick, reset.tick],
+        results.push({ resetBy, dx, score: confirmed.metrics.score, muted, peak, seconds, grabPeak, grabSeconds: grab?.seconds,
+          audioContextState: moved.metrics.audioContextState, ticks: [held.tick, reset.tick],
           frames: [idleHash.slice(0, 12), movedHash.slice(0, 12)] });
         expect(reset).toMatchObject({
           phase: "playing", seed: resetBy === "bridge" ? 7 : 42, tick: 0, recentEvents: [],
@@ -345,11 +368,34 @@ it.each(["feed_desktop", "feed_portrait"] as const)(
       if (mobile) await page.touchscreen.tap(width / 2, height / 2);
       else await page.keyboard.press("Space");
       expect(await read()).toMatchObject({ seed: 7, metrics: { score: 1, audioCueCount: 0 } });
+
+      // Negative control: a second graph bypassing the muted mixer must still
+      // produce a nonzero reading. Chromium's silent sink keeps it off speakers.
+      const silent = await measurePeak((await output()).seconds);
+      expect(silent.peak).toBe(0);
+      const rogue = await child.evaluateHandle(() => {
+        const ctx = new AudioContext({ sinkId: { type: "none" } } as AudioContextOptions);
+        const source = ctx.createConstantSource();
+        source.offset.value = 0.25;
+        source.connect(ctx.destination);
+        source.start();
+        void ctx.resume();
+        return ctx;
+      });
+      try {
+        const leak = await measurePeak((await output()).seconds);
+        expect(leak.peak).toBeCloseTo(0.25);
+        console.info(policy, "parallel graph", leak);
+      } finally {
+        await rogue.evaluate(ctx => ctx.close());
+        await rogue.dispose();
+      }
       await receive("DISPOSED", await send("TEARDOWN", {}));
       expect(await child.evaluate(() => "__PRESSMAKE__" in window)).toBe(false);
+      expect(await child.evaluate("window.closeMeter()")).toBe(true);
       expect(faults, errors.join("\n")).toEqual({ pageErrors: 0, missingAssets: 0, blockedRequests: 0 });
-      console.info(policy, results);
       await game.close();
+      console.info(policy, "initial unmute", unmute.payload.state, results);
     } finally {
       await context.close();
     }
