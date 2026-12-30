@@ -10,6 +10,8 @@ import { harness, patch, pin, play, scaffold, signal, stream, write } from "./su
 
 const missing = { path: "src/missing.ts", parentRevision: 1 };
 const edit = { name: "edit_file", ...missing, find: "jump", replace: "leap" } as const;
+const missingAnchor = { ...edit, path: write.path, find: "absentAnchor" };
+const invalidConfig = { ...write, path: patch.path, content: "{}" };
 const remove = { name: "delete_file", ...missing } as const;
 const read = { name: "read_file", path: write.path } as const;
 const pastEnd = { ...read, offset: 50_000 };
@@ -58,7 +60,75 @@ function imageRoute(h: ReturnType<typeof harness>) {
   return { estimate, enqueue };
 }
 
+for (const mode of ["create", "edit"]) {
+  it.each([
+    [play, "Customize gameplay or tuning before requesting a playtest."],
+    [{ ...write, content: "export const jump = 1;" }, { error: "EDIT_CONFLICT", hint: expect.any(String) }],
+    [missingAnchor, { error: "EDIT_CONFLICT", hint: expect.any(String) }],
+    [{ ...patch, value: 270 }, { error: "INVALID_TUNING", hint: expect.any(String) }],
+    [invalidConfig, { error: "SCHEMA_INVALID", path: patch.path, hint: expect.stringContaining("read_file"), issues: [
+      { path: "schemaVersion", code: "invalid_literal", message: "Expected 1" },
+      { path: "specs", code: "invalid_type", message: "Required array" },
+      { path: "values", code: "invalid_type", message: "Required object" },
+    ] }],
+  ] satisfies [AuthorTool, unknown][])("caps paid " + mode + " turns after three rejections of %j", async (tool, result) => {
+    const h = harness();
+    if (mode === "edit") h.lease.edit = { commandId: h.lease.job.commandId, prompt: "Make the fox jump higher." };
+    h.commands.push(tool, tool, tool, write, play);
+    await expect(runAuthorLease(h.launcher, h.runtime(), h.snapshot())).rejects.toThrow("MODEL_NO_PROGRESS");
+    const ids = h.commits.flatMap(c => c.reserve ? [c.reserve.route.operationId] : []);
+    expect(ids).toHaveLength(3);
+    expect(new Set(ids).size).toBe(3);
+    expect(h.commits.flatMap(c => c.settle ? [c.settle.usage] : [])).toEqual([57, 57, 57]);
+    expect(h.commits.filter(c => c.checkpoint.phase.stage === "editing").map(c => c.checkpoint.toolErrors))
+      .toEqual([1, 2, 3]);
+    expect(h.lease.checkpoint).toMatchObject({ manifest: h.lease.source, history: Array(3).fill({ tool: tool.name, result }) });
+    expect(h.commands).toEqual([write, play]);
+    expect(h.commits.some(c => c.change || c.seal)).toBe(false);
+    expect(h.state.launches).toBe(0);
+  });
+}
+
 for (const engine of ["phaser-2d", "three-3d"] as const) {
+  it("counts mixed rejections once per batch across reclaims on " + engine, async () => {
+    const { h } = blank(engine);
+    const send = vi.fn<typeof fetch>().mockResolvedValueOnce(batch(play, write))
+      .mockResolvedValueOnce(batch(missingAnchor, write)).mockResolvedValueOnce(batch(invalidConfig, write, play));
+    const runtime = h.runtime(send);
+    for (const count of [1, 2, 3]) {
+      h.state.crashAfter = "editing";
+      await expect(runAuthorLease(h.launcher, runtime, count === 1 ? h.snapshot() : h.reclaim()))
+        .rejects.toThrow("SIMULATED_CRASH");
+      expect(h.lease.checkpoint?.toolErrors).toBe(count);
+    }
+    await expect(runAuthorLease(h.launcher, runtime, h.reclaim())).rejects.toThrow("MODEL_NO_PROGRESS");
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(h.commits.filter(c => c.reserve)).toHaveLength(3);
+    expect(h.commits.flatMap(c => c.settle ? [c.settle.usage] : [])).toEqual([83, 83, 83]);
+    expect(h.commits.some(c => c.change || c.seal)).toBe(false);
+    expect(h.lease.checkpoint?.history).toMatchObject([
+      { tool: play.name, result: expect.stringContaining("Customize gameplay") },
+      { tool: write.name, result: { skipped: true, after: play.name } },
+      { tool: missingAnchor.name, result: { error: "EDIT_CONFLICT" } },
+      { tool: write.name, result: { skipped: true, after: missingAnchor.name } },
+      { tool: invalidConfig.name, result: { error: "SCHEMA_INVALID" } },
+      { tool: write.name, result: { skipped: true, after: invalidConfig.name } },
+      { tool: play.name, result: { skipped: true, after: invalidConfig.name } },
+    ]);
+  });
+
+  it.each([1, 2])("resets the counter on a corrective " + engine + " write after %i rejections", async count => {
+    const { h, content } = blank(engine);
+    h.commands.push(...[play, missingAnchor].slice(0, count), { ...write, content }, play);
+    expect((await runAuthorLease(h.launcher, h.runtime(), h.snapshot())).stage).toBe("waiting_playtest");
+    expect(h.commits.filter(c => c.settle)[count]!.checkpoint.toolErrors).toBe(count);
+    const changes = h.commits.filter(c => c.change);
+    expect(changes).toMatchObject([{ change: { path: write.path, file: { digest: sha256Hex(content) } } }]);
+    expect(changes[0]!.checkpoint.toolErrors).toBeUndefined();
+    expect(h.requests).toHaveLength(count + 2);
+    expect(h.state.launches).toBe(1);
+  });
+
   it.each([
     [edit, "FILE_NOT_FOUND"], [remove, "FILE_NOT_FOUND"], [pastEnd, "OFFSET_OUT_OF_RANGE"],
     [tune, "INVALID_TUNING_TARGET"], [reference, "REFERENCE_NOT_FOUND"],
@@ -105,7 +175,7 @@ it("preserves both sides of a bad read, including the exact EOF boundary", async
   ]);
 });
 
-it.each([{ ...edit, name: "patch_file" as const }, remove, tune, reference])(
+it.each([{ ...edit, name: "patch_file" as const }, remove, tune, reference, missingAnchor, invalidConfig])(
   "reclaims the settled reply, committed prefix and rejected %j without replay", async tool => {
     const h = harness();
     const { enqueue } = imageRoute(h);
