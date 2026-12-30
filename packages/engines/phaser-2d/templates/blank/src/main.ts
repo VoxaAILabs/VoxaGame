@@ -448,6 +448,7 @@ const tuningValues: Record<string, number | boolean> = {
 };
 
 const stageBridge = createStageDirectEditBridge({
+  recordingAudio: audio,
   getObjects: () => mainScene.getBridgeObjects(),
   ...(Array.isArray(configRecord.specs) && configRecord.specs.length > 0
     ? { tuningSpecs: configRecord.specs }

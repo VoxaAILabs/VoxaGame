@@ -542,6 +542,8 @@ export interface OriginalThreeGameHandle<
   ): RuntimeObjectPatchAck;
   getAppliedRevision(): number;
   isTouchActionActive(actionId: string): boolean;
+  /** Only the built-in starter owns a mix that can opt into stage recording. */
+  readonly recordingAudio?: StarterEventAudioHandle["recordingAudio"];
   unlockAudio(): AudioContext | null;
   setMuted(muted: boolean): void;
   isMuted(): boolean;
@@ -3211,6 +3213,7 @@ export function createOriginalThreeGame<
   const dispose = (): void => {
     if (disposed) return;
     disposed = true;
+    starterAudio?.dispose();
     if (externalAudio) audioOperation(() => externalAudio.teardown());
     unsubRuntimeSessionEffects?.();
     unsubRuntimeSessionEffects = undefined;
@@ -3250,7 +3253,6 @@ export function createOriginalThreeGame<
         delete hookHost.__PRESSMAKE__;
       }
     }
-    starterAudio?.dispose();
     editableMaterials.release();
     disposeFocalFinish();
     currentFocalObject = null;
@@ -3497,6 +3499,7 @@ export function createOriginalThreeGame<
     applyObjectPatch,
     getAppliedRevision: () => lastAppliedRevision,
     isTouchActionActive,
+    ...(starterAudio ? { recordingAudio: starterAudio.recordingAudio } : {}),
     unlockAudio,
     setMuted,
     isMuted,

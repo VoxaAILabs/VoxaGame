@@ -993,6 +993,61 @@ export const bundleSmoke = {
     expect(ownedMock.isClosed()).toBe(true);
   });
 
+  it("loans only the live post-mute starter gain and invalidates it before a context change", () => {
+    class MockAudioNode {
+      constructor(readonly context: CraftAudioContextLike) {}
+    }
+    vi.stubGlobal("AudioNode", MockAudioNode);
+    const borrowed = () => {
+      const { ctx } = createMockAudioContext();
+      const createGain = ctx.createGain.bind(ctx);
+      vi.spyOn(ctx, "createGain").mockImplementation(() => Object.assign(new MockAudioNode(ctx), createGain()));
+      return ctx;
+    };
+    const first = borrowed(), second = borrowed();
+    const factory = vi.fn(() => first);
+    const audio = createStarterEventAudio({ audioContextFactory: factory });
+    const source = audio.recordingAudio;
+    expect(source.getRecordingTapNode()).toBeNull();
+    expect(factory).not.toHaveBeenCalled();
+    expect(first.resume).not.toHaveBeenCalled();
+
+    audio.unlock(first);
+    const tap = source.getRecordingTapNode() as GainNode;
+    expect(tap.connect).toHaveBeenCalledWith(first.destination);
+    expect(tap.gain.value).toBe(1);
+    expect(source.getRecordingTapNode()).toBe(tap);
+    expect(first.resume).toHaveBeenCalledOnce();
+    const removed = vi.fn();
+    source.onRecordingTapInvalidated(removed)();
+    const invalidated = vi.fn(() => source.getRecordingTapNode());
+    source.onRecordingTapInvalidated(() => { throw new Error("Recorder failed"); });
+    source.onRecordingTapInvalidated(invalidated);
+    audio.setMuted(true);
+    expect(invalidated).toHaveReturnedWith(null);
+    expect(removed).not.toHaveBeenCalled();
+    expect(tap.gain.value).toBe(0);
+    expect(source.isMuted()).toBe(true);
+    audio.setMuted(false);
+    expect(source.getRecordingTapNode()).toBe(tap);
+
+    source.onRecordingTapInvalidated(invalidated);
+    audio.attachAudioContext(second);
+    expect(invalidated).toHaveBeenCalledTimes(2);
+    expect(invalidated).toHaveLastReturnedWith(null);
+    expect(tap.disconnect).toHaveBeenCalled();
+    const replacement = source.getRecordingTapNode();
+    expect(replacement?.context).toBe(second);
+    expect(first.state).toBe("running");
+    source.onRecordingTapInvalidated(invalidated);
+    audio.dispose();
+    expect(invalidated).toHaveBeenCalledTimes(3);
+    expect(invalidated).toHaveLastReturnedWith(null);
+    expect(source.getRecordingTapNode()).toBeNull();
+    expect(second.state).toBe("running");
+    expect(factory).not.toHaveBeenCalled();
+  });
+
   it("releases the old output graph when replacing or detaching the AudioContext", () => {
     const owned = createMockAudioContext("running");
     const external = createMockAudioContext("running");

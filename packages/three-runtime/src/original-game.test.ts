@@ -734,6 +734,70 @@ describe("createOriginalThreeGame", () => {
     expect(touchLog.slice(-2)).toEqual([["sculpt-in", true], ["sculpt-in", false]]);
   });
 
+  it("revokes the starter recording mix synchronously across pause, mute and disposal", () => {
+    const env = createMockBrowserEnv();
+    const { renderer } = createMockWebGL2Renderer();
+    const created = vi.fn(), resume = vi.fn(), close = vi.fn();
+    class MockGain {
+      gain = { value: 1, setValueAtTime: vi.fn() };
+      connect = vi.fn();
+      disconnect = vi.fn();
+      constructor(readonly context: MockContext) {}
+    }
+    class MockContext {
+      constructor() { created(); }
+      state = "running";
+      destination = {};
+      createGain() { return new MockGain(this); }
+      createOscillator = vi.fn();
+      createBiquadFilter = vi.fn();
+      createBuffer = vi.fn();
+      createBufferSource = vi.fn();
+      // The device still reports running when the synchronous cut must take effect.
+      suspend = vi.fn();
+      resume = resume;
+      close = close;
+    }
+    vi.stubGlobal("AudioNode", MockGain);
+    vi.stubGlobal("AudioContext", MockContext);
+    const game = createOriginalThreeGame({
+      container: env.container, title: "Starter recording", starterAudio: true,
+      shellOptions: { renderer, autoResize: false },
+    });
+    const source = game.recordingAudio!;
+    expect(source.getRecordingTapNode()).toBeNull();
+    expect(created).not.toHaveBeenCalled();
+    expect(resume).not.toHaveBeenCalled();
+    env.win.dispatchEvent(new Event("pointerdown"));
+    game.start();
+    const tap = source.getRecordingTapNode();
+    expect(tap).toBeInstanceOf(MockGain);
+    const revoked = vi.fn(() => source.getRecordingTapNode());
+    source.onRecordingTapInvalidated(revoked);
+    game.pause();
+    expect(revoked).toHaveReturnedWith(null);
+    expect(game.isMuted()).toBe(false);
+    expect(source.isMuted()).toBe(true);
+    game.setMuted(true);
+    game.resume();
+    expect(source.getRecordingTapNode()).toBeNull();
+    expect(resume).not.toHaveBeenCalled();
+    game.setMuted(false);
+    expect(source.getRecordingTapNode()).toBe(tap);
+    source.onRecordingTapInvalidated(revoked);
+    game.setMuted(true);
+    expect(revoked).toHaveBeenCalledTimes(2);
+    expect(revoked).toHaveLastReturnedWith(null);
+    game.setMuted(false);
+    source.onRecordingTapInvalidated(revoked);
+    game.dispose();
+    expect(revoked).toHaveBeenCalledTimes(3);
+    expect(revoked).toHaveLastReturnedWith(null);
+    expect(source.getRecordingTapNode()).toBeNull();
+    expect(close).toHaveBeenCalledOnce();
+    expect(created).toHaveBeenCalledOnce();
+  });
+
   it.each([false, { enabled: false }] as const)("never creates a starter context for %j", starterAudio => {
     const env = createMockBrowserEnv();
     const { renderer } = createMockWebGL2Renderer();
@@ -747,6 +811,7 @@ describe("createOriginalThreeGame", () => {
     env.win.dispatchEvent(new Event("pointerdown"));
     env.doc.getElementById("btn-start")!.click();
     expect(game.unlockAudio()).toBeNull();
+    expect(game.recordingAudio).toBeUndefined();
     game.setMuted(true);
     game.pause();
     game.resume();
@@ -773,6 +838,7 @@ describe("createOriginalThreeGame", () => {
     });
     const event = new Event("keydown");
     env.win.dispatchEvent(event);
+    expect(game.recordingAudio).toBeUndefined();
     expect(manager.notifyUserGesture).toHaveBeenCalledWith(event);
     game.start();
     game.pause();
@@ -818,6 +884,7 @@ describe("createOriginalThreeGame", () => {
     env.win.dispatchEvent(new Event("keydown"));
     expect(onAudioUnlock).toHaveBeenCalledTimes(1);
     expect(onAudioUnlock.mock.calls[0]?.[0]).toBeInstanceOf(MockAudioContext);
+    expect(game.recordingAudio).toBeUndefined();
     expect(resumeSpy).toHaveBeenCalledTimes(1);
 
     // Subsequent gestures do not fire onAudioUnlock again
@@ -2547,6 +2614,7 @@ describe("createOriginalThreeGame", () => {
     });
     try {
       expect(legacy.artRecipe).toBeNull();
+      expect(legacy.recordingAudio).toBeUndefined();
       expect(envLegacy.doc.getElementById("btn-mute")).toBeNull();
       expect(legacy.getSnapshot().metrics.audioCueCount).toBeUndefined();
     } finally {
