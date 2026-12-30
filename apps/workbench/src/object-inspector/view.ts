@@ -15,10 +15,12 @@ export function createView(
   root.role = "dialog";
   root.tabIndex = -1;
   root.dataset.objectId = object.objectId;
-  root.setAttribute("aria-label", object.label);
+  const localized = object.props?.[ctx.settings.getLocale() === "zh-CN" ? "pm:labelZh" : "pm:labelEn"];
+  const title = typeof localized === "string" && localized.trim() ? localized.trim() : object.label;
+  root.setAttribute("aria-label", title);
   const header = element("div", "oi-head");
-  const name = element("strong", "oi-clip", object.label);
-  name.title = object.label;
+  const name = element("strong", "oi-clip", title);
+  name.title = title;
   const dismiss = button(t("inspect.close"), "close", true);
   dismiss.onclick = close;
   header.append(icon("cube"), name, dismiss);
@@ -89,6 +91,12 @@ export function createView(
     refresh();
   }
 
+  function suggest(text: string) {
+    if (!prompt.value) prompt.value = text;
+    syncSubmit();
+    prompt.focus();
+  }
+
   function renderFeel() {
     if (!controls.length) {
       body.append(element("p", "oi-note", t("inspect.emptyFeel")));
@@ -128,7 +136,9 @@ export function createView(
         void edit(item, input.valueAsNumber, gesture);
       };
       input.onchange = () => { gesture = undefined; };
-      label.append(title, output, input);
+      label.append(title, output, input,
+        element("span", "oi-note", t("inspect.saved", { value: item.initial })),
+        element("span", "oi-note", item.min + " – " + item.max));
       body.append(label);
     }
     reset.onclick = () => {
@@ -141,6 +151,9 @@ export function createView(
 
   function renderVisual() {
     const slot = boundSlot(object, snap.assetsManifest?.slots ?? []);
+    const material = object.props?.["pm:material"];
+    const generated = material === "procedural-pbr" || material === "procedural";
+    if (generated) body.append(element("strong", "oi-asset", t(material === "procedural-pbr" ? "inspect.pbr" : "inspect.material")));
     if (slot) {
       body.append(element("p", "oi-note", t("inspect.slot")));
       const localized = ctx.settings.getLocale() === "zh-CN" && /\p{Script=Han}/u.test(slot.label);
@@ -165,17 +178,13 @@ export function createView(
         };
         body.append(jump);
       }
-    } else {
+    } else if (!generated || object.assetSlotId) {
       body.append(element("p", "oi-note", t(object.assetSlotId ? "inspect.missing" : "inspect.noSlot")));
     }
     const restyle = button(t("inspect.restyle"), "restyle");
-    restyle.onclick = () => {
-      if (!prompt.value) prompt.value = t("inspect.restylePrompt");
-      syncSubmit();
-      prompt.focus();
-    };
+    restyle.onclick = () => suggest(t("inspect.restylePrompt"));
     body.append(restyle);
-    if (!ctx.settings.getEffectiveMediaCapabilities().model3dAvailable) {
+    if (!generated && !ctx.settings.getEffectiveMediaCapabilities().model3dAvailable) {
       body.append(element("p", "oi-note", t("inspect.offline")));
     }
     if (object.editableProps?.length) {
@@ -196,7 +205,7 @@ export function createView(
     }
     if (panel === "feel") renderFeel();
     if (panel === "visual") renderVisual();
-    if (panel === "audio") void renderAudio(ctx, snap, object, body, lifetime.signal);
+    if (panel === "audio") void renderAudio(ctx, snap, object, body, lifetime.signal, () => suggest(t("inspect.swapPrompt")));
     body.scrollTop = 0;
     refresh();
   }
@@ -208,5 +217,11 @@ export function createView(
     tabs.append(tab);
   }
   show("feel");
-  return { root, refresh, dispose: () => lifetime.abort() };
+  function update(next: ProjectedStageObject) {
+    const changed = (panel === "audio" && next.props?.["pm:audio"] !== object.props?.["pm:audio"]) ||
+      (panel === "visual" && next.props?.["pm:material"] !== object.props?.["pm:material"]);
+    object = next;
+    if (changed) show(panel);
+  }
+  return { root, refresh, update, dispose: () => lifetime.abort() };
 }

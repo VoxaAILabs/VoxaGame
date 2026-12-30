@@ -176,7 +176,15 @@ export class ObjectInspector extends StageObjectInspectorPanel {
   private readonly position = () => {
     if (!this.view || !this.selected) return;
     const { dom } = this.ctx;
-    const bounds = this.selected.screenBounds;
+    this.view.update(this.selected);
+    const frame = dom.stageFrame.getBoundingClientRect();
+    const source = this.selected.screenBounds;
+    let bounds = source;
+    if (source && !this.selected.props?.["pm:padded"] && frame.width && frame.height) {
+      const dx = 10 / frame.width, dy = 10 / frame.height;
+      const x = Math.max(0, source.x - dx), y = Math.max(0, source.y - dy);
+      bounds = { x, y, w: Math.min(1, source.x + source.w + dx) - x, h: Math.min(1, source.y + source.h + dy) - y };
+    }
     const marker = dom.stageFrameBox.querySelector<HTMLElement>(".oi-marker");
     if (marker) {
       marker.hidden = !bounds;

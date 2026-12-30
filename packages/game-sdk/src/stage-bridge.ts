@@ -23,7 +23,12 @@ export type StageEditApplyPolicy = "live" | "next_restart";
 
 export type StageEditablePropValue = string | number | boolean | null;
 
-export interface StageEditablePropSpec {
+interface StageLocalizedLabel {
+  readonly labelZh?: string;
+  readonly labelEn?: string;
+}
+
+export interface StageEditablePropSpec extends StageLocalizedLabel {
   readonly key: string;
   readonly label?: string;
   readonly group?: StageEditablePropGroup;
@@ -48,7 +53,7 @@ export interface StagePatchAck {
   readonly error?: string;
 }
 
-export interface StageTuningParamSpec {
+export interface StageTuningParamSpec extends StageLocalizedLabel {
   readonly key: string;
   readonly type: "number" | "boolean";
   readonly min?: number;
@@ -56,12 +61,18 @@ export interface StageTuningParamSpec {
   readonly step?: number;
 }
 
-export interface StageDirectEditObject {
+export interface StageDirectEditObject extends StageLocalizedLabel {
   readonly objectId: string;
   readonly sceneId?: string;
   readonly label: string;
   readonly kind: string;
   readonly screenBounds?: StageNormalizedRect;
+  /** Live declarations, independent of files or manifest slots. */
+  readonly inspector?: {
+    readonly proceduralAudio?: "declared" | "active" | "muted";
+    readonly material?: "procedural" | "procedural-pbr";
+    readonly tuningLabels?: Readonly<Record<string, StageLocalizedLabel>>;
+  };
   /** Render stacking order: higher `zIndex` sits visually in front. */
   readonly zIndex?: number;
   /** Secondary depth order (higher wins in `"higher-first"`, smaller wins in `"lower-first"`). */
@@ -205,6 +216,9 @@ export interface StageDirectEditBridgeOptions {
   /** Optional createAssetStudy for author inspection. Reset on restart with other diagnostics. */
   assetStudy?: Pick<ReturnType<typeof import("./asset-study.js").createAssetStudy>, "sample">;
   getObjects: () => readonly StageDirectEditObject[];
+  /** Return the full model root, active camera and a reusable THREE.Box3 scratch box.
+   * Scene references stay in the game. Omit for 2D or pre-projected objects. */
+  getObject3D?: (objectId: string) => StageProjection3D | null | undefined;
   tuningSpecs?: readonly StageTuningParamSpec[];
   getTuning?: () => Record<string, number | boolean>;
   /** Optional pre-loaded `src/editable-document.json` payload; defaults to `#pm-editable-document` in DOM when present. */
@@ -243,6 +257,9 @@ export interface StageDirectEditBridgeOptions {
   hitPadding?: number;
   /** `"higher-first"` (2D zIndex/Phaser depth, default) or `"lower-first"` (camera distance). */
   depthOrder?: "higher-first" | "lower-first";
+  /** Explicit HTTP(S) loopback harness origins only, including the exact port. */
+  testParentOrigin?: string;
+  /** Older host configuration, subject to the same loopback restriction. */
   trustedOrigins?: readonly string[];
 }
 
@@ -478,6 +495,70 @@ function sanitizeEditablePropValue(
   return { ok: false };
 }
 
+// Structural Three.js types keep the 2D SDK free of renderer dependencies.
+interface StageVector {
+  x: number;
+  y: number;
+  z: number;
+  clone(): StageVector;
+  set(x: number, y: number, z: number): StageVector;
+  applyMatrix4(matrix: { elements: ArrayLike<number> }): StageVector;
+  lerp(other: StageVector, alpha: number): StageVector;
+}
+
+interface StageProjection3D {
+  object3d: { updateWorldMatrix(parents: boolean, children: boolean): void };
+  camera: {
+    near: number;
+    far: number;
+    matrixWorldInverse: { elements: ArrayLike<number> };
+    projectionMatrix: { elements: ArrayLike<number> };
+    updateWorldMatrix(parents: boolean, children: boolean): void;
+  };
+  box: {
+    min: StageVector;
+    max: StageVector;
+    setFromObject(root: StageProjection3D["object3d"]): unknown;
+    isEmpty(): boolean;
+  };
+}
+
+function projectModel({ object3d, camera, box }: StageProjection3D, viewport: StageViewport) {
+  object3d.updateWorldMatrix(true, false);
+  camera.updateWorldMatrix(true, false);
+  box.setFromObject(object3d);
+  if (box.isEmpty()) return;
+  const { min, max } = box;
+  const corners = Array.from({ length: 8 }, (_, i) => min.clone()
+    .set(i & 1 ? max.x : min.x, i & 2 ? max.y : min.y, i & 4 ? max.z : min.z)
+    .applyMatrix4(camera.matrixWorldInverse));
+  let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+  const include = (point: StageVector) => {
+    const ndc = point.applyMatrix4(camera.projectionMatrix);
+    const x = (1 + ndc.x) / 2, y = (1 - ndc.y) / 2;
+    left = Math.min(left, x);
+    right = Math.max(right, x);
+    top = Math.min(top, y);
+    bottom = Math.max(bottom, y);
+  };
+  // Intersect the twelve edges with the depth planes before perspective division.
+  // Projecting points behind the camera would mirror the outline across the screen.
+  corners.forEach((a, i) => {
+    if (-a.z >= camera.near && -a.z <= camera.far) include(a.clone());
+    for (const bit of [1, 2, 4]) {
+      if (i & bit) continue;
+      const b = corners[i | bit]!;
+      for (const z of [-camera.near, -camera.far]) {
+        if ((a.z < z && b.z > z) || (a.z > z && b.z < z)) include(a.clone().lerp(b, (z - a.z) / (b.z - a.z)));
+      }
+    }
+  });
+  if (!(right > 0 && bottom > 0 && left < 1 && top < 1)) return;
+  const dx = 10 / viewport.cssWidth, dy = 10 / viewport.cssHeight;
+  const x = Math.max(0, left - dx), y = Math.max(0, top - dy);
+  return { x, y, w: Math.min(1, right + dx) - x, h: Math.min(1, bottom + dy) - y };
+}
+
 function cloneObject(obj: StageDirectEditObject): StageDirectEditObject {
   return {
     objectId: obj.objectId,
@@ -679,7 +760,45 @@ export function createStageDirectEditBridge(options: StageDirectEditBridgeOption
   const tuningSpecMap = options.tuningSpecs
     ? new Map(options.tuningSpecs.map((spec) => [spec.key, spec]))
     : undefined;
-  const trustedOrigins = new Set([TRUSTED_WORKBENCH_ORIGIN, ...(options.trustedOrigins ?? [])]);
+  const trustedOrigins = new Set([TRUSTED_WORKBENCH_ORIGIN]);
+  for (const origin of [options.testParentOrigin, ...(options.trustedOrigins ?? [])]) {
+    if (!origin) continue;
+    try {
+      const url = new URL(origin);
+      if (url.origin === origin && (url.protocol === "http:" || url.protocol === "https:") &&
+          (url.hostname === "localhost" || url.hostname === "127.0.0.1")) trustedOrigins.add(origin);
+    } catch { /* Ignore malformed harness settings. */ }
+  }
+
+  const viewportFor = (summary?: StageStateSummary): StageViewport => summary?.viewport ?? {
+    cssWidth: globalThis.innerWidth > 0 ? globalThis.innerWidth : 1280,
+    cssHeight: globalThis.innerHeight > 0 ? globalThis.innerHeight : 720,
+    dpr: globalThis.devicePixelRatio > 0 ? globalThis.devicePixelRatio : 1,
+  };
+
+  const project = (obj: StageDirectEditObject, viewport?: StageViewport): StageDirectEditObject => {
+    const model = obj.visible === false ? null : options.getObject3D?.(obj.objectId);
+    const copy = cloneObject(obj);
+    // The v1 Workbench parser accepts bounded primitive props. Keep inspector hints
+    // there on the wire only, out of the game's editable values and patch callbacks.
+    const hints: Record<string, StageEditablePropValue> = {};
+    if (obj.labelZh) hints["pm:labelZh"] = obj.labelZh;
+    if (obj.labelEn) hints["pm:labelEn"] = obj.labelEn;
+    if (obj.inspector?.proceduralAudio) hints["pm:audio"] = obj.inspector.proceduralAudio;
+    if (obj.inspector?.material) hints["pm:material"] = obj.inspector.material;
+    const labels = (key: string, spec?: StageLocalizedLabel) => {
+      if (spec?.labelZh) hints["pm:zh:" + key] = spec.labelZh;
+      if (spec?.labelEn) hints["pm:en:" + key] = spec.labelEn;
+    };
+    for (const key of obj.tuningKeys ?? []) labels(key, obj.inspector?.tuningLabels?.[key] ?? tuningSpecMap?.get(key));
+    for (const prop of obj.editableProps ?? []) labels(prop.key, prop);
+    if (model) hints["pm:padded"] = true;
+    const result = Object.keys(hints).length ? { ...copy, props: { ...copy.props, ...hints } } : copy;
+    if (!model) return result;
+    const { screenBounds: _old, ...rest } = result;
+    const screenBounds = projectModel(model, viewport ?? viewportFor(options.getStateSummary?.()));
+    return screenBounds ? { ...rest, screenBounds } : rest;
+  };
 
   let selectedObjectId: string | null = null;
   let lastAppliedRevision = 0;
@@ -748,7 +867,8 @@ export function createStageDirectEditBridge(options: StageDirectEditBridgeOption
   const api: StageDirectEditBridge = {
     getObjects() {
       runInitialHydration();
-      return options.getObjects().map(cloneObject);
+      const viewport = options.getObject3D ? viewportFor(options.getStateSummary?.()) : undefined;
+      return options.getObjects().map(obj => project(obj, viewport));
     },
 
     getSelectedObjectId() {
@@ -772,13 +892,13 @@ export function createStageDirectEditBridge(options: StageDirectEditBridgeOption
         return null;
       }
       selectedObjectId = match.objectId;
-      const cloned = cloneObject(match);
+      const cloned = project(match);
       options.onSelectObject?.(selectedObjectId, cloned);
       return cloned;
     },
 
     pickAllAt(normX, normY, pickOpts = {}) {
-      return pickStageObjectsAt(options.getObjects(), normX, normY, {
+      return pickStageObjectsAt(api.getObjects(), normX, normY, {
         hitPadding: pickOpts.hitPadding ?? defaultHitPadding,
         depthOrder: pickOpts.depthOrder ?? defaultDepthOrder,
         ...(pickOpts.predicate ? { predicate: pickOpts.predicate } : {}),
@@ -807,7 +927,7 @@ export function createStageDirectEditBridge(options: StageDirectEditBridgeOption
         }
       }
       return {
-        object: cloneObject(obj),
+        object: project(obj),
         tuningKeys,
         assetSlotId: obj.assetSlotId ?? null,
         editableProps: obj.editableProps
@@ -1124,13 +1244,9 @@ export function createStageDirectEditBridge(options: StageDirectEditBridgeOption
         phase: "playing",
         tick: 0,
       };
-      const win = globalThis as unknown as { innerWidth?: number; innerHeight?: number; devicePixelRatio?: number };
-      const viewport = summary.viewport ?? {
-        cssWidth: typeof win.innerWidth === "number" && win.innerWidth > 0 ? win.innerWidth : 1280,
-        cssHeight: typeof win.innerHeight === "number" && win.innerHeight > 0 ? win.innerHeight : 720,
-        dpr: typeof win.devicePixelRatio === "number" && win.devicePixelRatio > 0 ? win.devicePixelRatio : 1,
-      };
-      const objects = api.getObjects();
+      const viewport = viewportFor(summary);
+      runInitialHydration();
+      const objects = options.getObjects().map(obj => project(obj, viewport));
       if (summary.phase === "playing") options.assetStudy?.sample(summary.tick, objects);
       return {
         type: "pm:bridge:projection",

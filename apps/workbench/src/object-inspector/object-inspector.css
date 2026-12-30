@@ -1,5 +1,7 @@
 #btn-object-inspect[hidden],
 #appWindow.oi-inspecting :is(#selection-chip, #composer-selection-chip),
+#appWindow.oi-open #quick-sliders,
+#appWindow.oi-open #quick-tune-strip:not(.has-dirty-actions),
 #appWindow.oi-open #pick-reticle {
   display: none !important;
 }
@@ -42,14 +44,16 @@
   position: absolute;
   pointer-events: none;
   outline: 2px solid #ffda43;
-  outline-offset: 5px;
+  outline-offset: -2px;
   border-radius: 7px;
   filter: drop-shadow(0 1px 2px #171000);
-  clip-path: polygon(-15px -15px, 28% -15px, 28% 28%, 72% 28%, 72% -15px,
-    calc(100% + 15px) -15px, calc(100% + 15px) 28%, 72% 28%, 72% 72%,
-    calc(100% + 15px) 72%, calc(100% + 15px) calc(100% + 15px), 72% calc(100% + 15px),
-    72% 72%, 28% 72%, 28% calc(100% + 15px), -15px calc(100% + 15px), -15px 72%,
-    28% 72%, 28% 28%, -15px 28%);
+  --arm: min(28%, 28px);
+  --end: calc(100% - var(--arm));
+  clip-path: polygon(-15px -15px, var(--arm) -15px, var(--arm) var(--arm), var(--end) var(--arm), var(--end) -15px,
+    calc(100% + 15px) -15px, calc(100% + 15px) var(--arm), var(--end) var(--arm), var(--end) var(--end),
+    calc(100% + 15px) var(--end), calc(100% + 15px) calc(100% + 15px), var(--end) calc(100% + 15px),
+    var(--end) var(--end), var(--arm) var(--end), var(--arm) calc(100% + 15px), -15px calc(100% + 15px), -15px var(--end),
+    var(--arm) var(--end), var(--arm) var(--arm), -15px var(--arm));
 }
 
 #btn-object-inspect svg, .object-inspector svg {
