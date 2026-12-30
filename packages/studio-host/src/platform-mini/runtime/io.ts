@@ -230,6 +230,7 @@ function unlockAudio() {
 win.Audio = class Audio {
   constructor(url) {
     eventTarget(this);
+    this.sourceVersion = 0;
     this.volume = 1;
     this.paused = true;
     this.muted = false;
@@ -238,42 +239,91 @@ win.Audio = class Audio {
   }
   canPlayType(type) { return host.createInnerAudioContext && /^audio\/(mpeg|mp4|wav)/.test(type) ? "maybe" : ""; }
   set src(value) {
+    this.release();
     this.source = value;
-    this.ready = mediaPath(value).then(path => {
-      if (this.source !== value) return;
-      if (!host.createInnerAudioContext) throw Error("Audio unsupported");
-      this.native = this.native || host.createInnerAudioContext();
-      this.native.src = path;
-      if (this.native.onEnded) this.native.onEnded(() => {
-        this.playing = false;
-        this.paused = true;
-        this.dispatchEvent({type:"ended"});
-      });
-      if (this.native.onError) this.native.onError(error => {
-        this.dispatchEvent({type:"error", error});
-        surfaceError(error);
-      });
-      sounds.add(this);
-      this.sync();
-      this.dispatchEvent({type:"canplaythrough"});
-    });
-    this.ready.catch(error => this.onerror ? this.onerror(error) : surfaceError(error));
+    if (value) this.prepare();
   }
   get src() { return this.source; }
+  release() {
+    // Invalidate queued callbacks before destroy, including replays of the same URL.
+    this.sourceVersion++;
+    sounds.delete(this);
+    const native = this.native;
+    this.native = this.ready = null;
+    this.paused = true;
+    this.playing = false;
+    if (native) {
+      if (native.destroy) native.destroy();
+      else native.pause();
+    }
+  }
+  prepare() {
+    if (this.ready) return this.ready;
+    const version = this.sourceVersion;
+    this.ready = mediaPath(this.source).then(path => {
+      if (version !== this.sourceVersion) return;
+      if (!host.createInnerAudioContext) throw Error("Audio unsupported");
+      const native = this.native = host.createInnerAudioContext();
+      if (native.onEnded) native.onEnded(() => {
+        if (version !== this.sourceVersion) return;
+        this.release();
+        this.dispatchEvent({type:"ended"});
+      });
+      if (native.onError) native.onError(error => this.nativeError(version, error));
+      native.src = path;
+      this.sync();
+      if (version === this.sourceVersion) this.dispatchEvent({type:"canplaythrough"});
+    }).catch(error => {
+      if (version !== this.sourceVersion) return;
+      this.release();
+      if (this.onerror) this.onerror(error);
+      else surfaceError(error);
+      throw error;
+    });
+    // Setting src preloads even if nobody calls play() to observe the rejection.
+    this.ready.catch(() => {});
+    return this.ready;
+  }
+  nativeError(version, error) {
+    if (version !== this.sourceVersion) return;
+    this.release();
+    this.dispatchEvent({type:"error", error});
+    surfaceError(error);
+  }
+  set loop(value) { this.repeat = value; this.sync(); }
+  get loop() { return this.repeat; }
   set volume(value) { this.level = value; this.sync(); }
   get volume() { return this.level; }
   set muted(value) { this.silent = value; this.sync(); }
   get muted() { return this.silent; }
   sync() {
-    if (!this.native) return;
-    this.native.loop = this.loop;
-    this.native.volume = this.muted ? 0 : this.volume;
-    const play = !hidden && unlocked && !this.paused;
-    if (play && !this.playing) this.native.play();
-    if (!play && this.playing) this.native.pause();
-    this.playing = play;
+    const { native, sourceVersion } = this;
+    if (!native) return;
+    try {
+      native.loop = this.loop;
+      native.volume = this.muted ? 0 : this.volume;
+      const play = !hidden && unlocked && !this.paused;
+      if (play === this.playing || sourceVersion !== this.sourceVersion) return;
+      this.playing = play;
+      if (play) native.play();
+      else native.pause();
+    } catch (error) {
+      this.nativeError(sourceVersion, error);
+    }
   }
-  play() { this.paused = false; this.sync(); return this.ready || Promise.resolve(); }
-  pause() { this.paused = true; this.sync(); }
+  play() {
+    if (!this.source) return Promise.resolve();
+    // Only user intent controls lifecycle membership. Hide suspends until show.
+    this.paused = false;
+    sounds.add(this);
+    const ready = this.prepare();
+    this.sync();
+    return ready;
+  }
+  pause() {
+    this.paused = true;
+    sounds.delete(this);
+    this.sync();
+  }
 };
 `;
