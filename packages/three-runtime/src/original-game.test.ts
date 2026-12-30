@@ -1168,6 +1168,253 @@ describe("createOriginalThreeGame", () => {
     game.dispose();
   });
 
+  it("isolates only accepted material edits from Mesh.clone siblings and reuses the owned material", () => {
+    const map = new THREE.Texture();
+    const original = new THREE.MeshStandardMaterial({ color: "#123456", roughness: 0.91, map });
+    original.onBeforeCompile = vi.fn();
+    original.customProgramCacheKey = () => "inspector-shader";
+    const clone = vi.spyOn(original, "clone");
+    const disposeOriginal = vi.spyOn(original, "dispose");
+    const disposeTexture = vi.spyOn(map, "dispose");
+    const a = new THREE.Mesh(new THREE.BoxGeometry(), original);
+    const b = a.clone();
+    const game = createOriginalThreeGame({
+      selfManagedWorld: true,
+      shellOptions: { renderer: createMockWebGL2Renderer().renderer, autoResize: false },
+      onInit(ctx) { ctx.scene.add(a, b); },
+      getState: () => ({ objects: [
+        { objectId: "a", kind: "prop", label: "A", object3d: a },
+        { objectId: "b", kind: "prop", label: "B", object3d: b },
+      ] }),
+    });
+    try {
+      expect(game.applyObjectPatch("a", { posX: -1, scale: 2 }).ok).toBe(true);
+      expect(game.applyObjectPatch("a", { color: "#777777", unknown: 1 }).ok).toBe(false);
+      expect(a.material).toBe(original);
+      expect(clone).not.toHaveBeenCalled();
+      const ack = game.applyObjectPatch("a", { color: "#ff2200", roughness: 0.21 }, { documentRevision: 1 });
+      expect(ack).toMatchObject({ ok: true, entityId: "a", appliedRevision: 1 });
+      expect(ack.appliedProps).toEqual({ color: "#ff2200", roughness: 0.2 });
+      const edited = a.material;
+      expect(edited.color.getHexString()).toBe("ff2200");
+      expect(edited.roughness).toBe(0.2);
+      expect(b.material.color.getHexString()).toBe("123456");
+      expect(b.material.roughness).toBe(0.91);
+      expect(b.material).toBe(original);
+      expect(edited).not.toBe(original);
+      expect(edited.map).toBe(map);
+      expect(edited.onBeforeCompile).toBe(original.onBeforeCompile);
+      expect(edited.customProgramCacheKey).toBe(original.customProgramCacheKey);
+      const disposeEdited = vi.spyOn(edited, "dispose");
+      expect(game.applyObjectPatch("b", { color: "#abcdef" }, { documentRevision: 0 })).toMatchObject({
+        ok: false, appliedRevision: 1, appliedProps: {}, error: "Stale runtime revision",
+      });
+      for (const metalness of [0.1, 0.2, 0.3]) {
+        expect(game.applyObjectPatch("a", { metalness }).ok).toBe(true);
+        expect(a.material).toBe(edited);
+      }
+      game.restart();
+      expect(a.material).toBe(edited);
+      expect(game.getProjectionObjects().find(obj => obj.objectId === "b")?.props).toMatchObject({
+        color: "#123456", roughness: 0.91, metalness: 0,
+      });
+      expect(clone).toHaveBeenCalledTimes(1);
+      expect(disposeEdited).not.toHaveBeenCalled();
+      game.dispose();
+      game.dispose();
+      expect(disposeEdited).toHaveBeenCalledTimes(1);
+      expect(disposeOriginal).not.toHaveBeenCalled();
+      expect(disposeTexture).not.toHaveBeenCalled();
+    } finally {
+      game.dispose();
+      original.dispose();
+      map.dispose();
+      a.geometry.dispose();
+    }
+  });
+
+  it("copies shared physical material slots once across visible children and skips hidden branches", async () => {
+    const { applyObject3dEditablePatch } = await import("./editable-props.js");
+    const map = new THREE.Texture();
+    const shared = new THREE.MeshPhysicalMaterial({ clearcoat: 0.8, clearcoatMap: map });
+    const privateMat = new THREE.MeshStandardMaterial();
+    const invisible = new THREE.MeshStandardMaterial({ visible: false });
+    const slots = [shared, privateMat, shared, invisible];
+    const geometry = new THREE.BoxGeometry();
+    const first = new THREE.Mesh(geometry, slots);
+    const second = new THREE.Mesh(geometry, shared);
+    const privateSlots = [privateMat];
+    const third = new THREE.Mesh(geometry, privateSlots);
+    const hidden = new THREE.Group();
+    hidden.visible = false;
+    const sibling = second.clone();
+    hidden.add(sibling);
+    const selected = new THREE.Group().add(first, second, third, hidden);
+    const outside = new THREE.Mesh(geometry, [shared, invisible]);
+    const scene = new THREE.Scene().add(selected, outside);
+    const scan = vi.spyOn(scene, "traverse");
+    const clone = vi.spyOn(shared, "clone");
+    applyObject3dEditablePatch(selected, { posX: 1 });
+    expect(scan).not.toHaveBeenCalled();
+    expect(first.material).toBe(slots);
+    applyObject3dEditablePatch(selected, { emissive: "#112233", opacity: 0.5 });
+    expect(first.material).not.toBe(slots);
+    expect(slots[0]).toBe(shared);
+    expect(slots[2]).toBe(shared);
+    expect(first.material[0]).toBe(second.material);
+    expect(first.material[2]).toBe(second.material);
+    expect(clone).toHaveBeenCalledTimes(1);
+    expect(second.material).toBeInstanceOf(THREE.MeshPhysicalMaterial);
+    expect(second.material.clearcoatMap).toBe(map);
+    expect(second.material.emissive.getHexString()).toBe("112233");
+    expect(second.material.transparent).toBe(true);
+    expect(first.material[1]).toBe(privateMat);
+    expect(third.material).toBe(privateSlots);
+    expect(third.material[0]).toBe(privateMat);
+    expect(privateMat.opacity).toBe(0.5);
+    expect(first.material[3]).toBe(invisible);
+    expect(invisible.opacity).toBe(1);
+    expect(outside.material[0]).toBe(shared);
+    expect(sibling.material).toBe(shared);
+    expect(shared.opacity).toBe(1);
+    expect(shared.emissive.getHex()).toBe(0);
+    for (const mat of new Set([...slots, second.material])) mat.dispose();
+    map.dispose();
+    geometry.dispose();
+  });
+
+  it("protects an undeclared hidden sibling even when it is the only other material user", async () => {
+    const { applyObject3dEditablePatch } = await import("./editable-props.js");
+    const original = new THREE.MeshStandardMaterial({ color: "#123456" });
+    const a = new THREE.Mesh(new THREE.BoxGeometry(), original);
+    const b = a.clone();
+    const root = new THREE.Group().add(a, b);
+    b.visible = false;
+    applyObject3dEditablePatch(root, { color: "#ff2200" });
+    expect(b.material).toBe(original);
+    expect(original.color.getHexString()).toBe("123456");
+    expect(a.material.color.getHexString()).toBe("ff2200");
+    a.material.dispose();
+    original.dispose();
+    a.geometry.dispose();
+  });
+
+  it("isolates hydrated and queued edits on rebuilt meshes and releases only superseded clones", () => {
+    const original = new THREE.MeshStandardMaterial({ color: "#123456", roughness: 0.91 });
+    const geometry = new THREE.BoxGeometry();
+    let a!: THREE.Mesh<THREE.BoxGeometry, THREE.MeshStandardMaterial>;
+    let b!: typeof a;
+    const game = createOriginalThreeGame({
+      selfManagedWorld: true,
+      shellOptions: { renderer: createMockWebGL2Renderer().renderer, autoResize: false },
+      editableDocument: { schemaVersion: 1, entityPatchOverlay: { a: { color: "#ff2200" } } },
+      onReset(ctx) {
+        if (a) ctx.scene.remove(a, b);
+        a = new THREE.Mesh(geometry, original);
+        b = a.clone();
+        ctx.scene.add(a, b);
+      },
+      getState: () => ({ objects: [{ objectId: "a", kind: "prop", label: "A", object3d: a }] }),
+    });
+    try {
+      expect(a.material.color.getHexString()).toBe("ff2200");
+      expect(b.material.color.getHexString()).toBe("123456");
+      const previous = a.material;
+      const disposePrevious = vi.spyOn(previous, "dispose");
+      expect(game.applyObjectPatch("a", { roughness: 0.21 }, { applyPolicy: "next_restart" }).ok).toBe(true);
+      expect(a.material.roughness).toBe(0.91);
+      expect(disposePrevious).not.toHaveBeenCalled();
+      game.restart();
+      expect(disposePrevious).toHaveBeenCalledTimes(1);
+      expect(a.material).not.toBe(previous);
+      expect(a.material.color.getHexString()).toBe("ff2200");
+      expect(a.material.roughness).toBe(0.2);
+      expect(b.material).toBe(original);
+      expect(b.material.color.getHexString()).toBe("123456");
+      expect(b.material.roughness).toBe(0.91);
+      const disposeCurrent = vi.spyOn(a.material, "dispose");
+      game.dispose();
+      expect(disposeCurrent).toHaveBeenCalledTimes(1);
+      expect(disposePrevious).toHaveBeenCalledTimes(1);
+    } finally {
+      game.dispose();
+      original.dispose();
+      geometry.dispose();
+    }
+  });
+
+  it("retains a clone used by a hidden mesh and releases it when the entity disappears on reset", () => {
+    const original = new THREE.MeshStandardMaterial();
+    const a = new THREE.Mesh(new THREE.BoxGeometry(), original);
+    const b = a.clone();
+    let removed = false;
+    const game = createOriginalThreeGame({
+      selfManagedWorld: true,
+      shellOptions: { renderer: createMockWebGL2Renderer().renderer, autoResize: false },
+      onInit(ctx) { ctx.scene.add(a, b); },
+      onReset(ctx) { if (removed) ctx.scene.remove(a); },
+      getState: () => ({ objects: removed ? [] : [{ objectId: "a", kind: "prop", label: "A", object3d: a }] }),
+    });
+    try {
+      game.applyObjectPatch("a", { color: "#ff2200" });
+      const hidden = a.clone();
+      hidden.visible = false;
+      game.scene.add(hidden);
+      const disposeFirst = vi.spyOn(hidden.material, "dispose");
+      game.applyObjectPatch("a", { color: "#aa5500" });
+      expect(hidden.material.color.getHexString()).toBe("ff2200");
+      expect(disposeFirst).not.toHaveBeenCalled();
+      const disposeSecond = vi.spyOn(a.material, "dispose");
+      removed = true;
+      game.restart();
+      expect(disposeSecond).toHaveBeenCalledTimes(1);
+      expect(disposeFirst).not.toHaveBeenCalled();
+      game.dispose();
+      expect(disposeSecond).toHaveBeenCalledTimes(1);
+      expect(disposeFirst).toHaveBeenCalledTimes(1);
+    } finally {
+      game.dispose();
+      original.dispose();
+      a.geometry.dispose();
+    }
+  });
+
+  it("reapplies the selected child's edit after replacing a shared starter recipe finish", () => {
+    const original = new THREE.MeshStandardMaterial();
+    const a = new THREE.Mesh(new THREE.BoxGeometry(), original);
+    a.userData.pmStarterPlaceholder = true;
+    const b = a.clone();
+    const group = new THREE.Group().add(a, b);
+    const game = createOriginalThreeGame({
+      artRecipe: RUNTIME_ART_RECIPE_BINDINGS["sunlit-craft-ceramic"],
+      shellOptions: { renderer: createMockWebGL2Renderer().renderer, autoResize: false },
+      onInit(ctx) { ctx.scene.add(group); ctx.setFocalObject(group); },
+      getState: () => ({ objects: [{ objectId: "a", kind: "prop", label: "A", object3d: a }] }),
+    });
+    try {
+      expect(a.material).toBe(b.material);
+      expect(game.applyObjectPatch("a", { color: "#ff2200" }).ok).toBe(true);
+      const previous = a.material;
+      const disposePrevious = vi.spyOn(previous, "dispose");
+      const artRecipeId = "atmospheric-twilight-noir";
+      expect(game.applyObjectPatch("world-art-recipe", { artRecipeId }).ok).toBe(true);
+      expect(disposePrevious).toHaveBeenCalledTimes(1);
+      expect(a.material).not.toBe(previous);
+      expect(a.material).not.toBe(b.material);
+      expect(a.material.userData.pressmakeCraftFamily).toBe(artRecipeId);
+      expect(a.material.map).toBe(b.material.map);
+      expect(a.material.color.getHexString()).toBe("ff2200");
+      expect(b.material.color.getHexString()).not.toBe("ff2200");
+      game.dispose();
+      expect(a.material).toBe(original);
+      expect(b.material).toBe(original);
+    } finally {
+      game.dispose();
+      original.dispose();
+      a.geometry.dispose();
+    }
+  });
+
   it("applies each live visual family to scene lighting and fog and restores the authored look", () => {
     const { renderer } = createMockWebGL2Renderer({ width: 960, height: 540, dpr: 1 });
     const game = createOriginalThreeGame({

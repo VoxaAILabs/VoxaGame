@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { CLEAN_COVER_CAPTURE_EVENTS, mountCleanCoverBridge } from "./clean-cover-bridge.js";
+import { EditableMaterials, MATERIAL_KEYS } from "./editable-materials.js";
 import {
   applyCameraEditablePatch,
   applyObject3dEditablePatch,
@@ -1226,6 +1227,13 @@ export function createOriginalThreeGame<
   let lastStarterCamFov = shell.camera.fov;
   let currentFocalObject: THREE.Object3D | null = null;
   let focalCraftFinish: CraftObjectFinishHandle | null = null;
+  const editableMaterials = new EditableMaterials(shell.scene);
+  const disposeFocalFinish = () => {
+    if (!focalCraftFinish) return;
+    editableMaterials.release(focalCraftFinish.materials.map(handle => handle.material));
+    focalCraftFinish.dispose();
+    focalCraftFinish = null;
+  };
 
   const checkStarterCameraOwnership = (): boolean => {
     if (hasAppliedStarterCamera && (
@@ -1555,8 +1563,7 @@ export function createOriginalThreeGame<
     hero: THREE.Object3D | null,
     focalOpts?: { readonly occluders?: readonly THREE.Object3D[] },
   ): void => {
-    focalCraftFinish?.dispose();
-    focalCraftFinish = null;
+    disposeFocalFinish();
     currentFocalObject = hero;
     following = false;
     hero?.getWorldPosition(priorFocus);
@@ -2384,7 +2391,7 @@ export function createOriginalThreeGame<
         cameraEdited = true;
         applyCameraEditablePatch(shell.camera, clean);
       } else if (matchedEntry?.desc.object3d) {
-        applyObject3dEditablePatch(matchedEntry.desc.object3d, clean);
+        applyObject3dEditablePatch(matchedEntry.desc.object3d, clean, editableMaterials);
       }
     }
 
@@ -2420,10 +2427,10 @@ export function createOriginalThreeGame<
           const override = entityPropOverrides.get(objectId);
           if (!object3d || !override) continue;
           const materialPatch: Record<string, RuntimeEditablePropValue> = {};
-          for (const key of ["color", "roughness", "metalness", "opacity", "emissive"]) {
+          for (const key of MATERIAL_KEYS) {
             if (Object.hasOwn(override, key)) materialPatch[key] = override[key]!;
           }
-          applyObject3dEditablePatch(object3d, materialPatch);
+          applyObject3dEditablePatch(object3d, materialPatch, editableMaterials);
         }
       }
       options.onFrame?.(ctx, 0, frameElapsed);
@@ -2740,6 +2747,7 @@ export function createOriginalThreeGame<
 
   const applyPersistedOverridesToScene = (): void => {
     if (entityPropOverrides.size === 0) return;
+    editableMaterials.releaseUnused();
     const currentEntries = collectProjectedEntries(options.getState?.(ctx)?.objects);
     const overrides = [...entityPropOverrides];
     // Apply the world style first so authored object edits retain their priority.
@@ -2760,7 +2768,7 @@ export function createOriginalThreeGame<
         cameraOwnedByStarter = false;
         cameraEdited = true;
         applyCameraEditablePatch(shell.camera, sanitized);
-      } else if (entry?.desc.object3d) applyObject3dEditablePatch(entry.desc.object3d, sanitized);
+      } else if (entry?.desc.object3d) applyObject3dEditablePatch(entry.desc.object3d, sanitized, editableMaterials);
       const keys = targetProjected.tuningKeys;
       const tuningPatch: Record<string, number | boolean> = {};
       for (const [key, value] of Object.entries(sanitized)) {
@@ -3243,8 +3251,8 @@ export function createOriginalThreeGame<
       }
     }
     starterAudio?.dispose();
-    focalCraftFinish?.dispose();
-    focalCraftFinish = null;
+    editableMaterials.release();
+    disposeFocalFinish();
     currentFocalObject = null;
     liveArtRecipe?.dispose();
     liveArtRecipe = null;
@@ -3307,7 +3315,7 @@ export function createOriginalThreeGame<
             starterCameraStager?.setRecipe(activeArtRecipe);
             starterAudio?.setRecipe(activeArtRecipe);
             if (currentFocalObject && focalCraftFinish) {
-              focalCraftFinish.dispose();
+              disposeFocalFinish();
               focalCraftFinish = applyStarterFocusMaterialTuning(currentFocalObject, activeArtRecipe, {
                 scene: shell.scene,
                 quality: starterCraftQuality,

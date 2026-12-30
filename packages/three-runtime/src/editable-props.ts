@@ -1,4 +1,5 @@
-import * as THREE from "three";
+import type * as THREE from "three";
+import { EditableMaterials, visibleMaterials } from "./editable-materials.js";
 
 export type RuntimeEditablePropGroup = "prop" | "camera" | "material" | "transform";
 export type RuntimeEditablePropType = "number" | "boolean" | "string" | "color";
@@ -81,30 +82,7 @@ interface ColorMaterialLike {
 }
 
 export function collectObjectMaterials(root: THREE.Object3D): ColorMaterialLike[] {
-  for (let node: THREE.Object3D | null = root; node; node = node.parent) {
-    if (node.visible === false) return [];
-  }
-  const materials: ColorMaterialLike[] = [];
-  const seen = new Set<unknown>();
-  const visit = (node: THREE.Object3D): void => {
-    // Skip hidden child subtrees (e.g. hidden victory crowns, aura meshes, or inactive VFX)
-    // so they never hijack the primary body color/material of a character or prop.
-    if (node.visible === false) return;
-    const mesh = node as THREE.Mesh;
-    if (mesh.isMesh && mesh.material) {
-      const list = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-      for (const mat of list) {
-        if (!mat || seen.has(mat) || (mat as { visible?: boolean }).visible === false) continue;
-        seen.add(mat);
-        materials.push(mat as unknown as ColorMaterialLike);
-      }
-    }
-    if (Array.isArray(node.children)) {
-      for (const child of node.children) visit(child);
-    }
-  };
-  visit(root);
-  return materials;
+  return visibleMaterials(root);
 }
 
 function colorToHex(color: THREE.Color | undefined): string | undefined {
@@ -317,11 +295,12 @@ export function sanitizeRuntimePropPatch(
 export function applyObject3dEditablePatch(
   obj: THREE.Object3D,
   patch: Readonly<Record<string, RuntimeEditablePropValue>>,
+  owner = new EditableMaterials(),
 ): string[] {
   const applied: string[] = [];
   // A patch can reveal an object and edit its newly visible materials together.
   if (patch.visible === true) obj.visible = true;
-  const materials = collectObjectMaterials(obj);
+  const materials: ColorMaterialLike[] = owner.forPatch(obj, patch);
 
   if (typeof patch.posX === "number") {
     obj.position.x = patch.posX;
