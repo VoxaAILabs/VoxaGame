@@ -84,6 +84,158 @@ class InMemoryMediaJobJournal extends MediaJobJournal {
   }
 }
 
+describe("Voxa MCP streaming submissions", () => {
+  const apiKey = "fixture-voxa-credential";
+  const diagnosticSecret = "fixture-diagnostic-secret";
+  const request = {
+    idempotencyKey: "op-stream-01",
+    providerAccountId: "voxa3d",
+    prompt: "lantern",
+    mode: "text-to-3d",
+    texture: true,
+    pbr: true,
+    rig: false,
+  } as const;
+
+  function submitStream({ signal, status = 200, timeoutMs = 60_000 }: {
+    signal?: AbortSignal;
+    status?: number;
+    timeoutMs?: number;
+  } = {}) {
+    const cancel = vi.fn();
+    let controller!: ReadableStreamDefaultController<Uint8Array>;
+    const body = new ReadableStream<Uint8Array>({
+      start(c) { controller = c; },
+      cancel,
+    });
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response(body, {
+      status, headers: { "Content-Type": "Text/Event-Stream; charset=utf-8" },
+    }));
+    const job = submitVoxaMcpModel3dJob({
+      protocol: "voxa-3d-mcp", apiKey, diagnosticSecrets: [diagnosticSecret], fetchImpl, timeoutMs,
+    }, request, signal);
+    const [url, init] = fetchImpl.mock.calls[0]!;
+    const rpc = JSON.parse(String(init?.body)) as { id: number; params: unknown };
+    expect(url).toBe(DEFAULT_VOXA_MCP_URL);
+    expect(init).toMatchObject({ method: "POST", redirect: "manual" });
+    expect(new Headers(init?.headers).get("authorization")).toBe(`Bearer ${apiKey}`);
+    expect(init?.body).not.toContain(apiKey);
+    expect(init?.body).not.toContain(diagnosticSecret);
+    expect(rpc.params).toMatchObject({ name: "text_to_3d", arguments: { idempotency_key: request.idempotencyKey } });
+    return {
+      id: rpc.id, job, body, cancel,
+      send: (data: string | Uint8Array) => controller.enqueue(typeof data === "string" ? Buffer.from(data) : data),
+      close: () => controller.close(),
+      checkCleanup(cancelled = true) {
+        expect(fetchImpl).toHaveBeenCalledOnce();
+        expect(cancel).toHaveBeenCalledTimes(cancelled ? 1 : 0);
+        expect(body.locked).toBe(false);
+      },
+    };
+  }
+
+  it("returns the first matching task ID and cancels an open stream without waiting for EOF", async () => {
+    const stream = submitStream();
+    const task = (id: number, taskId: string) =>
+      JSON.stringify({ jsonrpc: "2.0", id, result: mcpToolResult({ task_id: taskId }) });
+    stream.send(': keepalive\n\ndata: {"method":"notifications/progress"}\n\ndata: [DONE]\n\n');
+    stream.send(`data: ${task(stream.id + 1, "foreign")}\n\ndata: {"id":${stream.id},"method":"ping"}\n\n`);
+    stream.send(`data: ${task(stream.id, "invalid")}\ndata: trailing-junk\n\n`);
+    stream.send(`data: ${task(stream.id, "TI_stream_001")}\n\ndata: ${task(stream.id, "late")}\n\n`);
+    await expect(stream.job).resolves.toEqual({ providerJobId: "TI_stream_001", provider: "voxa3d", model: "textured" });
+    stream.checkCleanup();
+  });
+
+  it.each(["\n", "\r\n", "\r"])("joins data fields with %j line endings split across reads", async (eol) => {
+    const stream = submitStream();
+    const event = [
+      // Joining without a newline would make this invalid JSON string a valid decoy.
+      `data: {"id":${stream.id},"result":{"structuredContent":{"id":"bad`,
+      'data: id"}}}',
+      "",
+      "event: message",
+      `data: {"jsonrpc":"2.0","id":${stream.id},`,
+      ": ignore this comment",
+      'data:"result":{"structuredContent":{"id":"TI_multiline"}}}',
+      "", "",
+    ].join(eol);
+    for (const byte of Buffer.from(event)) stream.send(Uint8Array.of(byte));
+    await expect(stream.job).resolves.toMatchObject({ providerJobId: "TI_multiline" });
+    stream.checkCleanup();
+  });
+
+  it("decodes split UTF-8 and redacts a matching RPC error before EOF even if cancellation fails", async () => {
+    const stream = submitStream();
+    stream.cancel.mockRejectedValueOnce(new Error("stream already gone"));
+    const error = { code: -32602, message: `Invalid 🐚 ${apiKey} ${diagnosticSecret}` };
+    const bytes = Buffer.from(`data: ${JSON.stringify({ jsonrpc: "2.0", id: stream.id, error })}\n\n`);
+    const split = bytes.indexOf("🐚") + 2;
+    stream.send(bytes.subarray(0, split));
+    stream.send(bytes.subarray(split));
+    const failure = await stream.job.catch((err: unknown) => err);
+    expect(failure).toMatchObject({
+      category: "bad_request", providerCode: -32602, confirmedNotExecuted: true, retryable: false,
+      message: expect.stringContaining("Invalid 🐚"),
+    });
+    const diagnostic = String(failure) + JSON.stringify(failure);
+    expect(diagnostic).not.toContain(apiKey);
+    expect(diagnostic).not.toContain(diagnosticSecret);
+    expect(diagnostic).not.toMatch(/authorization|bearer/i);
+    stream.checkCleanup();
+  });
+
+  it("keeps HTTP error classification for a buffered SSE diagnostic without a blank line", async () => {
+    const stream = submitStream({ status: 429 });
+    const error = { code: "no_more_concurrent_tasks", message: `At capacity ${diagnosticSecret}` };
+    stream.send(`data: ${JSON.stringify({ id: stream.id, error })}`);
+    stream.close();
+    await expect(stream.job).rejects.toMatchObject({
+      category: "rate_limit", httpStatus: 429, waitingForCapacity: true, confirmedNotExecuted: true,
+      message: expect.not.stringContaining(diagnosticSecret),
+    });
+    stream.checkCleanup(false);
+  });
+
+  it.each(["truncated", "unterminated"])("keeps the outcome unknown at %s EOF", async (kind) => {
+    const stream = submitStream();
+    const data = JSON.stringify({ id: stream.id, result: mcpToolResult({ id: "TI_incomplete" }) });
+    stream.send(`data: ${kind === "truncated" ? data.slice(0, -1) : data}\n`);
+    stream.close();
+    await expect(stream.job).rejects.toMatchObject({ category: "protocol", confirmedNotExecuted: false, retryable: true });
+    stream.checkCleanup(false);
+  });
+
+  it("cancels a pending read on caller abort without reposting the mutation", async () => {
+    const abort = new AbortController();
+    const stream = submitStream({ signal: abort.signal });
+    stream.send(": pending\n\n");
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(stream.body.locked).toBe(true);
+    abort.abort();
+    await expect(stream.job).rejects.toMatchObject({ name: "AbortError", confirmedNotExecuted: false });
+    stream.checkCleanup();
+  });
+
+  it("interrupts an idle body at the request timeout without assuming the job was rejected", async () => {
+    const stream = submitStream({ timeoutMs: 25 });
+    await expect(stream.job).rejects.toMatchObject({ category: "network", confirmedNotExecuted: false, retryable: true });
+    stream.checkCleanup();
+  });
+
+  it("counts UTF-8 bytes across keepalives and rejects over 4 MiB while still open", async () => {
+    const stream = submitStream();
+    const comment = `:${"🐚".repeat(512 * 1024 - 1)} \n\n`;
+    expect(Buffer.byteLength(comment)).toBe(2 * 1024 * 1024);
+    stream.send(comment);
+    stream.send(comment);
+    stream.send(":");
+    await expect(stream.job).rejects.toMatchObject({
+      message: expect.stringContaining("exceeded 4194304 bytes"), category: "network", confirmedNotExecuted: false,
+    });
+    stream.checkCleanup();
+  });
+});
+
 describe("Voxa 3D MCP adapter (voxa-mcp.ts)", () => {
   it("resolves Voxa modes, falls back deprecated lowpoly_textured to textured/mesh, and defaults polycount to 50000", () => {
     expect(DEFAULT_VOXA_EXPORT_POLYCOUNT).toBe(50_000);
