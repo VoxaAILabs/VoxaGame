@@ -247,6 +247,10 @@ export interface AudioDirector {
   getBusVolume(bus: AudioBusId): number;
   setMuted(muted: boolean): void;
   isMuted(): boolean;
+  /** Borrow the unlocked post-mute limiter for a recording. Engines with their own output must supply their final mix. */
+  getRecordingTapNode(): AudioNode | null;
+  /** Release the borrowed tap immediately, even if the user unmutes before the next audio callback. */
+  onRecordingTapInvalidated(listener: () => void): () => void;
   /** Reset per-run playback telemetry counters without disrupting unlock state or loaded audio buffers. */
   resetMetrics(): void;
   stopAll(options?: StopAllOptions): void;
@@ -351,6 +355,14 @@ export function createAudioDirector(options: AudioDirectorOptions = {}): AudioDi
   let duckHoldEnd = 0;
   let duckReleaseEnd = 0;
   let graph: Graph | null | undefined;
+  const recordingListeners = new Set<() => void>();
+  function invalidateRecordingTap() {
+    const listeners = [...recordingListeners];
+    recordingListeners.clear();
+    for (const listener of listeners) {
+      try { listener(); } catch { /* Recording must never interrupt playback or mute. */ }
+    }
+  }
   let noiseBuffer: AudioBufferLike | null = null;
   const cueLabels = options.cueLabels ?? {};
   const fallbackListeners = new Set<(event: AudioDirectorPlaybackFallbackEvent) => void>();
@@ -991,6 +1003,7 @@ export function createAudioDirector(options: AudioDirectorOptions = {}): AudioDi
     setMuted(next) {
       if (next && !muted) cancelVoices(false);
       muted = next === true;
+      if (muted) invalidateRecordingTap();
       const g = graph;
       if (!g) return;
       const t = now(g);
@@ -1002,6 +1015,17 @@ export function createAudioDirector(options: AudioDirectorOptions = {}): AudioDi
 
     isMuted() {
       return muted;
+    },
+
+    getRecordingTapNode() {
+      if (disposed || muted || !unlocked || options.output || graph?.ctx.state !== "running") return null;
+      // A structural test or embedded context need not implement DOM AudioNode.
+      return typeof AudioNode !== "undefined" && graph.limiter instanceof AudioNode ? graph.limiter : null;
+    },
+
+    onRecordingTapInvalidated(listener) {
+      recordingListeners.add(listener);
+      return () => recordingListeners.delete(listener);
     },
 
     resetMetrics() {
@@ -1111,6 +1135,7 @@ export function createAudioDirector(options: AudioDirectorOptions = {}): AudioDi
       lastCue = null;
       const g = graph;
       disposed = true;
+      invalidateRecordingTap();
       graph = null;
       clips.clear();
       cueMeta.clear();

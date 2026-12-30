@@ -8,6 +8,22 @@
  * - Workbench `MessagePort` / `pm:bridge:*` protocol adapter that degrades cleanly without DOM globals
  */
 
+import { bindStageRecordingAudio, type StageRecordingAudioSource } from "./stage-recording-audio.js";
+
+export type {
+  StageRecordingAudioBinding, StageRecordingAudioChunk, StageRecordingAudioControl,
+  StageRecordingAudioSource, StageRecordingAudioStatus,
+} from "./stage-recording-audio.js";
+
+/** Type-only protocol access via the SDK's existing StageDirectEditBridge export. */
+export declare namespace StageDirectEditBridge {
+  type RecordingAudioSource = StageRecordingAudioSource;
+  type RecordingAudioBinding = import("./stage-recording-audio.js").StageRecordingAudioBinding;
+  type RecordingAudioControl = import("./stage-recording-audio.js").StageRecordingAudioControl;
+  type RecordingAudioStatus = import("./stage-recording-audio.js").StageRecordingAudioStatus;
+  type RecordingAudioChunk = import("./stage-recording-audio.js").StageRecordingAudioChunk;
+}
+
 export interface StageNormalizedRect {
   readonly x: number;
   readonly y: number;
@@ -253,6 +269,8 @@ export interface StageDirectEditBridgeOptions {
   isReady?: () => boolean;
   clearInputs?: () => void;
   suspendAudio?: () => void;
+  /** Opt in to authenticated preview recordings with an AudioDirector or the game's final post-mute mix. */
+  recordingAudio?: StageRecordingAudioSource;
   /** Normalized slop around `screenBounds` for touch/small targets. Default `0.016`. */
   hitPadding?: number;
   /** `"higher-first"` (2D zIndex/Phaser depth, default) or `"lower-first"` (camera distance). */
@@ -849,6 +867,7 @@ export function createStageDirectEditBridge(options: StageDirectEditBridgeOption
   let lastTuningOperation: { id: string; revision: number } | undefined;
   let disposed = false;
   const portDisposers = new Set<() => void>();
+  let recording: ReturnType<typeof bindStageRecordingAudio>;
   let actions: ReturnType<typeof observeCanvasActions>;
   let activeCleanup: (() => void) | null = null;
 
@@ -1373,6 +1392,7 @@ export function createStageDirectEditBridge(options: StageDirectEditBridgeOption
         const reqId = typeof msg.reqId === "string" ? msg.reqId : undefined;
         const withReq = reqId ? { reqId } : {};
 
+        if (recording?.port === port && recording.handle(msg)) return;
         if (api.handleTuningMessage(msg, port)) return;
         if (msg.type === "pm:bridge:patch_object") {
           const objectId = typeof msg.objectId === "string" ? msg.objectId : "";
@@ -1459,6 +1479,7 @@ export function createStageDirectEditBridge(options: StageDirectEditBridgeOption
           return;
         }
         if (msg.type === "pm:bridge:restart") {
+          if (recording?.port === port) recording.stop();
           const nextSeed = typeof msg.seed === "number" && Number.isSafeInteger(msg.seed) ? msg.seed : undefined;
           const autoPlay = typeof msg.autoPlay === "boolean" ? msg.autoPlay : true;
           options.clearInputs?.();
@@ -1482,6 +1503,7 @@ export function createStageDirectEditBridge(options: StageDirectEditBridgeOption
           return;
         }
         if (msg.type === "pm:bridge:teardown") {
+          if (recording?.port === port) recording.stop();
           options.clearInputs?.();
           options.suspendAudio?.();
           port.postMessage({ type: "pm:bridge:torn_down", ...withReq });
@@ -1491,6 +1513,7 @@ export function createStageDirectEditBridge(options: StageDirectEditBridgeOption
       const detach = () => {
         if (detached) return;
         detached = true;
+        if (recording?.port === port) { recording.dispose(); recording = undefined; }
         if (actions?.port === port) { actions.stop(); actions = undefined; }
         portDisposers.delete(detach);
         try {
@@ -1593,8 +1616,10 @@ export function createStageDirectEditBridge(options: StageDirectEditBridgeOption
               }
               readyTimer = undefined;
               const summary = options.getStateSummary?.() ?? { sceneId: "main", seed: 0, phase: "playing", tick: 0 };
+              recording = bindStageRecordingAudio(port, payload.recordingAudio, options.recordingAudio);
               port.postMessage({
                 type: "pm:bridge:ready",
+                ...(recording ? { recordingAudio: recording.binding } : {}),
                 protocolVersion: 1,
                 nonce: meta.nonce,
                 sceneId: summary.sceneId,
