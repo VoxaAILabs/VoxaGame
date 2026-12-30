@@ -50,6 +50,7 @@ jobs:
       shared_builds: ${{ steps.matrix.outputs.shared_builds }}
       shared_labels: ${{ steps.matrix.outputs.shared_labels }}
       platforms: ${{ steps.matrix.outputs.platforms }}
+      unit_shards: ${{ steps.matrix.outputs.unit_shards }}
       browser_shards: ${{ steps.matrix.outputs.browser_shards }}
     steps:
       - name: Checkout repository history for diff planning
@@ -128,7 +129,7 @@ jobs:
           retention-days: 3
 
   unit-and-typecheck:
-    name: Build, Typecheck & Unit (${{ matrix.label }})
+    name: Build, Typecheck & Unit (${{ matrix.displayName || matrix.label }})
     needs: [plan, shared-build]
     if: >-
       !cancelled() && needs.plan.result == 'success' &&
@@ -139,7 +140,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.plan.outputs.platforms) }}
+        include: ${{ fromJSON(needs.plan.outputs.unit_shards) }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -237,6 +238,7 @@ jobs:
           "PRESSMAKE_CHROMIUM_PATH=$((Get-Item $edge).FullName)" >> $env:GITHUB_ENV
 
       - name: Verify native Chromium WebGL2 and exercise private authors serially
+        if: "!matrix.shard || matrix.shard == '1/2'"
         shell: bash
         env:
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/worker-chromium
@@ -272,13 +274,19 @@ jobs:
           pnpm exec vitest run --no-file-parallelism apps/desktop/src/main/worker-bridge.test.ts -t "drives the background review"
 
       - name: Run fast unit, core, agent, desktop & script tests
+        id: unit
         # Report both suites even if the isolated browser step failed.
         if: "!cancelled() && steps.typecheck.outcome == 'success'"
-        env:
+        env: &unit-env
           PRESSMAKE_VITEST_MAX_WORKERS: "2"
           PRESSMAKE_WORKER_TESTS: unit
           PRESSMAKE_WAVE3E: portable
-        run: pnpm test:unit
+        run: pnpm ${{ matrix.shard && format('test:unit:vitest --shard={0}', matrix.shard) || 'test:unit' }}
+
+      - name: Run script tests and verify ownership once for sharded units
+        if: "!cancelled() && matrix.shard == '1/2' && steps.unit.outcome == 'success'"
+        env: *unit-env
+        run: pnpm test:node && node scripts/web-studio/check-owners.mjs --verify-manifest
 
   blender-seatbelt:
     name: Blender and Seatbelt (macOS arm64)

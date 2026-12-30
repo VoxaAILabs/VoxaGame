@@ -356,6 +356,7 @@ function buildFullMatrix({
     run_browser_gates: true,
     run_package_and_smoke: runPackageAndSmoke,
     platforms,
+    unit_shards: platforms,
     browser_shards: browserShards,
   };
 }
@@ -493,11 +494,21 @@ export function planCiMatrix({
       run_browser_gates: false,
       run_package_and_smoke: false,
       platforms: [],
+      unit_shards: [],
       browser_shards: [],
     };
   }
 
   const fastPlatforms = [{ ...unitPlatform }];
+  // Split only the physical unit jobs. Build sharing and packaging still
+  // count one logical unit consumer per platform.
+  const unitShards = eventName === "push" && unitPlatform === PLATFORM_LINUX_X64
+    ? ["1/2", "2/2"].map((shard) => ({
+        ...unitPlatform,
+        shard,
+        displayName: `${unitPlatform.label} · ${shard}`,
+      }))
+    : fastPlatforms;
 
   if (highestTier === "light-unit") {
     return {
@@ -509,6 +520,7 @@ export function planCiMatrix({
       run_browser_gates: false,
       run_package_and_smoke: false,
       platforms: fastPlatforms,
+      unit_shards: unitShards,
       browser_shards: [],
     };
   }
@@ -536,6 +548,7 @@ export function planCiMatrix({
     run_browser_gates: orderedShards.length > 0,
     run_package_and_smoke: false,
     platforms: fastPlatforms,
+    unit_shards: unitShards,
     browser_shards: orderedShards,
   };
 }
@@ -641,7 +654,7 @@ export function formatStepSummaryMarkdown(plan) {
     `- **Tier**: \`${plan.tier}\``,
     `- **Reason**: ${plan.reason}`,
     `- **Changed files**: ${plan.changedFilesCount === null ? "unavailable (fallback)" : plan.changedFilesCount}`,
-    `- **Build, Typecheck & Unit**: ${plan.run_unit_and_typecheck ? plan.platforms.map((p) => p.label).join(", ") : "skipped"}`,
+    `- **Build, Typecheck & Unit**: ${plan.run_unit_and_typecheck ? plan.unit_shards.map((p) => p.displayName || p.label).join(", ") : "skipped"}`,
     `- **Shared builds** — ${sharedBuildPlatforms(plan).map(p => p.label).join(", ") || "none"}`,
     `- **Browser Gates**: ${plan.run_browser_gates ? plan.browser_shards.map((s) => s.displayName || `${s.label} · ${s.shard}`).join(", ") : "skipped"}`,
     `- **Desktop Package & Smoke**: ${plan.run_package_and_smoke ? plan.platforms.map((p) => p.label).join(", ") : "skipped"}`,
@@ -720,6 +733,7 @@ function main() {
       `shared_builds=${JSON.stringify(builds)}`,
       `shared_labels=${JSON.stringify(builds.map(p => p.label))}`,
       `platforms=${JSON.stringify(plan.platforms)}`,
+      `unit_shards=${JSON.stringify(plan.unit_shards)}`,
       `browser_shards=${JSON.stringify(plan.browser_shards)}`,
       "",
     ].join("\n");
