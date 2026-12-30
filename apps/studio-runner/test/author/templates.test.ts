@@ -11,20 +11,20 @@ import { harness, patch, play } from "./support.js";
 import { OFFICIAL_STUDIO_TEMPLATES } from "../../../web/src/create/templates.js";
 import { rootSource } from "../../../pressmake-cloud/src/studio/sources.js";
 
-it("exports the same versioned flagships as Create and versions the 2D starter independently", () => {
+it("exports the same versioned flagships as Create and versions both blank starters", () => {
   expect(Object.keys(catalog).filter(id => !id.startsWith("blank-")).sort()).toEqual([...WEB_FLAGSHIP_TEMPLATES].sort());
   for (const templateId of WEB_FLAGSHIP_TEMPLATES) {
     expect(OFFICIAL_STUDIO_TEMPLATES).toContainEqual(expect.objectContaining({
       templateId, engine: catalog[templateId], templateVersion: templateVersion(templateId),
     }));
   }
-  expect(templateVersion("blank-three-3d")).toBe("7a2fc94a");
+  expect(templateVersion("blank-three-3d")).toBe("round-input-v1");
   expect(templateVersion("blank-phaser-2d")).toBe("round-input-v1");
 });
 
-it("reads the exported 2D starter through the Worker and falls back only for an absent pointer", async () => {
+it.each(["phaser-2d", "three-3d"] as const)("falls back only for an absent %s starter pointer", async engine => {
   const dir = await mkdtemp(join(tmpdir(), "blank-catalog-"));
-  const id = "blank-phaser-2d";
+  const id = `blank-${engine}` as const;
   const root = "studio/templates/" + id + "/" + templateVersion(id);
   const legacy = "studio/templates/" + id + "/7a2fc94a";
   const reads: string[] = [];
@@ -34,7 +34,7 @@ it("reads the exported 2D starter through the Worker and falls back only for an 
     const data = files.get(key);
     return data ? Object.assign(new Response(data), { size: data.length }) : null;
   } } } as unknown as Parameters<typeof rootSource>[0];
-  const open = (engine: "phaser-2d" | "three-3d") =>
+  const open = () =>
     rootSource(ctx, { kind: "blank", engine, commandId: "starter", prompt: "Make a game", constraints: [] });
   try {
     const manifest = await scaffoldOfficial(id, dir);
@@ -46,22 +46,23 @@ it("reads the exported 2D starter through the Worker and falls back only for an 
     files.set(root + "/root", Buffer.from(hash));
     files.set(root + "/manifest/" + hash, json);
     files.set(root + "/cas/" + input.digest, bytes);
-    const { source } = await open("phaser-2d");
+    const { source } = await open();
     expect(source.manifest).toEqual(manifest);
     expect(Buffer.from(await source.read(input.path))).toEqual(bytes);
     expect(reads.every(key => key.startsWith(root + "/"))).toBe(true);
 
-    files.set(root + "/root", Buffer.from("corrupt"));
-    await expect(open("phaser-2d")).rejects.toMatchObject({ code: "INVALID_SOURCE" });
-    expect(reads).not.toContain(legacy + "/root");
-    files.delete(root + "/root");
     files.set(legacy + "/root", Buffer.from(hash));
     files.set(legacy + "/manifest/" + hash, json);
+    files.delete(root + "/manifest/" + hash);
+    await expect(open()).rejects.toMatchObject({ code: "INVALID_SOURCE" });
+    files.set(root + "/root", Buffer.from("corrupt"));
+    await expect(open()).rejects.toMatchObject({ code: "INVALID_SOURCE" });
+    expect(reads).not.toContain(legacy + "/root");
+    files.delete(root + "/root");
     reads.length = 0;
-    expect((await open("phaser-2d")).source.manifest).toEqual(manifest);
-    await open("three-3d");
+    expect((await open()).source.manifest).toEqual(manifest);
     expect(reads).toEqual([
-      root + "/root", legacy + "/root", legacy + "/manifest/" + hash, "studio/templates/blank-three-3d/7a2fc94a/root",
+      root + "/root", legacy + "/root", legacy + "/manifest/" + hash,
     ]);
   } finally {
     await rm(dir, { recursive: true, force: true });

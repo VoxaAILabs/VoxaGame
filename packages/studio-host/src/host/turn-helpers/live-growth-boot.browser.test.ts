@@ -11,19 +11,7 @@ import type { CodingRunRequest, RuntimeEvent, SessionSnapshot } from "@pressmake
 import { StudioHost, type SequencedStudioEvent } from "../../host.js";
 
 function gameSource(main: string, three: boolean) {
-  if (!three) return main;
-  // The blank example handles Space but intentionally draws no world.
-  return 'import * as THREE from "three";\n' + main
-    .replace('requestedBackend: "auto"', 'requestedBackend: "webgl2"')
-    .replace("onInit(_ctx) {", `onInit(ctx) {
-      const knot = new THREE.Mesh(new THREE.TorusKnotGeometry(1, 0.36, 96, 16), new THREE.MeshNormalMaterial());
-      ctx.scene.add(knot);
-      ctx.scene.background = new THREE.Color(0x245575);
-      ctx.camera.position.set(0, 0, 5);
-      ctx.camera.lookAt(0, 0, 0);
-    },
-    onFrame(ctx) {
-      ctx.scene.rotation.y = actionCount * 0.65;`);
+  return three ? main.replace('requestedBackend: "auto"', 'requestedBackend: "webgl2"') : main;
 }
 
 for (const engineId of ["three-3d", "phaser-2d"] as const) {
@@ -137,11 +125,9 @@ async function exerciseDrafts(engineId: "three-3d" | "phaser-2d", windowsThree: 
         expect(snapshot?.phase).toBe("playing");
         expect(snapshot?.tick).toBeGreaterThan(0);
       }, { timeout: 10_000 });
-      const metric = three ? "actionCount" : "score";
-      if (three) await page.locator("canvas").first().click();
-      expect((await state())?.metrics[metric]).toBe(0);
+      expect((await state())?.metrics.score).toBe(0);
       await page.keyboard.press("Space");
-      await vi.waitFor(async () => expect((await state())?.metrics[metric]).toBe(1),
+      await vi.waitFor(async () => expect((await state())?.metrics.score).toBe(1),
         { timeout: 5000 });
       // Unload the running WebGL scene before the next probe competes for software rendering.
       if (three) await page.goto("about:blank");

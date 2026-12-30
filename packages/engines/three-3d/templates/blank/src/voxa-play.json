@@ -13,7 +13,8 @@
       ],
       "touchPoints": 1,
       "gestures": [
-        "tap"
+        "tap",
+        "drag"
       ]
     },
     {
@@ -45,9 +46,9 @@
     "mode": "native"
   },
   "experience": {
-    "start": "Press Start",
-    "coreAction": "Press Action or Space",
-    "observableResult": "The displayed action count increases",
-    "restart": "Restart the scene"
+    "start": "Select Start or press Enter or Space",
+    "coreAction": "Drag or use the arrow keys or WASD to move. Tap the canvas or press Space to confirm.",
+    "observableResult": "The token pulses and the score increases",
+    "restart": "Select Restart or press R to play again"
   }
 }
