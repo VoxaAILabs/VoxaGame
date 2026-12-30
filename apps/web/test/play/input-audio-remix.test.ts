@@ -46,8 +46,9 @@ function unmutes(mount: FakeGameMountHandle) {
 }
 
 describe("Sound preference and permission to play audio", () => {
-  it("keeps the pause sheet intact on Exit, a rail tap and M, and accepts M while playing", async () => {
-    const { controller, mount, errors } = await audioFixture();
+  async function pausedView() {
+    const fixture = await audioFixture({ manualReplies: ["RESUME"] });
+    const { controller, mount } = fixture;
     mount.completeBoot();
     class Control extends MockElement {
       dataset: Record<string, string> = {};
@@ -59,35 +60,105 @@ describe("Sound preference and permission to play audio", () => {
     const doc = new MockDocument();
     const root = new Control("main", doc);
     const win = new EventTarget();
-    const dialog = () => root.querySelector('[role="dialog"]') as Control | null;
-    // Mirror the view's visible-dialog shortcut guard.
+    const dialogs = () => (root.querySelectorAll('[role="dialog"]') as Control[]).filter(el => !el.hidden);
     Object.assign(doc, {
       createElement: (tag: string) => new Control(tag, doc),
       createElementNS: (_ns: string, tag: string) => new Control(tag, doc),
-      querySelector: () => dialog()?.hidden === false ? dialog() : null,
+      querySelector: () => dialogs()[0] ?? null,
+      querySelectorAll: dialogs,
     });
     const view = mountPlayFeedView({
       controller, root: root as unknown as HTMLElement, win: win as Window, doc: doc as unknown as Document,
     });
-    const click = (action: string) => (root.querySelectorAll("button") as Control[])
-      .find(button => button.dataset.action === action)!.click();
-    const pressM = () => win.dispatchEvent(Object.assign(new Event("keydown"), { key: "M" }));
+    const button = (action: string) => (root.querySelectorAll("button") as Control[])
+      .find(button => button.dataset.action === action)!;
+    const press = (key: string, target?: object) => {
+      const event = Object.assign(new Event("keydown"), { key });
+      if (target) Object.defineProperty(event, "target", { value: target });
+      win.dispatchEvent(event);
+    };
+    button("play").click();
+    button("exit").click();
+    return { ...fixture, root, press, view, mute: button("mute"), sheet: dialogs()[0]! };
+  }
+
+  it("shares the paused M preference with the rail and waits for RESUMED to unmute", async () => {
+    const { controller, mount, storage, errors, view, mute, sheet, press } = await pausedView();
+    const expectPreference = (enabled: boolean) => {
+      expect(loadAudioPreference(storage)).toBe(enabled);
+      expect(controller.getState().audioPreferredUnmuted).toBe(enabled);
+      expect(mute.getAttribute("aria-pressed")).toBe(String(enabled));
+      expect(mute.textContent).toBe(enabled ? "Sound" : "Muted");
+    };
     try {
-      click("play");
-      click("exit");
-      click("mute");
-      expect(controller.getState().audioPreferredUnmuted).toBe(true);
-      pressM();
-      expect(dialog()?.hidden).toBe(false);
-      expect(dialog()?.textContent).toContain("Game paused");
-      expect(controller.getState()).toMatchObject({ phase: "paused", activeMount: mount.identity, activeMountCount: 1 });
+      expect(sheet.textContent).toContain("Game paused");
+      mute.click();
+      expectPreference(true);
+      press("M", mute);
+      expectPreference(false);
+      press("m");
+      expectPreference(true);
+      expect(sheet.hidden).toBe(false);
+      expect(controller.getState()).toMatchObject({
+        phase: "paused", audioState: "muted", activeMount: mount.identity, activeMountCount: 1,
+      });
       expect(unmutes(mount)).toHaveLength(0);
+      sheet.querySelector("button")!.click();
+      const resume = mount.receivedFromHost.at(-1)!;
+      expect(resume.type).toBe("RESUME");
+      expect(unmutes(mount)).toHaveLength(0);
+      mount.emitToHost("RESUMED", {}, resume.requestId);
+      expect(unmutes(mount)).toHaveLength(1);
+      expect(controller.getState()).toMatchObject({ phase: "playing", audioState: "audible", activeMount: mount.identity });
+      expectPreference(true);
+      press("M");
+      expectPreference(false);
+      expect(controller.getState().audioState).toBe("muted");
       expect(errors).toEqual([]);
       expect(controller.getDiagnostics().rogueAudioTeardowns).toBe(0);
-      dialog()!.querySelector("button")!.click();
-      const preferred = controller.getState().audioPreferredUnmuted;
-      pressM();
-      expect(controller.getState()).toMatchObject({ phase: "playing", audioPreferredUnmuted: !preferred });
+    } finally {
+      view.destroy();
+      controller.destroy();
+    }
+  });
+
+  it("keeps M out of editors and other dialogs, and navigation out of the pause sheet", async () => {
+    const { controller, clock, mount, storage, root, view, press, sheet } = await pausedView();
+    try {
+      expect(sheet.hidden).toBe(false);
+      for (const target of [{ tagName: "INPUT" }, { tagName: "TEXTAREA" }, { isContentEditable: true }]) {
+        press("m", target);
+        expect(loadAudioPreference(storage)).toBe(false);
+      }
+      press("ArrowDown");
+      await clock.advanceAndFlush(175);
+      expect(controller.getState().currentIndex).toBe(0);
+      const modal = root.ownerDocument.createElement("div");
+      modal.setAttribute("role", "dialog");
+      root.appendChild(modal);
+      press("M", modal);
+      expect(loadAudioPreference(storage)).toBe(false);
+      expect(unmutes(mount)).toHaveLength(0);
+      root.removeChild(modal);
+      press("M", sheet.querySelector("button")!);
+      expect(loadAudioPreference(storage)).toBe(true);
+    } finally {
+      view.destroy();
+      controller.destroy();
+    }
+  });
+
+  it("blocks M when the same sheet shows the end of a round", async () => {
+    const { controller, mount, storage, view, press, sheet } = await pausedView();
+    try {
+      controller.resumePlay();
+      mount.emitToHost("RESUMED", {}, mount.receivedFromHost.at(-1)!.requestId);
+      mount.emitToHost("GAME_OVER", { roundId: "round_1" });
+      expect(sheet.hidden).toBe(false);
+      expect(sheet.textContent).toContain("Round complete");
+      press("M");
+      expect(loadAudioPreference(storage)).toBe(false);
+      expect(unmutes(mount)).toHaveLength(0);
     } finally {
       view.destroy();
       controller.destroy();
