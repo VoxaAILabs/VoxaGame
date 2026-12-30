@@ -1,12 +1,14 @@
-import { realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { runInNewContext } from "node:vm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildSingleFileHtmlFromEntries, MAX_SINGLE_FILE_HTML_BYTES } from "./single-file-export.js";
+import { writeAtomicExportFile } from "./export-destination.js";
 import { StudioHost } from "./host.js";
 import { PlaytestEvidenceSchema } from "@pressmake/protocol";
+import { computeTrackedSourceDigest } from "@pressmake/protocol/node";
 import { encodePngRgba, type PlaytestExecutor } from "@pressmake/core";
 
 const publicationFault = vi.hoisted(() => ({ afterClose: undefined as (() => Promise<void>) | undefined }));
@@ -164,6 +166,124 @@ describe("@pressmake/studio-host M8 single-file offline HTML export", () => {
       ["game.pck", Buffer.from("GDPC", "utf8")],
     ]);
     expect(() => buildSingleFileHtmlFromEntries(entries)).toThrow(/itch\.io ZIP/);
+  });
+
+  it("keeps all four StudioHost exporters out of dirty source and private project metadata", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "pm-export-boundary-"));
+    dirs.push(root);
+    const workspace = path.join(root, "game");
+    const host = new StudioHost({ playtest: makePassingPlaytest() });
+    try {
+      const initial = await host.createProject({
+        targetDir: workspace, name: "Export boundary", engineId: "phaser-2d",
+        skeletonId: "pixel-dash", autoBootstrapV1: false,
+      });
+      const scope = { projectId: initial.project.projectId, projectSessionId: initial.projectSessionId };
+      expect((await host.ensureV1Bootstrapped(scope))?.committed).toBe(true);
+      const revision = { ...scope, revision: 1 };
+      const html = (outHtmlPath: string, grant?: string) => host.exportSingleFileHtml({ ...revision, outHtmlPath }, grant);
+      const source = (outZipPath: string) => host.exportSourceZip({ ...revision, outZipPath });
+      const zip = (outZipPath: string, grant?: string) => host.exportRevisionZip({ ...revision, outZipPath }, grant);
+      const itch = (outPath: string, grant?: string) =>
+        host.exportTargetPackage({ ...revision, outPath, targetId: "itch-zip" }, grant);
+
+      const entry = path.join(workspace, "index.html");
+      const metadata = path.join(workspace, ".pressmake", "project.json");
+      const dirty = Buffer.concat([await readFile(entry), Buffer.from("<!-- uncommitted edit -->")]);
+      await writeFile(entry, dirty);
+      const project = await readFile(metadata);
+      const digest = await computeTrackedSourceDigest(workspace);
+      const { pointers } = await host.getProjectState();
+      expect(pointers.previewRev).toBe(1);
+      const listing = async () => (await readdir(root, { recursive: true })).sort();
+      const before = await listing();
+      const expectUnchangedFiles = async () => {
+        expect(await readFile(entry)).toEqual(dirty);
+        expect(await readFile(metadata)).toEqual(project);
+        expect(await computeTrackedSourceDigest(workspace)).toBe(digest);
+      };
+      const alias = path.join(root, "GAME");
+      for (const [publish, dest] of [
+        [html, entry],
+        [source, path.join(workspace, "assets/demo-source.zip")],
+        [zip, path.join(workspace, "game.zip")],
+        [itch, path.join(workspace, "itch.zip")],
+        [html, path.join(existsSync(alias) ? alias : workspace, "INDEX.HTML")],
+        [source, path.join(workspace, "src/new/deep/source.zip")],
+        [zip, path.join(workspace, "assets/dist/release.zip")],
+        [itch, path.join(workspace, ".PRESSMAKE/exports-old/game.zip")],
+        [html, metadata],
+        [source, path.join(workspace, ".pressmake/cas/source.zip")],
+        [zip, path.join(workspace, ".pressmake/exports/../cas/game.zip")],
+        [itch, path.join(workspace, ".pressmake/cas/itch.zip")],
+      ] as const) {
+        await expect(publish(dest), dest).rejects.toThrow(/project source|\.pressmake\/exports/);
+        await expectUnchangedFiles();
+        expect((await host.getProjectState()).pointers, dest).toEqual(pointers);
+        expect(await listing(), dest).toEqual(before);
+      }
+      // A broad grant must not override the workspace boundary.
+      await expect(zip(path.join(workspace, "granted.zip"), workspace)).rejects.toThrow(/project source/);
+      expect((await host.getProjectState()).pointers).toEqual(pointers);
+      expect(await listing()).toEqual(before);
+
+      const exports = path.join(workspace, ".pressmake", "exports");
+      const standalone = path.join(exports, "release", "game.html");
+      await html(standalone, exports);
+      expect(await readFile(standalone, "utf8")).toContain("data-pm-singlefile-shim");
+      const external = path.join(root, "game-release", "nested", "source.zip");
+      await source(external);
+      const generated = path.join(workspace, "dist", "game.zip");
+      await zip(generated);
+      const target = path.join(exports, "itch.zip");
+      await itch(target, exports);
+      for (const dest of [external, generated, target]) {
+        expect((await readFile(dest)).subarray(0, 2).toString()).toBe("PK");
+      }
+      await expectUnchangedFiles();
+      // Successful exports take a maintenance lease, which updates the ledger timestamp.
+      expect((await host.getProjectState()).pointers).toEqual({ ...pointers, updatedAt: expect.any(String) });
+    } finally {
+      await host.closeProject();
+    }
+  });
+
+  it("preserves a concurrent replacement, cancellation and a linked source directory at publication", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "pm-export-swap-"));
+    dirs.push(root);
+    const workspace = path.join(root, "project");
+    const parent = path.join(root, "release");
+    await mkdir(workspace);
+    await mkdir(parent);
+    const dest = path.join(parent, "index.html");
+    const entry = path.join(workspace, "index.html");
+    await writeFile(entry, "dirty source");
+    await writeFile(dest, "old export");
+    const canonicalWorkspaceDir = await realpath(workspace);
+    const publish = (signal = new AbortController().signal) =>
+      writeAtomicExportFile(dest, Buffer.from("new export"), { canonicalWorkspaceDir, signal });
+
+    publicationFault.afterClose = async () => {
+      const replacement = path.join(root, "concurrent.html");
+      await writeFile(replacement, "other writer");
+      await rename(replacement, dest);
+    };
+    await expect(publish()).rejects.toThrow(/output file changed/i);
+    expect(await readFile(dest, "utf8")).toBe("other writer");
+
+    const controller = new AbortController();
+    publicationFault.afterClose = async () => controller.abort(new Error("cancel export"));
+    await expect(publish(controller.signal)).rejects.toThrow("cancel export");
+    expect(await readFile(dest, "utf8")).toBe("other writer");
+    expect(await readdir(parent)).toEqual(["index.html"]);
+
+    publicationFault.afterClose = async () => {
+      await rename(parent, path.join(root, "moved"));
+      await symlink(workspace, parent, process.platform === "win32" ? "junction" : "dir");
+    };
+    await expect(publish()).rejects.toThrow(/symlink|junction/i);
+    expect(await readFile(entry, "utf8")).toBe("dirty source");
+    expect(await readdir(workspace)).toEqual(["index.html"]);
   });
 
   it("exports a real committed Phaser 2D revision into a verified standalone single-file HTML", async () => {
