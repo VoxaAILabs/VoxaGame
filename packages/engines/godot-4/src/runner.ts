@@ -1,8 +1,13 @@
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { constants as fsConstants, createWriteStream, existsSync, realpathSync } from "node:fs";
-import { GameConfigSchema, isIgnoredSourceEntry, isOfflineArtSourceEntry } from "@pressmake/protocol";
-import { computeTrackedSourceDigest, decodeStandardPngRgba } from "@pressmake/protocol/node";
+import {
+  GameConfigSchema, inferArtifactContentType, isIgnoredSourceEntry, isOfflineArtSourceEntry,
+  type ArtifactFileEntry, type BuiltArtifact,
+} from "@pressmake/protocol";
+import {
+  computeTrackedSourceDigest, decodeStandardPngRgba, normalizeAndHashManifest, sha256FileStreaming,
+} from "@pressmake/protocol/node";
 import { copyFile, lstat, mkdir, mkdtemp, open, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -11,6 +16,7 @@ import { pipeline } from "node:stream/promises";
 import { stripVTControlCharacters } from "node:util";
 import { createBrotliCompress, constants as zlibConstants } from "node:zlib";
 import { parseGodotVersion } from "./discovery.js";
+import { assertNoSymlinkAncestors, atomicSwapDirectory } from "./atomic-swap-directory.js";
 
 export class GodotSandboxUnavailableError extends Error {
   constructor(message: string) {
@@ -1371,12 +1377,103 @@ export const PRESSMAKE_GODOT_WEB_BRIDGE_JS = `
 
 const exportQueues = new Map<string, Promise<unknown>>();
 
+function webPathKey(dir: string): string {
+  return process.platform === "darwin" || process.platform === "win32" ? dir.normalize("NFC").toLowerCase() : dir;
+}
+
+async function webDirectoryIdentity(dir: string): Promise<string | undefined> {
+  const st = await lstat(dir, { bigint: true }).catch((err: NodeJS.ErrnoException) => {
+    if (err.code !== "ENOENT") throw err;
+    return undefined;
+  });
+  if (!st) return undefined;
+  if (!st.isDirectory()) throw new Error(`Expected a regular directory for Godot Web export: ${dir}`);
+  return `${st.dev}:${st.ino}`;
+}
+
+// A path alone no longer proves ownership after running external tools or progress callbacks.
+async function createWebExportDirectory(prefix: string) {
+  const dir = await mkdtemp(prefix);
+  const id = await webDirectoryIdentity(dir);
+  if (!id) throw new Error("Godot Web export staging directory disappeared");
+  return {
+    dir,
+    async assertOwned() {
+      if (await webDirectoryIdentity(dir) !== id) {
+        throw new Error("Godot Web export staging directory changed during the build");
+      }
+    },
+    async cleanup() {
+      if (await webDirectoryIdentity(dir) === id) await rm(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+/** Must also run before the adapter's version probe, which creates sandbox directories. */
+export async function resolveGodotWebExportPaths(projectDir: string, outDir: string) {
+  if (!projectDir.trim() || !outDir.trim()) throw new Error("Godot Web export requires projectDir and outDir");
+  const project = path.resolve(projectDir);
+  const output = path.resolve(outDir);
+  function assertDisjoint(source: string, target: string) {
+    if (path.dirname(target) === target || path.dirname(source) === source) {
+      throw new Error("Refusing to use a filesystem root for Godot Web export");
+    }
+    const a = webPathKey(source);
+    const b = webPathKey(target);
+    if (directoryContains(a, b) || directoryContains(b, a)) {
+      throw new Error("Godot Web export outDir must be disjoint from projectDir");
+    }
+  }
+  assertDisjoint(project, output);
+  const [source, target, temp] = await Promise.all([
+    realpath(project), resolveProspectivePath(output), realpath(os.tmpdir()),
+  ]);
+  assertDisjoint(source, target);
+  if (directoryContains(webPathKey(source), webPathKey(temp)) || directoryContains(webPathKey(target), webPathKey(temp))) {
+    throw new Error("Godot Web sandbox temp directory must be outside projectDir and outDir");
+  }
+  await Promise.all([assertNoSymlinkAncestors(project), assertNoSymlinkAncestors(output)]);
+  const [sourceId, targetId] = await Promise.all([webDirectoryIdentity(project), webDirectoryIdentity(output)]);
+  if (!sourceId || sourceId === targetId) throw new Error("Godot Web export requires a separate project directory");
+  return { source, target, sourceId, targetId };
+}
+
+async function hashGodotWebManifest(stage: string, signal?: AbortSignal) {
+  const files: ArtifactFileEntry[] = [];
+  let totalBytes = 0;
+  async function walk(dir: string): Promise<void> {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      signal?.throwIfAborted();
+      const full = path.join(dir, entry.name);
+      const st = await lstat(full);
+      if (st.isDirectory()) {
+        await walk(full);
+      } else {
+        if (!st.isFile()) throw new Error(`Invalid file in Godot Web output: ${full}`);
+        const rel = path.relative(stage, full).split(path.sep).join("/");
+        const hash = await sha256FileStreaming(full, signal);
+        totalBytes += hash.bytes;
+        files.push({ path: rel, ...hash, contentType: inferArtifactContentType(rel) });
+      }
+    }
+  }
+  await walk(stage);
+  return normalizeAndHashManifest({
+    schemaVersion: 1,
+    engineId: "godot-4",
+    entry: "index.html",
+    servingProfile: "standard-static",
+    files,
+    totalBytes,
+  });
+}
+
 /**
  * Serialized Godot 4.3+ single-threaded Web export (`--import` -> `--export-release "Web"`):
  * - Runs inside an ephemeral copy of `projectDir` so `projectDir` (`stagingWorkspace`) is NEVER
  *   mutated by Godot's `.import` / `.uid` / `.godot` side-effects!
  * - Enforces static GDScript safety scan + OS-level network/write sandbox!
- * - Injects zero-eval `pm-godot-bridge.js` next to `index.html`.
+ * - Publishes a sibling stage only after bridge injection, precompression and manifest validation.
  */
 export async function exportGodotWeb(
   executable: string,
@@ -1388,19 +1485,34 @@ export async function exportGodotWeb(
     onProgress?: (line: string) => void;
     templatesFolder?: string;
   } = {},
-): Promise<GodotProcessResult & { builtFromSourceRev: string }> {
-  const key = path.resolve(projectDir);
+): Promise<GodotProcessResult & BuiltArtifact & { builtFromSourceRev: string }> {
+  opts.signal?.throwIfAborted();
+  const { source, target, sourceId } = await resolveGodotWebExportPaths(projectDir, outDir);
+  const key = webPathKey(target);
+  async function checkedTargetId() {
+    const current = await resolveGodotWebExportPaths(projectDir, outDir);
+    if (current.source !== source || current.sourceId !== sourceId || webPathKey(current.target) !== key) {
+      throw new Error("Godot Web export paths changed during the build");
+    }
+    return current.targetId;
+  }
   const prev = exportQueues.get(key) ?? Promise.resolve();
   const task = prev
     .catch(() => {})
     .then(async () => {
       opts.signal?.throwIfAborted();
-      await rm(outDir, { recursive: true, force: true });
-      await mkdir(outDir, { recursive: true });
-
-      const buildWorkDir = await mkdtemp(path.join(os.tmpdir(), `pm-godot-build-${randomUUID().slice(0, 8)}-`));
+      // A preceding queued build may have replaced the destination. Snapshot it only after waiting.
+      const targetId = await checkedTargetId();
+      const parent = path.dirname(target);
+      await mkdir(parent, { recursive: true });
+      const output = await createWebExportDirectory(path.join(parent, ".pm-godot-web-out-"));
+      const stage = output.dir;
+      let workspace: Awaited<ReturnType<typeof createWebExportDirectory>> | undefined;
+      let published = false;
       try {
-        await copyWorkspaceNoSymlinks(projectDir, buildWorkDir, opts.signal);
+        workspace = await createWebExportDirectory(path.join(os.tmpdir(), "pm-godot-build-"));
+        const buildWorkDir = workspace.dir;
+        await copyWorkspaceNoSymlinks(source, buildWorkDir, opts.signal);
         const builtFromSourceRev = await computeTrackedSourceDigest(buildWorkDir, opts.signal);
         const unsafe = await prepareGodotExportCopy(buildWorkDir, opts.signal);
         if (unsafe.length > 0) {
@@ -1411,7 +1523,7 @@ export async function exportGodotWeb(
         const presetName = await configureWebExportPreset(buildWorkDir, true);
 
         const importRes = await runIsolatedGodotImport(executable, buildWorkDir, {
-          writableDirs: [buildWorkDir, outDir],
+          writableDirs: [buildWorkDir],
           ...(opts.templatesFolder ? { templatesFolder: opts.templatesFolder } : {}),
           ...(opts.signal ? { signal: opts.signal } : {}),
           timeoutMs: Math.min(opts.timeoutMs ?? 300_000, 300_000),
@@ -1424,7 +1536,9 @@ export async function exportGodotWeb(
         }
 
         opts.onProgress?.("Exporting Godot single-threaded Web build...");
-        const outHtml = path.join(outDir, "index.html");
+        await workspace.assertOwned();
+        await output.assertOwned();
+        const outHtml = path.join(stage, "index.html");
         const res = await runGodotProcess(
           executable,
           ["--headless", "--path", buildWorkDir, "--export-release", presetName, outHtml],
@@ -1434,7 +1548,7 @@ export async function exportGodotWeb(
             timeoutMs: opts.timeoutMs ?? 480_000,
             ...(opts.onProgress ? { onProgress: opts.onProgress } : {}),
             sandbox: {
-              writableDirs: [buildWorkDir, outDir],
+              writableDirs: [buildWorkDir, stage],
               ...(opts.templatesFolder ? { templatesFolder: opts.templatesFolder } : {}),
             },
             keepUserAppData: false,
@@ -1449,13 +1563,19 @@ export async function exportGodotWeb(
         }
 
         // Inject zero-eval dormant Press Make bridge script next to Godot's exported index.html
+        await workspace.assertOwned();
+        await output.assertOwned();
         const configJson = await readFile(path.join(buildWorkDir, "src", "config.json"), "utf8").catch((err) => {
           if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
           throw err;
         });
         const config = configJson === null ? null : GameConfigSchema.parse(JSON.parse(configJson));
         const bridgeScript = PRESSMAKE_GODOT_WEB_BRIDGE_JS.replace(GODOT_BRIDGE_CONFIG, () => JSON.stringify(config));
-        await writeFile(path.join(outDir, "pm-godot-bridge.js"), `${bridgeScript}\n`, "utf8");
+        const entry = await lstat(outHtml);
+        if (!entry.isFile() || !entry.size || entry.nlink !== 1) {
+          throw new Error("Godot Web export did not produce a regular, non-empty index.html");
+        }
+        await writeFile(path.join(stage, "pm-godot-bridge.js"), `${bridgeScript}\n`, { flag: "wx" });
         const html = await readFile(outHtml, "utf8");
         if (!html.includes("pm-godot-bridge.js")) {
           const injected = html.includes("</head>")
@@ -1463,9 +1583,25 @@ export async function exportGodotWeb(
             : `${html}\n<script src="./pm-godot-bridge.js"></script>\n`;
           await writeFile(outHtml, injected, "utf8");
         }
-        return { ...res, builtFromSourceRev };
+        const compression = await precompressGodotWebArtifacts(stage, opts.signal ? { signal: opts.signal } : {});
+        const hashed = await hashGodotWebManifest(stage, opts.signal);
+        if (await checkedTargetId() !== targetId) throw new Error("Godot Web export destination changed during the build");
+        await output.assertOwned();
+        opts.signal?.throwIfAborted();
+        await atomicSwapDirectory(stage, target, opts.signal ? { signal: opts.signal } : {});
+        published = true;
+        return {
+          ...res,
+          builtFromSourceRev,
+          outDir,
+          manifest: hashed.canonicalManifest,
+          artifactDigestHex: hashed.artifactDigestHex,
+          artifactDigestLabel: hashed.artifactDigestLabel,
+          warnings: [...res.errors, ...compression.warnings],
+        };
       } finally {
-        await rm(buildWorkDir, { recursive: true, force: true }).catch(() => {});
+        await workspace?.cleanup().catch(() => {});
+        if (!published) await output.cleanup().catch(() => {});
       }
     });
 

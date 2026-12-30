@@ -1,15 +1,17 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { mkdirSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { chmod, copyFile, mkdir, mkdtemp, readdir, readFile, rm, truncate, utimes, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink, truncate, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
 import { brotliDecompressSync, crc32, deflateRawSync } from "node:zlib";
 import { AssetsManifestSchema, GameConfigSchema } from "@pressmake/protocol";
-import { computeTrackedSourceDigest, sha256FileStreaming } from "@pressmake/protocol/node";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { computeTrackedSourceDigest, sha256FileStreaming, verifyBuiltArtifactOnDisk } from "@pressmake/protocol/node";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as directorySwap from "./atomic-swap-directory.js";
 import {
   Godot4EngineAdapter,
   PRESSMAKE_GODOT_WEB_BRIDGE_JS,
@@ -24,6 +26,7 @@ import {
   installGodotWebTemplates,
   parseGodotVersion,
   precompressGodotWebArtifacts,
+  resolveGodotWebExportPaths,
   runGodotHeadless,
   runGodotProcess,
   scanGodotScriptsForUnsafeApis,
@@ -469,7 +472,7 @@ describe("@pressmake/engine-godot-4 — cross-platform discovery, HTTP Range 17M
     );
   });
 
-  it.skipIf(process.platform !== "linux")("mounts only the Linux executable when its parent is in the shared temp tree", async () => {
+  it.skipIf(process.platform === "win32")("isolates files next to the executable in the shared temp tree", async () => {
     const executable = path.join(root, "godot");
     const sibling = path.join(root, "same-directory.txt");
     await writeFile(sibling, "host sibling bytes");
@@ -482,6 +485,207 @@ describe("@pressmake/engine-godot-4 — cross-platform discovery, HTTP Range 17M
     expect(result.exitCode, result.output).toBe(0);
     expect(result.output).toContain("SIBLING_BLOCKED");
     expect(result.output).not.toContain("host sibling bytes");
+  });
+
+  describe("Godot Web publication", () => {
+    const previous = Buffer.from([0, 255, 13, 10, 1]);
+    const project = Buffer.from("config_version=5\n[application]\nconfig/name=\"Publication\"\n");
+    let source: string;
+    let destination: string;
+    let executable: string;
+    let adapter: Godot4EngineAdapter;
+    let sourceRev: string;
+
+    beforeEach(async () => {
+      source = path.join(root, "project");
+      destination = path.join(root, "web");
+      executable = path.join(root, "fixture-godot");
+      const templatesFolder = path.join(root, "templates");
+      await mkdir(templatesFolder);
+      for (const name of ["web_nothreads_release.zip", "web_nothreads_debug.zip"]) {
+        await writeFile(path.join(templatesFolder, name), "fixture");
+      }
+      adapter = new Godot4EngineAdapter({ godotPath: executable, templatesFolder });
+      await mkdir(path.join(source, "existing"), { recursive: true });
+      await writeFile(path.join(source, "project.godot"), project);
+      await writeFile(path.join(source, "existing", "sentinel.bin"), previous);
+      sourceRev = await computeTrackedSourceDigest(source);
+      await mkdir(path.join(destination, "old"), { recursive: true });
+      await writeFile(path.join(destination, "index.html"), previous);
+      await writeFile(path.join(destination, "old", "stale.bin"), previous);
+    });
+
+    async function checkOriginals(output = destination) {
+      expect((await readdir(source)).sort()).toEqual(["existing", "project.godot"]);
+      expect(await readFile(path.join(source, "project.godot"))).toEqual(project);
+      expect(await readFile(path.join(source, "existing", "sentinel.bin"))).toEqual(previous);
+      expect(await computeTrackedSourceDigest(source)).toBe(sourceRev);
+      expect((await readdir(output)).sort()).toEqual(["index.html", "old"]);
+      expect(await readFile(path.join(output, "index.html"))).toEqual(previous);
+      expect(await readFile(path.join(output, "old", "stale.bin"))).toEqual(previous);
+    }
+
+    it("rejects equal, parent, child and aliased outputs at both entry points before staging", async () => {
+      const alias = path.join(root, "alias");
+      await symlink(source, alias, process.platform === "win32" ? "junction" : "dir");
+      const original = await readdir(root);
+      await expect(resolveGodotWebExportPaths(source, path.parse(root).root)).rejects.toThrow(/filesystem root/);
+      for (const out of [
+        source, root, path.join(source, "existing"), path.join(source, "missing", "out"),
+        source + path.sep + ".." + path.sep + "project",
+        alias, path.join(alias, "existing"), path.join(alias, "missing", "out"),
+        ...(["darwin", "win32"].includes(process.platform) ? [path.join(root, "PROJECT", "missing", "out")] : []),
+      ]) {
+        await expect(adapter.build(source, out, { timeoutMs: 1000 })).rejects.toThrow(/disjoint|symlink/i);
+        await expect(exportGodotWeb(executable, source, out)).rejects.toThrow(/disjoint|symlink/i);
+        expect(await readdir(root)).toEqual(original);
+        await checkOriginals();
+      }
+      await expect(exportGodotWeb(executable, alias, source)).rejects.toThrow(/disjoint/);
+      await checkOriginals();
+    });
+
+    // Use actual isolated processes for the import, export and cancellation paths.
+    describe.skipIf(process.platform === "win32")("sandboxed Web export", () => {
+      async function fixture(onImport = "exit 0", onExport = "exit 0") {
+        await writeFile(executable, [
+          "#!/bin/sh",
+          "set -e",
+          'if [ "$1" = "--version" ]; then echo "4.5.1.stable.official"; exit 0; fi',
+          'if [ "$4" = "--import" ]; then',
+          '  echo imported > "$3/generated.uid"',
+          onImport,
+          "fi",
+          '[ "$4" = "--export-release" ] || exit 2',
+          'dir=$(dirname "$6")',
+          'echo "<head></head>new" > "$6"',
+          onExport,
+          "",
+        ].join("\n"), { mode: 0o755 });
+        return readdir(root);
+      }
+
+      it.each([
+        ["import", "exit 1", "exit 0", /--import failed.*exit 1/],
+        ["partial export", "exit 0", "exit 2", /Web export failed.*exit 2/],
+        ["bridge injection", "exit 0", 'mkdir "$dir/pm-godot-bridge.js"', /EISDIR|EEXIST/],
+        ["compression", "exit 0", 'dd if=/dev/zero of="$dir/index.pck" bs=1024 count=1024 && mkdir "$dir/index.pck.br"', /EISDIR|ENOTDIR|EEXIST/],
+        ["manifest validation", "exit 0", 'echo bad > "$dir/bad#name"', /forbidden in artifact path/],
+      ] as const)("retains the previous build after failed %s", async (_name, onImport, onExport, error) => {
+        const original = await fixture(onImport, onExport);
+        for (const run of [
+          () => adapter.build(source, destination, { timeoutMs: 30_000 }),
+          () => exportGodotWeb(executable, source, destination),
+        ]) {
+          await expect(run()).rejects.toThrow(error);
+          await checkOriginals();
+          expect(await readdir(root)).toEqual(original);
+        }
+      });
+
+      it("discards a partially written export on cancellation", async () => {
+        const original = await fixture("exit 0", "echo partial-output-ready; exec sleep 1");
+        const controller = new AbortController();
+        await expect(exportGodotWeb(executable, source, destination, {
+          signal: controller.signal,
+          onProgress: line => { if (line === "partial-output-ready") controller.abort(); },
+        })).rejects.toMatchObject({ name: "AbortError" });
+        await checkOriginals();
+        expect(await readdir(root)).toEqual(original);
+      });
+
+      it("does not write to or clean up a replacement at the staging path", async () => {
+        await fixture();
+        let replacement = "";
+        await expect(exportGodotWeb(executable, source, destination, {
+          onProgress(line) {
+            if (!line.startsWith("Exporting Godot")) return;
+            const name = readdirSync(root).find(name => name.startsWith(".pm-godot-web-out-"))!;
+            replacement = path.join(root, name);
+            renameSync(replacement, path.join(root, "displaced"));
+            mkdirSync(replacement);
+            writeFileSync(path.join(replacement, "foreign.bin"), previous);
+          },
+        })).rejects.toThrow(/staging directory changed/);
+        expect(await readdir(replacement)).toEqual(["foreign.bin"]);
+        expect(await readFile(path.join(replacement, "foreign.bin"))).toEqual(previous);
+        await checkOriginals();
+      });
+
+      it("refuses to replace a destination changed while exporting", async () => {
+        const original = await fixture();
+        const saved = path.join(root, "saved");
+        await expect(exportGodotWeb(executable, source, destination, {
+          onProgress(line) {
+            if (!line.startsWith("Exporting Godot")) return;
+            renameSync(destination, saved);
+            mkdirSync(destination);
+            writeFileSync(path.join(destination, "foreign.bin"), previous);
+          },
+        })).rejects.toThrow(/destination changed/);
+        expect(await readdir(destination)).toEqual(["foreign.bin"]);
+        expect(await readFile(path.join(destination, "foreign.bin"))).toEqual(previous);
+        expect((await readdir(root)).sort()).toEqual([...original, "saved"].sort());
+        await checkOriginals(saved);
+      });
+
+      it("serializes different projects publishing to one canonical destination", async () => {
+        const other = path.join(root, "other");
+        await mkdir(other);
+        await writeFile(path.join(other, "project.godot"), project);
+        await writeFile(path.join(other, "second"), "second");
+        const original = await fixture("exit 0", 'if [ -f "$3/second" ]; then echo second >> "$6"; fi');
+        const canonical = await realpath(destination);
+        const events: string[] = [];
+        let second: ReturnType<typeof exportGodotWeb> | undefined;
+        const first = await exportGodotWeb(executable, source, destination, {
+          onProgress(line) {
+            if (line.startsWith("Importing Godot")) {
+              second = exportGodotWeb(executable, other, canonical, {
+                onProgress: msg => { if (msg.startsWith("Importing Godot")) events.push("second import"); },
+              });
+            }
+          },
+        });
+        events.push("first committed");
+        const last = await second;
+        expect(events).toEqual(["first committed", "second import"]);
+        expect(first.outDir).toBe(destination);
+        expect(first.builtFromSourceRev).toBe(sourceRev);
+        expect(last?.outDir).toBe(canonical);
+        expect(last?.builtFromSourceRev).toBe(await computeTrackedSourceDigest(other));
+        expect(await readFile(path.join(destination, "index.html"), "utf8")).toContain("second");
+        expect(await readdir(root)).toEqual(original);
+      });
+
+      it.each(["rename failure", "abort"])("restores the backup after %s between renames", async mode => {
+        const original = await fixture();
+        const controller = new AbortController();
+        const swap = directorySwap.atomicSwapDirectory;
+        const spy = vi.spyOn(directorySwap, "atomicSwapDirectory").mockImplementationOnce(async (stage, target, opts) => {
+          await checkOriginals();
+          expect(path.dirname(stage)).toBe(await realpath(root));
+          expect(await readFile(path.join(stage, "index.html"), "utf8")).toContain("pm-godot-bridge.js");
+          return swap(stage, target, {
+            ...opts,
+            renameImpl: async (from, to) => {
+              if (from === stage) throw new Error("injected rename failure");
+              await rename(from, to);
+              if (from === target && mode === "abort") controller.abort(new Error("abort after backup"));
+            },
+          });
+        });
+        try {
+          await expect(adapter.build(source, destination, { timeoutMs: 30_000, signal: controller.signal }))
+            .rejects.toThrow(mode === "abort" ? "abort after backup" : "injected rename failure");
+          expect(spy).toHaveBeenCalledOnce();
+          await checkOriginals();
+          expect(await readdir(root)).toEqual(original);
+        } finally {
+          spy.mockRestore();
+        }
+      });
+    });
   });
 
   it("Round 2 regressions: strict Godot Playtest profile & zero-eval bridge (P0-5), static GDScript safety guard (P0-6), isolated --import export (P0-4), preset merge & Windows arch matching (P1-6), strict Range/CD verification (P1-5)", async () => {
@@ -652,6 +856,8 @@ describe("@pressmake/engine-godot-4 — cross-platform discovery, HTTP Range 17M
       );
       await chmod(fakeGodot, 0o755);
       const outDir = path.join(root, "isolated-web-out");
+      await mkdir(outDir);
+      await writeFile(path.join(outDir, "stale.js"), "previous build");
       const input = path.join(projDir, "assets", "test-large.glb");
       await writeFile(input, "glTF");
       await truncate(input, 65 * 1024 * 1024);
@@ -663,8 +869,16 @@ describe("@pressmake/engine-godot-4 — cross-platform discovery, HTTP Range 17M
       await mkdir(templatesFolder);
       await writeFile(path.join(templatesFolder, "web_nothreads_release.zip"), "fixture");
       await writeFile(path.join(templatesFolder, "web_nothreads_debug.zip"), "fixture");
+      const sourceRev = await computeTrackedSourceDigest(projDir);
       const exported = await new Godot4EngineAdapter({ godotPath: fakeGodot, templatesFolder })
         .build(projDir, outDir, { timeoutMs: 30_000 });
+      expect(exported.outDir).toBe(outDir);
+      expect(exported.builtFromSourceRev).toBe(sourceRev);
+      expect(exported.manifest.files.map(file => file.path)).toEqual([
+        "index.html", "index.pck", "index.pck.br", "pm-godot-bridge.js",
+      ]);
+      await verifyBuiltArtifactOnDisk(exported);
+      await expect(readFile(path.join(outDir, "stale.js"))).rejects.toMatchObject({ code: "ENOENT" });
       await expect(runGodotHeadless(fakeGodot, projDir, { frames: 1 })).resolves.toMatchObject({ exitCode: 0 });
       expect(exported.builtFromSourceRev).toBe(await computeTrackedSourceDigest(projDir));
       expect(exported.manifest.files.find((file) => file.path === "index.pck")).toMatchObject(
