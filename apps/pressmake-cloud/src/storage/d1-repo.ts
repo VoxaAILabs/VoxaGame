@@ -687,6 +687,12 @@ const ACTIVE_PROJECT_ID = `SELECT p.project_id FROM releases r ${RELEASE_PROJECT
 // Feature modules own their SQL. Keep schema management and unrelated repository methods private.
 export type FeatureRepository = Pick<D1Database, "prepare" | "batch">;
 
+export interface OwnerProjectVersions {
+  readonly activeCount: number;
+  readonly latestReleaseId: string;
+  readonly releaseCount: number;
+}
+
 export class CloudD1Repo {
   public featureRepository(): FeatureRepository {
     return { prepare: this.db.prepare.bind(this.db), batch: this.db.batch.bind(this.db) };
@@ -2212,35 +2218,78 @@ export class CloudD1Repo {
     return (updated?.meta.changes ?? 0) > 0;
   }
 
+  // The repo is request-scoped. Keep the confirmation data from the feed's owner
+  // count query available to SSR without putting it on serializable feed cards.
+  private feedVersions: ReadonlyMap<string, OwnerProjectVersions> = new Map();
+
+  public get ownerFeedVersions(): ReadonlyMap<string, OwnerProjectVersions> {
+    return this.feedVersions;
+  }
+
   public async getActiveVersionCounts(authorId: string, releaseIds: readonly string[]): Promise<Map<string, number>> {
-    const rows = await this.db.prepare(`SELECT r.release_id,
-      CASE WHEN r.project_key IS NULL THEN 1 ELSE (
-        SELECT COUNT(*) FROM releases v
-        WHERE v.author_id = r.author_id AND v.project_key = r.project_key AND v.status = 'active'
-      ) END AS total
-      FROM releases r WHERE r.author_id = ? AND r.status = 'active'
-        AND r.release_id IN (SELECT value FROM json_each(?))`)
-      .bind(authorId, JSON.stringify(releaseIds)).all<{ release_id: string; total: number }>();
-    return new Map(rows.results.map(row => [row.release_id, row.total]));
+    const { counts, projects } = await this.queryOwnerVersions(authorId, releaseIds);
+    this.feedVersions = projects;
+    return counts;
+  }
+
+  public async queryOwnerVersions(authorId: string, releaseIds: readonly string[]) {
+    if (releaseIds.length > CLOUD_LIMITS.maxFeedPageSize) throw new RangeError("Too many owner cards");
+    // Count each displayed project once, even on a page of historical releases.
+    const rows = await this.db.prepare(`WITH displayed AS MATERIALIZED (
+        SELECT r.release_id, r.project_key FROM json_each(?) ids
+        CROSS JOIN releases r ON r.release_id = ids.value
+        WHERE r.author_id = ? AND r.status = 'active'
+      ), versions AS MATERIALIZED (
+        SELECT p.project_key, head.release_id AS latest_release_id, p.release_count,
+          (SELECT COUNT(*) FROM releases v INDEXED BY idx_releases_author_project_newest
+            WHERE v.author_id = p.author_id AND v.project_key = p.project_key AND v.status = 'active') AS active_count
+        FROM projects p LEFT JOIN releases head ON head.release_id = p.latest_release_id
+          AND head.author_id = p.author_id AND head.project_key = p.project_key AND head.status = 'active'
+        WHERE p.author_id = ? AND p.project_key IN (SELECT project_key FROM displayed)
+      )
+      SELECT d.release_id, v.latest_release_id, v.release_count, v.active_count
+      FROM displayed d LEFT JOIN versions v ON v.project_key = d.project_key`)
+      .bind(JSON.stringify(releaseIds), authorId, authorId)
+      .all<{ release_id: string; latest_release_id: string | null; release_count: number | null; active_count: number | null }>();
+    const counts = new Map<string, number>();
+    const projects = new Map<string, OwnerProjectVersions>();
+    for (const row of rows.results) {
+      counts.set(row.release_id, row.active_count ?? 1);
+      if (row.latest_release_id && row.release_count !== null && row.active_count !== null) {
+        projects.set(row.release_id, {
+          activeCount: row.active_count, latestReleaseId: row.latest_release_id, releaseCount: row.release_count,
+        });
+      }
+    }
+    return { counts, projects };
   }
 
   public async unpublishByAuthor(
     release: DbReleaseWithAuthorRow,
     scope: "release" | "project",
     nowIso: string,
-    expectedCount?: number,
+    expected?: OwnerProjectVersions,
   ) {
     const { release_id: id, author_id: author, project_key: key } = release;
     const wholeProject = scope === "project" && key !== null;
     // Every statement sees the same target set until the last write to releases.
-    // Recheck the selected version and the dialog count inside the D1 transaction.
+    // The project status changes before the release update. Check only the
+    // pointer, publication counter and active releases, which stay stable until then.
+    const confirmation = expected ? `AND EXISTS (
+        SELECT 1 FROM projects p JOIN releases head ON head.release_id = p.latest_release_id
+        WHERE p.author_id = ? AND p.project_key = ? AND p.latest_release_id = ? AND p.release_count = ?
+          AND head.author_id = p.author_id AND head.project_key = p.project_key AND head.status = 'active'
+      ) AND ? = (SELECT COUNT(*) FROM releases INDEXED BY idx_releases_author_project_newest
+        WHERE author_id = ? AND project_key = ? AND status = 'active')` : "";
     const targets = wholeProject
-      ? `SELECT release_id FROM releases WHERE author_id = ? AND project_key = ? AND status = 'active'
+      ? `SELECT release_id FROM releases INDEXED BY idx_releases_author_project_newest
+          WHERE author_id = ? AND project_key = ? AND status = 'active'
           AND EXISTS (SELECT 1 FROM releases WHERE release_id = ? AND author_id = ? AND project_key = ? AND status = 'active')
-          AND (? IS NULL OR ? = (SELECT COUNT(*) FROM releases WHERE author_id = ? AND project_key = ? AND status = 'active'))`
+          ${confirmation}`
       : `SELECT release_id FROM releases WHERE release_id = ? AND author_id = ? AND status = ? AND is_project_latest = ?`;
     const args = wholeProject
-      ? [author, key, id, author, key, expectedCount ?? null, expectedCount ?? null, author, key]
+      ? [author, key, id, author, key, ...(expected
+          ? [author, key, expected.latestReleaseId, expected.releaseCount, expected.activeCount, author, key] : [])]
       : [id, author, release.status, release.is_project_latest];
     const promote = release.channel !== "static" && !wholeProject && key !== null && release.is_project_latest === 1 && release.status === "active";
     const statements = [

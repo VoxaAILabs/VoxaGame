@@ -255,6 +255,7 @@ export async function handlePortalRequest(params: {
     const html = renderCommunitySquareHtml({
       locale:shellLocale(request),
       items,
+      ownerProjectVersions: repo.ownerFeedVersions,
       nextCursor,
       query: effectiveQuery,
       searchParams: sp,
@@ -382,10 +383,10 @@ async function supportsDirectPlay(
   return false;
 }
 
-async function shareOptions(params: Parameters<typeof supportsDirectPlay>[0], row: DbReleaseWithAuthorRow) {
+async function shareOptions(params: Parameters<typeof supportsDirectPlay>[0], row: DbReleaseWithAuthorRow, viewerId?: string) {
   const ctx = featureRequest({...params, url: new URL(params.request.url)});
   const { studioEnabled, playFeedEnabled } = params.config;
-  const [verifiedPlay, source, original] = await Promise.all([
+  const [verifiedPlay, source, original, owner] = await Promise.all([
     supportsDirectPlay(params, row),
     studioEnabled && playFeedEnabled && row.channel === "signed" && row.allow_remix === 1
       ? remixSource(ctx, row.release_id).catch(() => null) : null,
@@ -396,8 +397,10 @@ async function shareOptions(params: Parameters<typeof supportsDirectPlay>[0], ro
           WHERE r.release_id=? AND r.status='active' AND r.visibility='public' AND r.assets_purged=0
           AND (r.project_key IS NULL OR (p.status='active' AND p.visibility='public'))`)
           .bind(row.remixed_from_release_id).first<{ revision_number: number | null }>().catch(() => null) : null,
+    viewerId === row.author_id ? params.repo.queryOwnerVersions(viewerId, [row.release_id]) : null,
   ]);
   return {
+    ownerVersions: owner?.projects.get(row.release_id),
     verifiedPlay,
     canRemix: !!source,
     desktopRemix: row.channel === "legacy" && row.visibility === "public" && row.allow_remix === 1,
@@ -511,13 +514,9 @@ async function handlePlayShellPage(params: {
   const turnstileSiteKey = env.TURNSTILE_SITE_KEY?.trim() || undefined;
   const githubAvailable = config.githubConfigured || Boolean(deps.exchangeGitHubCode);
 
-  const activeVersionCount = viewer?.id === row.author_id
-    ? (await repo.getActiveVersionCounts(viewer.id, [row.release_id])).get(row.release_id)
-    : undefined;
   const html = renderPlayShellHtml({
-    ...await shareOptions(params, row),
+    ...await shareOptions(params, row, viewer?.id),
     release,
-    activeVersionCount,
     english,
     canonicalUrl: buildPortalPlayUrl(release.releaseId, config.origins),
     iframe,
@@ -656,13 +655,9 @@ async function handleProjectPlayShellPage(params: {
   const turnstileSiteKey = env.TURNSTILE_SITE_KEY?.trim() || undefined;
   const githubAvailable = config.githubConfigured || Boolean(deps.exchangeGitHubCode);
 
-  const activeVersionCount = viewer?.id === row.author_id
-    ? (await repo.getActiveVersionCounts(viewer.id, [row.release_id])).get(row.release_id)
-    : undefined;
   const html = renderPlayShellHtml({
-    ...await shareOptions(params, row),
+    ...await shareOptions(params, row, viewer?.id),
     release,
-    activeVersionCount,
     english,
     project: projectPointer,
     canonicalUrl: buildPortalProjectUrl(project.slug, config.origins),

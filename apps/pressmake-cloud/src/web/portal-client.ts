@@ -275,6 +275,7 @@ export const PORTAL_CLIENT_JS = `(function () {
     var removalStatus = qs("[role=alert]", unpublish);
     var removalEndpoint;
     var versionCount;
+    var projectRemoval;
 
     function renderScope() {
       confirmRemoval.textContent = versionScope.checked ? confirmRemoval.dataset.confirmAll : confirmRemoval.dataset.confirm;
@@ -289,6 +290,12 @@ export const PORTAL_CLIENT_JS = `(function () {
         closeAllPopovers(null, true);
         removalEndpoint = button.dataset.openUnpublish;
         versionCount = Number(button.dataset.versionCount);
+        projectRemoval = {
+          scope: "project",
+          expectedActiveVersionCount: versionCount,
+          expectedLatestReleaseId: button.dataset.latestReleaseId,
+          expectedReleaseCount: Number(button.dataset.releaseCount)
+        };
         versionName.textContent = button.dataset.releaseName;
         versionScope.parentElement.hidden = versionCount < 2;
         versionScope.checked = versionCount > 1 && unpublish.dataset.defaultProject === "true";
@@ -300,7 +307,7 @@ export const PORTAL_CLIENT_JS = `(function () {
     });
     cancelRemoval.addEventListener("click", function () { unpublish.close(); });
     unpublish.addEventListener("cancel", function (ev) {
-      if (confirmRemoval.disabled) ev.preventDefault();
+      if (cancelRemoval.disabled) ev.preventDefault();
     });
     confirmRemoval.addEventListener("click", async function () {
       if (confirmRemoval.disabled) return;
@@ -312,9 +319,7 @@ export const PORTAL_CLIENT_JS = `(function () {
           method: "DELETE",
           credentials: "same-origin",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify(versionScope.checked
-            ? { scope: "project", expectedActiveVersionCount: versionCount }
-            : { scope: "release" })
+          body: JSON.stringify(versionScope.checked ? projectRemoval : { scope: "release" })
         });
         if (response.ok && (await response.json()).ok) {
           if (playShell) window.location.replace("/?mine=1");
@@ -322,7 +327,12 @@ export const PORTAL_CLIENT_JS = `(function () {
           return;
         }
         if (response.status === 401) message = unpublish.dataset.expired;
-        if (response.status === 409) message = unpublish.dataset.changed;
+        if (response.status === 409) {
+          showStatus(removalStatus, unpublish.dataset.changed, true);
+          cancelRemoval.disabled = false;
+          unpublish.addEventListener("close", function () { window.location.reload(); }, { once: true });
+          return;
+        }
       } catch (_err) {
         // Keep the dialog and scope intact so a network error is recoverable.
       }
