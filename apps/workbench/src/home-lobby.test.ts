@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHomeRecentsController, isValidHomeCoverDataUrl } from "./home-lobby.js";
 import type { ListManagedProjectsOptions, ManagedProjectSummary, WorkbenchSurface } from "./types.js";
@@ -123,6 +124,34 @@ async function flushMicrotasks(): Promise<void> {
   await Promise.resolve();
   await Promise.resolve();
 }
+
+describe("Home composer at narrow desktop widths", () => {
+  const css = readFileSync(new URL("./styles/home-lobby.css", import.meta.url), "utf8");
+
+  it("compacts Reference only for the disconnected English Home pill", () => {
+    const compact = css.match(/@media \(max-width: 1120px\)\s*\{([\s\S]*?)\n\}/)?.[1] ?? "";
+    expect(compact.split("{")[0]?.trim()).toBe(
+      '#appWindow[data-surface="home"]:lang(en) #home-composer-tools-slot:has(> .pm-model-pill.is-disconnected)',
+    );
+    expect(compact).toMatch(/#btn-composer-attach\s*\{[^}]*min-width:\s*32px/);
+    expect(compact).toMatch(/\.pm-attach-label\s*\{[^}]*display:\s*none/);
+  });
+
+  it("makes room for the switcher caret when a different provider is available", () => {
+    const narrow = css.match(/@media \(max-width: 1190px\)\s*\{([\s\S]*?)\n\}/)?.[1] ?? "";
+    const selector = '#appWindow[data-surface="home"]:lang(en) .pm-composer-foot:has(.is-disconnected > .composer-ai-caret:not(.hidden))';
+    const spacing = narrow.split(selector)[1]?.split("}")[0] ?? "";
+    expect(spacing).toMatch(/^\s*\{\s*gap:\s*8px/);
+    expect(spacing).toMatch(/#home-composer-tools-slot\s*\{\s*gap:\s*inherit/);
+  });
+
+  it("keeps a localized title and accessible name when the Reference label is hidden", () => {
+    const html = readFileSync(new URL("./partials/chat-composer.html", import.meta.url), "utf8");
+    const button = html.match(/<button\b[^>]*id="btn-composer-attach"[^>]*>/)?.[0] ?? "";
+    expect(button).toContain('data-i18n-title="home.attachRefTitle"');
+    expect(button).toContain('data-i18n-aria-label="composer.attachRefAria"');
+  });
+});
 
 describe("home-lobby recents cover validation and cache refresh", () => {
   afterEach(() => {
