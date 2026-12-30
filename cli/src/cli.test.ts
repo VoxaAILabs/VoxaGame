@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { appendFile, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -132,6 +133,10 @@ describe("@pressmake/cli — local zero-cloud-compute workflow, repeat-init guar
     for (const args of [
       ["status", absent, "extra"], ["build", absent, "--bad"],
       ["commit", absent, "--message"], ["commit", absent, "--message=one", "--message", "two"],
+      ["export", absent], ["export", absent, "--format=zip"], ["export", absent, "--format=single-html", "--out"],
+      ["export", absent, "--format=single-html", "--revision=0"], ["verify-revision", absent, "--revision=1.5"],
+      ["verify-revision", absent, "--revision=9007199254740992"], ["verify-revision", absent, "--out=bad.html"],
+      ["verify-revision", absent, "--revision=1", "--revision", "2"], ["verify-revision", absent, "--json", "--json"],
       ["tune", absent, "runSpeed="], ["tune", absent, "runSpeed=300", "extra"],
       ["tune", absent, "runSpeed=300=1"], ["tune", absent, "runSpeed=300", "runSpeed=310"],
       ["publish", absent, "--target=byo-zip", "--target", "byo-zip"],
@@ -149,6 +154,127 @@ describe("@pressmake/cli — local zero-cloud-compute workflow, repeat-init guar
     expect((await runCliCommand(["mcp", "--help"])).stdout).toMatch(/Usage: pressmake mcp/);
     expect(await readdir(tmpDir)).toEqual([]);
   });
+
+  it("documents sealed exports and ship checks and never bootstraps an empty history", async () => {
+    const help = runCli(["--help"]).stdout;
+    expect(help).toContain("export [dir] --format single-html");
+    expect(help).toContain("verify-revision [dir] [--revision <n>]");
+    const dir = path.join(tmpDir, "empty");
+    await initLocalProject({ targetDir: dir, name: "Empty" });
+    for (const args of [["export", dir, "--format=single-html"], ["verify-revision", dir]]) {
+      const missing = await runCliCommand([...args, "--json"]);
+      expect(missing.exitCode).toBe(1);
+      expect(JSON.parse(missing.stdout)).toMatchObject({ ok: false, error: expect.stringMatching(/No committed revision/) });
+      const unknown = await runCliCommand([...args, "--revision", "99"]);
+      expect(unknown.exitCode).toBe(1);
+      expect(unknown.stderr).toMatch(/Revision v99 not found/);
+    }
+    expect((await runCliCommand(["status", dir])).stdout).toContain("History: 0 committed");
+  }, 30_000);
+
+  it("sanitizes the commit title and distinguishes a recorded ship failure from a command error", async () => {
+    const dir = path.join(tmpDir, "failed-ship");
+    await initLocalProject({ targetDir: dir, name: "Failed ship", skeletonId: "pixel-dash" });
+    const { PlaywrightPlaytestRunner } = await import("@pressmake/playtest");
+    const fixture = new URL("../../packages/studio-host/dist/session/handoff-playtest.fixture.js", import.meta.url);
+    const { makePassingPlaytest } = await import(fixture.href) as { makePassingPlaytest(version: string): PlaytestExecutor };
+    const runner = makePassingPlaytest(new PlaywrightPlaytestRunner().suiteVersion);
+    const playtest = vi.spyOn(PlaywrightPlaytestRunner.prototype, "run").mockImplementation(runner.run);
+    try {
+      const commit = await runCliCommand(["commit", dir, "--message", "Save custom-secret api_key=fake-key\nBody"],
+        { env: { GITHUB_TOKEN: "custom-secret" } });
+      expect(commit.exitCode, commit.stderr).toBe(0);
+      const status = await runCliCommand(["status", dir]);
+      expect(status.stdout).toContain("Save ");
+      expect(status.stdout).not.toMatch(/custom-secret|fake-key|Body/);
+      playtest.mockImplementationOnce(async input => ({
+        ...await runner.run(input), verificationLevel: "failed", promotable: false, pageErrors: ["Ship test error"],
+      }));
+      const failed = await runCliCommand(["verify-revision", dir, "--json"]);
+      expect(failed.exitCode).toBe(1);
+      expect(playtest).toHaveBeenLastCalledWith(expect.objectContaining({ fastSmoke: false }));
+      const receipt = JSON.parse(failed.stdout);
+      expect(receipt).toMatchObject({
+        ok: false, revision: 1, verificationLevel: "failed", workbenchEvidenceUpdated: true, needsFullShipCheck: true,
+      });
+      expect(receipt.reasons.length).toBeGreaterThan(0);
+      const { project, ledger } = await openLocalProject(dir);
+      try {
+        expect(ledger.getRevision(project.projectId, 1)).toMatchObject({ evidenceId: receipt.evidenceId, needsFullShipCheck: true });
+      } finally { ledger.close(); }
+    } finally { playtest.mockRestore(); }
+  }, 60_000);
+
+  it("preserves commit titles and session, verifies the fast tweak and exports the selected seal across reopens", async () => {
+    const dir = path.join(tmpDir, "history");
+    await initLocalProject({ targetDir: dir, name: "History", skeletonId: "pixel-dash" });
+    const run = async (...args: string[]) => {
+      const result = await runCliCommand(args);
+      expect(result.exitCode, result.stderr || result.stdout).toBe(0);
+      return result.stdout;
+    };
+    const readRevision = async (n: number) => {
+      const { ledger, project } = await openLocalProject(dir);
+      try {
+        const record = ledger.getRevision(project.projectId, n)!;
+        return {
+          record,
+          session: ledger.getSessionSnapshot(project.projectId, n),
+          evidence: ledger.getCurrentShipEvidence(record),
+        };
+      } finally { ledger.close(); }
+    };
+    await run("commit", dir, "--message", "First custom title");
+    const first = await readRevision(1);
+    expect(first.session).toBeTruthy();
+    await appendFile(path.join(dir, "src/style.css"), "\n:root{--cli-title-marker:2}\n");
+    await run("commit", dir, "--message=Second custom title");
+    const second = await readRevision(2);
+    expect(second.record).toMatchObject({ summary: "Second custom title", verificationTrack: "fast_tweak", needsFullShipCheck: true });
+    expect(second.session).toEqual(first.session);
+    expect((await readRevision(1)).record.summary).toBe("First custom title");
+    const status = await run("status", dir);
+    expect(status).toMatch(/v1  \w+  First custom title$/m);
+    expect(status).toMatch(/v2  \w+  Second custom title$/m);
+
+    // A dirty workspace must not change the revision under test or leak into either export.
+    await appendFile(path.join(dir, "index.html"), "<!-- uncommitted-marker -->");
+    const ship = JSON.parse(await run("verify-revision", dir, "--revision", "2", "--json"));
+    expect(ship).toMatchObject({
+      ok: true, revision: 2, artifactDigestHex: second.record.artifactDigestHex,
+      verificationLevel: "gameplay_verified", verificationTrack: "full_gate",
+      workbenchEvidenceUpdated: true, needsFullShipCheck: false,
+    });
+    expect(ship.evidenceId).not.toBe(second.record.evidenceId);
+    const reopened = await readRevision(2);
+    expect(reopened.record).toMatchObject({ evidenceId: ship.evidenceId, verificationTrack: "full_gate", needsFullShipCheck: false });
+    expect(reopened.evidence?.evidenceId).toBe(ship.evidenceId);
+    const reused = JSON.parse(await run("verify-revision", dir, "--skip-if-verified", "--json"));
+    expect(reused).toMatchObject({ ok: true, revision: 2, alreadyFullVerified: true, workbenchEvidenceUpdated: false, evidenceId: ship.evidenceId });
+
+    const output = path.join(tmpDir, "release", "game.html");
+    const exported = JSON.parse(await run("export", dir, "--format", "single-html", "--revision=1", "--out", output, "--json"));
+    const bytes = await readFile(output);
+    expect(exported).toMatchObject({
+      ok: true, revision: 1, artifactDigestHex: first.record.artifactDigestHex, htmlBytes: bytes.length,
+      htmlSha256Hex: createHash("sha256").update(bytes).digest("hex"),
+    });
+    expect(exported.inlinedEntryCount).toBeGreaterThanOrEqual(2);
+    expect(exported.embeddedAssetCount).toBeGreaterThan(0);
+    expect(bytes.toString()).toContain("<!doctype html>");
+    expect(bytes.toString()).not.toMatch(/uncommitted-marker|--cli-title-marker|src="\.\/assets\/main\.js"/);
+    const latest = await run("export", dir, "--format=single-html");
+    expect(latest).toContain(second.record.artifactDigestHex);
+    const html = await readFile(path.join(dir, ".pressmake/exports/v2.html"), "utf8");
+    expect(html).toContain("--cli-title-marker");
+    expect(html).not.toContain("uncommitted-marker");
+    for (const dest of ["index.html", ".pressmake/cas/index.html", ".pressmake/ledger.sqlite"]) {
+      const rejected = await runCliCommand(["export", dir, "--format=single-html", "--out", path.join(dir, dest)]);
+      expect(rejected.exitCode).toBe(1);
+    }
+    expect(await readFile(path.join(dir, "index.html"), "utf8")).toContain("uncommitted-marker");
+    expect((await readRevision(1)).record.evidenceId).toBe(first.record.evidenceId);
+  }, 180_000);
 
   it("rejects malformed prompt, quality, and JSON options before accessing a workspace", async () => {
     const absent = path.join(tmpDir, "absent");

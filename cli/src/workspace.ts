@@ -6,6 +6,7 @@ import {
   buildPlayOriginUrl,
   PLAYTEST_SUITE_VERSION,
   resolvePromptStart,
+  scrubCredentialPatterns,
   QualityTierSchema,
   STUDIO_ENGINE_CATALOG,
   resolveVisualDeliveryStatus,
@@ -20,6 +21,7 @@ import {
   LocalLedger,
   buildPlaytestProfileWithDesignProbes,
   readDesignConstraintsFromSourceRev,
+  sanitizeVisibleSummaryLine,
   TurnOrchestrator,
   type TurnExecutionResult,
   assertLocalNonNetworkRoot,
@@ -41,6 +43,7 @@ import {
   type DeployReceipt,
   type DeployTargetInput,
 } from "@pressmake/studio-host/main";
+import type { StudioHost, StudioProjectSnapshot } from "@pressmake/studio-host";
 import type { PlaywrightPlaytestRunner } from "@pressmake/playtest";
 import { createMcpStudioSession, servePressMakeMcpStdio } from "./mcp-server.js";
 import { parseMcpEntryArgs } from "./mcp-entry.js";
@@ -188,7 +191,7 @@ async function openWithPlaytest<T extends CliPlaytest>(
  * CLI session facade that PRESERVES any committed Pi SDK (or prior) SessionSnapshot
  * instead of clobbering it with an empty mock snapshot during deterministic CLI commits/tunes!
  */
-export function createPreservingCliSession(existingSnapshot?: SessionSnapshot): CodingSession {
+export function createPreservingCliSession(existingSnapshot?: SessionSnapshot, summary = ""): CodingSession {
   let snap: SessionSnapshot = existingSnapshot ?? makeIdleSnapshot();
   return {
     adapterKind: snap.adapterKind,
@@ -198,7 +201,7 @@ export function createPreservingCliSession(existingSnapshot?: SessionSnapshot): 
         disposition: "settled",
         settled: true,
         cancelled: false,
-        finalText: "CLI deterministic turn",
+        finalText: summary,
         inputTokens: 0,
         outputTokens: 0,
         costUsd: 0,
@@ -255,6 +258,9 @@ export async function runCliCommand(
     const ctx = await openWithPlaytest(dir, commandPlaytest(), { ...options, onWorkspace: name => { workspace = name; } });
     recovered = ctx.workspaceBackupDir;
     return ctx;
+  }, snapshot => {
+    workspace = snapshot.workspaceDir;
+    recovered = snapshot.workspaceBackupDir;
   });
   return withRecoveryReceipt(result, argv[0], workspace, recovered);
 }
@@ -263,6 +269,7 @@ async function executeCliCommand(
   argv: readonly string[],
   opts: RunCliCommandOptions | undefined,
   openProject: (dir: string, opts?: OpenOptions) => Promise<LocalProjectContext<CliPlaytest>>,
+  onHostOpen: (snapshot: StudioProjectSnapshot) => void,
 ): Promise<CliReceipt> {
   const env = opts?.env ?? process.env;
   const activeSecrets = [
@@ -272,7 +279,7 @@ async function executeCliCommand(
     env.GITHUB_TOKEN,
   ];
   const [cmd, ...rest] = argv;
-  let playtestJson = false;
+  let jsonErrors = false;
   if (!cmd || cmd === "--help" || cmd === "-h") {
     return {
       exitCode: 0,
@@ -286,6 +293,10 @@ async function executeCliCommand(
         "  pressmake build [dir]",
         "  pressmake playtest [dir] [--seed 42] [--json] [--measure-frame-cadence] [--require-quality deliverable|playable_needs_polish]",
         "  pressmake commit [dir] [--message <summary>]",
+        "  pressmake verify-revision [dir] [--revision <n>] [--skip-if-verified] [--json]",
+        "    Run the full ship check on a committed revision (default: current preview) and record Workbench evidence.",
+        "  pressmake export [dir] --format single-html [--revision <n>] [--out <path>] [--json]",
+        "    Export the sealed revision (default: current preview) to .pressmake/exports/v<n>.html or --out.",
         "  pressmake tune [dir] <key=value>...",
         "  pressmake bind-fighting-ui [dir] --fighters <id1,id2> --defender-hud <id> --defender-hp <metric> --expected-revision <n>",
         "  pressmake rollback [dir] <targetRevision>",
@@ -427,7 +438,7 @@ async function executeCliCommand(
       if (requireQuality && !requireQuality.success) {
         throw new Error(`Unknown --require-quality tier "${qualityFlag}". Expected ${QualityTierSchema.options.join(", ")}.`);
       }
-      playtestJson = asJson;
+      jsonErrors = asJson;
       const minimumTier = requireQuality?.data;
       const rawSeed = values.get("--seed");
       const seed = rawSeed === undefined ? 42 : Number(rawSeed);
@@ -571,9 +582,43 @@ async function executeCliCommand(
       }
     }
 
+    if (cmd === "export" || cmd === "verify-revision") {
+      const { dir, values, asJson, enabledFlags } = cmd === "export"
+        ? parseProjectArgs(rest, ["--format", "--revision", "--out"], true)
+        : parseProjectArgs(rest, ["--revision"], true, ["--skip-if-verified"]);
+      jsonErrors = asJson;
+      if (!dir.trim()) throw new Error("Expected a non-empty project directory");
+      if (cmd === "export" && values.get("--format") !== "single-html") {
+        throw new Error("Export requires --format single-html");
+      }
+      const rawRevision = values.get("--revision");
+      const requested = rawRevision === undefined ? undefined : parseRevision(rawRevision);
+      const out = values.get("--out");
+      if (out && !out.toLowerCase().endsWith(".html")) throw new Error("--out must end with .html");
+
+      const { StudioHost } = await import("@pressmake/studio-host");
+      const host = new StudioHost({ playtest: commandPlaytest() });
+      try {
+        const snapshot = await host.openProject({ projectDir: dir, autoBootstrapV1: false });
+        onHostOpen(snapshot);
+        const revision = requested ?? snapshot.pointers.previewRev;
+        if (revision === null) throw new Error("No committed revision available");
+        const target = { projectId: snapshot.project.projectId, projectSessionId: snapshot.projectSessionId, revision };
+        if (cmd === "export") {
+          return await exportProject(host, target, snapshot.workspaceDir, out, asJson);
+        }
+        return await verifyRevision(host, target, enabledFlags.has("--skip-if-verified"), asJson, activeSecrets);
+      } finally {
+        await host.close();
+      }
+    }
+
     if (cmd === "commit") {
       const { dir, values } = parseProjectArgs(rest, ["--message"]);
-      const summary = values.get("--message") ?? "Commit verified workspace revision";
+      // Keep the complete message for verification-track selection. Only the history title is one line.
+      const defaultTitle = "Commit verified workspace revision";
+      const message = scrubCredentialPatterns(redactSecrets(values.get("--message") ?? defaultTitle, activeSecrets));
+      const summary = sanitizeVisibleSummaryLine(message) || defaultTitle;
       const ctx = await openProject(dir, { requireSyncedInput: true });
       try {
         // A concurrent publisher may have advanced between the opening read
@@ -593,7 +638,7 @@ async function executeCliCommand(
           ? ctx.ledger.getRevision(ctx.project.projectId, proj.pointers.previewRev) : undefined;
         const liveSnap = await ctx.store.snapshotSource(ctx.workspaceDir, undefined, prior
           ? { workspaceDir: ctx.workspaceDir, publishedSourceRev: prior.sourceRev } : undefined);
-        const preservingSession = createPreservingCliSession(existingSnap);
+        const preservingSession = createPreservingCliSession(existingSnap, summary);
         const cliCommitSession: CodingSession = {
           ...preservingSession,
           async run(req) {
@@ -623,7 +668,7 @@ async function executeCliCommand(
                 expectedCasVersion: proj.pointers.casVersion,
                 workerEpoch: proj.pointers.workerEpoch,
                 kind: "create",
-                prompt: summary,
+                prompt: message,
                 createdAt: now,
                 expiresAt: new Date(Date.now() + 120_000).toISOString(),
               }
@@ -634,7 +679,7 @@ async function executeCliCommand(
                 expectedCasVersion: proj.pointers.casVersion,
                 workerEpoch: proj.pointers.workerEpoch,
                 kind: "edit",
-                prompt: summary,
+                prompt: message,
                 createdAt: now,
                 expiresAt: new Date(Date.now() + 120_000).toISOString(),
               },
@@ -1032,10 +1077,71 @@ async function executeCliCommand(
     const message = redactSecrets(err instanceof Error ? err.message : String(err), activeSecrets);
     return {
       exitCode: 1,
-      stdout: playtestJson ? JSON.stringify({ ok: false, error: message, rejectionReasons: [message] }) : "",
+      stdout: jsonErrors ? JSON.stringify({ ok: false, error: message, rejectionReasons: [message] }) : "",
       stderr: message,
     };
   }
+}
+
+type RevisionTarget = { projectId: string; projectSessionId: string; revision: number };
+
+async function exportProject(
+  host: StudioHost, target: RevisionTarget, workspace: string, out: string | undefined, asJson: boolean,
+): Promise<CliReceipt> {
+  const outHtmlPath = await assertLocalNonNetworkRootAsync(
+    out ?? path.join(workspace, META_DIR_NAME, "exports", `v${target.revision}.html`),
+  );
+  // The atomic exporter replaces its destination. Keep it away from project inputs and sealed files.
+  const parts = outHtmlPath.toLowerCase().split(path.sep);
+  if (parts.some((part, i) => part === META_DIR_NAME && parts[i + 1] !== "exports")) {
+    throw new Error("Exports inside .pressmake must stay in .pressmake/exports");
+  }
+  if (parts.at(-1) === "index.html") {
+    await assertNoSymlinkPath(outHtmlPath, { leaf: "file", allowMissing: true });
+    const parent = await realpath(path.dirname(outHtmlPath)).catch((err: NodeJS.ErrnoException) => {
+      if (err.code !== "ENOENT") throw err;
+    });
+    if (parent === workspace) throw new Error("Cannot overwrite the project's index.html");
+  }
+  const result = await host.exportSingleFileHtml({ ...target, outHtmlPath });
+  return {
+    exitCode: 0,
+    stdout: asJson ? JSON.stringify({ ok: true, format: "single-html", revision: target.revision, ...result }) : [
+      `Exported sealed v${target.revision} to ${result.outHtmlPath}`,
+      `  Sealed manifest digest: ${result.artifactDigestHex}`,
+      `  HTML SHA-256: ${result.htmlSha256Hex}`,
+      `  HTML bytes: ${result.htmlBytes}`,
+      `  Inlined entries: ${result.inlinedEntryCount} | Embedded assets: ${result.embeddedAssetCount}`,
+    ].join("\n"),
+    stderr: "",
+  };
+}
+
+async function verifyRevision(
+  host: StudioHost, target: RevisionTarget, skipIfAlreadyVerified: boolean, asJson: boolean,
+  activeSecrets: readonly (string | undefined)[],
+): Promise<CliReceipt> {
+  const result = await host.runFullShipVerification({ ...target, skipIfAlreadyVerified });
+  const { ok, revision, revisionRecord, verificationLevel, verificationTrack, needsFullShipCheck, evidenceId } = result;
+  // A failed gate also records evidence. Only a verified cache hit leaves the revision unchanged.
+  const workbenchEvidenceUpdated = !result.alreadyFullVerified && revisionRecord.evidenceId === evidenceId;
+  const reasons = result.reasons.map(reason => redactSecrets(scrubCredentialPatterns(reason), activeSecrets));
+  const artifactDigestHex = revisionRecord.artifactDigestHex;
+  return {
+    exitCode: ok ? 0 : 1,
+    stdout: asJson ? JSON.stringify({
+      ok, revision, artifactDigestHex, verificationLevel, verificationTrack, needsFullShipCheck,
+      promotable: result.promotable, durationMs: result.durationMs,
+      evidenceId, workbenchEvidenceUpdated, alreadyFullVerified: result.alreadyFullVerified ?? false, reasons,
+    }) : [
+      `Full ship check ${ok ? "PASSED" : "FAILED"} for v${revision} (${verificationLevel})`,
+      `  Sealed manifest digest: ${artifactDigestHex}`,
+      `  Verification track: ${verificationTrack} | needsFullShipCheck: ${needsFullShipCheck}`,
+      `  Workbench evidence updated: ${workbenchEvidenceUpdated ? "yes" : "no"} (${evidenceId})`,
+      ...reasons.map(reason => `  FAIL: ${reason}`),
+    ].join("\n"),
+    stderr: "",
+  };
 }
 
 function parseProjectArgs(args: readonly string[], valueFlags: readonly string[], allowJson = false, booleanFlags: readonly string[] = []) {
@@ -1049,6 +1155,7 @@ function parseProjectArgs(args: readonly string[], valueFlags: readonly string[]
     const eq = arg.indexOf("=");
     const flag = eq === -1 ? arg : arg.slice(0, eq);
     if (flag === "--json" && allowJson) {
+      if (asJson) throw new Error("Duplicate option: --json");
       const next = args[i + 1];
       if (eq !== -1 || (next !== undefined && !next.startsWith("-"))) {
         throw new Error("--json does not take a value");
