@@ -77,15 +77,20 @@ import {
 } from "./stage-point-edit.js";
 
 import { readMediaTaskQueue, upsertMediaTask, writeMediaTaskQueue } from "./workshop-helpers.js";
+import { sanitizeWorkshopAudioText } from "./workshop/media-tasks-and-ai-gen.js";
 import {
-  classifyWorkshopAudioFailure,
-  formatWorkshopAudioNoticeCopy,
-  resolveWorkshopAudioProviderName,
-  sanitizeWorkshopAudioText,
-  shouldShowAudioProviderAction,
-  type WorkshopAudioFailureKind,
-} from "./workshop/media-tasks-and-ai-gen.js";
+  projectAudioRuntimeEventNotice,
+  projectWorkbenchTurnAudioNotice,
+  type WorkbenchTurnAudioNotice,
+} from "./workshop/turn-audio-notices.js";
 import { acceptAudioJobReadyNotice } from "./workshop/types.js";
+
+export {
+  projectAudioRuntimeEventNotice,
+  projectWorkbenchTurnAudioNotice,
+  type AudioRuntimeEventNotice,
+  type WorkbenchTurnAudioNotice,
+} from "./workshop/turn-audio-notices.js";
 
 const BUDGET_LIMIT_ERROR_CODES = new Set([
   "TIME_BUDGET_EXHAUSTED",
@@ -257,15 +262,6 @@ export function mapCreationDepthModeToEffortMode(depthMode: CreationDepthMode): 
   }
 }
 
-export interface WorkbenchTurnAudioNotice {
-  readonly dedupeKey: string;
-  readonly message: string;
-  readonly subtext?: string;
-  readonly failureKind?: WorkshopAudioFailureKind;
-  readonly showProviderAction: boolean;
-  readonly showWorkshopAction: boolean;
-}
-
 export interface PostCommitDraftNoticeProjection {
   readonly draftToSync: Record<string, number | boolean>;
   readonly unapplied: Record<string, number | boolean>;
@@ -404,135 +400,6 @@ export function projectPostCommitDraftHandoff(input: {
   }
 
   return { draftToSync: {}, unapplied: {}, notices: [] };
-}
-
-const audioTurnNoticeKey = (sessionId: string, kind: "sfx" | "music", operationId: string, outcome: string) =>
-  JSON.stringify([sessionId, kind, operationId, outcome]);
-
-function inferAudioRuntimeEventProvider(summary: string): {
-  readonly providerId?: string;
-  readonly providerName?: string;
-  readonly isBuiltin: boolean;
-} {
-  if (/^(?:内置|正在生成内置|Built-in|Generating built-in)/i.test(summary)) {
-    return { providerId: "pressmake-procedural", isBuiltin: true };
-  }
-  if (/\bElevenLabs\b/i.test(summary)) {
-    return { providerId: "elevenlabs", isBuiltin: false };
-  }
-  if (/\bMiniMax\b/i.test(summary)) {
-    return { providerId: "minimax", isBuiltin: false };
-  }
-  if (/\bfal\.ai\b/i.test(summary)) {
-    return { providerId: "fal", isBuiltin: false };
-  }
-  const match = /^(?:当前\s+)?([^\s，。,.：:]+?)\s+(?:套餐|音乐|音效|任务|已收到|账户|请求|并发|所选|暂时)/.exec(summary);
-  if (match?.[1] && match[1] !== "外部音频服务商") {
-    return { providerName: match[1], isBuiltin: false };
-  }
-  return { isBuiltin: false };
-}
-
-export function projectWorkbenchTurnAudioNotice(input: {
-  readonly projectSessionId: string;
-  readonly kind: "sfx" | "music";
-  readonly operationId: string;
-  readonly outcome: "completed" | "pending" | "unknown_outcome" | "failed";
-  readonly provider?: string;
-  readonly model?: string;
-  readonly errorMessage?: string;
-  readonly httpStatus?: number;
-  readonly providerErrorCode?: string;
-  readonly providerErrorCategory?: string;
-  readonly reasonCode?: string;
-}): WorkbenchTurnAudioNotice {
-  const providerName = resolveWorkshopAudioProviderName(input.provider);
-  const isBuiltin = input.provider === "pressmake-procedural";
-  const failureKind =
-    input.outcome === "failed"
-      ? classifyWorkshopAudioFailure({
-          ...(input.errorMessage ? { errorMessage: input.errorMessage } : {}),
-          ...(input.httpStatus !== undefined ? { httpStatus: input.httpStatus } : {}),
-          ...(input.providerErrorCode ? { providerErrorCode: input.providerErrorCode } : {}),
-          ...(input.providerErrorCategory ? { providerErrorCategory: input.providerErrorCategory } : {}),
-          ...(input.reasonCode ? { reasonCode: input.reasonCode } : {}),
-        })
-      : "connection_or_unavailable";
-  const message = formatWorkshopAudioNoticeCopy({
-    kind: input.kind,
-    outcome: input.outcome,
-    providerName,
-    ...(input.provider ? { providerId: input.provider } : {}),
-    ...(input.errorMessage ? { errorMessage: input.errorMessage } : {}),
-    ...(input.httpStatus !== undefined ? { httpStatus: input.httpStatus } : {}),
-    ...(input.providerErrorCode ? { providerErrorCode: input.providerErrorCode } : {}),
-    ...(input.providerErrorCategory ? { providerErrorCategory: input.providerErrorCategory } : {}),
-    ...(input.reasonCode ? { reasonCode: input.reasonCode } : {}),
-  });
-  const safeSubtext = input.model?.trim()
-    ? `${providerName} · ${sanitizeWorkshopAudioText(input.model.trim())}`
-    : undefined;
-  return {
-    dedupeKey: audioTurnNoticeKey(input.projectSessionId, input.kind, input.operationId, input.outcome),
-    message,
-    ...(safeSubtext ? { subtext: safeSubtext } : {}),
-    ...(input.outcome === "failed" ? { failureKind } : {}),
-    showProviderAction: shouldShowAudioProviderAction(input.outcome, isBuiltin, failureKind),
-    showWorkshopAction: true,
-  };
-}
-
-export function projectAudioRuntimeEventNotice(input: {
-  readonly projectSessionId: string;
-  readonly kind: "sfx" | "music";
-  readonly state: "verified" | "fallback_preview" | "pending" | "unknown_outcome" | "failed";
-  readonly operationId: string;
-  readonly summary: string;
-  readonly errorMessage?: string;
-}): WorkbenchTurnAudioNotice & {
-  readonly outcome: "completed" | "pending" | "unknown_outcome" | "failed";
-  readonly providerLabel: string;
-} {
-  const rawSummary = sanitizeWorkshopAudioText(input.summary).slice(0, 240);
-  const rawError = input.errorMessage ? sanitizeWorkshopAudioText(input.errorMessage).slice(0, 240) : undefined;
-  const outcome = input.state === "verified" || input.state === "fallback_preview" ? "completed" : input.state;
-  const inferred = inferAudioRuntimeEventProvider(rawSummary);
-  const providerName = inferred.providerId
-    ? resolveWorkshopAudioProviderName(inferred.providerId)
-    : inferred.providerName ?? resolveWorkshopAudioProviderName(undefined);
-  const failureKind =
-    outcome === "failed"
-      ? classifyWorkshopAudioFailure({ userNotice: rawSummary, ...(rawError ? { errorMessage: rawError } : {}) })
-      : "connection_or_unavailable";
-  const message =
-    outcome === "completed"
-      ? formatWorkshopAudioNoticeCopy({
-          kind: input.kind,
-          outcome: "completed",
-          ...(inferred.providerId ? { providerId: inferred.providerId } : {}),
-          providerName,
-          userNotice: rawSummary,
-        })
-      : formatWorkshopAudioNoticeCopy({
-          kind: input.kind,
-          outcome,
-          ...(inferred.providerId ? { providerId: inferred.providerId } : {}),
-          providerName,
-          userNotice: rawSummary,
-          ...(rawError ? { errorMessage: rawError } : {}),
-        });
-  return {
-    dedupeKey: audioTurnNoticeKey(input.projectSessionId, input.kind, input.operationId, outcome),
-    outcome,
-    message,
-    providerLabel: providerName,
-    ...(outcome === "failed" ? { failureKind } : {}),
-    showProviderAction:
-      outcome === "pending"
-        ? false
-        : shouldShowAudioProviderAction(outcome, inferred.isBuiltin, failureKind),
-    showWorkshopAction: true,
-  };
 }
 
 function hasCreatorSessionBridgeIpc(desktop: TurnControllerContext["desktop"]): boolean {
