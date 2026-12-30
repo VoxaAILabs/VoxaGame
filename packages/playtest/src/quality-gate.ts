@@ -3,7 +3,7 @@ import path from "node:path";
 import { sha256Hex } from "@pressmake/protocol/node";
 import {
   CANONICAL_TEMPLATE_CATALOG, findThreeRuntimeArchetype, GameSnapshotSchema, QualityAssessmentSchema,
-  VISUAL_CRAFT_POLICY, checkVisualCraftTelemetry, evaluateSceneAuditFindings, normalizeSceneAuditViewportReport,
+  SCENE_AUDIT_THRESHOLDS, VISUAL_CRAFT_POLICY, checkVisualCraftTelemetry, evaluateSceneAuditFindings, normalizeSceneAuditViewportReport,
   requiresVisualCraft, sceneAuditCameraContextForProfile, sceneAuditContrast, sceneAuditMatchesFrame, summarizeSceneAudits,
   type ExperienceProbe, type GameSnapshot, type LookPresetId, type PlaytestProfile, type RuntimeEnvironmentInfo,
   type SceneAuditCameraContext, type SceneAuditPolicy,
@@ -119,6 +119,7 @@ export interface RuntimeQualitySignal {
   readonly rendererBackend: string;
   readonly degraded: boolean;
   readonly degradedReason?: string | null;
+  readonly replayFailure?: { viewportId: ViewportId; action: string; error: string };
   readonly visibleActorCount?: number;
   readonly activeBoneCount?: number;
   readonly animatedBoneDelta?: number;
@@ -201,6 +202,8 @@ export interface QualityGateInput extends SceneAuditCameraContext {
   readonly visualGateMode?: VisualGateMode;
   readonly sceneAuditPolicy?: SceneAuditPolicy;
   readonly gameplayVerified?: boolean;
+  /** Explicit host art direction. Procedural geometry alone never implies an exemption. */
+  readonly craftExemption?: "pure-procedural" | "minimalist";
   readonly gameplayMode?: PlaytestProfile["gameplayMode"];
   readonly localizedInteractionVerified?: boolean;
   readonly requiresAnimatedRig?: boolean;
@@ -648,7 +651,8 @@ function resolveQualityRequirements(contract: QualityContract, observations: rea
     contract.requireWebGpu === true ||
     (explicitHardwareFlag !== false && hasExplicitWebGpuHardRequirement(contract.prompt, contract.artDirectionHint));
   const strictHardware = explicitHardwareFlag === true || requireWebGpu;
-  const is3DTarget = template?.engineId === "three-3d" || template?.archetypeId === "godot-puzzle-3d" || isCustom3D;
+  const is3DTarget = template?.engineId === "three-3d" || template?.archetypeId === "godot-puzzle-3d" ||
+    template?.archetypeId === "godot-forward-plus-3d" || isCustom3D;
   const hardware = explicitHardwareFlag === false ? false : (strictHardware || is3DTarget);
   let audioExemptionReason: string | undefined;
   if (contract.requireAudioResponse === false) {
@@ -665,6 +669,7 @@ function resolveQualityRequirements(contract: QualityContract, observations: rea
   return {
     archetypeId: runtimeArchetype?.archetypeId ?? template?.archetypeId ?? contract.archetypeId,
     trustedProfile,
+    is3DTarget,
     isCustom3D,
     isCustom2D,
     hardware,
@@ -773,8 +778,52 @@ function formatVisualCraftViolations(
   return violations.map((violation) => (violation === rawLookPresetViolation ? formattedMismatch : violation));
 }
 
+export const pendingVisualReviewReason =
+  "pending_visual_review: Complete the visual review of the captured gameplay frames for this artifact and obtain visual_passed before delivery.";
+
 export function evaluateDeliverableQuality(input: QualityGateInput): QualityAssessment {
-  return evaluateQuality(input, resolveQualityRequirements(input, [input.runtime]));
+  const quality = evaluateQuality(input, resolveQualityRequirements(input, [input.runtime]));
+  if (input.visualGateMode === "visual-review-v2" && input.frames.actionPng && input.frames.playingPng) {
+    quality.rejectionReasons.push(pendingVisualReviewReason);
+  }
+  return quality;
+}
+
+// The audit owns geometry and lighting when available. Do not count files in
+// the bundle, colors in the screenshot, or the number of procedural meshes.
+function assessCraftFloor(
+  input: QualityGateInput, geometry: SceneAuditViewportReport | undefined,
+  findings: ReturnType<typeof evaluateSceneAuditFindings>,
+) {
+  const rt = input.runtime;
+  const audit = rt.sceneAudit?.probeDetected ? rt.sceneAudit : undefined;
+  if (input.craftExemption === "pure-procedural" || input.craftExemption === "minimalist" ||
+      geometry?.artStyle === "minimalist-geometric" || geometry?.artStyle === "voxel") return;
+  const codes = new Set([...findings, ...(audit?.defects ?? [])].map(f => f.code));
+  const primitive = codes.has("PRIMITIVE_DRESSING_SPAM");
+  const unlit = codes.has("UNLIT_WORLD_MATERIALS") ||
+    (audit?.unlitOpaqueWorldMeshRatio ?? 0) > SCENE_AUDIT_THRESHOLDS.maxUnlitOpaqueWorldMeshRatio ||
+    (audit?.unlitOpaqueWorldTriangleRatio ?? 0) > SCENE_AUDIT_THRESHOLDS.maxUnlitOpaqueWorldTriangleRatio;
+  // Old probes did not hash every imported mesh. Only use the legacy hero
+  // classification when the scene corroborates it and has no contrary finding.
+  const legacy = input.visualGateMode !== "visual-review-v2";
+  const legacyHero = legacy && !primitive && !unlit && /^(glb|gltf)$/i.test(rt.heroAssetKind ?? "") &&
+    (!audit || geometry?.focalGeometry === "detailed" ||
+      (geometry && geometry.focalGeometry === undefined && geometry.texturedWorldSurfaceCount > 0));
+  // A textured primitive also contributes to rivalGlbCount. Only the visible
+  // model registry verifies imported bytes on current renderers.
+  const model = Boolean(geometry?.visibleModelHashes?.length || geometry?.visibleModelSlots?.length || legacyHero);
+  const environment = geometry?.environmentActive === true || (legacy && !audit && rt.iblLoaded === true);
+  const missingBoth = !model && !environment;
+  if (!primitive && !unlit && !missingBoth) return;
+
+  const issues = [
+    ...(primitive ? ["PRIMITIVE_WORLD_GEOMETRY (PRIMITIVE_DRESSING_SPAM): Replace repeated primitives with authored scenery."] : []),
+    ...(unlit ? ["UNLIT_WORLD_MATERIALS: Light the opaque world surfaces with shaded materials."] : []),
+    ...(!model ? ["MISSING_3D_GLB_ASSETS: Show a loaded GLB/glTF model in the gameplay view."] : []),
+    ...(!environment ? ["MISSING_PBR_IBL_ENVIRONMENT: Bind an active environment texture for PBR lighting."] : []),
+  ];
+  return { issues, ceiling: missingBoth ? 5.5 : 7.5, graybox: missingBoth && (primitive || unlit) };
 }
 
 function evaluateQuality(input: QualityGateInput, requirements: ReturnType<typeof resolveQualityRequirements>): QualityAssessment {
@@ -885,6 +934,8 @@ function evaluateQuality(input: QualityGateInput, requirements: ReturnType<typeo
   const sceneAuditWarnings = sceneAuditFindings.filter(f => f.severity === "warning");
   const geometry = boundSceneAudit ? rawSceneAudit : undefined;
   const craft = checkVisualCraftTelemetry(input.lookPreset ?? "", rt, geometry);
+  const floor = requirements.is3DTarget && (isVisualReviewV2 || sceneAuditDetected || frameEvidence)
+    ? assessCraftFloor(input, geometry, sceneAuditFindings) : undefined;
   if (isVisualReviewV2) {
     const telemetryParts = [
       rt.lookPreset ? `lookPreset=${rt.lookPreset}` : "",
@@ -894,14 +945,15 @@ function evaluateQuality(input: QualityGateInput, requirements: ReturnType<typeo
     ].filter(Boolean);
     check(
       "visual_craft_pipeline",
-      "Diagnostic render pipeline telemetry",
-      false,
+      floor ? "3D scene geometry and lighting" : "Diagnostic render pipeline telemetry",
+      floor?.graybox ?? false,
       true,
-      true,
-      "[diagnostic_telemetry] " + (telemetryParts.join(", ") || "no render telemetry"),
+      !floor,
+      floor ? floor.issues.join(" ") : "[diagnostic_telemetry] " + (telemetryParts.join(", ") || "no render telemetry"),
     );
   } else {
     const craftViolations = [
+      ...(floor?.issues ?? []),
       ...formatVisualCraftViolations(craft.violations, rt.lookPreset, input.lookPreset),
       ...sceneAuditBlocking.filter(f => f.code === "UNLIT_WORLD_MATERIALS" || f.code === "PRIMITIVE_DRESSING_SPAM")
         .map(f => `${f.code}: ${f.message}`),
@@ -911,7 +963,7 @@ function evaluateQuality(input: QualityGateInput, requirements: ReturnType<typeo
       ...(input.sceneAuditPolicy && !boundSceneAudit ? ["live scene audit bound to the gameplay frame"] : []),
     ];
     check("visual_craft_pipeline", "3D post-process, IBL, and non-box craft pipeline",
-      requirements.requiresVisualCraftPipeline, missingCraft.length === 0 || craftViolations.length > 0,
+      requirements.requiresVisualCraftPipeline || Boolean(floor?.graybox), missingCraft.length === 0 || craftViolations.length > 0,
       missingCraft.length === 0 && craftViolations.length === 0,
       [...formatVisualCraftMissing(missingCraft, input.lookPreset), ...craftViolations].join(", ") ||
         [rt.lookPreset, rt.renderCapabilityTier, geometry?.focalGeometry ?? rt.heroAssetKind, "foreground ratio=" + craft.foregroundBoxRatio].join(", "));
@@ -930,14 +982,15 @@ function evaluateQuality(input: QualityGateInput, requirements: ReturnType<typeo
   const hardFrameFailedV2 = isVisualReviewV2 && Boolean(hardFrameFailureDetail);
   const missingGpuAudit = isVisualReviewV2 && rt.rendererBackend === "webgpu" &&
     (!boundSceneAudit || !rawSceneAudit?.webgpuSubmittedFrames || !frameEvidence);
-  const sceneAuditRequired = missingGpuAudit || (isVisualReviewV2
+  const sceneAuditRequired = !!rt.replayFailure || missingGpuAudit || (isVisualReviewV2
     ? Boolean(input.sceneAuditPolicy) || sceneAuditDetected || uiLayoutDetected || frameEvidence || hardFrameFailedV2
     : Boolean(input.sceneAuditPolicy) || sceneAuditDetected || uiLayoutFailed);
   const sceneAuditAvailable = isVisualReviewV2
     ? sceneAuditDetected || uiLayoutDetected || frameEvidence || hardFrameFailedV2
     : input.sceneAuditPolicy ? boundSceneAudit : sceneAuditDetected || uiLayoutDetected;
-  const sceneAuditPassed = !missingGpuAudit && sceneAuditBlocking.length === 0 && !uiLayoutFailed && !hardFrameFailedV2;
+  const sceneAuditPassed = !rt.replayFailure && !missingGpuAudit && sceneAuditBlocking.length === 0 && !uiLayoutFailed && !hardFrameFailedV2;
   const hardFailureParts = [
+    ...(rt.replayFailure ? [`Replay failed on ${rt.replayFailure.viewportId} for "${rt.replayFailure.action}": ${rt.replayFailure.error}`] : []),
     ...(missingGpuAudit ? ["Missing fresh, submitted WebGPU action frame with matching scene and camera"] : []),
     ...sceneAuditBlocking.map(f => `${f.code}: ${f.message}`),
     ...(uiLayoutFailed ? uiLayoutIssueDetails : []),
@@ -1051,24 +1104,26 @@ function evaluateQuality(input: QualityGateInput, requirements: ReturnType<typeo
   const score0to10 = applicable.length > 0
     ? Number((10 * applicable.reduce((sum, c) => sum + c.score, 0) / applicable.length).toFixed(2))
     : 0;
-  const reasons = failed.map(c => c.id + ": " + c.detail);
+  const reasons = failed.flatMap(c => floor && isVisualReviewV2 && c.id === "visual_craft_pipeline"
+    ? floor.issues.map(issue => c.id + ": " + issue)
+    : [c.id + ": " + c.detail]);
+  if (floor && !failed.some(c => c.id === "visual_craft_pipeline")) reasons.push(...floor.issues);
   if (!trustedProfile) reasons.push("Unknown trusted template or archetype");
   if (input.gameplayVerified === false) reasons.push("Functional gameplay verification did not pass");
   const visualFailure = !isVisualReviewV2 && failed.some(c =>
     (c.id === "visual_non_graybox_variance" || c.id === "visual_craft_pipeline" || c.id === "visual_scene_craft_audit" || c.id === "runtime_backend_verified") &&
     !c.detail.startsWith("Missing evidence."));
-  const tier: QualityTier = isVisualReviewV2
-    ? (incomplete || input.gameplayVerified === false ? "unverified" : "playable_needs_polish")
-    : visualFailure && (requirements.requiresVisualCraftPipeline || (!incomplete && input.gameplayVerified !== false))
-      ? "graybox_rejected"
-      : incomplete || input.gameplayVerified === false
-        ? "unverified"
-        : !failed.length
-          ? "deliverable"
-          : "playable_needs_polish";
+  const unverified = incomplete || input.gameplayVerified === false;
+  let tier: QualityTier;
+  if (rt.replayFailure) tier = "unverified";
+  else if (floor?.graybox || (visualFailure && (requirements.requiresVisualCraftPipeline || !unverified))) {
+    tier = "graybox_rejected";
+  } else if (unverified) tier = "unverified";
+  else if (isVisualReviewV2 || failed.length || floor) tier = "playable_needs_polish";
+  else tier = "deliverable";
   return QualityAssessmentSchema.parse({ schemaVersion: 1, archetypeId: requirements.archetypeId,
     artifactDigestHex: input.artifactDigestHex, suiteVersion: input.suiteVersion, renderBackend: backend,
-    tier, score0to10, checks, rejectionReasons: reasons,
+    tier, score0to10: Math.min(score0to10, floor?.ceiling ?? 10), checks, rejectionReasons: reasons,
     ...(uiLayoutFixHints.length > 0 ? { uiLayoutFixHints, uiLayoutRepairGuidance: UI_LAYOUT_REPAIR_GUARDRAIL } : {}),
     createdAt: new Date().toISOString() });
 }
@@ -1381,7 +1436,7 @@ export function assessVisualCraft(
       if (
         check.required &&
         !check.passed &&
-        (check.id === "visual_scene_craft_audit" || check.id === "runtime_backend_verified")
+        (check.id === "visual_scene_craft_audit" || check.id === "runtime_backend_verified" || check.id === "visual_craft_pipeline")
       ) {
         blockingIssues.push(`${check.name}: ${check.detail}`);
       }
@@ -1630,7 +1685,8 @@ export function assessViewportQuality(digest: string, suite: string, profile: Pl
     ...worst,
     ...(typeof gameplay !== "boolean" && !gameplay.complete ? { tier: "unverified" as const } : {}),
     checks,
-    score0to10,
+    // Re-scoring merged checks must not erase a device's craft ceiling.
+    score0to10: Math.min(score0to10, ...assessments.map(a => a.score0to10)),
     rejectionReasons: assessments.flatMap(a => a.rejectionReasons),
     ...(combinedHints.length > 0 ? { uiLayoutFixHints: combinedHints, uiLayoutRepairGuidance: UI_LAYOUT_REPAIR_GUARDRAIL } : {}),
   };
@@ -1805,6 +1861,12 @@ export async function collectViewportQuality(options: {
   // a countdown after restart) says nothing about which action was exercised.
   const representative = probe ? options.replayRepresentativeAction : undefined;
   const replay = tuningTemplate && !representative;
+  const recordReplayFailure = (action: string, err: unknown): never => {
+    if (options.signal?.aborted || (err as Error)?.name === "AbortError") throw err;
+    if (!options.verifiedCombatInput) frames.representativeActionFailed = true;
+    runtime.replayFailure = { viewportId: viewport, action, error: String(err) };
+    throw err;
+  };
   const seed = JSON.stringify(options.seed);
   const inputs = { right: true, throttle: true };
   const step = (ticks: number, boost: boolean) => hook + ".step?.(" + ticks + "," + JSON.stringify({ ...inputs, boost }) + ")";
@@ -2096,8 +2158,7 @@ export async function collectViewportQuality(options: {
         try {
           await representative(probe);
         } catch (err) {
-          if (!options.verifiedCombatInput) frames.representativeActionFailed = true;
-          throw err;
+          recordReplayFailure(probe.action, err);
         }
         await observe(true, true);
       } else if (replay || hasStep) {
@@ -2154,7 +2215,7 @@ export async function collectViewportQuality(options: {
             )) break;
             await waitFrame();
           }
-        });
+        }).catch(err => recordReplayFailure(probe?.action ?? "Gameplay input", err));
       } else if (!representative && !replay && !isCustom3D && !hasStep) {
         await evaluate("new Promise(resolve => setTimeout(resolve, 120))");
         if (await observe(true) && pureCanvasSamples.length >= 2) {
@@ -2348,9 +2409,9 @@ export async function collectViewportQuality(options: {
       }
     }
   } catch (err) {
-    if (options.signal?.aborted || (err as Error).name === "AbortError") throw err;
-    // Retain partial observations so missing evidence is reported as unverified.
-    runtime.degradedReason = String(err);
+    if (options.signal?.aborted || (err as Error)?.name === "AbortError") throw err;
+    // A cleanup or secondary audit error must not obscure the original action failure.
+    runtime.degradedReason = runtime.replayFailure?.error ?? String(err);
   }
   await sampleCards();
   const craft = profile.uiCraftProfile && !cards?.viewports.length ? await collectUiCraftFrames({

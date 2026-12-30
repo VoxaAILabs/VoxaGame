@@ -32,10 +32,10 @@ export function probePlan(input: ProbeInput): ProbePlan {
   const a = input.action;
   if (a)
     return sequence({
-      primary: { from: a, to: a.dragTo },
+      primary: { control: a.control, from: point(a.x, a.y), to: a.dragTo },
       ...(a.key ? { keys: [a.key] } : {}),
-      ...(a.second ? { second: { from: a.second, to: a.secondTo } } : {}),
-      ms: a.holdMs ?? (a.key || a.dragTo ? 160 : 0),
+      ...(a.second ? { second: { control: a.second.control, from: point(a.second.x, a.second.y), to: a.secondTo } } : {}),
+      ms: a.holdMs ?? (a.key || a.dragTo || (a.second && a.secondTo) ? 160 : 0),
     });
   const template = input.policyVersion === "v1" ? reviewed.get(input.artifactDigest) : undefined;
   switch (template) {

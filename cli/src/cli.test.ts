@@ -56,6 +56,77 @@ describe("@pressmake/cli — local zero-cloud-compute workflow, repeat-init guar
     expect(JSON.parse(result.stdout)).toMatchObject({ ok: false, error: "Browser runner requested" });
   });
 
+  it("honors explicit engines and reports candidate TypeScript source locations", async () => {
+    expect((await runCliCommand(["--help"])).stdout).toContain("--engine three-3d|phaser-2d|godot-4");
+    for (const args of [["--engine", "unknown"], ["--engine=three-3d", "--skeleton", "pixel-dash"]]) {
+      const invalid = await runCliCommand(["init", path.join(tmpDir, "invalid"), ...args]);
+      expect(invalid.exitCode).toBe(1);
+      expect(invalid.stderr).toContain("--engine");
+    }
+    expect(await readdir(tmpDir)).toEqual([]);
+    for (const engine of ["three-3d", "phaser-2d", "godot-4"]) {
+      const dir = path.join(tmpDir, engine);
+      const args = engine === "three-3d" ? ["--skeleton", "blank"] : [];
+      const init = await runCliCommand(["init", dir, "--engine", engine, ...args]);
+      expect(init.exitCode, init.stderr).toBe(0);
+      expect(init.stdout).toContain("Initialized VoxaGame project");
+      expect(init.stdout).toContain("Engine: " + engine);
+    }
+    const dir = path.join(tmpDir, "three-3d");
+    const file = path.join(dir, "src/main.ts");
+    await writeFile(file, 'const broken: number = "bad";\n' + await readFile(file, "utf8"));
+    const build = await runCliCommand(["build", dir]);
+    expect(build.exitCode).toBe(1);
+    expect(build.stderr).toMatch(/src\/main\.ts:1.*not assignable/);
+  }, 60_000);
+
+  it("prints actionable strict gate reasons, device, action and replay error in JSON and text", async () => {
+    const dir = path.join(tmpDir, "strict");
+    expect((await runCliCommand(["init", dir])).exitCode).toBe(0);
+    const { PlaywrightPlaytestRunner } = await import("@pressmake/playtest");
+    const error = "Missing trusted input or release on the intended target";
+    let failed = false;
+    const run = vi.spyOn(PlaywrightPlaytestRunner.prototype, "run").mockImplementation(async params =>
+      PlaytestEvidenceSchema.parse({
+        evidenceId: "test", artifactDigestHex: params.artifact.artifactDigestHex, testSuiteVersion: "1",
+        seed: params.seed, startSceneId: params.startSceneId, hookDetected: true, promotable: !failed,
+        verificationLevel: failed ? "failed" : "gameplay_verified", visualGateMode: "visual-review-v2",
+        visualDeliveryStatus: "pending_visual_review", playabilityStatus: failed ? "failed" : "verified",
+        environments: [{ browserName: "chromium", browserVersion: "136", gpuBackend: "angle-metal",
+          renderMode: "hardware", webgl2Available: true, viewportId: "mobile", viewportWidth: 390, viewportHeight: 844 }],
+        assertions: [{ id: "quality_action_replayed", viewportId: "mobile", name: "Turn and boost",
+          mandatory: true, passed: !failed, ...(failed ? { message: error } : {}) }],
+        qualityAssessment: {
+          schemaVersion: 1, artifactDigestHex: params.artifact.artifactDigestHex, suiteVersion: "1",
+          archetypeId: "custom-2d-runtime", renderBackend: "canvas2d", tier: "playable_needs_polish",
+          score0to10: 9, checks: [{ id: "audio_responsiveness", name: "Audio", required: true,
+            passed: true, detail: "running", score: 1 }], rejectionReasons: [], createdAt: new Date().toISOString(),
+        },
+        contactSheetPaths: ["mobile.png"], consoleErrors: [], pageErrors: [], durationMs: 10, createdAt: new Date().toISOString(),
+      }));
+    try {
+      const args = ["playtest", dir, "--require-quality", "deliverable"];
+      const pending = await runCliCommand([...args, "--json"]);
+      expect(pending.exitCode, pending.stderr).toBe(1);
+      expect(JSON.parse(pending.stdout)).toMatchObject({
+        ok: false, promotable: true, visualDeliveryStatus: "pending_visual_review",
+        rejectionReasons: [expect.stringMatching(/pending_visual_review.*visual_passed/)],
+        qualityAssessment: { rejectionReasons: [expect.stringContaining("pending_visual_review")] },
+      });
+      failed = true;
+      const json = await runCliCommand([...args, "--json"]);
+      expect(JSON.parse(json.stdout).failures).toEqual([
+        { id: "quality_action_replayed", device: "mobile", action: "Turn and boost", error },
+      ]);
+      const text = await runCliCommand(args);
+      expect(text.exitCode).toBe(1);
+      expect(text.stdout).toContain("pending_visual_review");
+      expect(text.stdout).toContain("[mobile:quality_action_replayed] Turn and boost: " + error);
+    } finally {
+      run.mockRestore();
+    }
+  }, 60_000);
+
   it("rejects ambiguous command arguments before project recovery and never substitutes an invalid seed", async () => {
     const absent = path.join(tmpDir, "absent");
     for (const args of [

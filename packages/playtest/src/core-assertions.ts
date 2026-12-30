@@ -5,7 +5,7 @@ import { summarizeActionIntervals, type BehaviorSummary } from "./frame-cadence.
 export { compareBehavior, type BehaviorSummary } from "./frame-cadence.js";
 export { decodeStandardPngRgba } from "./png.js";
 export { IN_PAGE_RUN_SCENE_AUDIT_FN, createEmptySceneAuditReport, parseSceneAuditViewportReport } from "./scene-audit.js";
-import { assessUiCraftEvidence, assessViewportQuality, assessVisualCraft, isSilentAudioDeclared, type ViewportQuality } from "./quality-gate.js";
+import { assessUiCraftEvidence, assessViewportQuality, assessVisualCraft, isSilentAudioDeclared, pendingVisualReviewReason, type ViewportQuality } from "./quality-gate.js";
 import {
   mergeHostAudioObservations,
   type GestureAudioUnlockProof,
@@ -193,15 +193,17 @@ export function isClockMetricKey(key: string): boolean {
   return CLOCK_METRIC_RE.test(key.replace(/[-_ ]/g, ""));
 }
 
-// Only wall-clock samples belong here. Durations of moves, cooldowns,
-// animation state and other simulation values remain deterministic.
+// Frame timing and renderer work can vary between paints of the same tick.
+// They also cannot be used as evidence of a gameplay response.
+const RENDER_COUNTER_KEYS = new Set(["drawCalls", "triangles"]);
 const FRAME_TIMING_KEYS = new Set([
   "frameMs", "frameTimeMs", "frameIntervalMs", "renderMs", "renderTimeMs",
   "cpuFrameMs", "gpuFrameMs", "hostFrameMs", "gpuTimeMs", "cpuTimeMs",
+  "frameTimeP50Ms", "frameTimeP95Ms", "frameTimeP99Ms",
 ]);
 
 export function isFrameTimingKey(key: string): boolean {
-  return FRAME_TIMING_KEYS.has(key);
+  return FRAME_TIMING_KEYS.has(key) || RENDER_COUNTER_KEYS.has(key);
 }
 
 const AUDIO_AMPLITUDE_METRIC_KEYS = new Set([
@@ -327,7 +329,8 @@ function describeObjectsDiff(
 function isNonDeterministicTelemetry(a: GameSnapshot, b: GameSnapshot, key: string): boolean {
   if (isFrameTimingKey(key)) {
     return [a.metrics[key], b.metrics[key]].every(v => v === undefined ||
-      (typeof v === "number" && Number.isFinite(v) && v >= 0));
+      (typeof v === "number" && Number.isFinite(v) && v >= 0 &&
+        (!RENDER_COUNTER_KEYS.has(key) || Number.isSafeInteger(v))));
   }
   if (!isClockMetricKey(key) && !isNonDeterministicAudioAmplitudeKey(key)) return false;
   // Allow clock and real-time hardware audio amplitude telemetry to be sampled sparsely or jitter
@@ -341,13 +344,14 @@ export function describeMetricsDiff(
   allowedKeys?: ReadonlySet<string>,
   labelA = "ctrl",
   labelB = "input",
+  tolerance = 0,
 ): string[] {
   const diffs: string[] = [];
   const keys = [...(allowedKeys ?? new Set([...Object.keys(a.metrics), ...Object.keys(b.metrics)]))].sort();
   for (const k of keys) {
     const va = Object.hasOwn(a.metrics, k) ? a.metrics[k] : undefined;
     const vb = Object.hasOwn(b.metrics, k) ? b.metrics[k] : undefined;
-    if (!isNonDeterministicTelemetry(a, b, k) && valuesDiffer(va, vb, 0.01)) {
+    if (!isNonDeterministicTelemetry(a, b, k) && valuesDiffer(va, vb, tolerance)) {
       diffs.push(`metric.${k} (${labelA}=${formatDiffValue(va)}, ${labelB}=${formatDiffValue(vb)})`);
     }
   }
@@ -361,6 +365,7 @@ export function describeInteractiveSnapshotDiff(
   labelB = "input",
   includeBaselineFields = false,
   projectionTolerance = PROJECTION_TOLERANCE,
+  metricTolerance = 0,
 ): string[] {
   const diffs: string[] = [];
   if (includeBaselineFields && a.seed !== b.seed) {
@@ -373,7 +378,7 @@ export function describeInteractiveSnapshotDiff(
     diffs.push(`sceneId (${labelA}=${a.sceneId}, ${labelB}=${b.sceneId})`);
   }
   diffs.push(...describeObjectsDiff(a, b, labelA, labelB, projectionTolerance));
-  diffs.push(...describeMetricsDiff(a, b, undefined, labelA, labelB));
+  diffs.push(...describeMetricsDiff(a, b, undefined, labelA, labelB, metricTolerance));
   if (
     includeBaselineFields &&
     (a.recentEvents.length !== b.recentEvents.length ||
@@ -393,7 +398,8 @@ function interactiveSnapshotsDiffer(a: GameSnapshot, b: GameSnapshot, projection
     const { audioUnlocked, audioContextState, audioCueCount, audioMuted, ...metrics } = s.metrics;
     return { ...s, metrics };
   };
-  return describeInteractiveSnapshotDiff(gameplay(a), gameplay(b), "ctrl", "input", false, projectionTolerance).length > 0;
+  // Preserve the response noise floor. Same-tick baselines and restarts use exact metrics.
+  return describeInteractiveSnapshotDiff(gameplay(a), gameplay(b), "ctrl", "input", false, projectionTolerance, 0.01).length > 0;
 }
 
 export const GENERIC_IDLE_REPLAY_BUDGET_MS = 4500;
@@ -1328,6 +1334,13 @@ export function finalizeGatedEvidence(params: {
       }
     }
   }
+  for (const run of qualityRuns) {
+    const failure = run.runtime.replayFailure;
+    if (failure) assertions.push({
+      id: "quality_action_replayed", viewportId: run.viewport, name: failure.action,
+      mandatory: true, passed: false, message: failure.error,
+    });
+  }
   const gameplayFailures = assertions.filter(a => a.mandatory && !a.passed);
   const interrupted = new Set(gameplayFailures.filter(a => a.id === "playtest_navigation").map(a => a.viewportId));
   for (const run of qualityRuns) {
@@ -1441,6 +1454,9 @@ export function finalizeGatedEvidence(params: {
       : hasVisualReviewFrames
         ? "pending_visual_review"
         : "not_captured";
+  if (isVisualReviewV2 && effectiveVisualDeliveryStatusV2 === "pending_visual_review") {
+    qualityAssessment.rejectionReasons.push(pendingVisualReviewReason);
+  }
   if (isVisualReviewV2 && visualAssessment) {
     // Under visual-review-v2, never allow a legacy proxy "ship" verdict or proxy scores
     // to masquerade as formal visual delivery.

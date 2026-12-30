@@ -47,6 +47,22 @@ it("refuses to count one tap as a simultaneous drag and second contact", () => {
   expect(() => checkCapabilities({ ...multi, action: { ...drag, second: { x: 0.8, y: 0.5 } } })).not.toThrow();
 });
 
+it("plans an independently bound secondary drag with the same duration and motion requirement", () => {
+  const second = { control: "stick", x: 0.2, y: 0.6 };
+  const action = { control: "boost", x: 0.8, y: 0.6, second, secondTo: { x: 0.3, y: 0.5 } };
+  const multi: ProbeInput = {
+    ...input, action, declarations: { ...input.declarations, inputCapabilities: [
+      { devices: ["touch"], touchPoints: 2, gestures: ["tap", "drag", "hold"] },
+    ] },
+  };
+  expect(probePlan(multi).strokes).toEqual([{
+    primary: { control: "boost", from: { x: 0.8, y: 0.6 } },
+    second: { control: "stick", from: { x: 0.2, y: 0.6 }, to: action.secondTo }, ms: 160,
+  }]);
+  expect(() => checkCapabilities(multi)).not.toThrow();
+  expect(() => checkCapabilities({ ...multi, action: { ...action, secondTo: second } })).toThrow(Unverifiable);
+});
+
 it("subtracts no-input animation and ignores subthreshold pixel noise", () => {
   function frame(value: number) {
     const pixels = new Uint8Array(12 * 12 * 3).fill(value);
