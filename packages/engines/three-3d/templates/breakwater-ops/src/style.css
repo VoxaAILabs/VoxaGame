@@ -111,14 +111,21 @@ p{font-size:14px;color:#b9cfdd;margin-bottom:28px}
 
 #three-root canvas.mobile-scene{width:100%!important;height:100%!important}
 
-@media(orientation:landscape){
+@media(orientation:landscape) and (max-width:900px), (orientation:landscape) and (pointer:coarse){
  #game-shell{
   --bay-left:max(env(safe-area-inset-left,0px),var(--pm-safe-area-inset-left,0px));
   --bay-right:max(env(safe-area-inset-right,0px),var(--pm-safe-area-inset-right,0px));
   --bay-bottom:max(env(safe-area-inset-bottom,0px),var(--pm-safe-area-inset-bottom,0px));
  }
- /* Inset the pad separately so the canvas reticle stays on the camera axis. */
- #operation>div:has(>#stick){position:absolute;inset:0 var(--bay-right) var(--bay-bottom) var(--bay-left)}
+ /* The corner panels and projected player tags share a canvas. Keep the
+    3D scene and that canvas in the same safe rectangle during team play. */
+ #game-shell:has(>#bay-cover[hidden]~#operation.team){
+  border:solid transparent;
+  border-width:0 var(--bay-right) var(--bay-bottom) var(--bay-left)
+ }
+ /* Keep the controls and pause overlay anchored to the viewport. */
+ #operation.team #quick,#operation.team #result{position:fixed}
+ #operation>div:has(>#stick){position:fixed;inset:0 var(--bay-right) var(--bay-bottom) var(--bay-left)}
 }
 
 @media(orientation:portrait){
