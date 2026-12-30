@@ -1,3 +1,4 @@
+import type { StageDirectEditBridge } from "@pressmake/game-sdk";
 import { capacity, parcels } from "./breaker";
 import type { Pool } from "./sea";
 import type { Ocean } from "./sea";
@@ -325,7 +326,7 @@ export class Spindrift {
     }
   }
 }
-export class Sound {
+export class Sound implements StageDirectEditBridge.RecordingAudioSource {
   context?: AudioContext;
   master?: GainNode;
   brook?: StereoPannerNode;
@@ -339,6 +340,18 @@ export class Sound {
   previousBrake = false;
   peak = 0;
   delta = 0;
+  private readonly recordingEvents = new EventTarget();
+  isMuted() {
+    return this.muted;
+  }
+  getRecordingTapNode() {
+    // The analyser sits between the mute gain and the speakers.
+    return !this.muted && this.context?.state === "running" ? this.analyser ?? null : null;
+  }
+  onRecordingTapInvalidated(listener: () => void) {
+    this.recordingEvents.addEventListener("invalidate", listener, { once: true });
+    return () => this.recordingEvents.removeEventListener("invalidate", listener);
+  }
   reset() {
     this.cues = 0;
     this.gear = 1;
@@ -451,7 +464,10 @@ export class Sound {
   mute(flag: boolean) {
     this.muted = flag;
     if (!flag) this.enable();
-    else if (this.context?.state === "running") void this.context.suspend();
+    else {
+      this.recordingEvents.dispatchEvent(new Event("invalidate"));
+      if (this.context?.state === "running") void this.context.suspend();
+    }
     const c = this.context;
     if (c) this.master?.gain.setTargetAtTime(flag ? 0 : 0.73, c.currentTime, 0.026);
   }
@@ -510,6 +526,8 @@ export class Sound {
       );
   }
   close() {
+    this.muted = true;
+    this.recordingEvents.dispatchEvent(new Event("invalidate"));
     void this.context?.close();
   }
 }

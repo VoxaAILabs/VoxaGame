@@ -99,13 +99,9 @@ export class GateAudio {
 
   close(): void {
     this.suspendAll();
-    try {
-      if (this.rawCtx && this.rawCtx.state !== "closed") {
-        void this.rawCtx.close().catch(() => {});
-      }
-    } catch {
-      // ignore
-    }
+    // The owning director invalidates its recording tap before closing the context.
+    // A director supplied by the caller owns its own lifetime.
+    if (this.rawCtx) void this.director.dispose();
     this.rawCtx = null;
     this.poolsRegistered = false;
   }

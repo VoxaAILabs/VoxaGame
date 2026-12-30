@@ -1,6 +1,7 @@
 import {
   createStageDirectEditBridge,
   pickStageObjectsAt,
+  type StageDirectEditBridge,
   type StageDirectEditObject,
   type StageEditablePropValue,
 } from "@pressmake/game-sdk";
@@ -32,6 +33,7 @@ export interface BridgeControllerDeps {
   setSelectedObjectId: (objectId: string | null) => void;
   clearInputs: () => void;
   suspendAudio: () => void;
+  recordingAudio?: StageDirectEditBridge.RecordingAudioSource;
   restartRun: (seed?: number, autoPlay?: boolean) => void;
 }
 
@@ -126,7 +128,14 @@ export function initDormantPreviewBridge(deps: BridgeControllerDeps): () => void
     ...(deps.isReady ? { isReady: deps.isReady } : {}),
     clearInputs: deps.clearInputs,
     suspendAudio: deps.suspendAudio,
+    ...(deps.recordingAudio ? { recordingAudio: deps.recordingAudio } : {}),
   });
+
+  // Only the SDK's authenticated mount can negotiate and own a recording port.
+  if (deps.recordingAudio) {
+    bridge.mountPreviewBridge();
+    return () => bridge.dispose();
+  }
 
   const stopPort = () => {
     if (readyTimer !== undefined) { window.clearTimeout(readyTimer); readyTimer = undefined; }

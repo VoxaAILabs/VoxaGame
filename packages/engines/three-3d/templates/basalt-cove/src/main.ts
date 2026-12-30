@@ -45,7 +45,9 @@ async function boot() {
   subscribeLocaleChange(localize, events.signal);
   let ready = false;
   const tuning = { ...config.values };
+  const audio = new Sound();
   const bridge = createStageDirectEditBridge({
+    recordingAudio: audio,
     getObjects: () => ready ? [{
       objectId: "truck", kind: "vehicle", label: "Cairn-76",
       worldPos: { x: d.car.p.x, y: d.car.p.y, z: d.car.p.z },
@@ -124,7 +126,6 @@ async function boot() {
   bindFacies(active.facies);
   let pending: CoastResources | undefined;
   let race = new Run();
-  const audio = new Sound();
 
   const camera = new T.PerspectiveCamera(48, 1, 0.16, 5400);
   camera.layers.enable(1);
