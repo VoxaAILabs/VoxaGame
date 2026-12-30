@@ -194,7 +194,30 @@ async function boot(root: HTMLElement) {
         hasAudio: true,
         initialMuted: true,
         onMuteChange: muted => game.setMuted(muted),
-        onUnlockInGesture: () => ctx.unlockAudio()?.state === "running",
+        async onUnlockInGesture() {
+          const canPlay = () => !!play && !play.disposed && !play.paused
+            && game.phase !== "paused" && !game.isMuted();
+          if (!canPlay()) return false;
+          let timeout: number | undefined;
+          try {
+            // Start on the gesture stack. The starter returns the context while
+            // its resume is still pending, and browsers can defer it indefinitely.
+            const audio = ctx.unlockAudio();
+            if (!audio || audio.state === "closed") return false;
+            if (audio.state !== "running") {
+              const resumed = await Promise.race([
+                audio.resume().then(() => true),
+                new Promise<boolean>(resolve => { timeout = window.setTimeout(() => resolve(false), 1000); }),
+              ]);
+              if (!resumed) return false;
+            }
+            return canPlay() && audio.state === "running";
+          } catch {
+            return false;
+          } finally {
+            if (timeout !== undefined) window.clearTimeout(timeout);
+          }
+        },
       },
       hooks: {
         onStart: mode => {
