@@ -93,6 +93,14 @@ it("targets a real actionable start after settings and waits through a delayed t
   } finally { await browser.close(); }
 });
 
+// Keep the adapter's scaffold and build, but own the scene and its input contract here.
+async function writeThreeRunnerEntry(workspace: string, scenario: "marker" | "audio-relock") {
+  const source = await readFile(new URL("./fixtures/three-runner-main.ts.txt", import.meta.url), "utf8");
+  const parts = source.split("__RELOCK_AUDIO__");
+  expect(parts.length - 1, "three-runner-main.ts.txt __RELOCK_AUDIO__ occurrences").toBe(1);
+  await writeFile(path.join(workspace, "src/main.ts"), parts.join(String(scenario === "audio-relock")), "utf8");
+}
+
 it("returns both viewport manifests for the same self-managed scene, matching real clean action frames", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "pm-dual-viewport-"));
   try {
@@ -101,22 +109,7 @@ it("returns both viewport manifests for the same self-managed scene, matching re
     const engine = new Three3DEngineAdapter();
     const workspace = path.join(root, "blank");
     await engine.scaffold(workspace, "blank", "Focus");
-    // A pristine blank deliberately has nothing to draw. Exercise a real authored scene.
-    const entry = path.join(workspace, "src/main.ts");
-    await writeFile(entry, 'import * as THREE from "three";\n' + (await readFile(entry, "utf8"))
-      .replace("event.preventDefault();", 'event.preventDefault(); game.context.triggerAudioEvent("action");')
-      .replace("onInit(_ctx) {", `starterAudio: true,
-      onInit(ctx) {
-        ctx.scene.background = new THREE.Color(0x334455);
-        const mark = new THREE.Mesh(new THREE.BoxGeometry(1.4, 1.4, 1.4),
-          new THREE.MeshBasicMaterial({ color: 0xff9955 }));
-        mark.position.x = -0.55;
-        ctx.scene.add(mark);
-        ctx.setFocalObject(mark);
-      },
-      onFrame(ctx) {
-        const mark = ctx.scene.children[0]!;
-        mark.position.x = actionCount ? 0.55 : -0.55;`));
+    await writeThreeRunnerEntry(workspace, "marker");
     const artifact = await engine.build(workspace, path.join(root, "out"), { timeoutMs: 30000 });
     const evidence = await new PlaywrightPlaytestRunner().run({
       artifact,
@@ -873,85 +866,7 @@ it("item354 verifies pre-restart gesture audio after clean relock in a real 3D C
     const threeEngine = new Three3DEngineAdapter();
     const threeWorkspace = path.join(root, "three-locked");
     await threeEngine.scaffold(threeWorkspace, "blank", "Storm3D");
-    const threeMainPath = path.join(threeWorkspace, "src/main.ts");
-    const origThreeMain = await readFile(threeMainPath, "utf8");
-    const patchedThreeMain = 'import * as THREE from "three";\n' + origThreeMain
-      .replace(
-        "  let actionCount = 0;",
-        `  let actionCount = 0;
-  let soundStarted = false;
-  let audioUnlocked = false;
-  let audioContextState = "locked";
-  let audioMuted = true;
-  let audioCueCount = 0;
-  let audioOutputPeak = 0;
-  let ac: AudioContext | null = null;
-  let gainNode: GainNode | null = null;
-  function unlockCustomAudio() {
-    if (soundStarted) return;
-    soundStarted = true;
-    const Ctor = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    if (!ac) {
-      ac = new Ctor();
-      gainNode = ac.createGain();
-      gainNode.gain.value = 0.3;
-      const osc = ac.createOscillator();
-      osc.frequency.value = 280;
-      osc.connect(gainNode);
-      gainNode.connect(ac.destination);
-      osc.start();
-    } else if (gainNode) {
-      gainNode.gain.value = 0.3;
-    }
-    if (ac.state === "suspended") void ac.resume();
-    audioUnlocked = true;
-    audioContextState = "running";
-    audioMuted = false;
-    audioCueCount += 1;
-    audioOutputPeak = 0.3;
-  }`,
-      )
-      .replace(
-        "onInit(_ctx) {",
-        `onInit(ctx) {
-        ctx.scene.background = new THREE.Color(0x1f3552);
-        const mark = new THREE.Mesh(new THREE.BoxGeometry(1.4, 1.4, 1.4),
-          new THREE.MeshBasicMaterial({ color: 0xff8833 }));
-        mark.position.x = -0.55;
-        ctx.scene.add(mark);
-        ctx.setFocalObject(mark);
-      },
-      onFrame(ctx) {
-        const mark = ctx.scene.children[0]!;
-        mark.position.x = soundStarted ? 0.55 : -0.55;`,
-      )
-      .replace(
-        "onReset() { actionCount = 0; },",
-        `onReset() {
-        actionCount = 0;
-        soundStarted = false;
-        audioCueCount = 0;
-        audioUnlocked = false;
-        audioContextState = "locked";
-        audioMuted = true;
-        audioOutputPeak = 0;
-        if (gainNode) gainNode.gain.value = 0;
-        if (ac && ac.state === "running") void ac.suspend();
-      },`,
-      )
-      .replace(
-        "getState() { return { metrics: { actionCount } }; },",
-        "getState() { return { metrics: { actionCount, soundStarted, audioUnlocked, audioContextState, audioMuted, audioCueCount, audioOutputPeak } }; },",
-      )
-      .replace(
-        'if (event.code !== "Space" || event.repeat || event.defaultPrevented || game.phase !== "playing") return;',
-        'if (event.code !== "KeyM" || event.repeat || event.defaultPrevented || game.phase !== "playing") return;',
-      )
-      .replace(
-        'if (game.phase === "playing") game.context.setStatusText(String(++actionCount));',
-        'if (game.phase === "playing") { unlockCustomAudio(); game.context.setStatusText(String(++actionCount)); }',
-      );
-    await writeFile(threeMainPath, patchedThreeMain, "utf8");
+    await writeThreeRunnerEntry(threeWorkspace, "audio-relock");
     const threeArtifact = await threeEngine.build(threeWorkspace, path.join(root, "three-out"), { timeoutMs: 30_000 });
     const threeProfile: PlaytestProfile = {
       ...threeEngine.playtestProfile({ skeletonId: "blank", archetypeId: "generic-interactive" }),
