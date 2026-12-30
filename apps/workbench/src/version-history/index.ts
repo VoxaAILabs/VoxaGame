@@ -8,6 +8,7 @@ import {
   type HistoryGeneration, type ReviewedInverse, type TurnChanges, type TurnChangesBridge, type TurnRestore,
 } from "./turn-changes.js";
 import { revisionCheckLabel, revisionTitle } from "./presentation.js";
+import { filterRevisions, REVISION_SEARCH_THRESHOLD } from "./revision-filter.js";
 import { describeRestoreConflict, renderChangeList } from "./turn-review.js";
 
 export interface RectLike {
@@ -249,6 +250,61 @@ export function createVersionHistoryController(
   const getRefreshButton = () => getQuickActionsEl()?.querySelector<HTMLButtonElement>('[data-ver-action="refresh-versions"]');
   const getDividerEl = () => deps.verPopover.querySelector<HTMLElement>("#ver-pop-divider");
   const getListLabelEl = () => deps.verPopover.querySelector<HTMLElement>("#ver-pop-list-label");
+  const searchBar = deps.verPopover.querySelector<HTMLElement>("#ver-search");
+  const search = deps.verPopover.querySelector<HTMLInputElement>("#ver-search-input");
+  let rows: { revision: number; displayTitle: string; row: HTMLElement }[] = [];
+  let query = "";
+  let composing = false;
+
+  function resetSearch(): void {
+    composing = false;
+    query = "";
+    if (search) search.value = "";
+  }
+
+  // Reuse the controls bound to the real revisions. Detached rows are neither
+  // keyboard targets nor eligible for runGuardedAction.
+  function showMatches(): void {
+    const matches = filterRevisions(rows, query);
+    if (matches.length) {
+      deps.verList.replaceChildren(...matches.map(match => match.row));
+      return;
+    }
+    const empty = document.createElement("div");
+    empty.className = "pm-ver-search-empty";
+    const message = document.createElement("span");
+    message.setAttribute("role", "status");
+    message.textContent = deps.t("ver.pop.searchEmpty");
+    const clear = document.createElement("button");
+    clear.type = "button";
+    clear.dataset.verAction = "clear-search";
+    clear.textContent = deps.t("ver.pop.searchClear");
+    clear.addEventListener("click", () => {
+      resetSearch();
+      showMatches();
+      search?.focus();
+    });
+    empty.append(message, clear);
+    deps.verList.replaceChildren(empty);
+  }
+
+  function updateSearch(event: Event): void {
+    if (composing || ("isComposing" in event && event.isComposing)) return;
+    const input = visibleSearch();
+    if (!isOpen() || !input || query === input.value) return;
+    query = input.value;
+    showMatches();
+    if (deps.verList.parentElement) deps.verList.parentElement.scrollTop = 0;
+  }
+
+  function startComposition(): void {
+    composing = true;
+  }
+
+  function endComposition(event: CompositionEvent): void {
+    composing = false;
+    updateSearch(event);
+  }
 
   function syncPill(): void {
     const snap = deps.getSnapshot();
@@ -428,6 +484,10 @@ export function createVersionHistoryController(
   }
 
   function renderPopover(): void {
+    if (isOpen() && openedSessionId !== deps.getSnapshot()?.projectSessionId) {
+      closePopover();
+      return;
+    }
     const focused = document.activeElement as HTMLElement | null;
     const action = focused?.dataset.verAction;
     const targetRev = focused?.dataset.targetRev;
@@ -436,7 +496,7 @@ export function createVersionHistoryController(
     if (isOpen() && restoreFocus) {
       const buttons = actionButtons();
       const replacement = buttons.find((button) => button.dataset.verAction === action && button.dataset.targetRev === targetRev);
-      (replacement ?? buttons[0] ?? deps.verPopover).focus({ preventScroll: true });
+      (replacement ?? visibleSearch() ?? buttons[0] ?? deps.verPopover).focus({ preventScroll: true });
     }
   }
 
@@ -583,6 +643,14 @@ export function createVersionHistoryController(
 
     deps.rollbackLatencyBadge.textContent = deps.getLastRollbackBadge();
     deps.verList.replaceChildren();
+    rows = [];
+    const searchable = (snap?.revisions.length ?? 0) >= REVISION_SEARCH_THRESHOLD;
+    if (!searchable) resetSearch();
+    if (searchBar && search) {
+      searchBar.hidden = !searchable || !!selection;
+      search.placeholder = t("ver.pop.searchPlaceholder");
+      search.setAttribute("aria-label", search.placeholder);
+    }
 
     const titleEl = getHeaderTitleEl();
     const subEl = getHeaderSubEl();
@@ -753,7 +821,7 @@ export function createVersionHistoryController(
     }
 
     if (dividerEl) dividerEl.classList.remove("hidden");
-    if (listLabelEl) listLabelEl.classList.remove("hidden");
+    if (listLabelEl) listLabelEl.classList.toggle("hidden", !!visibleSearch());
 
     const sorted = [...snap.revisions].sort((a, b) => b.revision - a.revision);
     for (const rev of sorted) {
@@ -778,7 +846,9 @@ export function createVersionHistoryController(
       const titleLine = document.createElement("div");
       titleLine.className = "pm-ver-row-title-line";
       const strong = document.createElement("strong");
-      strong.textContent = `v${rev.revision} · ${revisionTitle(rev, deps.getLocale())}`;
+      const displayTitle = revisionTitle(rev, deps.getLocale());
+      strong.textContent = `v${rev.revision} · ${displayTitle}`;
+      rows.push({ revision: rev.revision, displayTitle, row });
       strong.title = strong.textContent;
       titleLine.appendChild(strong);
 
@@ -819,7 +889,6 @@ export function createVersionHistoryController(
 
       if (recovery) {
         row.appendChild(main);
-        deps.verList.appendChild(row);
         continue;
       }
 
@@ -874,8 +943,12 @@ export function createVersionHistoryController(
       }
 
       row.append(main, actions);
-      deps.verList.appendChild(row);
     }
+    showMatches();
+  }
+
+  function visibleSearch(): HTMLInputElement | null {
+    return searchBar && !searchBar.hidden ? search : null;
   }
 
   function isOpen(): boolean {
@@ -891,6 +964,7 @@ export function createVersionHistoryController(
   function openPopover(): void {
     const snap = deps.getSnapshot();
     if (deps.verBtn.disabled || deps.isProjectSwitching() || !snap) return;
+    if (!isOpen() || openedSessionId !== snap.projectSessionId) resetSearch();
     openedSessionId = snap.projectSessionId;
     deps.onCloseSiblingPopovers?.();
     renderPopover();
@@ -899,7 +973,7 @@ export function createVersionHistoryController(
     deps.verBtn.setAttribute("aria-expanded", "true");
     positionPopover();
     if (document.activeElement === deps.verBtn) {
-      (actionButtons()[0] ?? deps.verPopover).focus({ preventScroll: true });
+      (getRefreshButton() ?? visibleSearch() ?? actionButtons()[0] ?? deps.verPopover).focus({ preventScroll: true });
     }
     document.addEventListener("click", dismissOutside, true);
     document.addEventListener("focusin", dismissOutside);
@@ -912,6 +986,8 @@ export function createVersionHistoryController(
     popoverGeneration++;
     recovery = null;
     selection = null;
+    resetSearch();
+    rows = [];
     history.ingest(null);
     const wasOpen = isOpen();
     const focusedInside = wasOpen && deps.verPopover.contains(document.activeElement);
@@ -939,6 +1015,9 @@ export function createVersionHistoryController(
 
   function dispose(): void {
     closePopover();
+    search?.removeEventListener("compositionstart", startComposition);
+    search?.removeEventListener("compositionend", endComposition);
+    search?.removeEventListener("input", updateSearch);
     deps.verPopover.removeEventListener("keydown", navigateActions);
     deps.verBtn.removeEventListener("keydown", navigateActions);
   }
@@ -948,19 +1027,20 @@ export function createVersionHistoryController(
     if (target && !deps.verPopover.contains(target) && !deps.verBtn.contains(target)) closePopover();
   }
 
-  function actionButtons(): HTMLButtonElement[] {
-    return [...deps.verPopover.querySelectorAll<HTMLButtonElement>("button[data-ver-action]:not(:disabled)")];
+  function actionButtons(root = deps.verPopover): HTMLButtonElement[] {
+    return [...root.querySelectorAll<HTMLButtonElement>("button[data-ver-action]:not(:disabled)")];
   }
 
   function navigateActions(event: KeyboardEvent): void {
-    if (event.isComposing || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey ||
+    if (composing || event.isComposing || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey ||
         (event.key !== "ArrowUp" && event.key !== "ArrowDown")) return;
     event.preventDefault();
     if (!isOpen()) {
       openPopover();
       return;
     }
-    const choices = actionButtons();
+    // Keep arrow navigation in the results, away from the quick rollback above the field.
+    const choices = actionButtons(visibleSearch() && !recovery ? deps.verList : deps.verPopover);
     if (!choices.length) return;
     const activeIndex = choices.indexOf(document.activeElement as HTMLButtonElement);
     const next = event.key === "ArrowDown"
@@ -969,6 +1049,9 @@ export function createVersionHistoryController(
     choices[next]?.focus();
   }
 
+  search?.addEventListener("compositionstart", startComposition);
+  search?.addEventListener("compositionend", endComposition);
+  search?.addEventListener("input", updateSearch);
   deps.verPopover.addEventListener("keydown", navigateActions);
   deps.verBtn.addEventListener("keydown", navigateActions);
 
