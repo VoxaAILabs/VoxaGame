@@ -1,4 +1,6 @@
+import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,7 +9,13 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from "vitest";
 import { chromium, chromiumPlatformArgs, resolveChromiumBinary } from "./browser.js";
 import { startSealedArtifactServer, type SealedArtifactServer } from "./server.js";
 
-const parent = "http://127.0.0.1:30118";
+// A route.fulfill parent can lack a loopback address space. Chromium then
+// blocks the real iframe with ERR_BLOCKED_BY_LOCAL_NETWORK_ACCESS_CHECKS.
+const host = createServer((_req, res) => {
+  res.writeHead(200, { "content-type": "text/html" });
+  res.end('<body style="margin:0"><iframe style="border:0;width:100vw;height:100vh" sandbox="allow-scripts allow-same-origin"></iframe>');
+});
+let parent: string;
 const atlas = "/assets/atlas.glb.u8z";
 const template = fileURLToPath(new URL("../../engines/three-3d/templates/basalt-cove/", import.meta.url));
 // Allow for software rendering on CI without changing the measured WebGPU limits.
@@ -41,6 +49,10 @@ beforeAll(async () => {
   const { Three3DEngineAdapter } = await import(new URL("../../engines/three-3d/dist/index.js", import.meta.url).href);
   out = await mkdtemp(path.join(tmpdir(), "basalt-desktop-"));
   const artifact = await new Three3DEngineAdapter().build(template, out, { timeoutMs: 90_000 });
+  await once(host.listen(0, "127.0.0.1"), "listening");
+  const address = host.address();
+  if (!address || typeof address === "string") throw new Error("Failed to bind Basalt parent");
+  parent = `http://127.0.0.1:${address.port}`;
   server = await startSealedArtifactServer(artifact, {
     mode: "desktop-preview", frameAncestorsOrigin: parent, bridgeNonce: "basalt-desktop-test",
   });
@@ -71,9 +83,6 @@ beforeEach(async () => {
     if (m.type() === "error" || /validation error/i.test(m.text())) errors.push(m.text());
   });
   page.on("request", r => requests.push(new URL(r.url()).pathname));
-  await page.route(parent + "/", route => route.fulfill({
-    contentType: "text/html", body: '<body style="margin:0"><iframe style="border:0;width:100vw;height:100vh" sandbox="allow-scripts allow-same-origin"></iframe>',
-  }));
 });
 
 afterEach(async () => {
@@ -83,18 +92,24 @@ afterEach(async () => {
 afterAll(async () => {
   await browser?.close();
   await server?.close();
+  if (host.listening) await host[Symbol.asyncDispose]();
   if (out) await rm(out, { recursive: true, force: true });
 });
 
 async function open(width: number, query = "pm_bridge=1") {
   await page.setViewportSize({ width, height: width * 9 / 16 });
   await page.goto(parent);
-  const url = server.baseUrl + "/?seed=42&scene=main&" + query;
-  const loaded = page.waitForEvent("framenavigated", f => f.url() === url);
-  await page.locator("iframe").evaluate((el, src) => { (el as HTMLIFrameElement).src = src; }, url);
-  const frame = await loaded;
+  const frame = page.mainFrame().childFrames()[0];
+  if (!frame) throw new Error("Missing Basalt iframe");
+  const url = new URL(server.baseUrl + "/?seed=42&scene=main&" + query);
+  const deadline = Date.now() + 90_000;
+  await Promise.all([
+    frame.waitForURL(next => next.origin === url.origin && next.pathname === url.pathname && next.search === url.search,
+      { waitUntil: "commit", timeout: 90_000 }),
+    page.locator("iframe").evaluate((el, src) => { (el as HTMLIFrameElement).src = src; }, url.href),
+  ]);
   await frame.waitForFunction(() => (window as unknown as Game).__PRESSMAKE__?.isReady(), null, {
-    timeout: hardware ? 20_000 : 90_000,
+    timeout: hardware ? 20_000 : Math.max(1, deadline - Date.now()),
   });
   await page.locator("iframe").focus();
   return frame;

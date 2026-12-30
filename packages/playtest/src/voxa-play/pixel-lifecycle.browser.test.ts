@@ -94,11 +94,16 @@ async function visit(
   }
 }
 
-async function teardown(page: Page, game: Mount) {
+async function teardown(page: Page, game: Mount, readTick?: () => Promise<number>) {
+  // Drain frames queued by runFor before starting the TEARDOWN deadline.
+  // A compositor readback leaves the virtual clock and pending requests alone.
+  await page.screenshot({ timeout: 30_000 });
   await game.receive("DISPOSED", await game.send("TEARDOWN", {}));
+  const disposedTick = await readTick?.();
   expect(await game.child.locator("#phaser-root canvas").count()).toBe(0);
   expect(await game.child.evaluate(() => "__PRESSMAKE__" in window)).toBe(false);
   await page.clock.runFor(64);
+  return disposedTick;
 }
 
 it("ignores trusted HUD restarts after PAUSED and DISPOSED and replays without RESUME", async () => {
@@ -113,9 +118,11 @@ it("ignores trusted HUD restarts after PAUSED and DISPOSED and replays without R
     });
     const restart = game.child.locator("#btn-hud-restart");
     await page.clock.runFor(336);
+    // receive() can advance a virtual frame while waiting for a port reply.
+    // Measure each freeze from its acknowledgement, before any further input.
+    await game.receive("PAUSED", await game.send("PAUSE", {}));
     const paused = await snapshot(game.child);
     expect(paused.tick).toBeGreaterThan(0);
-    await game.receive("PAUSED", await game.send("PAUSE", {}));
     await restart.click({ force: true });
     await page.keyboard.press("r");
     await page.clock.runFor(128);
@@ -129,11 +136,13 @@ it("ignores trusted HUD restarts after PAUSED and DISPOSED and replays without R
     const moved = await snapshot(game.child);
     expect(moved.tick).toBeGreaterThan(replay.tick);
     expect(moved.metrics.playerX).toBeGreaterThan(90);
-    await teardown(page, game);
+    const disposedTick = await teardown(page, game, () => retained.evaluate(read => read().tick));
+    expect(disposedTick).toBeGreaterThanOrEqual(moved.tick);
+    expect(await retained.evaluate(read => read())).toEqual({ clicks: 1, tick: disposedTick });
     await restart.click({ force: true });
     await page.keyboard.press("r");
     await page.clock.runFor(128);
-    expect(await retained.evaluate(read => read())).toEqual({ clicks: 2, tick: moved.tick });
+    expect(await retained.evaluate(read => read())).toEqual({ clicks: 2, tick: disposedTick });
     console.log("HUD and replay", { paused: paused.tick, replay: replay.tick, moved: moved.tick, x: moved.metrics.playerX });
     await retained.dispose();
   });
