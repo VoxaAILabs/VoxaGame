@@ -55,7 +55,7 @@ async function fixture() {
     try { return journal.getJobByOperationId(targetProjectId, kind, operationId); }
     finally { journal.close(); }
   };
-  return { root, openRuntime, job };
+  return { root, openRuntime, job, secretStore };
 }
 
 afterEach(async () => {
@@ -436,6 +436,8 @@ it("keeps slow Voxa 3D generation running in host background across bounded wait
   });
   expect(textTo3dCalls).toBe(1);
 
+  // A direct text submission has no reference dependency to revoke.
+  runtime.bindCreatorMediaPolicy(projectId, creatorMediaPolicy("No reference images"));
   releaseReady();
   await gate;
   const collected = await runtime.resumeMediaOperation(projectId, "model3d", operationId, signal, {
@@ -670,6 +672,218 @@ it("pins private reference bytes to a chosen image provider before creating any 
   expect(job("image", "rejected")?.status).toBe("failed");
   await expect(operation("plain", { referenceImages: [] })).resolves.toMatchObject({ outcome: "completed" });
   expect(fetchImpl.mock.calls[2]![0]).toBe("http://127.0.0.1:9455/v1/images/generations");
+});
+
+const privatePng = encodePngRgba({ width: 2, height: 2, rgba: new Uint8Array(16).fill(47) }).toString("base64");
+const privateImage = {
+  projectId, caller: "agent" as const, providerId: "openai", prompt: "private sprite",
+  idempotencyKey: "private-image", referenceImages: [{ dataBase64: privatePng }],
+  collectionOptions: { outputPath: "assets/sprite.png" },
+};
+const imageResponse = () => Response.json({ data: [{ b64_json: privatePng }] });
+
+it.each(["No reference images", "No external images"])(
+  "settles queued images under %s and only sends private bytes on explicit retry", async (restriction) => {
+    const { openRuntime, job } = await fixture();
+    const gate = Promise.withResolvers<void>();
+    const fetchImpl = vi.fn<typeof fetch>(async () => {
+      await gate.promise;
+      return imageResponse();
+    });
+    const runtime = openRuntime(fetchImpl);
+    const submit = (request: Parameters<typeof runtime.generateImageOperation>[0]) =>
+      runtime.generateImageOperation(request, signal, { waitBudgetMs: 0 });
+    const receipt = () => job("image", privateImage.idempotencyKey);
+    const posts = () => fetchImpl.mock.calls.map(([, init]) => JSON.parse(String(init?.body)));
+    try {
+      for (const id of ["first", "second"]) {
+        await submit({ projectId: "busy", providerId: "openai", idempotencyKey: id, prompt: id });
+      }
+      await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(2));
+      expect(await submit(privateImage)).toMatchObject({ outcome: "pending" });
+      const control = { ...privateImage, referenceImages: [{
+        dataBase64: encodePngRgba({ width: 2, height: 2, rgba: new Uint8Array(16).fill(91) }).toString("base64"),
+      }] };
+      const controls = [
+        { ...control, projectId: "sibling", prompt: "sibling" },
+        { ...control, caller: "workbench" as const, idempotencyKey: "manual", prompt: "manual" },
+        ...(restriction === "No reference images"
+          ? [{ ...privateImage, idempotencyKey: "text", prompt: "text", referenceImages: [] }]
+          : []),
+      ];
+      for (const request of controls) await submit(request);
+      // Let zero-wait timers reach the saturated account queue.
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(receipt()).toMatchObject({ status: "queued", version: 1, ownerPid: process.pid });
+      runtime.bindCreatorMediaPolicy(projectId, creatorMediaPolicy(restriction));
+      gate.resolve();
+      for (const request of controls) {
+        await expect(runtime.resumeMediaOperation(request.projectId, "image", request.idempotencyKey, signal, {
+          caller: request.caller,
+        })).resolves.toMatchObject({ result: { outcome: "completed" } });
+      }
+      expect(posts().map(body => body.prompt).sort()).toEqual(["first", "second", ...controls.map(c => c.prompt)].sort());
+      expect(JSON.stringify(posts())).not.toContain(privatePng);
+      expect(receipt()).toMatchObject({ status: "failed", version: 2, confirmedNotExecuted: true, ownerPid: null });
+      runtime.bindCreatorMediaPolicy(projectId, creatorMediaPolicy("Allow reference images. Allow external images"));
+      await expect(runtime.resumeMediaOperation(projectId, "image", privateImage.idempotencyKey, signal))
+        .resolves.toMatchObject({ result: { outcome: "failed", retryable: true } });
+      expect(fetchImpl).toHaveBeenCalledTimes(2 + controls.length);
+      for (let i = 0; i < 2; i++) {
+        await expect(runtime.generateImageOperation(privateImage, signal)).resolves.toMatchObject({ outcome: "completed" });
+      }
+      expect(fetchImpl).toHaveBeenCalledTimes(3 + controls.length);
+      expect(fetchImpl.mock.calls.at(-1)?.[1]?.method).toBe("POST");
+      expect(posts().at(-1)).toMatchObject({
+        prompt: privateImage.prompt, images: [{ image_url: "data:image/png;base64," + privatePng }],
+      });
+      expect(receipt()).toMatchObject({ status: "completed", version: 5, ownerPid: null });
+    } finally {
+      gate.resolve();
+    }
+  },
+);
+
+it("settles both the original and retry zero-wait timer before either can dispatch", async () => {
+  const { openRuntime, job } = await fixture();
+  const fetchImpl = vi.fn<typeof fetch>(async () => imageResponse());
+  const runtime = openRuntime(fetchImpl);
+  for (const version of [1, 3]) {
+    await runtime.generateImageOperation(privateImage, signal, { waitBudgetMs: 0 });
+    expect(job("image", privateImage.idempotencyKey)).toMatchObject({ status: "queued", version });
+    runtime.bindCreatorMediaPolicy(projectId, creatorMediaPolicy("No reference images"));
+    runtime.bindCreatorMediaPolicy(projectId, creatorMediaPolicy("Allow reference images"));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(job("image", privateImage.idempotencyKey)).toMatchObject({
+      status: "failed", version: version + 1, confirmedNotExecuted: true, ownerPid: null,
+    });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  }
+});
+
+it.each(["reference", "image", "study"] as const)(
+  "rechecks the resolved %s grant after credential lookup, before claiming", async (source) => {
+    const { openRuntime, job, secretStore } = await fixture();
+    const fetchImpl = vi.fn<typeof fetch>(async () => imageResponse());
+    const runtime = openRuntime(fetchImpl);
+    const study = source === "study";
+    const outputPath = study ? "art-source/author-study/demo.png" : "assets/sprite.png";
+    if (study) runtime.bindCreatorMediaPolicy(projectId, creatorMediaPolicy("Allow image generation", { origin: "settings" }));
+    const getSecret = secretStore.getSecret.bind(secretStore);
+    vi.spyOn(secretStore, "getSecret").mockImplementationOnce(async id => {
+      runtime.bindCreatorMediaPolicy(projectId, study ? creatorMediaPolicy("") : {
+        version: 1, rules: [{ source, origin: "creator", effect: "deny", evidence: "Revoked",
+          provider: "openai", slot: "sprite" }],
+      });
+      return getSecret(id);
+    });
+    await expect(runtime.generateImageOperation({
+      ...privateImage, referenceImages: source === "reference" ? privateImage.referenceImages : [],
+      collectionOptions: { outputPath },
+    }, signal)).rejects.toThrow("CREATOR_MEDIA_RESTRICTED");
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(job("image", privateImage.idempotencyKey)).toMatchObject({
+      status: "failed", confirmedNotExecuted: true, ownerPid: null, version: 2,
+    });
+  },
+);
+
+it("rechecks the default image provider without a journal key", async () => {
+  const { openRuntime, secretStore } = await fixture();
+  const fetchImpl = vi.fn<typeof fetch>(async () => imageResponse());
+  const runtime = openRuntime(fetchImpl);
+  await runtime.saveSettings({ mediaDefaults: { image: { providerId: "openai", modelId: DEFAULT_OPENAI_UI_IMAGE_MODEL } } });
+  const getSecret = secretStore.getSecret.bind(secretStore);
+  vi.spyOn(secretStore, "getSecret").mockImplementationOnce(async id => {
+    runtime.bindCreatorMediaPolicy(projectId, { version: 1, rules: [{
+      source: "reference", origin: "creator", effect: "deny", provider: "openai", slot: "sprite", evidence: "No sprite references",
+    }] });
+    return getSecret(id);
+  });
+  const { projectId: project, prompt, referenceImages, collectionOptions } = privateImage;
+  await expect(runtime.generateImageOperation({ projectId: project, prompt, referenceImages, collectionOptions }, signal))
+    .rejects.toThrow("CREATOR_MEDIA_RESTRICTED");
+  expect(fetchImpl).not.toHaveBeenCalled();
+});
+
+it("does not settle a newer owner when cancelling a stale image timer", async () => {
+  const { root, openRuntime, job } = await fixture();
+  const fetchImpl = vi.fn<typeof fetch>(async () => imageResponse());
+  const runtime = openRuntime(fetchImpl);
+  await runtime.generateImageOperation(privateImage, signal, { waitBudgetMs: 0 });
+  const queued = job("image", privateImage.idempotencyKey)!;
+  const journal = new MediaJobJournal(path.join(root, "media-jobs.sqlite"));
+  try {
+    const next = journal.transitionQueuedToClaimed(queued.jobId, { expectedVersion: queued.version });
+    expect(next.claimed).toBe(true);
+    runtime.bindCreatorMediaPolicy(projectId, creatorMediaPolicy("No external images"));
+    await runtime.disposeAll();
+    expect(journal.getJob(queued.jobId)).toEqual(next.job);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  } finally {
+    journal.close();
+  }
+});
+
+it.each(["uploaded", "generated"])("revokes a queued %s 3D reference for its provider and slot", async source => {
+  const { openRuntime, job } = await fixture();
+  const fetchImpl = vi.fn<typeof fetch>(async () => { throw new Error("Unexpected model or image dispatch"); });
+  const runtime = openRuntime(fetchImpl);
+  const request = {
+    projectId, providerId: "voxa3d", prompt: "Wooden crate", idempotencyKey: "model-with-reference",
+    collectionOptions: { outputPath: "assets/crate.glb" },
+    ...(source === "uploaded" ? { referenceImage: { dataBase64: privatePng, mediaType: "image/png" as const } } : {}),
+  };
+  await expect(runtime.generateModel3d(request, signal, { waitBudgetMs: 0 })).resolves.toMatchObject({ outcome: "pending" });
+  expect(job("model3d", request.idempotencyKey)).toMatchObject({ status: "queued", version: 1 });
+  const rule = { source: "reference" as const, origin: "creator" as const,
+    provider: source === "uploaded" ? "voxa3d" : "openai", slot: "crate", evidence: "crate references" };
+  runtime.bindCreatorMediaPolicy(projectId, { version: 1, rules: [{ ...rule, effect: "deny" }] });
+  runtime.bindCreatorMediaPolicy(projectId, { version: 1, rules: [{ ...rule, effect: "allow" }] });
+  await vi.waitFor(() => expect(job("model3d", request.idempotencyKey)).toMatchObject({
+    status: "failed", version: 2, confirmedNotExecuted: true, ownerPid: null,
+  }));
+  expect(fetchImpl).not.toHaveBeenCalled();
+});
+
+it("settles a concept image revocation during async model preparation before the model claim", async () => {
+  const { openRuntime, job } = await fixture();
+  const fetchImpl = vi.fn<typeof fetch>(async () => { throw new Error("Unexpected model or image dispatch"); });
+  const runtime = openRuntime(fetchImpl);
+  runtime.bindMasterAccount(async () => {
+    runtime.bindCreatorMediaPolicy(projectId, { version: 1, rules: [{
+      source: "image", origin: "creator", effect: "deny", provider: "openai", slot: "crate", evidence: "No crate images",
+    }] });
+    return null;
+  });
+  const request = { projectId, providerId: "voxa3d", prompt: "Wooden crate", idempotencyKey: "model-concept",
+    collectionOptions: { outputPath: "assets/crate.glb" } };
+  await expect(runtime.generateModel3d(request, signal)).rejects.toMatchObject({ name: "AbortError" });
+  await vi.waitFor(() => expect(job("model3d", request.idempotencyKey)).toMatchObject({
+    status: "failed", version: 2, confirmedNotExecuted: true, ownerPid: null,
+  }));
+  expect(fetchImpl).not.toHaveBeenCalled();
+});
+
+it.each(["completed", "unknown_outcome"])("preserves a sent image's late %s receipt on revocation", async outcome => {
+  const { openRuntime, job } = await fixture();
+  const response = Promise.withResolvers<Response>();
+  const fetchImpl = vi.fn<typeof fetch>(() => response.promise);
+  const runtime = openRuntime(fetchImpl);
+  await runtime.generateImageOperation(privateImage, signal, { waitBudgetMs: 0 });
+  try {
+    await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledOnce());
+    runtime.bindCreatorMediaPolicy(projectId, creatorMediaPolicy("No reference images"));
+    expect(job("image", privateImage.idempotencyKey)).toMatchObject({ status: "claimed", version: 2 });
+  } finally {
+    response.resolve(outcome === "completed" ? imageResponse() : new Response(null, { status: 503 }));
+  }
+  await vi.waitFor(() => expect(job("image", privateImage.idempotencyKey)).toMatchObject({
+    status: outcome, version: 3, confirmedNotExecuted: false, ownerPid: null,
+  }));
+  runtime.bindCreatorMediaPolicy(projectId, creatorMediaPolicy("Allow reference images"));
+  await expect(runtime.generateImageOperation(privateImage, signal)).resolves.toMatchObject({ outcome });
+  expect(fetchImpl).toHaveBeenCalledOnce();
 });
 
 it("journals async image and speech operations with reference-byte fingerprinting, 0-wait queuing, and restart resume", async () => {

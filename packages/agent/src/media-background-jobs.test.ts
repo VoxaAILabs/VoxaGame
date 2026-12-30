@@ -7,6 +7,87 @@ type TestOutcome =
   | { outcome: "failed"; errorMessage: string };
 
 describe("BackgroundMediaJobManager", () => {
+  it("cancels only the reference owner before the zero-wait timer, even with a text-only attachment", async () => {
+    vi.useFakeTimers();
+    const manager = new BackgroundMediaJobManager();
+    const owner = vi.fn();
+    const attached = vi.fn();
+    const start = vi.fn(async () => ({ outcome: "completed", value: "unexpected" } as const));
+    const run = (hasReferenceImages: boolean, onCancelBeforeStart: () => void) => manager.runOrAttach<TestOutcome>({
+      key: "shared", projectId: "project", kind: "image", operationId: "op", provider: "images",
+      model: "test", outputPath: "assets/demo.png", waitBudgetMs: 0, start, hasReferenceImages, onCancelBeforeStart,
+      makePending: snapshot => ({ outcome: "pending", ...snapshot }),
+    });
+    try {
+      await run(true, owner);
+      await run(false, attached);
+      manager.revoke("project", (_kind, _provider, _slot, _id, references) => references);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(manager.has("shared")).toBe(false);
+      manager.cancel("shared");
+      await manager.disposeAll();
+      expect(owner).toHaveBeenCalledOnce();
+      expect(attached).not.toHaveBeenCalled();
+      expect(start).not.toHaveBeenCalled();
+    } finally {
+      await manager.disposeAll();
+      vi.useRealTimers();
+    }
+  });
+
+  it("runs the owner callback once when cancelled before the first microtask", async () => {
+    const manager = new BackgroundMediaJobManager();
+    const onCancelBeforeStart = vi.fn();
+    const start = vi.fn(async () => ({ outcome: "completed", value: "unexpected" } as const));
+    const result = manager.runOrAttach<TestOutcome>({
+      key: "early", projectId: "project", kind: "image", operationId: "early", provider: "images",
+      model: "test", start, onCancelBeforeStart, makePending: snapshot => ({ outcome: "pending", ...snapshot }),
+    });
+    manager.cancel("early");
+    manager.cancel("early");
+    await expect(result).rejects.toMatchObject({ name: "AbortError" });
+    await manager.disposeAll();
+    expect(onCancelBeforeStart).toHaveBeenCalledOnce();
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it("keeps a queued owner alive when its only waiter detaches", async () => {
+    const manager = new BackgroundMediaJobManager({ maxGlobalConcurrent: 1 });
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const onCancelBeforeStart = vi.fn();
+    const start = vi.fn(async () => ({ outcome: "completed", value: "done" } as const));
+    const common = {
+      projectId: "project", kind: "image" as const, provider: "images", model: "test",
+      makePending: (): TestOutcome => { throw new Error("unexpected timeout"); },
+    };
+    const first = manager.runOrAttach<TestOutcome>({
+      ...common, key: "busy", operationId: "busy", start: async () => {
+        await gate;
+        return { outcome: "completed", value: "busy" };
+      },
+    });
+    try {
+      const waiter = new AbortController();
+      const waiting = manager.runOrAttach<TestOutcome>({
+        ...common, key: "queued", operationId: "queued", waitSignal: waiter.signal, onCancelBeforeStart, start,
+      });
+      await Promise.resolve();
+      waiter.abort();
+      await expect(waiting).rejects.toMatchObject({ name: "AbortError" });
+      expect(start).not.toHaveBeenCalled();
+      const attached = manager.attachIfActive("queued", common);
+      release();
+      await expect(attached).resolves.toMatchObject({ found: true, result: { outcome: "completed" } });
+      expect(start).toHaveBeenCalledOnce();
+      expect(onCancelBeforeStart).not.toHaveBeenCalled();
+    } finally {
+      release();
+      await first;
+      await manager.disposeAll();
+    }
+  });
+
   it("withholds late success from both notice channels after revoking a shared job", async () => {
     vi.useFakeTimers();
     const manager = new BackgroundMediaJobManager();
@@ -18,9 +99,10 @@ describe("BackgroundMediaJobManager", () => {
       await gate;
       return { outcome: "completed" as const, value: "late" };
     });
+    const onCancelBeforeStart = vi.fn();
     const run = () => manager.runOrAttach<TestOutcome>({
       key: "shared", projectId: "project", kind: "image", operationId: "op", provider: "images",
-      model: "test", outputPath: "assets/demo.png", waitBudgetMs: 0, start,
+      model: "test", outputPath: "assets/demo.png", waitBudgetMs: 0, start, onCancelBeforeStart,
       makePending: (snapshot) => ({ outcome: "pending", ...snapshot }),
     });
     try {
@@ -32,6 +114,7 @@ describe("BackgroundMediaJobManager", () => {
       finish();
       await vi.advanceTimersByTimeAsync(0);
       expect(manager.size).toBe(0);
+      expect(onCancelBeforeStart).not.toHaveBeenCalled();
       expect(ready).not.toHaveBeenCalled();
       expect(manager.drainNotices({ projectId: "project" })).toEqual([]);
     } finally {
@@ -56,9 +139,10 @@ describe("BackgroundMediaJobManager", () => {
     });
     await startedWork;
     const dispatchQueued = vi.fn(async () => ({ outcome: "completed", value: "unexpected" }) as const);
+    const onCancelBeforeStart = vi.fn();
     const second = manager.runOrAttach<TestOutcome>({
       key: "second", projectId: "shutdown", kind: "speech", operationId: "second", provider: "same", model: "tts",
-      start: dispatchQueued, makePending,
+      start: dispatchQueued, makePending, onCancelBeforeStart,
     });
     const waits = Promise.allSettled([first, second]);
     await Promise.resolve();
@@ -66,6 +150,7 @@ describe("BackgroundMediaJobManager", () => {
     const shutdown = manager.disposeAll();
     expect(manager.disposeAll()).toBe(shutdown);
     await shutdown;
+    expect(onCancelBeforeStart).toHaveBeenCalledOnce();
     expect(await waits).toEqual([
       { status: "rejected", reason: expect.objectContaining({ name: "AbortError" }) },
       { status: "rejected", reason: expect.objectContaining({ name: "AbortError" }) },

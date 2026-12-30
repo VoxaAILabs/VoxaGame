@@ -66,11 +66,18 @@ export interface RunOrAttachBackgroundMediaJobParams<TOutcome> {
   providerAccountId?: string;
   providerJobId?: string;
   outputPath?: string;
+  /** Logical slot when the journal stores a generated path instead. */
+  policySlot?: string;
   noticeScope?: string;
   userInitiated?: boolean;
+  hasReferenceImages?: boolean;
+  /** A model can also use a separate provider to generate its reference. */
+  referenceImageProvider?: string;
   waitBudgetMs?: number;
   /** Cancels this caller's wait only. The job can still complete for other callers. */
   waitSignal?: AbortSignal;
+  /** Release the owner's durable queue entry only if cancellation prevents start. */
+  onCancelBeforeStart?: () => void;
   start: (ctx: BackgroundMediaJobStartContext) => Promise<TOutcome>;
   makePending: (snapshot: BackgroundMediaJobSnapshot) => TOutcome;
   classifyOutcome?: (outcome: TOutcome) => MediaJobSettledClassification | null;
@@ -95,8 +102,11 @@ interface ActiveEntry<TOutcome> {
   readonly kind: MediaOperationKind;
   readonly operationId: string;
   readonly outputPath?: string;
+  readonly policySlot?: string;
   readonly noticeScope?: string;
   readonly userInitiated?: boolean;
+  readonly hasReferenceImages: boolean;
+  readonly referenceImageProvider?: string;
   provider: string;
   model: string;
   providerJobId?: string;
@@ -288,15 +298,11 @@ export class BackgroundMediaJobManager {
 
   async runOrAttach<TOutcome>(params: RunOrAttachBackgroundMediaJobParams<TOutcome>): Promise<TOutcome> {
     assertMediaWaitBudget(params.waitBudgetMs);
-    if (this.disposed) {
-      throw makeAbortError("Media job manager has been disposed");
-    }
-    // Never start or attach work for a caller whose signal is already aborted.
-    if (params.waitSignal?.aborted) {
-      throw makeAbortError(params.waitSignal.reason);
-    }
-
     const existing = this.active.get(params.key) as ActiveEntry<TOutcome> | undefined;
+    if (this.disposed || params.waitSignal?.aborted) {
+      if (!existing) params.onCancelBeforeStart?.();
+      throw makeAbortError(this.disposed ? "Media job manager has been disposed" : params.waitSignal?.reason);
+    }
     if (existing) {
       return this.awaitEntry(existing, {
         ...(params.waitBudgetMs !== undefined ? { waitBudgetMs: params.waitBudgetMs } : {}),
@@ -319,15 +325,17 @@ export class BackgroundMediaJobManager {
       }
     };
 
+    let started = false;
     const rawPromise = new Promise<TOutcome>((resolve, reject) => {
       const kick = () => {
         if (controller.signal.aborted) {
           reject(makeAbortError(controller.signal.reason));
           return;
         }
-        this.runWithConcurrencySlot(accountKey, controller.signal, () =>
-          params.start({ signal: controller.signal, update }),
-        ).then(resolve, reject);
+        this.runWithConcurrencySlot(accountKey, controller.signal, () => {
+          started = true;
+          return params.start({ signal: controller.signal, update });
+        }).then(resolve, reject);
       };
       // When waitBudgetMs === 0, defer onto a macrotask so synchronous prep inside start()
       // cannot delay local zero-wait acceptance.
@@ -372,6 +380,8 @@ export class BackgroundMediaJobManager {
         if (this.active.get(params.key) === (entry as ActiveEntry<unknown>)) {
           this.active.delete(params.key);
         }
+        // The deferred kick, queued wait and slot handoff all reject this one promise.
+        if (!started && controller.signal.aborted) params.onCancelBeforeStart?.();
         if (entry.waiting === 0 && !this.disposed && !controller.signal.aborted) {
           const message = redactMediaProviderText(err instanceof Error ? err.message : String(err));
           this.publishNotice(entry, { outcome: "failed", errorMessage: message });
@@ -390,8 +400,11 @@ export class BackgroundMediaJobManager {
       kind: params.kind,
       operationId: params.operationId,
       ...(params.outputPath ? { outputPath: redactMediaProviderText(params.outputPath) } : {}),
+      ...(params.policySlot ? { policySlot: params.policySlot } : {}),
       ...(params.noticeScope ? { noticeScope: params.noticeScope } : {}),
       ...(params.userInitiated ? { userInitiated: true } : {}),
+      hasReferenceImages: params.hasReferenceImages === true,
+      ...(params.referenceImageProvider ? { referenceImageProvider: params.referenceImageProvider } : {}),
       provider: redactMediaProviderText(params.provider),
       model: redactMediaProviderText(params.model),
       ...(providerJobId ? { providerJobId } : {}),
@@ -420,10 +433,17 @@ export class BackgroundMediaJobManager {
     return { found: true, result: await this.awaitEntry(existing, opts) };
   }
 
-  revoke(projectId: string, denied: (kind: MediaOperationKind, provider: string, outputPath?: string, operationId?: string) => boolean) {
+  revoke(
+    projectId: string,
+    denied: (
+      kind: MediaOperationKind, provider: string, slot: string | undefined, operationId: string,
+      hasReferenceImages: boolean, referenceImageProvider?: string,
+    ) => boolean,
+  ) {
     for (const entry of this.active.values()) {
-      if (entry.userInitiated) continue;
-      if (entry.projectId === projectId && denied(entry.kind, entry.provider, entry.outputPath, entry.operationId)) {
+      if (entry.userInitiated || entry.projectId !== projectId) continue;
+      if (denied(entry.kind, entry.provider, entry.policySlot ?? entry.outputPath, entry.operationId,
+          entry.hasReferenceImages, entry.referenceImageProvider)) {
         entry.controller.abort(makeAbortError("Creator permission revoked. Remote completion is unknown."));
       }
     }
