@@ -328,6 +328,26 @@ function maxArtifactBytesForKind(kind: MediaOperationKind): number {
   return MAX_MEDIA_FILE_BYTES;
 }
 
+// Capture the original queue version, never the mutable job after dispatch or a later retry.
+function queuedCancellation(journal: MediaJobJournal, { jobId, status, version }: MediaJobRecord) {
+  return (errorMessage = "Media job cancelled before dispatch") => {
+    if (status !== "queued") return;
+    try {
+      journal.recordFailed(jobId, { errorMessage, confirmedNotExecuted: true, expectedVersion: version });
+    } catch (error) {
+      // A different owner or a provider receipt has already advanced the journal.
+      if (!(error instanceof MediaJobConflictError)) throw error;
+    }
+  };
+}
+
+function referenceBlocked(
+  policy: CreatorMediaPolicy | undefined, provider: string, slot: string | undefined, imageProvider?: string,
+) {
+  return mediaBlocked(policy, "reference", { provider, slot }) ||
+    (imageProvider !== undefined && mediaBlocked(policy, "reference", { provider: imageProvider, slot }));
+}
+
 export class DesktopMediaExecutor {
   private readonly policies = new Map<string, CreatorMediaPolicy>();
 
@@ -338,9 +358,10 @@ export class DesktopMediaExecutor {
       approvedRules: policy.rules,
     });
     this.policies.set(projectId, next);
-    if (next.rules.length) this.host.backgroundMediaJobs.revoke(projectId, (kind, provider, slot) =>
-      mediaBlocked(next, kind, { provider, slot }) || (kind === "image" && isAuthorStudyPath(slot) && !allowsAuthorStudy(next)) ||
-      (kind === "model3d" && mediaBlocked(next, "reference") && !mediaBlocked(prior, "reference")));
+    this.host.backgroundMediaJobs.revoke(projectId, (kind, provider, slot, _operationId, hasReferenceImages, imageProvider) =>
+      mediaBlocked(next, kind, { provider, slot }) ||
+      (kind === "image" && isAuthorStudyPath(slot) && !allowsAuthorStudy(next)) ||
+      (hasReferenceImages && referenceBlocked(next, provider, slot, imageProvider)));
     return next;
   }
 
@@ -1222,26 +1243,30 @@ export class DesktopMediaExecutor {
     }
     const configuredProviders = await this.host.listAiCredentialIds();
     const caps = resolveMediaCapabilitiesStatus({ settings, configuredProviders });
+    const refs = params.referenceImages ?? [];
+    const hasReferenceImages = refs.length > 0;
     const { provider, modelId } = this.resolveTargetImageProvider(
       settings,
       caps,
       params.providerId,
       params.modelId,
-      Boolean(params.referenceImages?.length),
+      hasReferenceImages,
     );
     const protocol = provider.imageProtocol!;
-    if (params.referenceImages?.length) {
-      const slot = params.collectionOptions?.outputPath;
+    const destination = params.collectionOptions?.outputPath;
+    const authorizeImage = (slot: string | undefined) => {
       const policy = this.authorize(params.projectId, "image", provider.id, slot, params.caller);
-      if (params.caller !== "workbench" && mediaBlocked(policy, "reference", { provider: provider.id, slot })) {
+      if (hasReferenceImages && params.caller !== "workbench" && referenceBlocked(policy, provider.id, slot)) {
         throw new Error("CREATOR_MEDIA_RESTRICTED: 当前项目不允许发送参考图。");
       }
-      // Validate before claiming an operation. Fingerprint the same bytes
-      // that the selected adapter will send, including data URL inputs.
-      const refs = params.referenceImages;
-      const normalized = validateImageReferences(protocol, modelId, refs);
-      params = { ...params, referenceImages: normalized.map(({ data }, i) => ({ ...refs[i]!, dataBase64: data })) };
-    }
+      if (isAuthorStudyPath(slot) && !allowsAuthorStudy(policy)) {
+        throw new Error("CREATOR_MEDIA_RESTRICTED: composition study");
+      }
+    };
+    authorizeImage(destination);
+    // Snapshot even an empty list so the policy bit, fingerprint and transmitted bytes stay in sync.
+    const normalized = hasReferenceImages ? validateImageReferences(protocol, modelId, refs) : [];
+    params = { ...params, referenceImages: normalized.map(({ data }, i) => ({ ...refs[i]!, dataBase64: data })) };
     const apiKey = (await this.host.getAiSecret(provider.id))?.trim() || "";
     const keylessAllowed =
       !provider.requiresSecret || Boolean(provider.baseUrl && isLoopbackBaseUrl(provider.baseUrl));
@@ -1296,6 +1321,7 @@ export class DesktopMediaExecutor {
     };
 
     if (!params.projectId || !params.idempotencyKey) {
+      authorizeImage(destination);
       return runUnjournaled(signal);
     }
 
@@ -1319,7 +1345,6 @@ export class DesktopMediaExecutor {
     const journal = this.host.getOrOpenMediaJobJournal();
     // Image fingerprints intentionally allow ordinary destination changes.
     // Reusing an operation ID must not convert a private study into an asset.
-    const destination = params.collectionOptions?.outputPath;
     const previous = journal.getJobByOperationId(params.projectId, "image", operationId)?.collectionOptions?.outputPath;
     if (isAuthorStudyPath(previous) && previous !== destination) {
       throw new Error("Cannot redirect a composition study to a different destination.");
@@ -1367,7 +1392,17 @@ export class DesktopMediaExecutor {
     }
 
     let job = claim.job;
+    const cancelQueued = queuedCancellation(journal, job);
     const runJournaledImage = async (execSignal: AbortSignal): Promise<ImageAssetGenerationOutcome> => {
+      try {
+        authorizeImage(destination);
+        // A retry can retain an earlier collection path under the same operation ID.
+        const retained = job.collectionOptions?.outputPath;
+        if (retained && retained !== destination) authorizeImage(retained);
+      } catch (error) {
+        cancelQueued("CREATOR_MEDIA_RESTRICTED: image");
+        throw error;
+      }
       if (job.status === "queued") {
         const transitioned = journal.transitionQueuedToClaimed(job.jobId, { expectedVersion: job.version });
         job = transitioned.job;
@@ -1434,6 +1469,8 @@ export class DesktopMediaExecutor {
       projectId: params.projectId,
       kind: "image",
       operationId,
+      hasReferenceImages,
+      onCancelBeforeStart: cancelQueued,
       provider: job.providerId,
       model: job.model,
       providerAccountId: job.providerAccountId,
@@ -1687,6 +1724,7 @@ export class DesktopMediaExecutor {
       ...(opts?.noticeScope ? { noticeScope: opts.noticeScope } : {}),
       ...(opts?.waitBudgetMs !== undefined ? { waitBudgetMs: opts.waitBudgetMs } : {}),
       waitSignal: signal,
+      onCancelBeforeStart: queuedCancellation(journal, job),
       start: ({ signal: jobSignal }) => runJournaledSpeech(jobSignal),
       makePending: makeSpeechPending,
       classifyOutcome: classifyMediaOutcome,
@@ -2426,6 +2464,7 @@ export class DesktopMediaExecutor {
         ...(opts?.noticeScope ? { noticeScope: opts.noticeScope } : {}),
         ...(opts?.waitBudgetMs !== undefined ? { waitBudgetMs: opts.waitBudgetMs } : {}),
         waitSignal: signal,
+        onCancelBeforeStart: queuedCancellation(ambientJournal, ambientJob),
         start: ({ signal: jobSignal }) => runAmbientLoop(jobSignal),
         makePending: (snapshot) => makeAudioPending(snapshot, ambientPendingMeta),
         classifyOutcome: classifyMediaOutcome,
@@ -3008,6 +3047,7 @@ export class DesktopMediaExecutor {
       ...(opts?.noticeScope ? { noticeScope: opts.noticeScope } : {}),
       ...(opts?.waitBudgetMs !== undefined ? { waitBudgetMs: opts.waitBudgetMs } : {}),
       waitSignal: signal,
+      onCancelBeforeStart: queuedCancellation(journal, job),
       start: ({ signal: jobSignal, update }) => runAudio(jobSignal, (providerJobId) => update({ providerJobId })),
       makePending: (snapshot) => {
         const pendingOutcome = makeAudioPending(snapshot, pendingMeta);
@@ -3065,7 +3105,7 @@ export class DesktopMediaExecutor {
       }
     }
     const isWorkbench = params.caller === "workbench" && !stage;
-    const effectiveCaller = isWorkbench ? "workbench" : params.caller;
+    const effectiveCaller = stage ? "agent" : params.caller;
     this.authorize(params.projectId, "model3d", params.providerId, slot, effectiveCaller);
     if (signal.aborted) {
       const err = new Error("3D generation cancelled");
@@ -3079,11 +3119,21 @@ export class DesktopMediaExecutor {
         const caps = resolveMediaCapabilitiesStatus({ settings, configuredProviders });
         const { provider, modelId } = this.resolveTargetModel3dProvider(caps, params.providerId, params.modelId);
         const vendor = provider.model3dProtocol + "/" + provider.id;
-        const policy = this.authorize(params.projectId, "model3d", vendor, slot, effectiveCaller);
-        if (stage && mediaDecision(policy, "model3d", { provider: provider.id, slot }) !== "allow") {
-          throw new Error("Creation model permission does not cover this provider and slot");
+        const authorizeModel = (usesReference: boolean, imageProvider?: string) => {
+          const policy = this.authorize(params.projectId, "model3d", vendor, slot, effectiveCaller);
+          if (stage && (stage.policyDigest !== mediaPermissionDigest(policy) ||
+              mediaDecision(policy, "model3d", { provider: provider.id, slot }) !== "allow")) {
+            throw new Error("Creation model permission does not cover this provider and slot");
+          }
+          if (usesReference && !isWorkbench && referenceBlocked(policy, vendor, slot, imageProvider)) {
+            throw new Error("CREATOR_MEDIA_RESTRICTED: reference");
+          }
+          return policy;
+        };
+        const policy = authorizeModel(Boolean(params.referenceImage));
+        if (!isWorkbench && referenceBlocked(policy, vendor, slot)) {
+          params = { ...params, skipReferenceImage: true };
         }
-        if (!isWorkbench && mediaBlocked(policy, "reference", { slot })) params = { ...params, skipReferenceImage: true };
         const config = await this.model3dProviderConfig(provider, modelId);
         if (!config) throw new Error(`服务商「${provider.displayName}」尚未保存 API Key。`);
         const idempotencyKey = MediaOperationIdSchema.parse(params.idempotencyKey);
@@ -3198,6 +3248,7 @@ export class DesktopMediaExecutor {
         const artifactOpts = this.mediaArtifactOptions();
         const diagnosticConfig = { ...config, diagnosticSecrets: secrets };
         let voxaReferenceImage: Voxa3dReferenceImageOptions | undefined;
+        let imageProvider: string | undefined;
         if (config.protocol === "voxa-3d-mcp") {
           const wantAutoRef = shouldUseVoxa3dReferenceImageFirst({
             protocol: config.protocol,
@@ -3209,6 +3260,7 @@ export class DesktopMediaExecutor {
           if (wantAutoRef) {
             const imageTarget = await this.tryResolveTargetImageProvider(settings, caps);
             if (imageTarget) {
+              imageProvider = imageTarget.provider.id;
               const refSecrets = imageTarget.apiKey ? [...secrets, imageTarget.apiKey] : secrets;
               const safeRefText = (text: string) =>
                 redactMediaProviderText(redactSecrets(text, refSecrets), refSecrets);
@@ -3227,7 +3279,7 @@ export class DesktopMediaExecutor {
                 generate: async ({ aspectRatio, jobId, signal: refSignal }) => {
                   const execRefSignal = refSignal ?? signal;
                   execRefSignal.throwIfAborted();
-                  this.authorize(params.projectId, "model3d", vendor, slot, effectiveCaller);
+                  authorizeModel(true, imageTarget.provider.id);
                   this.authorize(params.projectId, "image", imageTarget.provider.id, slot, effectiveCaller);
                   try {
                     const res = await generateImageViaProtocol({
@@ -3280,6 +3332,7 @@ export class DesktopMediaExecutor {
             voxaReferenceImage = { available: false };
           }
         }
+        signal.throwIfAborted();
         let claimed = claimModel3dSubmission({
           projectId: params.projectId,
           config: diagnosticConfig,
@@ -3301,9 +3354,24 @@ export class DesktopMediaExecutor {
           }
         }
 
-        const hooks = await this.masterHooks(config, claimed.claim.job, claimed.claim.action === "submit");
-        const execute = (jobSignal: AbortSignal, onProgress?: Parameters<typeof executeClaimedModel3dSubmission>[0]["onProgress"]) =>
-          executeClaimedModel3dSubmission({
+        const job = claimed.claim.job;
+        const submitting = claimed.claim.action === "submit";
+        const hasReferenceImages = submitting && Boolean(request.referenceImage || voxaReferenceImage?.available);
+        const cancelQueued = queuedCancellation(artifactOpts.journal, job);
+        const execute = async (jobSignal: AbortSignal, onProgress?: Parameters<typeof executeClaimedModel3dSubmission>[0]["onProgress"]) => {
+          // Keep async preparation within the owner's lifetime. Recheck before the adapter claims the row.
+          let hooks;
+          try {
+            hooks = await this.masterHooks(config, job, submitting);
+            if (submitting || claimed.claim.action === "poll_remote") {
+              jobSignal.throwIfAborted();
+              authorizeModel(hasReferenceImages, imageProvider);
+            }
+          } catch (error) {
+            if (submitting) cancelQueued("Model generation stopped before dispatch");
+            throw error;
+          }
+          return executeClaimedModel3dSubmission({
             ...artifactOpts,
             ...hooks,
             config: diagnosticConfig,
@@ -3313,8 +3381,8 @@ export class DesktopMediaExecutor {
             signal: jobSignal,
             ...(onProgress ? { onProgress } : {}),
           }, claimed);
+        };
 
-        const job = claimed.claim.job;
         if (claimed.claim.action !== "submit" && claimed.claim.action !== "poll_remote") {
           return (await execute(signal)).outcome;
         }
@@ -3329,6 +3397,13 @@ export class DesktopMediaExecutor {
           projectId: params.projectId,
           kind: "model3d",
           operationId: idempotencyKey,
+          hasReferenceImages,
+          ...(imageProvider ? { referenceImageProvider: imageProvider } : {}),
+          ...(stage ? { policySlot: stage.slot } : {}),
+          onCancelBeforeStart: () => {
+            this.model3dStageByJobId.delete(job.jobId);
+            cancelQueued();
+          },
           provider: job.providerId,
           model: job.model,
           providerAccountId: job.providerAccountId,
@@ -3342,7 +3417,6 @@ export class DesktopMediaExecutor {
             const execSignal =
               opts?.waitBudgetMs === undefined ? AbortSignal.any([jobSignal, signal]) : jobSignal;
             try {
-              this.authorize(params.projectId, "model3d", vendor, slot, effectiveCaller);
               return (await execute(execSignal, ({ job: progressJob, poll }) => {
                 this.recordModel3dStageFromPoll(progressJob, poll);
                 update({
