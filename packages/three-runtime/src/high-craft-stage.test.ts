@@ -1,9 +1,13 @@
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as THREE from "three";
 import { HDRLoader } from "three/addons/loaders/HDRLoader.js";
 import { afterEach, expect, it, vi } from "vitest";
-import { applyArtKitEnvironment, createDetachableDebrisSystem, createWetSlickMaterial } from "./index.js";
+import {
+  applyArtKitEnvironment, createDetachableDebrisSystem, createStudioIblEnvironment, createWetSlickMaterial, fitGlbToSlot,
+} from "./index.js";
 
 afterEach(() => { vi.restoreAllMocks(); });
 
@@ -74,6 +78,57 @@ it("releases late RGBE loads without replacing the active map", async () => {
   expect(dispose).toHaveBeenCalledOnce();
 });
 
+function fitPaint(scene: THREE.Scene) {
+  const material = new THREE.MeshStandardMaterial({ metalness: 0.9, roughness: 0.14 });
+  fitGlbToSlot(new THREE.Mesh(new THREE.BoxGeometry(), material), { scene });
+  expect(material.metalness).toBe(0.7);
+  return material;
+}
+
+it("restores only the current stage's fits when a missing HDR falls back to the sky", async () => {
+  const { renderer, scene } = fixture();
+  vi.spyOn(HDRLoader.prototype, "loadAsync").mockResolvedValueOnce(new THREE.DataTexture())
+    .mockRejectedValueOnce(new Error("404"));
+  const first = applyArtKitEnvironment(renderer, scene);
+  const stale = fitPaint(scene);
+  const second = applyArtKitEnvironment(renderer, scene);
+  const current = fitPaint(scene);
+  current.envMapIntensity = 2;
+  expect(await first.ready).toBe("disposed");
+  expect(await second.ready).toBe("procedural");
+  expect(stale).toMatchObject({ metalness: 0.7, roughness: 0.25, envMapIntensity: 1.05 });
+  expect(current).toMatchObject({ metalness: 0.9, roughness: 0.14, envMapIntensity: 2 });
+  second.dispose();
+});
+
+it("keeps a newer studio binding when an art-kit HDR arrives late", async () => {
+  const { renderer, scene, hdr } = fixture();
+  vi.spyOn(HDRLoader.prototype, "loadAsync").mockResolvedValue(new THREE.DataTexture());
+  const stage = applyArtKitEnvironment(renderer, scene);
+  const stale = fitPaint(scene);
+  const studio = createStudioIblEnvironment(null, scene);
+  expect(await stage.ready).toBe("disposed");
+  expect(hdr).not.toHaveBeenCalled();
+  expect(stale.metalness).toBe(0.7);
+  expect(scene.environment).toBe(studio.texture());
+  stage.dispose();
+  studio.dispose();
+});
+
+it("cleans up pending materials if PMREM baking fails", async () => {
+  const { renderer, scene, hdr } = fixture();
+  vi.spyOn(HDRLoader.prototype, "loadAsync").mockResolvedValue(new THREE.DataTexture());
+  hdr.mockImplementationOnce(() => { throw new Error("bake failed"); });
+  const stage = applyArtKitEnvironment(renderer, scene);
+  const paint = fitPaint(scene);
+  const remove = vi.spyOn(paint, "removeEventListener");
+  await expect(stage.ready).rejects.toThrow("bake failed");
+  expect(remove).toHaveBeenCalledOnce();
+  expect(scene.environment).toBeNull();
+  expect(paint.metalness).toBe(0.7);
+  stage.dispose();
+});
+
 it("keeps just one additional tint uniform for instanced physical water and oil", () => {
   for (const oil of [0, 0.3]) {
     const material = createWetSlickMaterial({ oil });
@@ -133,12 +188,22 @@ it("tumbles, rebounds, loses spin, recycles and restores the actual detached whe
   expect(wheel.parent).toBe(axle);
 });
 
-it("renders the bundled HDR, fallback and 128 wet instances in WebGL2", async () => {
+async function launchKit(entries = "") {
   const { chromium, chromiumRenderingArgs, resolveChromiumBinary } = await import("../../playtest/src/browser.js");
   const { build } = createRequire(new URL("../../engines/three-3d/package.json", import.meta.url))("esbuild");
+  type PluginHost = {
+    onLoad(options: { filter: RegExp }, load: (args: { path: string }) => Promise<{ contents: string }>): void;
+  };
   const bundle = await build({
-    stdin: { contents: 'export * as T from "three"; export * from "./high-craft-stage.ts"',
+    stdin: { contents: 'export * as T from "three"; export * from "./high-craft-stage.ts";' + entries,
       resolveDir: fileURLToPath(new URL(".", import.meta.url)) },
+    loader: { ".wasm": "binary" }, external: ["fs", "path"], define: { "import.meta.url": "undefined" },
+    // Expose Three's UMD decoder to the inline Draco loader, as the Three adapter does.
+    plugins: [{ name: "draco", setup(host: PluginHost) {
+      host.onLoad({ filter: /draco_wasm_wrapper\.js$/ }, async ({ path }) => ({
+        contents: (await readFile(path, "utf8")) + "\nexport default DracoDecoderModule;",
+      }));
+    } }],
     globalName: "kit", bundle: true, write: false,
   });
   const { executablePath } = await resolveChromiumBinary();
@@ -148,11 +213,113 @@ it("renders the bundled HDR, fallback and 128 wet instances in WebGL2", async ()
     const page = await browser.newPage();
     const errors: string[] = [];
     page.on("console", m => { if (m.type() === "error") errors.push(m.text()); });
-    await page.route("https://kit.test/**", route => route.request().url().endsWith("golden-coast.hdr")
-      ? route.fulfill({ path: fileURLToPath(new URL("../../core/assets/art-kit/hdri/golden-coast.hdr", import.meta.url)) })
-      : route.fulfill({ contentType: "text/html", body: "<canvas></canvas>" }));
+    page.on("pageerror", error => errors.push(error.message));
+    await page.route("https://kit.test/**", route => {
+      const url = route.request().url();
+      if (url.endsWith("golden-coast.hdr")) return route.fulfill({
+        path: fileURLToPath(new URL("../../core/assets/art-kit/hdri/golden-coast.hdr", import.meta.url)),
+      });
+      if (url.endsWith("supercar_hero.glb")) return route.fulfill({
+        path: fileURLToPath(new URL("../../engines/three-3d/templates/unbound-nightline/assets/models/supercar_hero.glb", import.meta.url)),
+      });
+      return route.fulfill({ contentType: "text/html", body: "<canvas></canvas>" });
+    });
     await page.goto("https://kit.test/");
-    await page.addScriptTag({ content: bundle.outputFiles[0].text });
+    await page.addScriptTag({ content: bundle.outputFiles[0]!.text });
+    return { browser, page, errors };
+  } catch (error) {
+    await browser.close();
+    throw error;
+  }
+}
+
+it("renders identical supercar paint in WebGL2 whether fitting before or after HDR", async () => {
+  const { browser, page, errors } = await launchKit(`
+    export { fitGlbToSlot } from "./manifest-model-loader.ts";
+    export { createConfiguredGltfLoader, loadConfiguredGlb } from "./actor-loader.ts";
+  `);
+  try {
+    const [early, late] = await page.evaluate(async () => {
+      type Kit = typeof import("./high-craft-stage.js") & typeof import("./manifest-model-loader.js") &
+        typeof import("./actor-loader.js") & { T: typeof THREE };
+      const { T, applyArtKitEnvironment, fitGlbToSlot, loadConfiguredGlb, createConfiguredGltfLoader } =
+        (window as unknown as { kit: Kit }).kit;
+      const renderer = new T.WebGLRenderer({ antialias: true });
+      if (!(renderer.getContext() instanceof WebGL2RenderingContext)) throw new Error("Expected WebGL2");
+      renderer.setSize(640, 360);
+      const camera = new T.PerspectiveCamera(33, 640 / 360, 0.01, 100);
+      camera.position.set(4, 2.4, 5);
+      camera.lookAt(0, 0.68, 0);
+      async function capture(fitFirst: boolean) {
+        const scene = new T.Scene();
+        scene.background = new T.Color(0x273240);
+        const glb = await loadConfiguredGlb(createConfiguredGltfLoader(), "/supercar_hero.glb",
+          new AbortController().signal, "30c1b2e70fda65c8aafdf3d5efe6b6b78c0dcc729b4d9d8a664db353a9470b72");
+        const meshes: THREE.Mesh[] = [];
+        const materials = new Set<THREE.MeshStandardMaterial>();
+        glb.scene.traverse(node => {
+          if (node instanceof T.Mesh) {
+            meshes.push(node);
+            for (const mat of Array.isArray(node.material) ? node.material : [node.material]) {
+              if (mat instanceof T.MeshStandardMaterial) materials.add(mat);
+            }
+          }
+        });
+        const paint = [...materials].find(m => m.name === "body_paint")!;
+        const factors = (m: THREE.MeshStandardMaterial) => [m.metalness, m.roughness, m.envMapIntensity];
+        const maps = () => [...materials].flatMap(m => [m.map, m.metalnessMap, m.roughnessMap, m.normalMap, m.envMap]);
+        const originals = maps();
+        const stage = applyArtKitEnvironment(renderer, scene, { mood: "sunset", background: false });
+        if (!fitFirst) await stage.ready;
+        const fitted = fitGlbToSlot(glb.scene, { scene, targetHeight: 1.5 });
+        scene.add(fitted.root);
+        const atFit = { lit: Boolean(scene.environment), paint: factors(paint) };
+        if (fitFirst) renderer.render(scene, camera);
+        const source = await stage.ready;
+        renderer.render(scene, camera);
+        const result = {
+          source, atFit, bounds: fitted.fittedBounds, triangles: renderer.info.render.triangles,
+          shadows: renderer.shadowMap.enabled && meshes.every(mesh => mesh.castShadow && mesh.receiveShadow),
+          pmrem: scene.environment?.mapping === T.CubeUVReflectionMapping,
+          mapsUnchanged: maps().every((map, i) => map === originals[i]),
+          materials: [...materials].map(m => ({ name: m.name, factors: factors(m) })),
+          paint: factors(paint), error: renderer.getContext().getError(), png: renderer.domElement.toDataURL(),
+        };
+        stage.dispose();
+        for (const mesh of meshes) mesh.geometry.dispose();
+        for (const mat of materials) mat.dispose();
+        return result;
+      }
+      try { return [await capture(true), await capture(false)] as const; }
+      finally { renderer.dispose(); }
+    });
+    const dir = process.env.PRESSMAKE_IBL_CAPTURE_DIR;
+    if (dir) {
+      await mkdir(dir, { recursive: true });
+      await writeFile(join(dir, "fit-before-hdr.png"), Buffer.from(early.png.split(",")[1]!, "base64"));
+      await writeFile(join(dir, "hdr-before-fit.png"), Buffer.from(late.png.split(",")[1]!, "base64"));
+    }
+    expect(errors).toEqual([]);
+    expect(early.atFit).toEqual({ lit: false, paint: [0.7, 0.25, 1.05] });
+    expect(late.atFit.lit).toBe(true);
+    for (const result of [early, late]) {
+      expect(result.source).toBe("hdr");
+      expect(result.error).toBe(0);
+      expect(result.shadows).toBe(true);
+      expect(result.pmrem).toBe(true);
+      expect(result.triangles).toBeGreaterThan(1000);
+      expect(result.mapsUnchanged).toBe(true);
+      expect(result.paint).toEqual([expect.closeTo(0.9, 5), expect.closeTo(0.14, 5), 1]);
+    }
+    expect(early.bounds).toEqual(late.bounds);
+    expect(early.materials).toEqual(late.materials);
+    expect(early.png === late.png).toBe(true);
+  } finally { await browser.close(); }
+}, 45_000);
+
+it("renders the bundled HDR, fallback and 128 wet instances in WebGL2", async () => {
+  const { browser, page, errors } = await launchKit();
+  try {
     const result = await page.evaluate(async () => {
       const { kit } = window as unknown as { kit: typeof import("./high-craft-stage.js") & { T: typeof THREE } };
       const { T } = kit;

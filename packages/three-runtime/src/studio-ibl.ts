@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { HDRLoader } from "three/addons/loaders/HDRLoader.js";
+import { beginPendingIbl, cancelPendingIbl, completePendingIbl, ownsPendingIbl } from "./pending-ibl.js";
 import type { UnifiedRendererLike } from "./renderer-backend.js";
 
 export type StudioIblPreset = "golden-coast" | "night-city" | "alpine-day";
@@ -458,6 +459,7 @@ export function createStudioIblEnvironment(
     release() {
       if (released) return;
       released = true;
+      cancelPendingIbl(scene, pending);
       if (sceneIblOwners.get(scene) === owner) {
         restoreScene?.();
         sceneIblOwners.delete(scene);
@@ -469,10 +471,11 @@ export function createStudioIblEnvironment(
   // Acquire the record first so two handles can share a single texture and in-flight load.
   sceneIblOwners.get(scene)?.release();
   sceneIblOwners.set(scene, owner);
+  const pending = beginPendingIbl(scene);
   const isOwner = () => !released && sceneIblOwners.get(scene) === owner && !record.disposed;
   const applyToScene = () => {
     const environment = record.envTexture;
-    if (!isOwner() || !environment) return;
+    if (!isOwner() || !environment || !ownsPendingIbl(scene, pending)) return;
     const previousEnvironment = scene.environment;
     const previousIntensity = scene.environmentIntensity;
     const previousBackground = scene.background;
@@ -497,10 +500,13 @@ export function createStudioIblEnvironment(
         scene.backgroundIntensity = previousBackgroundIntensity;
       }
     };
+    completePendingIbl(scene, pending);
   };
 
   if (record.loaded) applyToScene();
-  const ready = record.loaded ? record.ready : record.ready.then(applyToScene);
+  const ready = record.loaded
+    ? record.ready
+    : record.ready.then(applyToScene).finally(() => cancelPendingIbl(scene, pending));
   const iblLoaded = () => isOwner() && record.loaded && record.envTexture !== null && scene.environment === record.envTexture;
   return {
     ready,

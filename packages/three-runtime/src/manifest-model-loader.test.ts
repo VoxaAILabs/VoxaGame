@@ -12,6 +12,7 @@ import { modelSurfacePlugin } from "./model-surfaces.js";
 import { createInstancedDressing, mergeRigidDressing } from "./capabilities/world-dressing/index.js";
 import {
   computeVisibleObjectBounds,
+  createStudioIblEnvironment,
   fitGlbToSlot,
   loadModelForRole,
   selectModelLod,
@@ -569,6 +570,140 @@ describe("fitGlbToSlot (P2-8)", () => {
     expect(mat.envMapIntensity).toBeCloseTo(1.5, 6);
     res.dispose();
     envTex.dispose();
+  });
+});
+
+describe("GLB calibration while studio IBL is pending", () => {
+  const authored = { metalness: 0.9, roughness: 0.14, envMapIntensity: 1 };
+  const fallback = { metalness: 0.7, roughness: 0.25, envMapIntensity: 1.05 };
+  const mesh = () => new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshPhysicalMaterial(authored));
+
+  function deferred(scene = new THREE.Scene()) {
+    let resolve!: (texture: THREE.DataTexture) => void;
+    let reject!: (error: Error) => void;
+    const request = new Promise<THREE.DataTexture>((accept, fail) => { resolve = accept; reject = fail; });
+    const handle = createStudioIblEnvironment(null, scene, {
+      hdrUrl: "local.hdr", loader: { loadAsync: () => request },
+    });
+    return { scene, handle, resolve, reject };
+  }
+
+  it("restores a shared manifest material once, preserving maps and independent game edits", async () => {
+    const { scene, handle, resolve } = deferred();
+    const first = mesh(), material = first.material;
+    const map = material.metalnessMap = new THREE.Texture();
+    const second = new THREE.Mesh(first.geometry, [new THREE.MeshStandardMaterial(), material]);
+    const add = vi.spyOn(material, "addEventListener"), remove = vi.spyOn(material, "removeEventListener");
+    const batch = await preloadManifestModels(
+      { slots: [{ slotId: "hero", kind: "model3d", adoptedPath: "hero.glb" }] },
+      { loadAsync: async () => ({ scene: new THREE.Group().add(first, second) }) },
+      { scene, fitOptionsBySlot: { hero: {} } },
+    );
+    expect(batch.allLoaded).toBe(true);
+    expect(scene.environment).toBeNull();
+    expect(material).toMatchObject(fallback);
+    expect(add).toHaveBeenCalledOnce();
+    first.material = new THREE.MeshPhysicalMaterial();
+    material.roughness = 0.39;
+    resolve(new THREE.DataTexture());
+    await handle.ready;
+    expect(handle.source()).toBe("hdr");
+    expect(second.material[1]).toBe(material);
+    expect(material).toMatchObject({ ...authored, roughness: 0.39 });
+    expect(material.metalnessMap).toBe(map);
+    expect(remove).toHaveBeenCalledWith("dispose", add.mock.calls[0]![1]);
+    batch.dispose();
+    handle.dispose();
+  });
+
+  it("uses lit sanity guards and snapshots explicit limits on a 404 procedural recovery", async () => {
+    const { scene, handle, reject } = deferred();
+    const invalid = mesh(), extreme = mesh(), limited = mesh();
+    Object.assign(invalid.material, { metalness: NaN, roughness: Infinity, envMapIntensity: -Infinity });
+    Object.assign(extreme.material, { metalness: 2, roughness: -1, envMapIntensity: 0 });
+    scene.add(invalid, extreme);
+    fitGlbToSlot(invalid);
+    fitGlbToSlot(extreme);
+    const limits = { scene, maxMetalness: 0.8, minRoughness: 0.2, maxRoughness: 0.4, minEnvMapIntensity: 1.4 };
+    fitGlbToSlot(limited, { pbrCalibration: limits });
+    limits.maxMetalness = 0.25;
+    expect(invalid.material).toMatchObject({ metalness: 0, roughness: 0.92, envMapIntensity: 1.05 });
+    expect(extreme.material).toMatchObject(fallback);
+    reject(new Error("404"));
+    await handle.ready;
+    expect(handle.source()).toBe("procedural");
+    expect(invalid.material).toMatchObject({ metalness: 0, roughness: 0.5, envMapIntensity: 1 });
+    expect(extreme.material).toMatchObject({ metalness: 1, roughness: 0.04, envMapIntensity: 1 });
+    expect(limited.material).toMatchObject({ metalness: 0.8, roughness: 0.2, envMapIntensity: 1.4 });
+    handle.dispose();
+  });
+
+  it("respects explicit darkness, opt-outs and per-material maps", async () => {
+    const { scene, handle, resolve } = deferred();
+    const dark = mesh(), nested = mesh(), raw = mesh(), opted = mesh(), mapped = mesh();
+    fitGlbToSlot(dark, { scene, hasEnvironment: false });
+    fitGlbToSlot(nested, { scene, pbrCalibration: { hasEnvironment: false } });
+    raw.material.metalness = 1.2;
+    fitGlbToSlot(raw, { scene, calibratePbr: false });
+    opted.material.envMapIntensity = 0;
+    fitGlbToSlot(opted, { scene, disableAntiDarkClamp: true });
+    mapped.material.envMap = new THREE.Texture();
+    fitGlbToSlot(mapped, { scene });
+    expect(mapped.material).toMatchObject(authored);
+    resolve(new THREE.DataTexture());
+    await handle.ready;
+    expect(dark.material).toMatchObject(fallback);
+    expect(nested.material).toMatchObject(fallback);
+    expect(raw.material.metalness).toBe(1.2);
+    expect(opted.material).toMatchObject({ ...authored, envMapIntensity: 0 });
+    expect(mapped.material).toMatchObject(authored);
+    handle.dispose();
+  });
+
+  it("honors a re-fit with explicit overrides before the same HDR arrives", async () => {
+    const { scene, handle, resolve } = deferred();
+    const dark = mesh(), raw = mesh(), limited = mesh();
+    for (const car of [dark, raw, limited]) fitGlbToSlot(car, { scene });
+    fitGlbToSlot(dark, { scene, hasEnvironment: false });
+    fitGlbToSlot(raw, { scene, calibratePbr: false });
+    fitGlbToSlot(limited, { scene, pbrCalibration: { maxMetalness: 0.8 } });
+    resolve(new THREE.DataTexture());
+    await handle.ready;
+    expect(dark.material).toMatchObject(fallback);
+    expect(raw.material).toMatchObject(fallback);
+    expect(limited.material).toMatchObject({ ...authored, metalness: 0.8 });
+    handle.dispose();
+  });
+
+  it("ignores disposed, replaced, remapped and relocated materials", async () => {
+    const { scene, handle, resolve } = deferred();
+    const disposed = mesh(), replaced = mesh(), mapped = mesh(), moved = mesh();
+    const original = replaced.material;
+    fitGlbToSlot(new THREE.Group().add(disposed, replaced, mapped, moved), { scene });
+    disposed.material.dispose();
+    replaced.material = new THREE.MeshPhysicalMaterial(fallback);
+    mapped.material.envMap = new THREE.Texture();
+    new THREE.Scene().add(moved);
+    resolve(new THREE.DataTexture());
+    await handle.ready;
+    for (const mat of [disposed.material, original, replaced.material, mapped.material, moved.material]) {
+      expect(mat).toMatchObject(fallback);
+    }
+    handle.dispose();
+  });
+
+  it.each(["disabled", "disposed"] as const)("drops pending changes when the handle is %s", async action => {
+    const { scene, handle, resolve } = deferred();
+    const car = mesh();
+    const remove = vi.spyOn(car.material, "removeEventListener");
+    fitGlbToSlot(car, { scene });
+    if (action === "disposed") handle.dispose();
+    else handle.setIntensity(0);
+    resolve(new THREE.DataTexture());
+    await handle.ready;
+    expect(remove).toHaveBeenCalledOnce();
+    expect(car.material).toMatchObject(fallback);
+    handle.dispose();
   });
 });
 
