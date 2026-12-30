@@ -31,6 +31,7 @@ import {
 } from "@pressmake/cloud-contract";
 
 import type { PortalCard } from "../services/feed-service.js";
+import type { OwnerProjectVersions } from "../storage/d1-repo.js";
 import { GALLERY_STYLES } from "./gallery-styles.js";
 import {
   AUTH_AND_EMPTY_STYLES,
@@ -150,6 +151,7 @@ function renderLayout(params: {
   readonly renderHeader?: (authControlHtml: string) => string;
   readonly mainClass?: string;
   readonly playPage?: boolean;
+  readonly hasUnpublishDialog?: boolean;
   readonly bodyHtml: string;
 }): string {
   const english = params.english ?? true;
@@ -209,7 +211,7 @@ function renderLayout(params: {
   <link rel="icon" href="data:image/svg+xml,${encodeURIComponent(BRAND_PLAY_SVG.replace("<svg ", '<svg xmlns="http://www.w3.org/2000/svg" color="#9098a9" '))}" />
   ${styles}
   ${community && english ? '<script defer src="/assets/gallery-en-v1.js"></script>' : ""}
-  <script src="/assets/portal-client.js?v=6" defer></script>
+  <script src="/assets/portal-client.js?v=${params.hasUnpublishDialog ? 7 : 6}" defer></script>
   ${turnstileScript}
 </head>
 <body${params.playPage ? ' class="pm-page-play"' : ""}>
@@ -248,7 +250,7 @@ const CREATOR_LABELS = {
 
 type CreatorLabels = typeof CREATOR_LABELS[keyof typeof CREATOR_LABELS];
 
-function unpublishButton(item: PortalCard | CloudPublishedRelease, count: number, labels: CreatorLabels,
+function unpublishButton(item: PortalCard | CloudPublishedRelease, versions: OwnerProjectVersions | undefined, labels: CreatorLabels,
   placement: "card" | "detail" | "menu") {
   const version = item.revisionNumber === undefined ? item.releaseId : "v" + item.revisionNumber;
   const name = escapeHtmlText(item.title + " · " + version);
@@ -256,7 +258,8 @@ function unpublishButton(item: PortalCard | CloudPublishedRelease, count: number
   return `<button type="button" class="${style}"${placement === "menu" ? ' role="menuitem"' : ""}
     aria-label="${labels.action} · ${name}" aria-haspopup="dialog" title="${labels.action}"
     data-open-unpublish="${escapeHtmlText(CLOUD_API_ROUTES.releaseDetail(item.releaseId))}"
-    data-release-name="${name}" data-version-count="${count}">
+    data-release-name="${name}" data-version-count="${versions?.activeCount ?? 1}"${versions
+      ? ` data-latest-release-id="${escapeHtmlText(versions.latestReleaseId)}" data-release-count="${versions.releaseCount}"` : ""}>
     <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
       <path d="M3.5 6.5h17M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M6 7l1 13a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-13M10 10.5v6M14 10.5v6"/>
     </svg>${placement === "card" ? "" : `<span>${labels.action}</span>`}
@@ -281,6 +284,7 @@ function unpublishDialog(labels: CreatorLabels, defaultProject = false) {
 export function renderCommunitySquareHtml(params: {
   readonly locale?: "zh-CN" | "en-US";
   readonly items: readonly PortalCard[];
+  readonly ownerProjectVersions?: ReadonlyMap<string, OwnerProjectVersions>;
   readonly searchParams?: URLSearchParams;
   readonly nextCursor: string | null;
   readonly query: CloudFeedQuery;
@@ -305,6 +309,7 @@ export function renderCommunitySquareHtml(params: {
   const windowFilter = params.searchParams?.get("window");
   const history = query.mine && !shouldDedupeFeedProjects(query);
   const owns = (item: PortalCard) => viewer?.id === item.author.id;
+  const hasUnpublishDialog = items.some(owns);
 
   const buildFilterHref = (overrides: {
     readonly sort?: string | undefined;
@@ -436,7 +441,7 @@ export function renderCommunitySquareHtml(params: {
         <span class="pm-view-stat" title="${localeEnglish ? "Views" : "浏览量"}">${EYE_ICON_SVG}<span class="pm-view-count">${viewCount}</span></span>
         ${renderLikeButtonHtml({ releaseId: item.releaseId, projectSlug: item.projectSlug, history: !projectCard,
           attributed: item.viewerLikeAttributedToRelease, likeCount, liked, english: localeEnglish })}
-        ${owns(item) ? unpublishButton(item, count, labels, "card") : ""}
+        ${owns(item) ? unpublishButton(item, params.ownerProjectVersions?.get(item.releaseId), labels, "card") : ""}
       </span>
     </div>
     ${cardSubHtml}
@@ -517,7 +522,7 @@ export function renderCommunitySquareHtml(params: {
 
       ${cardsHtml}
       ${nextPageHtml}
-      ${items.some(owns) ? unpublishDialog(labels, Boolean(query.mine && !history)) : ""}
+      ${hasUnpublishDialog ? unpublishDialog(labels, Boolean(query.mine && !history)) : ""}
       <footer class="pm-gallery-footer" data-voxa-ecosystem-footer="true">
         <span>${localeEnglish ? CREATOR_LABELS.en.footer : CREATOR_LABELS.zh.footer}</span><a class="pm-gallery-footer-link" href="https://voxa3d.ai/?utm_source=voxagame&amp;utm_medium=cloud_portal" target="_blank" rel="noopener noreferrer">Voxa3D ↗</a>
       </footer>
@@ -533,6 +538,7 @@ export function renderCommunitySquareHtml(params: {
     ...(origins !== undefined ? { origins } : {}),
     ...(githubAvailable !== undefined ? { githubAvailable } : {}),
     activeNav: query.mine ? "mine" : "square",
+    hasUnpublishDialog,
     bodyHtml,
   });
 }
@@ -584,7 +590,7 @@ export function renderPlayShellHtml(params: {
   readonly sourceVersion?: number;
   readonly verifiedPlay?: boolean;
   readonly english?: boolean;
-  readonly activeVersionCount?: number | undefined;
+  readonly ownerVersions?: OwnerProjectVersions | undefined;
   readonly release: CloudPublishedRelease;
   readonly project?: CloudStableProjectPointer;
   readonly canonicalUrl?: string;
@@ -694,7 +700,7 @@ export function renderPlayShellHtml(params: {
         ${renderLikeButtonHtml({ releaseId: release.releaseId, likeCount, liked, extraClass: "pm-play-act", english })}
         <button class="pm-play-act pm-play-copy-btn" type="button" data-copy-text="${escapeHtmlText(primaryCopyUrl)}" data-copy-kind="${primaryCopyKind}"${stableShareUrl ? ' data-copy-project-url="true"' : ""}>${LINK_ICON_SVG}<span data-copy-label="true">${primaryCopyLabel}</span></button>
         <button class="pm-play-act pm-play-fs-btn" type="button" data-fullscreen-target="pm-game-iframe" aria-controls="pm-play-stage" aria-pressed="false" aria-label="${english ? "Fullscreen" : "全屏"}">${FULLSCREEN_ICON_SVG}<span data-fullscreen-label="true">${english ? "Fullscreen" : "全屏"}</span></button>
-        ${owns ? unpublishButton(release, params.activeVersionCount ?? 1, labels, "detail") : ""}
+        ${owns ? unpublishButton(release, params.ownerVersions, labels, "detail") : ""}
         <button class="pm-play-act pm-play-report" type="button" data-open-report="true">${english ? "Report" : "举报"}</button>
         ${remixAction}
         <button class="pm-play-act pm-play-more-btn" type="button" data-popover-toggle="pm-play-menu" aria-haspopup="menu" aria-expanded="false" aria-controls="pm-play-menu" aria-label="${english ? "More actions" : "更多操作"}">${MORE_DOTS_SVG}</button>
@@ -730,7 +736,7 @@ export function renderPlayShellHtml(params: {
       <button class="pm-pop-item" role="menuitem" type="button" data-menu-action="fullscreen">${FULLSCREEN_ICON_SVG}<span data-fullscreen-label="true">${english ? "Fullscreen" : "全屏"}</span></button>
       <button class="pm-pop-item" role="menuitem" type="button" data-reload>${reload}</button>
       <button class="pm-pop-item pm-pop-muted" role="menuitem" type="button" data-menu-action="report">${FLAG_ICON_SVG}<span>${english ? "Report game" : "举报作品"}</span></button>
-      ${owns ? unpublishButton(release, params.activeVersionCount ?? 1, labels, "menu") : ""}
+      ${owns ? unpublishButton(release, params.ownerVersions, labels, "menu") : ""}
       ${menuAuthHtml}
     </div>`;
 
@@ -839,6 +845,7 @@ export function renderPlayShellHtml(params: {
     ...(origins !== undefined ? { origins } : {}),
     ...(githubAvailable !== undefined ? { githubAvailable } : {}),
     activeNav: "play",
+    hasUnpublishDialog: owns,
     loginReturnTo: stableSlug
       ? CLOUD_API_ROUTES.portalProject(stableSlug)
       : CLOUD_API_ROUTES.portalPlay(release.releaseId),

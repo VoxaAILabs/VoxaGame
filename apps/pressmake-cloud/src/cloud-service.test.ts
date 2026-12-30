@@ -33,7 +33,7 @@ import { verifyTurnstileServerSide } from "./auth/turnstile.js";
 import { resolveCloudConfig, resolveDefaultRuntimeDeps } from "./env.js";
 import { rebuildCommunityFeedSnapshot } from "./services/feed-service.js";
 import { CloudD1Repo, encodeReleaseFeedCursor } from "./storage/d1-repo.js";
-import { CloudR2Store, FEED_SNAPSHOT_R2_KEY } from "./storage/r2-store.js";
+import { CloudR2Store, FEED_SNAPSHOT_R2_KEY, releaseFileKey } from "./storage/r2-store.js";
 import {
   createTestCloudHarness,
   type TestCloudHarness,
@@ -1076,7 +1076,7 @@ describe("PressMake Cloud Service (Worker 2A) end-to-end integration", () => {
       expect(await r2!.json()).toEqual(shared);
       expect(await edge!.json()).toEqual(shared);
       expect(shared.items.map(item => item.releaseId)).toEqual([releaseId]);
-      expect(JSON.stringify(shared)).not.toMatch(/"viewerHasLiked"|"viewerLikeAttributedToRelease"|"activeVersionCount"/);
+      expect(JSON.stringify(shared)).not.toMatch(/"viewerHasLiked"|"viewerLikeAttributedToRelease"|"activeVersionCount"|"latestReleaseId"|"releaseCount"/);
     });
 
     it.each(["releases", "sessions"])("propagates D1 failures reading %s", async table => {
@@ -4108,6 +4108,162 @@ describe("PressMake Cloud Phase 2 (Worker 3A): stable projects, fail-closed, SSR
     expect((await h.bucket.list({ prefix: "releases/" + game.releaseId + "/" })).objects).toHaveLength(0);
   });
 
+  function withdrawalButton(html: string, releaseId: string) {
+    const openUnpublish = "/api/v1/releases/" + releaseId;
+    const button = [...html.matchAll(/<button\b[^>]*>/g)].find(([tag]) => tag.includes(`data-open-unpublish="${openUnpublish}"`));
+    expect(button).toBeDefined();
+    return {
+      openUnpublish,
+      versionCount: button![0].match(/data-version-count="(\d+)"/)?.[1],
+      latestReleaseId: button![0].match(/data-latest-release-id="([^"]+)"/)?.[1],
+      releaseCount: button![0].match(/data-release-count="(\d+)"/)?.[1],
+    };
+  }
+
+  it("captures the project confirmation when opening the dialog and refreshes after a conflict", async () => {
+    const h = makeHarness();
+    const { accessToken, sessionCookie } = await signInDesktopViaEmailOtp(h, "dialog@example.com");
+    const projectKey = "dialog";
+    await publishSimpleGame(h, { accessToken, projectKey });
+    const two = await publishSimpleGame(h, { accessToken, projectKey });
+    const html = await (await h.fetch(PORTAL + "/?mine=1", { headers: { cookie: sessionCookie } })).text();
+    const open = Object.assign(new EventTarget(), { dataset: withdrawalButton(html, two.releaseId) });
+    const scope = Object.assign(new EventTarget(), { parentElement: {}, checked: false });
+    const confirm = Object.assign(new EventTarget(), { dataset: {}, disabled: false });
+    const cancel = new EventTarget();
+    const alert = { dataset: {}, textContent: "" };
+    const fields: Record<string, object> = {
+      "#pm-unpublish-name": {}, input: scope, "[data-scope-label]": { dataset: { scopeLabel: "{n}" } },
+      "#pm-unpublish-note": { dataset: {} }, "[data-cancel]": cancel, "[data-confirm]": confirm, "[role=alert]": alert,
+    };
+    const dialog = Object.assign(new EventTarget(), {
+      dataset: { defaultProject: html.match(/data-default-project="(\w+)"/)?.[1], changed: "Refresh" },
+      querySelector: (selector: string) => fields[selector], showModal: vi.fn(),
+      close: () => dialog.dispatchEvent(new Event("close")),
+    });
+    const reload = vi.fn();
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(new Response(null, { status: 409 }));
+    startPortalClient({ fetch, window: { location: { reload } }, ids: { "pm-unpublish": dialog },
+      groups: { "[data-open-unpublish]": [open] } });
+    open.dispatchEvent(new Event("click"));
+    expect(scope.checked).toBe(true);
+    Object.assign(open.dataset, { versionCount: "3", latestReleaseId: "changed", releaseCount: "3" });
+    confirm.dispatchEvent(new Event("click"));
+    await vi.waitFor(() => expect(alert.textContent).toBe("Refresh"));
+    expect(fetch).toHaveBeenCalledWith("/api/v1/releases/" + two.releaseId, expect.objectContaining({ method: "DELETE" }));
+    expect(JSON.parse(String(fetch.mock.calls[0]![1]!.body))).toEqual({
+      scope: "project", expectedActiveVersionCount: 2, expectedLatestReleaseId: two.releaseId, expectedReleaseCount: 2,
+    });
+    expect(confirm.disabled).toBe(true);
+    cancel.dispatchEvent(new Event("click"));
+    expect(reload).toHaveBeenCalledOnce();
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it.each(["while open", "at batch entry"])("rejects a same-count replacement %s before any withdrawal effects", async timing => {
+    const h = makeHarness();
+    const { accessToken, sessionCookie } = await signInDesktopViaEmailOtp(h, "replace@example.com");
+    const headers = { cookie: sessionCookie, origin: PORTAL };
+    const publish = (title: string) => publishSimpleGame(h, { accessToken, projectKey: "replace", title, withCover: true });
+    const one = await publish("One");
+    const two = await publish("Two");
+    const ownerPage = async (path: string) => (await h.fetch(PORTAL + path, { headers })).text();
+    const stale = withdrawalButton(await ownerPage("/?mine=1"), two.releaseId);
+    const submit = (button: typeof stale) => h.fetch(PORTAL + button.openUnpublish, {
+      method: "DELETE", headers, body: JSON.stringify({
+        scope: "project", expectedActiveVersionCount: Number(button.versionCount),
+        expectedLatestReleaseId: button.latestReleaseId, expectedReleaseCount: Number(button.releaseCount),
+      }),
+    });
+    expect(stale).toMatchObject({ versionCount: "2", latestReleaseId: two.releaseId, releaseCount: "2" });
+    const db = h.db.sqlite;
+    const state = () => ({
+      releases: db.prepare("SELECT * FROM releases ORDER BY release_id").all(),
+      projects: db.prepare("SELECT * FROM projects").all(),
+      audits: db.prepare("SELECT * FROM moderation_audit_logs ORDER BY audit_log_id").all(),
+      profiles: db.prepare("SELECT * FROM play_profiles ORDER BY release_id").all(),
+      checks: db.prepare("SELECT * FROM play_profile_checks ORDER BY release_id").all(),
+      objects: structuredClone([...h.bucket.objects]), deletes: h.bucket.deleteCalls,
+    });
+    let before: ReturnType<typeof state>;
+    let three: CloudPublishedRelease;
+    const replace = async () => {
+      three = await publish("Three");
+      if (timing === "while open") {
+        const afterPublish = state();
+        expect((await submit(stale)).status).toBe(409);
+        expect(state()).toEqual(afterPublish);
+      }
+      expect((await h.fetch(PORTAL + "/api/v1/releases/" + one.releaseId, {
+        method: "DELETE", headers, body: JSON.stringify({ scope: "release" }),
+      })).status).toBe(200);
+      // Supply pending profiles so revocation and lease generation are observable.
+      db.exec(`INSERT INTO play_profiles SELECT release_id, artifact_digest_hex, 'manifest', 1,
+        'responsive', 'desktop_pointer', '[]', '{}', '{}', 'fast', NULL, NULL, 'pending', 0
+        FROM releases WHERE status='active'`);
+      before = state();
+      expect(before.checks).toHaveLength(2);
+    };
+    if (timing === "at batch entry") {
+      const batch = h.db.batch.bind(h.db);
+      vi.spyOn(h.db, "batch").mockImplementationOnce(async statements => {
+        expect(statements[1]).toMatchObject({ sql: expect.stringContaining("author_unpublish") });
+        await replace();
+        return batch(statements);
+      });
+    } else {
+      await replace();
+    }
+    const conflict = await submit(stale);
+    expect(conflict.status).toBe(409);
+    expect(await conflict.json()).toMatchObject({ error: { code: "CONFLICT" } });
+    expect(state()).toEqual(before!);
+    for (const release of [two, three!]) {
+      expect((await h.fetch(PORTAL + "/g/" + release.releaseId)).status).toBe(200);
+      expect(await h.bucket.head(releaseFileKey(release.releaseId, "index.html"))).not.toBeNull();
+    }
+
+    // A fresh confirmation may start from a historical version, independent of the head.
+    const fresh = withdrawalButton(await ownerPage("/g/" + two.releaseId), two.releaseId);
+    expect(fresh).toMatchObject({ versionCount: "2", latestReleaseId: three!.releaseId, releaseCount: "3" });
+    expect((await submit(fresh)).status).toBe(200);
+    for (const release of [two, three!]) {
+      expect((await h.fetch(PORTAL + "/g/" + release.releaseId)).status).toBe(404);
+      expect(await h.bucket.head(releaseFileKey(release.releaseId, "index.html"))).toBeNull();
+    }
+    expect(db.prepare("SELECT target_release_id FROM moderation_audit_logs WHERE action='author_unpublish'").all()
+      .map(row => row.target_release_id).sort()).toEqual([one.releaseId, two.releaseId, three!.releaseId].sort());
+  });
+
+  it("rejects a publish and promotion back to the same head, partial confirmations and individual mismatches", async () => {
+    const h = makeHarness();
+    const { accessToken, sessionCookie } = await signInDesktopViaEmailOtp(h, "promote@example.com");
+    const headers = { cookie: sessionCookie, origin: PORTAL };
+    const publish = (title: string) => publishSimpleGame(h, { accessToken, projectKey: "promote", title });
+    const one = await publish("One");
+    const two = await publish("Two");
+    const remove = (id: string, body: object) => h.fetch(PORTAL + "/api/v1/releases/" + id,
+      { method: "DELETE", headers, body: JSON.stringify(body) });
+    const stale = { scope: "project", expectedActiveVersionCount: 2, expectedLatestReleaseId: two.releaseId, expectedReleaseCount: 2 };
+    const three = await publish("Three");
+    expect((await remove(three.releaseId, { scope: "release" })).status).toBe(200);
+    const fresh = { ...stale, expectedReleaseCount: 3 };
+    for (const body of [
+      stale, { scope: "project", expectedActiveVersionCount: 2 },
+      { ...fresh, expectedLatestReleaseId: undefined }, { ...fresh, expectedActiveVersionCount: undefined },
+      { ...fresh, expectedReleaseCount: undefined }, { ...fresh, expectedLatestReleaseId: one.releaseId },
+      { ...fresh, expectedActiveVersionCount: 1 },
+    ]) expect((await remove(one.releaseId, body)).status).toBe(409);
+    for (const body of [{ ...fresh, expectedLatestReleaseId: "" }, { ...fresh, expectedReleaseCount: 3.5 }]) {
+      expect((await remove(one.releaseId, body)).status).toBe(400);
+    }
+    const page = await (await h.fetch(PORTAL + "/p/" + two.projectSlug, { headers })).text();
+    expect(withdrawalButton(page, two.releaseId)).toMatchObject({
+      versionCount: "2", latestReleaseId: two.releaseId, releaseCount: "3",
+    });
+    expect((await remove(one.releaseId, fresh)).status).toBe(200);
+  });
+
   it("limits creator controls to owned cards and protects cookie-authenticated unpublishing", async () => {
     const h = makeHarness();
     const alice = await signInDesktopViaEmailOtp(h, "owner@example.com");
@@ -4116,19 +4272,37 @@ describe("PressMake Cloud Phase 2 (Worker 3A): stable projects, fail-closed, SSR
     const v1 = await publishSimpleGame(h, { accessToken: alice.accessToken, projectKey, visibility: "unlisted" });
     const v2 = await publishSimpleGame(h, { accessToken: alice.accessToken, projectKey, title: "Aurora" });
     const other = await publishSimpleGame(h, { accessToken: bob.accessToken, projectKey });
+    const sibling = await publishSimpleGame(h, { accessToken: alice.accessToken, projectKey: "sibling", revisionNumber: 17 });
     const html = async (path: string, cookie?: string) => (await h.fetch(PORTAL + path, {
       headers: cookie ? { cookie } : {},
     })).text();
     const endpoint = "/api/v1/releases/" + v2.releaseId;
     const action = `data-open-unpublish="${endpoint}"`;
+    const ownerFields = /data-(?:version-count|latest-release-id|release-count)=/;
+    const queries = vi.spyOn(h.db, "prepare");
+    const versionReads = () => queries.mock.calls.filter(([sql]) => sql.includes("p.release_count") && sql.includes("active_count"));
     for (const path of ["/", "/g/" + v2.releaseId, "/p/" + v2.projectSlug]) {
+      queries.mockClear();
       const publicHtml = await html(path);
       expect(publicHtml).not.toContain("data-open-unpublish");
       expect(publicHtml).not.toContain('id="pm-unpublish"');
-      expect(await html(path, bob.sessionCookie)).not.toContain(action);
+      expect(publicHtml).not.toMatch(ownerFields);
+      expect(versionReads()).toHaveLength(0);
+      const otherHtml = await html(path, bob.sessionCookie);
+      expect(otherHtml).not.toContain(action);
+      expect(otherHtml).not.toContain(`data-latest-release-id="${v2.releaseId}"`);
+      if (path !== "/") {
+        expect(otherHtml).not.toMatch(ownerFields);
+        expect(await html(path + "?embed=1", alice.sessionCookie)).not.toMatch(ownerFields);
+        expect(versionReads()).toHaveLength(0);
+      }
+      queries.mockClear();
       const ownerHtml = await html(path, alice.sessionCookie);
+      expect(versionReads()).toHaveLength(1);
+      expect(ownerHtml).toContain('src="/assets/portal-client.js?v=7"');
       expect(ownerHtml).toContain(action);
       expect(ownerHtml).toContain('data-version-count="2"');
+      expect(withdrawalButton(ownerHtml, v2.releaseId)).toMatchObject({ latestReleaseId: v2.releaseId, releaseCount: "2" });
       expect(ownerHtml).not.toContain(`data-open-unpublish="/api/v1/releases/${other.releaseId}"`);
       expect(ownerHtml).not.toContain("data-history-toggle");
     }
@@ -4140,16 +4314,34 @@ describe("PressMake Cloud Phase 2 (Worker 3A): stable projects, fail-closed, SSR
     expect(Object.fromEntries(new URL(link, PORTAL).searchParams)).toMatchObject({
       mine: "1", all_versions: "1", sort: "views", engine: "phaser-2d", range: "week", window: "week", q: "Aurora",
     });
+    queries.mockClear();
     const history = await html("/?mine=1&all_versions=1", alice.sessionCookie);
+    expect(versionReads()).toHaveLength(1);
+    const plan = h.db.sqlite.prepare("EXPLAIN QUERY PLAN " + versionReads()[0]![0]).all().map(row => row.detail).join("\n");
+    expect(plan).toMatch(/SEARCH r USING .*\(release_id=\?\)/);
+    expect(plan).toMatch(/SEARCH v USING .*\(author_id=\? AND project_key=\?\)/);
+    expect(withdrawalButton(history, sibling.releaseId)).toMatchObject({
+      versionCount: "1", latestReleaseId: sibling.releaseId, releaseCount: "1",
+    });
     expect(history).toContain('data-default-project="false"');
     expect(history).toContain('name="all_versions" value="1"');
-    for (const id of [v1.releaseId, v2.releaseId]) expect(history).toContain(`href="/g/${id}"`);
+    for (const id of [v1.releaseId, v2.releaseId]) {
+      expect(history).toContain(`href="/g/${id}"`);
+      expect(withdrawalButton(history, id)).toMatchObject({ versionCount: "2", latestReleaseId: v2.releaseId, releaseCount: "2" });
+    }
+    queries.mockRestore();
+    for (const path of ["/api/v1/feed", "/api/v1/feed?mine=1", "/cdn/feed/snapshot.json"]) {
+      expect(await html(path, alice.sessionCookie)).not.toMatch(/"latestReleaseId"|"releaseCount"/);
+    }
 
     const headers = { origin: PORTAL, cookie: alice.sessionCookie };
     const remove = (headers: Record<string, string>, body: object = {}) =>
       h.fetch(PORTAL + endpoint, { method: "DELETE", headers, body: JSON.stringify(body) });
     expect((await remove({})).status).toBe(401);
     expect((await remove({ ...headers, cookie: bob.sessionCookie }, { scope: "project" })).status).toBe(403);
+    expect((await remove({ ...headers, cookie: bob.sessionCookie }, {
+      scope: "project", expectedActiveVersionCount: 2, expectedLatestReleaseId: v2.releaseId, expectedReleaseCount: 2,
+    })).status).toBe(403);
     expect((await remove({ cookie: alice.sessionCookie })).status).toBe(403);
     expect((await remove({ ...headers, origin: v1.sandboxOrigin })).status).toBe(403);
     expect((await remove(headers, { scope: "everything" })).status).toBe(400);

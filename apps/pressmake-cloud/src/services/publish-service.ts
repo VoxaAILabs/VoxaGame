@@ -45,6 +45,7 @@ import {
   decodeReleaseFeedCursor,
   mapReleaseRowToPublished,
   type CloudD1Repo,
+  type OwnerProjectVersions,
   type DbPublishSessionRow, type ManagedProfile, type StudioBinding,
 } from "../storage/d1-repo.js";
 import {
@@ -1252,7 +1253,9 @@ export async function handleUnpublishAuthorRelease(params: {
   if (!body.value || typeof body.value !== "object" || Array.isArray(body.value)) {
     return jsonFail("INVALID_REQUEST", "Expected an unpublish request object");
   }
-  const { scope = "release", expectedActiveVersionCount } = body.value as Record<string, unknown>;
+  const {
+    scope = "release", expectedActiveVersionCount, expectedLatestReleaseId, expectedReleaseCount,
+  } = body.value as Record<string, unknown>;
   if (scope !== "release" && scope !== "project") {
     return jsonFail("INVALID_REQUEST", "Scope must be release or project");
   }
@@ -1260,11 +1263,29 @@ export async function handleUnpublishAuthorRelease(params: {
       !Number.isSafeInteger(expectedActiveVersionCount) || expectedActiveVersionCount < 1)) {
     return jsonFail("INVALID_REQUEST", "Invalid active version count");
   }
-  if (scope === "project" && release.status !== "active") {
-    return jsonFail("CONFLICT", "Release changed concurrently; refresh and retry");
+  let expected: OwnerProjectVersions | undefined;
+  if (scope === "project") {
+    if (release.status !== "active") {
+      return jsonFail("CONFLICT", "Release changed concurrently; refresh and retry");
+    }
+    // Legacy API callers omit all three fields. Never upgrade a partial or old
+    // count-only confirmation to the current project state on the caller's behalf.
+    if (expectedActiveVersionCount !== undefined || expectedLatestReleaseId !== undefined || expectedReleaseCount !== undefined) {
+      if (expectedActiveVersionCount === undefined || expectedLatestReleaseId === undefined ||
+          expectedReleaseCount === undefined || release.project_key === null) {
+        return jsonFail("CONFLICT", "Refresh and confirm the current project versions");
+      }
+      if (typeof expectedLatestReleaseId !== "string" || !isValidReleaseId(expectedLatestReleaseId) ||
+          typeof expectedReleaseCount !== "number" || !Number.isSafeInteger(expectedReleaseCount) || expectedReleaseCount < 1) {
+        return jsonFail("INVALID_REQUEST", "Invalid project version confirmation");
+      }
+      expected = {
+        activeCount: expectedActiveVersionCount, latestReleaseId: expectedLatestReleaseId, releaseCount: expectedReleaseCount,
+      };
+    }
   }
 
-  const removed = await repo.unpublishByAuthor(release, scope, nowIso, expectedActiveVersionCount);
+  const removed = await repo.unpublishByAuthor(release, scope, nowIso, expected);
   if (!removed.length) return jsonFail("CONFLICT", "Release changed concurrently; refresh and retry");
 
   // Status checks precede cache lookups on both the sandbox and cover routes.
