@@ -337,50 +337,86 @@ export function resolveVoxaMode(rawModel: string | undefined, texture: boolean):
   return base;
 }
 
-async function readBoundedText(response: Response, maxBytes: number): Promise<string> {
-  if (!response.body) return "";
+async function* readBoundedChunks(response: Response, maxBytes: number, signal?: AbortSignal) {
+  if (!response.body) return;
   const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
   let total = 0;
+  let exhausted = false;
+  // A custom fetch implementation may not interrupt a pending read on abort.
+  let cancellation: Promise<void> | undefined;
+  const cancel = () => (cancellation ??= reader.cancel().catch(() => {}));
+  signal?.addEventListener("abort", cancel, { once: true });
   try {
+    signal?.throwIfAborted();
     while (true) {
       const { done, value } = await reader.read();
-      if (done) break;
-      if (!value) continue;
-      total += value.byteLength;
-      if (total > maxBytes) {
-        await reader.cancel().catch(() => {});
-        throw new Error(`Response exceeded ${maxBytes} bytes`);
+      signal?.throwIfAborted();
+      if (done) {
+        exhausted = true;
+        return;
       }
-      chunks.push(value);
+      total += value.byteLength;
+      if (total > maxBytes) throw new Error(`Response exceeded ${maxBytes} bytes`);
+      yield value;
     }
   } finally {
+    signal?.removeEventListener("abort", cancel);
+    if (!exhausted) await cancel();
     reader.releaseLock();
   }
+}
+
+async function readBoundedText(response: Response, maxBytes: number): Promise<string> {
+  const chunks: Uint8Array[] = [];
+  for await (const chunk of readBoundedChunks(response, maxBytes)) chunks.push(chunk);
   return Buffer.concat(chunks.map((c) => Buffer.from(c.buffer, c.byteOffset, c.byteLength))).toString("utf8");
 }
 
-function parseSseOrJson(rawBody: string, contentType: string, requestId: number): unknown {
-  const trimmed = rawBody.trim();
-  if (!trimmed) return undefined;
-  if (!contentType.toLowerCase().includes("text/event-stream")) {
-    try {
-      return JSON.parse(trimmed);
-    } catch {
-      return undefined;
-    }
+function parseRpcRecord(payload: string): Record<string, unknown> | undefined {
+  try {
+    return asRecord(JSON.parse(payload));
+  } catch {
+    return undefined;
   }
-  for (const line of trimmed.split(/\r?\n/)) {
+}
+
+// HTTP errors retain the buffered diagnostic fallback, including unterminated lines.
+function parseSseHttpError(rawBody: string, requestId: number): Record<string, unknown> | undefined {
+  for (const line of rawBody.trim().split(/\r?\n/)) {
     if (!line.startsWith("data:")) continue;
-    const payload = line.slice(5).trim();
-    if (!payload || payload === "[DONE]") continue;
-    try {
-      const parsed: unknown = JSON.parse(payload);
-      if (asRecord(parsed)?.id === requestId) return parsed;
-    } catch {
-      // ignore non-JSON SSE keepalives
-    }
+    const error = parseRpcRecord(line.slice(5).trim());
+    if (error?.id === requestId) return error;
   }
+  return undefined;
+}
+
+async function readSseReply(response: Response, requestId: number, signal: AbortSignal) {
+  const decoder = new TextDecoder();
+  const data: string[] = [];
+  let partial = "";
+  let skipLf = false;
+  for await (const bytes of readBoundedChunks(response, MAX_JSON_RESPONSE_BYTES, signal)) {
+    let text = decoder.decode(bytes, { stream: true });
+    if (!text) continue;
+    // Dispatch on CR immediately, even if its optional LF arrives in a later read.
+    if (skipLf && text.startsWith("\n")) text = text.slice(1);
+    skipLf = text.endsWith("\r");
+    let start = 0;
+    for (const end of text.matchAll(/\r\n?|\n/g)) {
+      const line = partial + text.slice(start, end.index);
+      partial = "";
+      start = end.index + end[0].length;
+      if (line === "" && data.length) {
+        const reply = parseRpcRecord(data.join("\n"));
+        data.length = 0;
+        if (reply?.id === requestId && ("result" in reply || "error" in reply)) return reply;
+      } else if (line === "data" || line.startsWith("data:")) {
+        data.push(line.slice(line.startsWith("data: ") ? 6 : 5));
+      }
+    }
+    partial += text.slice(start);
+  }
+  // EOF cannot complete an event without its blank line.
   return undefined;
 }
 
@@ -468,7 +504,9 @@ async function callVoxaMcpRpc(
   const id = nextRpcId++;
 
   let response: Response;
+  let requestSignal: AbortSignal;
   try {
+    requestSignal = combineSignal(signal, timeoutMs);
     response = await fetchFn(endpointUrl, {
       method: "POST",
       redirect: "manual",
@@ -483,7 +521,7 @@ async function callVoxaMcpRpc(
         method,
         params,
       }),
-      signal: combineSignal(signal, timeoutMs),
+      signal: requestSignal,
     });
   } catch (err) {
     const isAbort = err instanceof Error && err.name === "AbortError";
@@ -507,11 +545,19 @@ async function callVoxaMcpRpc(
   }
 
   let rawBody = "";
+  let root: Record<string, unknown> | undefined;
+  const isSse = response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() === "text/event-stream";
   try {
-    rawBody = await readBoundedText(response, MAX_JSON_RESPONSE_BYTES);
+    if (response.ok && isSse) {
+      root = await readSseReply(response, id, requestSignal);
+    } else {
+      rawBody = await readBoundedText(response, MAX_JSON_RESPONSE_BYTES);
+      root = isSse ? parseSseHttpError(rawBody, id) : parseRpcRecord(rawBody.trim());
+    }
   } catch (err) {
+    const detail = redactMediaProviderText(err instanceof Error ? err.message : String(err), secrets);
     throw new Model3dProviderError(
-      `Voxa3D MCP ${operation} response read failed: ${err instanceof Error ? err.message : String(err)}`,
+      `Voxa3D MCP ${operation} response read failed: ${detail}`,
       {
         category: "network",
         confirmedNotExecuted: false,
@@ -522,9 +568,6 @@ async function callVoxaMcpRpc(
       },
     );
   }
-
-  const parsed = parseSseOrJson(rawBody, response.headers.get("content-type") ?? "", id);
-  const root = asRecord(parsed);
 
   if (!response.ok) {
     const error = root?.error ?? root;
