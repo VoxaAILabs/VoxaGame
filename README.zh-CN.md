@@ -11,7 +11,7 @@
 
 <p>
   <a href="https://play.bigsmart.cc/create?play=pixel-dash&amp;lang=zh-CN"><strong>在线试玩 ↗</strong></a> &nbsp;·&nbsp;
-  <a href="https://github.com/VoxaAILabs/VoxaGame/releases/download/v0.3.11/VoxaGame-0.3.11-mac-arm64.dmg">下载 Mac 版（Apple 芯片） DMG v0.3.11</a> &nbsp;·&nbsp;
+  <a href="https://github.com/VoxaAILabs/VoxaGame/releases/download/v0.3.12/VoxaGame-0.3.12-mac-arm64.dmg">下载 Mac 版（Apple 芯片） DMG v0.3.12</a> &nbsp;·&nbsp;
   <a href="https://voxa3d.ai/voxagame/?lang=zh-CN"><strong>官网 ↗</strong></a>
 </p>
 
