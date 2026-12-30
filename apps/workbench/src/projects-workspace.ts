@@ -261,6 +261,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
   let lastAppliedProjectsSeq = 0;
   let lastAppliedHubDetailSeq = 0;
   let pendingWelcomeRequest: symbol | null = null;
+  let welcomeRecoveryGeneration = 0;
   let welcomeAiFingerprintInUse: string | undefined;
   let cachedHostSignature: string | null = null;
   let restoringWelcomeDraft = false;
@@ -1023,37 +1024,48 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
     input.placeholder = showcase?.idea() ?? FIRST_FEATURE[currentLocale()][2];
   }
 
+  // Dismiss and repeated restores can leave both the submit epoch and the saved record unchanged.
+  function beginWelcomeRecovery(draft: InstantOriginalDraftRecord | WelcomeOriginalDraftRecord): () => boolean {
+    const generation = ++welcomeRecoveryGeneration;
+    const navGen = shell.getSurfaceNavGen?.();
+    const epoch = welcomeOriginal.getEpoch();
+    return () => {
+      if (
+        generation !== welcomeRecoveryGeneration ||
+        getSurface() !== "home" ||
+        shell.getSurfaceNavGen?.() !== navGen ||
+        welcomeOriginal.getEpoch() !== epoch ||
+        pendingWelcomeRequest ||
+        welcomeOriginal.isBusy() ||
+        shell.isAnyWriteRunning() ||
+        projectState.projectSwitching
+      ) return false;
+
+      const live = draft.schemaVersion === 2 ? welcomeOriginal.getLatestInstantDraft() : welcomeOriginal.getDraft();
+      if (
+        !live || live.creationId !== draft.creationId || live.updatedAtMs !== draft.updatedAtMs ||
+        live.rawPrompt !== draft.rawPrompt || live.decoratedPrompt !== draft.decoratedPrompt ||
+        live.attachmentDraftKey !== draft.attachmentDraftKey || live.attachmentCount !== draft.attachmentCount
+      ) return false;
+      return draft.schemaVersion === 2
+        ? live.schemaVersion === 2 && live.state === draft.state && live.attachmentState === draft.attachmentState
+        : live.schemaVersion === 1 && live.stage === draft.stage;
+    };
+  }
+
   function handleInstantRecoveryAction(
     action: WelcomeOriginalRecoveryAction,
     draft: InstantOriginalDraftRecord,
     recoveryOpts?: { forceReplace?: boolean; dropMissingAttachments?: boolean },
   ): void {
+    const canApply = beginWelcomeRecovery(draft);
     if (action === "dismiss") {
       if (homeDraftId === draft.creationId) homeDraftId = undefined;
       welcomeOriginal.dismissInstantDraft(draft.creationId);
       syncWelcomeHeroIdeaPlaceholder();
       return;
     }
-    if (
-      pendingWelcomeRequest ||
-      welcomeOriginal.isBusy() ||
-      shell.isAnyWriteRunning() ||
-      projectState.projectSwitching
-    ) {
-      return;
-    }
-    const navGen = shell.getSurfaceNavGen?.();
-    const epoch = welcomeOriginal.getEpoch();
-    const canApply = () =>
-      getSurface() === "home" &&
-      (draft.state !== "awaiting_connection" || welcomeOriginal.getInstantDrafts().some(item =>
-        item.creationId === draft.creationId && item.updatedAtMs === draft.updatedAtMs && item.state === draft.state)) &&
-      shell.getSurfaceNavGen?.() === navGen &&
-      welcomeOriginal.getEpoch() === epoch &&
-      !pendingWelcomeRequest &&
-      !welcomeOriginal.isBusy() &&
-      !shell.isAnyWriteRunning() &&
-      !projectState.projectSwitching;
+    if (!canApply()) return;
 
     void (async () => {
       const matched = draft.projectId
@@ -1079,7 +1091,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
         }
         const loaded = await loadWelcomeDraftAttachments(draft.attachmentDraftKey, {
           expectedCount: draft.attachmentCount,
-        });
+        }).catch(() => ({ ok: false, reason: "unavailable" } as const));
         if (!canApply()) return;
         if (!loaded.ok) {
           welcomeOriginal.reportInstantRecoveryAttachmentIssue(action, draft, loaded.reason);
@@ -1087,7 +1099,6 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
         }
         restoredAttachments = loaded.attachments;
       }
-      if (!canApply()) return;
       if (action === "restore_input") {
         restoringWelcomeDraft = true;
         try {
@@ -1118,37 +1129,26 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
     draft: WelcomeOriginalDraftRecord,
     recoveryOpts?: { forceReplace?: boolean; dropMissingAttachments?: boolean },
   ): void {
+    const canApplyRecovery = beginWelcomeRecovery(draft);
     if (action === "dismiss") {
       welcomeOriginal.dismissDraft();
       syncWelcomeHeroIdeaPlaceholder();
       return;
     }
-    if (
-      pendingWelcomeRequest ||
-      welcomeOriginal.isBusy() ||
-      shell.isAnyWriteRunning() ||
-      projectState.projectSwitching
-    ) {
-      return;
-    }
-    const navGen = shell.getSurfaceNavGen?.();
-    const epoch = welcomeOriginal.getEpoch();
-    const canApplyRecovery = () => getSurface() === "home" && shell.getSurfaceNavGen?.() === navGen &&
-      welcomeOriginal.getEpoch() === epoch && welcomeOriginal.getDraft()?.updatedAtMs === draft.updatedAtMs &&
-      !pendingWelcomeRequest && !welcomeOriginal.isBusy() && !shell.isAnyWriteRunning() && !projectState.projectSwitching;
+    if (!canApplyRecovery()) return;
     void (async () => {
       let restoredAttachments: UserPromptImageAttachment[] = [];
       const matched = draft.projectId
         ? projectState.managedProjects.find((p) => !p.missing && p.projectId === draft.projectId)
         : undefined;
       if (action === "open_project" && matched && matched.previewRev != null && matched.previewRev >= 1) {
-        if (canApplyRecovery()) await welcomeSubmitHandler?.({ draft, reprepare: false, preserveHomeDraft: true });
+        await welcomeSubmitHandler?.({ draft, reprepare: false, preserveHomeDraft: true });
         return;
       }
       if (draft.attachmentDraftKey && !recoveryOpts?.dropMissingAttachments) {
         const loaded = await loadWelcomeDraftAttachments(draft.attachmentDraftKey, {
           ...(draft.attachmentCount ? { expectedCount: draft.attachmentCount } : {}),
-        });
+        }).catch(() => ({ ok: false, reason: "unavailable" } as const));
         if (!canApplyRecovery()) return;
         if (!loaded.ok) {
           welcomeOriginal.reportRecoveryAttachmentIssue(action, draft, loaded.reason);
@@ -1156,7 +1156,6 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
         }
         restoredAttachments = loaded.attachments;
       }
-      if (!canApplyRecovery()) return;
       restoringWelcomeDraft = true;
       try {
         if (context.turns.setDraftAttachments?.("home", restoredAttachments) === false) return;

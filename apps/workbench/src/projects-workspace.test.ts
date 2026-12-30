@@ -1,7 +1,7 @@
 import { access, mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   LOCAL_HARBOR_POST_SKELETON_ID,
   LOCAL_PLAYABLE_PILOTS,
@@ -1575,6 +1575,10 @@ function makeR5AHarness(opts?: {
 }) {
   const storage = opts?.storage ?? createMemoryStorage();
   let images: UserPromptImageAttachment[] = [];
+  const setDraftAttachments = vi.fn((_owner: string, next: UserPromptImageAttachment[]) => {
+    images = next;
+    return true;
+  });
   let attachmentsChanged: (() => void) | null = null;
   vi.stubGlobal("localStorage", storage);
   const windowListeners = new Map<string, Array<(ev: unknown) => void>>();
@@ -1906,10 +1910,7 @@ function makeR5AHarness(opts?: {
     } as never,
     turns: {
       getDraftAttachments: () => [...images],
-      setDraftAttachments: (_owner: string, next: UserPromptImageAttachment[]) => {
-        images = next;
-        return true;
-      },
+      setDraftAttachments,
       setOnHomeAttachmentsChanged: (listener: () => void) => { attachmentsChanged = listener; },
       clearPromptQueueAndRetry: vi.fn(),
       setComposerPromptText: vi.fn((text: string) => {
@@ -1948,6 +1949,7 @@ function makeR5AHarness(opts?: {
     setComposerPromptStyleSpy,
     openAiSettingsSpy,
     toasts,
+    setDraftAttachments,
     changeImages: (next: UserPromptImageAttachment[]) => {
       images = next;
       attachmentsChanged?.();
@@ -2458,6 +2460,159 @@ describe("Lane R5-A: Welcome Original Immediate Feedback, True Cancel & Epoch Fe
       save.mockRestore();
       h.workspace.disposeWelcomeOriginal();
     }
+  });
+
+  describe("Home recovery while reference images are loading", () => {
+    const image = { id: "ref", name: "cat.png", mediaType: "image/png" as const, dataUrl: "data:image/png;base64,Y2F0" };
+    const loaded = { ok: true as const, attachments: [image] };
+
+    function setup(state: InstantOriginalDraftRecord["state"] = "creating") {
+      vi.useFakeTimers();
+      const h = makeR5AHarness();
+      const now = Date.now();
+      const draft: InstantOriginalDraftRecord = {
+        schemaVersion: 2, creationId: "12345678-1234-4123-8123-123456789abc", state,
+        rawPrompt: "A rooftop runner.", decoratedPrompt: "A rooftop runner.", style: null,
+        initialName: "Rooftop runner", engineId: "phaser-2d",
+        createdAtMs: now, updatedAtMs: now, expiresAtMs: now + WELCOME_ORIGINAL_DRAFT_TTL_MS,
+        attachmentState: "ready", attachmentDraftKey: "wa-rooftop", attachmentCount: 1,
+      };
+      upsertInstantOriginalDraft(draft, h.storage);
+      h.workspace.refreshWelcomeOriginalRecovery();
+      const read = deferred<attachmentStore.LoadWelcomeAttachmentsResult>();
+      const load = vi.spyOn(attachmentStore, "loadWelcomeDraftAttachments").mockReturnValueOnce(read.promise);
+      onTestFinished(() => {
+        load.mockRestore();
+        h.workspace.disposeWelcomeOriginal();
+      });
+      return { h, draft, read, load };
+    }
+
+    function expectNoSubmission(h: ReturnType<typeof makeR5AHarness>) {
+      expect(h.createCalls).toHaveLength(0);
+      expect(h.planCalls).toHaveLength(0);
+      expect(h.enhanceCalls).toHaveLength(0);
+      expect(h.composerSubmitSpy).not.toHaveBeenCalled();
+    }
+
+    function expectNoRecovery(h: ReturnType<typeof makeR5AHarness>) {
+      expect(h.dom.inpWelcomeHeroIdea.value).toBe("");
+      expect(h.setDraftAttachments).not.toHaveBeenCalled();
+      expect(h.toasts).toEqual([]);
+      expect(findNodeByAttr(h.recoveryEl, "welcomeRecoveryAction", "continue_without_images")).toBeNull();
+      expectNoSubmission(h);
+    }
+
+    it.each([
+      ["creating", "restore_input"],
+      ["disk_recovery", "verify_create"],
+      ["awaiting_connection", "restore_input"],
+    ] as const)("ignores %s %s after dismissal", async (state, action) => {
+      const { h, draft, read, load } = setup(state);
+      h.clickRecoveryAction(action);
+      expect(load).toHaveBeenCalledWith(draft.attachmentDraftKey, { expectedCount: 1 });
+      h.clickRecoveryAction("dismiss");
+      read.resolve(loaded);
+      await vi.advanceTimersByTimeAsync(0);
+      expectNoRecovery(h);
+      expect(readInstantOriginalDrafts(h.storage)).toEqual([]);
+      expect(h.recoveryEl.classList.contains("hidden")).toBe(true);
+    });
+
+    it("discards a late read failure even if the dismissed record reappears unchanged", async () => {
+      const { h, draft, read, load } = setup();
+      h.clickRecoveryAction("restore_input");
+      expect(load).toHaveBeenCalledOnce();
+      h.clickRecoveryAction("dismiss");
+      upsertInstantOriginalDraft(draft, h.storage);
+      h.workspace.refreshWelcomeOriginalRecovery();
+      read.resolve({ ok: false, reason: "unavailable" });
+      await vi.advanceTimersByTimeAsync(0);
+      expectNoRecovery(h);
+      expect(findNodeByAttr(h.recoveryEl, "welcomeRecoveryAction", "restore_input")).not.toBeNull();
+    });
+
+    it("ignores a rejected verification read after dismissal", async () => {
+      const { h, read, load } = setup("disk_recovery");
+      h.clickRecoveryAction("verify_create");
+      expect(load).toHaveBeenCalledOnce();
+      h.clickRecoveryAction("dismiss");
+      read.reject(new Error("IndexedDB closed"));
+      await vi.advanceTimersByTimeAsync(0);
+      expectNoRecovery(h);
+      expect(h.recoveryEl.classList.contains("hidden")).toBe(true);
+    });
+
+    it("requires consent both to replace unsent text and to drop a missing image", async () => {
+      const { h, draft, read, load } = setup();
+      h.dom.inpWelcomeHeroIdea.value = "Keep this idea";
+      h.clickRecoveryAction("restore_input");
+      expect(load).not.toHaveBeenCalled();
+      h.clickRecoveryAction("confirm_replace");
+      read.resolve({ ok: false, reason: "not_found" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.dom.inpWelcomeHeroIdea.value).toBe("Keep this idea");
+      expect(h.setDraftAttachments).not.toHaveBeenCalled();
+      expectNoSubmission(h);
+      h.clickRecoveryAction("continue_without_images");
+      expect(h.dom.inpWelcomeHeroIdea.value).toBe(draft.rawPrompt);
+      expect(h.setDraftAttachments).toHaveBeenCalledWith("home", []);
+      expectNoSubmission(h);
+    });
+
+    it.each([
+      { state: "disk_recovery" },
+      { updatedAtMs: 1 },
+      { rawPrompt: "A different idea." },
+      { attachmentDraftKey: "wa-replacement" },
+      { attachmentCount: 2 },
+      { attachmentState: "failed" },
+    ] as const)("ignores a same-ID replacement with changed %o", async change => {
+      const { h, draft, read } = setup();
+      h.clickRecoveryAction("restore_input");
+      upsertInstantOriginalDraft({ ...draft, ...change }, h.storage);
+      read.resolve(loaded);
+      await vi.advanceTimersByTimeAsync(0);
+      expectNoRecovery(h);
+    });
+
+    it("supersedes an image restore when a legacy Home draft is restored instead", async () => {
+      const { h, draft, read } = setup();
+      h.clickRecoveryAction("restore_input");
+      writeWelcomeOriginalDraft({
+        schemaVersion: 1, stage: "cancelled", rawPrompt: "Legacy idea", decoratedPrompt: "Legacy idea",
+        style: null, createdAtMs: draft.createdAtMs, updatedAtMs: draft.updatedAtMs + 1, expiresAtMs: draft.expiresAtMs,
+      }, h.storage);
+      h.workspace.refreshWelcomeOriginalRecovery();
+      h.clickRecoveryAction("restore_input");
+      read.resolve(loaded);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.dom.inpWelcomeHeroIdea.value).toBe("Legacy idea");
+      expect(h.setDraftAttachments).toHaveBeenCalledOnce();
+      expect(h.setDraftAttachments).toHaveBeenCalledWith("home", []);
+      expectNoSubmission(h);
+    });
+
+    it("keeps only the second restore of the same record and leaves the prompt editable", async () => {
+      const { h, draft, read, load } = setup();
+      const second = deferred<attachmentStore.LoadWelcomeAttachmentsResult>();
+      load.mockReturnValueOnce(second.promise);
+      h.clickRecoveryAction("restore_input");
+      h.clickRecoveryAction("restore_input");
+      expect(load).toHaveBeenCalledTimes(2);
+      second.resolve(loaded);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.dom.inpWelcomeHeroIdea.value).toBe(draft.rawPrompt);
+      expect(h.setDraftAttachments).toHaveBeenCalledWith("home", [image]);
+      read.resolve({ ok: true, attachments: [{ ...image, id: "stale" }] });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.setDraftAttachments).toHaveBeenCalledOnce();
+      expect(h.dom.inpWelcomeHeroIdea.disabled).toBe(false);
+      h.dom.inpWelcomeHeroIdea.value += " With a cat.";
+      h.dom.inpWelcomeHeroIdea.dispatchEvent({ type: "input" });
+      expect(h.dom.inpWelcomeHeroIdea.value).toBe(draft.rawPrompt + " With a cat.");
+      expectNoSubmission(h);
+    });
   });
 
   it("keeps recovery visible when storage falls back to memory", async () => {
