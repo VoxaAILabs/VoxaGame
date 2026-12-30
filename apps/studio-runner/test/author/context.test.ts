@@ -162,6 +162,23 @@ it("loads every reviewed skill and reference using only compiled deployment file
   }
 }, 30_000);
 
+it("recovers v0.3.12 explicit 3D skill bodies only for the sealed lease", () => {
+  // Captured with the v0.3.12 catalog before the two 3D skill revisions.
+  const input = { brief: "Make a garden with $three-3d-creator and $3d-asset-pipeline", engine: "three-3d" as const,
+    edit: null, hasDesignFile: true, locks: [], capabilities: ["deepseek" as const], mediaPolicy: {} };
+  const pinned = "602d36c4c611d6792a0633cc9fb45eb6c9e75d6a6ce39ce73d875751d4e3b3cb";
+  for (const phase of ["create", "repair"] as const) {
+    const previous = defaultComposeContext({ ...input, phase }, pinned);
+    expect(previous.policyDigest).toBe(pinned);
+    expect(previous.directionPatches).toBe(true);
+    expect(createHash("sha256").update(previous.system).digest("hex")).toBe(phase === "create"
+      ? "4949091cdfcd0386788c663087b3ac9da0b254b005acf37da787b6f1c69e8715"
+      : "0b36e894b444797e7a3fd19b4061db435c8644fbcf4b004ab2ba2f092c2f20e1");
+    expect(defaultComposeContext({ ...input, phase }).policyDigest).not.toBe(pinned);
+    expect(defaultComposeContext({ ...input, phase, locks: ["Keep the gates"] }, pinned).policyDigest).not.toBe(pinned);
+  }
+});
+
 it("restores the exact v0.3.5 create and repair system without adopting its policy for new work", () => {
   const input = {brief: "Make a garden with two gates", engine: "three-3d" as const, edit: null,
     locks: [], capabilities: ["deepseek" as const], phase: "create" as const, mediaPolicy: {}};

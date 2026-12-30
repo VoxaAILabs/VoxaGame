@@ -137,7 +137,8 @@ function policyFingerprint(text: string) {
   return "authoring-v1-" + hash.toString(16).padStart(16, "0");
 }
 
-export function composeAuthorContext(input: AuthorContextInput, surface: HostSurface, recovery?: "cloud-v0.3.4" | "cloud-v0.3.5" | "cloud-play-direction") {
+export function composeAuthorContext(input: AuthorContextInput, surface: HostSurface,
+  recovery?: "cloud-v0.3.4" | "cloud-v0.3.5" | "cloud-play-direction" | "cloud-v0.3.12") {
   // The old cloud system, context, budget and policy fingerprint must all
   // come from the same projection when resuming a sealed checkpoint.
   const legacy = surface === "cloud" && recovery === "cloud-v0.3.4";
@@ -161,6 +162,7 @@ export function composeAuthorContext(input: AuthorContextInput, surface: HostSur
   media = restrictCreationMediaPolicy(media);
   const selection = selectAuthoringSkills({
     prompt, engineId, hasDesignFile: hasDesign, skeletonId: input.skeleton ?? "blank", skills: input.skills ?? [], turn, media,
+    recoverV0312Skills: surface === "cloud" && recovery !== undefined,
     artDirectionHint: input.artDirection?.stylePrompt,
     ...(input.archetype ? { archetypeId: input.archetype } : {}),
   });
@@ -175,7 +177,7 @@ export function composeAuthorContext(input: AuthorContextInput, surface: HostSur
     "Keep the complete brief through every edit and repair. Apply ordered edits. Explicit art direction and locks override inferred presets and skill examples.",
     "Preserve the requested rules, numbers, units, exclusions and modes. Never substitute a template for an original design.",
     milestone.goal,
-    surface === "cloud" && recovery
+    surface === "cloud" && recovery && recovery !== "cloud-v0.3.12"
       ? "First playable slice: input → visible goal feedback → success or failure → replay. Seal a reversible checkpoint without waiting for slow media."
       : "First playable slice: input → visible consequence → next choice or ending → replay. Seal a reversible checkpoint without waiting for slow media.",
     "A draft preview is unverified. Require real desktop and touch play, visible outcomes and repeated restarts before marking it playable.",

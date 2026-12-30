@@ -31,6 +31,10 @@ const skills = [...studio, ...Object.keys(engines)].map(slug => {
   const dir = (engine ? "engines/" + engine : "agent") + "/skills/" + slug + "/";
   return {
     ...read(dir + "SKILL.md", slug, parseSkillMarkdown),
+    // Sealed cloud jobs bind both the Markdown hash and its rendered text.
+    // Only these two skills changed since v0.3.12 (6cd6dd47).
+    v0312: slug === "three-3d-creator" || slug === "3d-asset-pipeline"
+      ? read("core/scripts/authoring-v0.3.12/" + slug + ".md", slug, parseSkillMarkdown) : null,
     scope: engine ? "engine" : "studio",
     references: (references[slug] ?? []).map(ref => read(dir + "references/" + ref + ".md", ref, parseReferenceMarkdown)),
   };
