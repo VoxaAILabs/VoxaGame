@@ -2,14 +2,13 @@ import { copyFile, lstat, mkdir, readdir, readFile, realpath, writeFile } from "
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
+import { assertNoSymlinkAncestors } from "./atomic-swap-directory.js";
 import {
   AssetsManifestSchema,
   DesignConstraintsSchema,
   GameConfigSchema,
-  inferArtifactContentType,
   meetsGodotMinimumVersion,
   minimumGodotVersionForTemplate,
-  type ArtifactFileEntry,
   type BuiltArtifact,
   type EngineAdapter,
   type EngineEnvironmentStatus,
@@ -19,7 +18,7 @@ import {
   type ValidationIssue,
   type ValidationReport,
 } from "@pressmake/protocol";
-import { normalizeAndHashManifest, sha256FileStreaming, upgradeTemplateAssetConsumers } from "@pressmake/protocol/node";
+import { upgradeTemplateAssetConsumers } from "@pressmake/protocol/node";
 import {
   diagnoseGodotBuild,
   findGodotExecutable,
@@ -32,8 +31,8 @@ import {
   GodotSandboxUnavailableError,
   ensureWebExportPreset,
   exportGodotWeb,
-  precompressGodotWebArtifacts,
   readGodotExecutableVersion,
+  resolveGodotWebExportPaths,
   runGodotHeadless,
   scanGodotScriptsForUnsafeApis,
   upgradeLegacyGodotBridgeIfNeeded,
@@ -329,8 +328,8 @@ export class Godot4EngineAdapter implements EngineAdapter {
 
   async build(stagingDir: string, outDir: string, limits: RunLimits): Promise<BuiltArtifact> {
     const start = Date.now();
-    await assertNoSymlinkAncestors(stagingDir);
-    await assertNoSymlinkAncestors(outDir);
+    limits.signal?.throwIfAborted();
+    await resolveGodotWebExportPaths(stagingDir, outDir);
     const env = await probeGodotEnvironment(
       this.godotPath,
       limits.signal,
@@ -352,41 +351,19 @@ export class Godot4EngineAdapter implements EngineAdapter {
       );
     }
 
-    const canonicalStaging = await realpath(stagingDir);
-    const exportRes = await exportGodotWeb(env.executablePath, canonicalStaging, outDir, {
+    const exportRes = await exportGodotWeb(env.executablePath, stagingDir, outDir, {
       ...(limits.signal ? { signal: limits.signal } : {}),
       timeoutMs: Math.max(limits.timeoutMs, 240_000),
       ...(env.templatesFolder ? { templatesFolder: env.templatesFolder } : {}),
     });
 
-    const compression = await precompressGodotWebArtifacts(outDir, {
-      ...(limits.signal ? { signal: limits.signal } : {}),
-    });
-    const relFiles = await listRelativeFilesNoSymlinks(outDir);
-    const files: ArtifactFileEntry[] = [];
-    let totalBytes = 0;
-    for (const rel of relFiles) {
-      const hash = await sha256FileStreaming(path.join(outDir, rel), limits.signal);
-      totalBytes += hash.bytes;
-      files.push({ path: rel, ...hash, contentType: inferArtifactContentType(rel) });
-    }
-
-    const hashed = normalizeAndHashManifest({
-      schemaVersion: 1,
-      engineId: this.id,
-      entry: "index.html",
-      servingProfile: "standard-static",
-      files,
-      totalBytes,
-    });
-
     return {
-      manifest: hashed.canonicalManifest,
-      artifactDigestHex: hashed.artifactDigestHex,
-      artifactDigestLabel: hashed.artifactDigestLabel,
-      outDir,
+      manifest: exportRes.manifest,
+      artifactDigestHex: exportRes.artifactDigestHex,
+      artifactDigestLabel: exportRes.artifactDigestLabel,
+      outDir: exportRes.outDir,
       durationMs: Date.now() - start,
-      warnings: [...exportRes.errors, ...compression.warnings],
+      warnings: exportRes.warnings,
       builtFromSourceRev: exportRes.builtFromSourceRev,
     };
   }
@@ -432,22 +409,6 @@ export class Godot4EngineAdapter implements EngineAdapter {
   }
 }
 
-async function listRelativeFilesNoSymlinks(rootDir: string): Promise<string[]> {
-  const out: string[] = [];
-  async function walk(dir: string): Promise<void> {
-    const entries = await readdir(dir, { withFileTypes: true });
-    for (const entry of entries) {
-      const full = path.join(dir, entry.name);
-      const st = await lstat(full);
-      if (st.isSymbolicLink()) throw new Error(`Symlink forbidden in Godot build output: ${full}`);
-      if (st.isDirectory()) await walk(full);
-      else if (st.isFile()) out.push(path.relative(rootDir, full).split(path.sep).join("/"));
-    }
-  }
-  await walk(rootDir);
-  return out.sort();
-}
-
 async function copyRecursiveNoSymlinks(src: string, dest: string): Promise<void> {
   await mkdir(dest, { recursive: true });
   const entries = await readdir(src, { withFileTypes: true });
@@ -458,27 +419,6 @@ async function copyRecursiveNoSymlinks(src: string, dest: string): Promise<void>
     if (st.isSymbolicLink()) throw new Error(`Symlink forbidden while copying template: ${s}`);
     if (st.isDirectory()) await copyRecursiveNoSymlinks(s, d);
     else if (st.isFile()) await copyFile(s, d);
-  }
-}
-
-const DARWIN_SYSTEM_ROOT_LINKS = new Set(["/var", "/tmp", "/etc"]);
-
-async function assertNoSymlinkAncestors(targetPath: string): Promise<void> {
-  let cur = path.resolve(targetPath);
-  while (true) {
-    try {
-      const st = await lstat(cur);
-      if (st.isSymbolicLink()) {
-        if (!(process.platform === "darwin" && DARWIN_SYSTEM_ROOT_LINKS.has(cur))) {
-          throw new Error(`Symlink ancestor forbidden: ${cur}`);
-        }
-      }
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
-    }
-    const parent = path.dirname(cur);
-    if (parent === cur) return;
-    cur = parent;
   }
 }
 

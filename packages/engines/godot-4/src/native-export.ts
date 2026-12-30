@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
-import { access, chmod, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { access, chmod, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { computeTrackedSourceDigest, sha256FileStreaming } from "@pressmake/protocol/node";
@@ -23,6 +23,9 @@ import {
   type GodotSandboxPolicy,
 } from "./runner.js";
 import { getGodotTemplatesFolder, getGodotTemplatesUrl } from "./templates.js";
+import { assertNoSymlinkAncestors, atomicSwapDirectory } from "./atomic-swap-directory.js";
+
+export { atomicSwapDirectory, type AtomicSwapDirectoryOptions } from "./atomic-swap-directory.js";
 
 export type GodotDesktopPlatform = "macOS" | "Windows Desktop" | "Linux";
 export type GodotDesktopArch = "x86_64" | "arm64" | "universal" | "x86_32";
@@ -164,15 +167,9 @@ export interface ExportGodotDesktopResult extends GodotProcessResult {
   templatesFolder: string;
 }
 
-export interface AtomicSwapDirectoryOptions {
-  renameImpl?: typeof rename;
-  rmImpl?: typeof rm;
-}
-
 const GODOT_DOWNLOAD_PAGE_URL = "https://godotengine.org/download/";
 const DESKTOP_INCLUDE_FILTER = "*.json, *.png, *.svg, *.webp, *.ogg, *.wav";
 const DESKTOP_EXCLUDE_FILTER = `.pressmake/*, .godot/*, ${OFFLINE_ART_EXPORT_FILTER}`;
-const DARWIN_SYSTEM_ROOT_LINKS = new Set(["/var", "/tmp", "/etc"]);
 
 const desktopExportQueues = new Map<string, Promise<unknown>>();
 
@@ -564,25 +561,6 @@ export async function checkGodotDesktopTemplates(
   };
 }
 
-async function assertNoSymlinkAncestors(targetPath: string): Promise<void> {
-  let cur = path.resolve(targetPath);
-  while (true) {
-    try {
-      const st = await lstat(cur);
-      if (st.isSymbolicLink()) {
-        if (!(process.platform === "darwin" && DARWIN_SYSTEM_ROOT_LINKS.has(cur))) {
-          throw new Error(`Symlink ancestor forbidden for Godot export path: ${cur}`);
-        }
-      }
-    } catch (err: unknown) {
-      if (getErrnoCode(err) !== "ENOENT") throw err;
-    }
-    const parent = path.dirname(cur);
-    if (parent === cur) return;
-    cur = parent;
-  }
-}
-
 async function assertTreeHasNoSymlinks(rootDir: string, signal?: AbortSignal): Promise<void> {
   async function walk(dir: string): Promise<void> {
     signal?.throwIfAborted();
@@ -688,54 +666,6 @@ async function injectDesktopExportPreset(params: {
   const separator = existing && !existing.endsWith("\n") ? "\n" : "";
   await writeFile(cfgPath, `${existing}${separator}${block}`, "utf8");
   return presetName;
-}
-
-/**
- * Atomically publishes `stageDir` into `targetDir` on the same filesystem.
- * If `targetDir` already exists, moves it to a sibling backup first and rolls back on failure.
- */
-export async function atomicSwapDirectory(
-  stageDir: string,
-  targetDir: string,
-  opts: AtomicSwapDirectoryOptions = {},
-): Promise<void> {
-  const renameFn = opts.renameImpl ?? rename;
-  const rmFn = opts.rmImpl ?? rm;
-  const resolvedTarget = path.resolve(targetDir);
-  const parent = path.dirname(resolvedTarget);
-  const base = path.basename(resolvedTarget);
-  const backupDir = path.join(parent, `.${base}.bak-${randomUUID().slice(0, 8)}`);
-
-  const targetExists = await lstat(resolvedTarget).then(
-    (st) => {
-      if (st.isSymbolicLink()) {
-        throw new Error(`Refusing to overwrite symlink export target: ${resolvedTarget}`);
-      }
-      return true;
-    },
-    (err: unknown) => {
-      if (getErrnoCode(err) === "ENOENT") return false;
-      throw err;
-    },
-  );
-
-  let movedExistingToBackup = false;
-  try {
-    if (targetExists) {
-      await renameFn(resolvedTarget, backupDir);
-      movedExistingToBackup = true;
-    }
-    await renameFn(stageDir, resolvedTarget);
-  } catch (err) {
-    if (movedExistingToBackup) {
-      await renameFn(backupDir, resolvedTarget).catch(() => {});
-    }
-    throw err;
-  }
-
-  if (movedExistingToBackup) {
-    await rmFn(backupDir, { recursive: true, force: true }).catch(() => {});
-  }
 }
 
 /**
