@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { resolve3dAssetIntent } from "@pressmake/protocol";
+import { resolve3dAssetIntent, type Model3dGenerationRequest } from "@pressmake/protocol";
 import { encodePngRgba, generateProceduralGlbBuffer, MediaJobJournal } from "@pressmake/core";
 import {
   buildVoxa3dReferenceImagePrompt,
@@ -9,13 +9,15 @@ import {
   shouldUseVoxa3dReferenceImageFirst,
   VOXA_3D_PHASE_MESSAGES,
   VOXA_3D_REFERENCE_TO_3D_MESSAGE,
+  type Voxa3dReferenceImageGenerator,
+  type Voxa3dReferenceImageOptions,
 } from "./index.js";
 
-function makeTinyPngBase64(): string {
+function makeTinyPngBase64(fill = 200): string {
   return encodePngRgba({
     width: 4,
     height: 4,
-    rgba: new Uint8Array(4 * 4 * 4).fill(200),
+    rgba: new Uint8Array(4 * 4 * 4).fill(fill),
   }).toString("base64");
 }
 
@@ -46,6 +48,17 @@ class InMemoryMediaJobJournal extends MediaJobJournal {
   }
 }
 
+function expectWhiteStudio(prompt: string) {
+  expect(prompt).toMatch(/one complete, uncropped subject/i);
+  expect(prompt).toMatch(/single camera view/i);
+  expect(prompt).not.toMatch(/turnaround|multi-view/i);
+  expect(prompt).toContain("solid seamless pure white #FFFFFF background to all edges");
+  expect(prompt).toMatch(/no floor, no horizon line, no baked cast ground shadow/i);
+  expect(prompt).toMatch(/directional studio key light and soft fill/i);
+  expect(prompt).toMatch(/crisp volumetric form/i);
+  expect(prompt).toMatch(/material-specific highlights without clipping/i);
+}
+
 describe("Voxa3D reference-image-first prompt builder (pure)", () => {
   it("builds a frontal symmetric T-pose studio reference prompt for humanoid characters and rig=true requests", () => {
     const res = buildVoxa3dReferenceImagePrompt({
@@ -61,9 +74,8 @@ describe("Voxa3D reference-image-first prompt builder (pure)", () => {
     expect(res.prompt).toMatch(/horizontally at shoulder height/i);
     expect(res.prompt).toMatch(/open empty hands/i);
     expect(res.prompt).toMatch(/no held weapons/i);
-    expect(res.prompt).toMatch(/solid plain light-neutral studio background/i);
+    expectWhiteStudio(res.prompt);
     expect(res.prompt).toMatch(/no text, no watermark/i);
-    expect(res.prompt).toMatch(/even soft diffused studio lighting/i);
     expect(res.prompt).toMatch(/nothing cropped/i);
 
     const aPose = buildVoxa3dReferenceImagePrompt({
@@ -123,7 +135,8 @@ describe("Voxa3D reference-image-first prompt builder (pure)", () => {
     expect(prop.prompt).toContain("vibrant toy-box stylized PBR diorama");
     expect(prop.prompt).toContain("#FF6B6B, #FFD166, #1D4E89");
     expect(prop.prompt).toContain("gritty grime, text");
-    expect(prop.prompt).toMatch(/preserving the solid plain light-neutral studio background/i);
+    expectWhiteStudio(prop.prompt);
+    expect(prop.prompt).toMatch(/only to the subject's color and surface finish/i);
   });
 
   it("evaluates shouldUseVoxa3dReferenceImageFirst decision matrix accurately", () => {
@@ -199,6 +212,7 @@ describe("Voxa3D reference-image-first prompt builder (pure)", () => {
     expect(statueRef.posePreset).toBeUndefined();
     expect(statueRef.prompt).not.toMatch(/T-pose|A-pose|four distinct well-separated wheels|no pedestal/i);
     expect(statueRef.prompt).toMatch(/preserving its described pose/i);
+    expectWhiteStudio(statueRef.prompt);
 
     // Explicit static / preserve_shape on character/vehicle keywords MUST NOT re-guess T-pose or 4-wheel car
     const overrideKnight = buildVoxa3dReferenceImagePrompt({
@@ -255,55 +269,56 @@ describe("Voxa3D reference-image-first prompt builder (pure)", () => {
 });
 
 describe("Voxa3D reference-image-first orchestration in generateModel3dWithJournal", () => {
-  it("generates a concept reference image first and calls Voxa3D upload_image + image_to_3d (never text_to_3d)", async () => {
+  type ReferenceRequest = Pick<
+    Model3dGenerationRequest,
+    "prompt" | "assetProfile" | "posePreset" | "preserveBaseOrShape" | "wheelPolicy" | "referenceImage"
+  >;
+  type ReferenceOptions = Pick<Voxa3dReferenceImageOptions, "intent" | "artDirection">;
+
+  async function runImageTo3d(request: ReferenceRequest, options: ReferenceOptions = {}) {
     const journal = new InMemoryMediaJobJournal();
     const glb = generateProceduralGlbBuffer({ preset: "crate" }).glbBuffer;
     const seenTools: string[] = [];
     const seenProgressWarnings: string[] = [];
     const refPngBase64 = makeTinyPngBase64();
-
-    const generateRef = vi.fn(async (input: { prompt: string; aspectRatio: "1:1"; category: string }) => {
-      expect(input.aspectRatio).toBe("1:1");
-      expect(input.category).toBe("vehicle");
-      expect(input.prompt).toMatch(/four distinct well-separated wheels/i);
-      expect(input.prompt).toMatch(/unoccupied and empty/i);
-      return {
-        bytesBase64: refPngBase64,
-        mediaType: "image/png" as const,
-        provider: "openai",
-        model: "gpt-image-1.5",
-        localPath: "/tmp/ref-kart.png",
-      };
+    const generateRef = vi.fn<Voxa3dReferenceImageGenerator>().mockResolvedValue({
+      bytesBase64: refPngBase64,
+      mediaType: "image/png",
+      provider: "openai",
+      model: "gpt-image-1.5",
+      localPath: "/tmp/ref.png",
     });
 
+    let uploadArgs: unknown;
+    let imageArgs: unknown;
     const fetchImpl: typeof fetch = vi.fn(async (input, init) => {
       const url = String(input);
       if (url === "https://voxa3d.ai/mcp") {
         const body = JSON.parse(String(init?.body)) as { id: number; params: { name: string; arguments: Record<string, unknown> } };
         seenTools.push(body.params.name);
         if (body.params.name === "upload_image") {
-          expect(body.params.arguments.image_base64).toBe(refPngBase64);
-          return mcpJsonResponse(body.id, mcpToolResult({ id: "img_auto_kart_01" }));
+          uploadArgs = body.params.arguments;
+          return mcpJsonResponse(body.id, mcpToolResult({ id: "img_ref_01" }));
         }
         if (body.params.name === "image_to_3d") {
-          expect(body.params.arguments.image_id).toBe("img_auto_kart_01");
-          return mcpJsonResponse(body.id, mcpToolResult({ id: "voxa_kart_task_01", status: "PENDING" }));
+          imageArgs = body.params.arguments;
+          return mcpJsonResponse(body.id, mcpToolResult({ id: "voxa_ref_task_01", status: "PENDING" }));
         }
         if (body.params.name === "get_task") {
           return mcpJsonResponse(
             body.id,
             mcpToolResult({
-              id: "voxa_kart_task_01",
+              id: "voxa_ref_task_01",
               mode: "textured",
               status: "SUCCEEDED",
               progress: 100,
-              model_urls: { glb: "https://cdn.voxa3d.ai/kart.glb" },
+              model_urls: { glb: "https://cdn.voxa3d.ai/ref.glb" },
             }),
           );
         }
         throw new Error(`Unexpected Voxa tool: ${body.params.name}`);
       }
-      if (url === "https://cdn.voxa3d.ai/kart.glb") {
+      if (url === "https://cdn.voxa3d.ai/ref.glb") {
         return new Response(new Uint8Array(glb), { status: 200, headers: { "Content-Type": "model/gltf-binary" } });
       }
       throw new Error(`Unexpected URL: ${url}`);
@@ -314,97 +329,155 @@ describe("Voxa3D reference-image-first orchestration in generateModel3dWithJourn
       config: { protocol: "voxa-3d-mcp", providerId: "voxa3d", apiKey: "vx_secret_ref_test", fetchImpl },
       journal,
       request: {
-        idempotencyKey: "op-kart-ref-first",
+        idempotencyKey: "op-ref-first",
         providerAccountId: "voxa3d",
-        prompt: "Red toy racing kart with empty open cockpit, no driver",
-        mode: "text-to-3d",
-        assetProfile: "articulated-vehicle",
+        mode: request.referenceImage ? "image-to-3d" : "text-to-3d",
         texture: true,
         pbr: true,
         rig: false,
+        ...request,
       },
-      voxaReferenceImage: {
-        available: true,
-        generate: generateRef,
-      },
+      voxaReferenceImage: { available: true, generate: generateRef, ...options },
       onProgress: ({ poll }) => {
         if (poll.warning) seenProgressWarnings.push(poll.warning);
       },
       skipLocalOptimization: true,
     });
 
-    expect(generateRef).toHaveBeenCalledTimes(1);
     expect(seenTools).toEqual(["upload_image", "image_to_3d", "get_task"]);
-    expect(seenTools).not.toContain("text_to_3d");
+    expect(uploadArgs).toEqual({
+      image_base64: request.referenceImage?.bytesBase64 ?? refPngBase64,
+      file_name: "reference.png",
+    });
+    expect(imageArgs).toEqual({
+      image_id: "img_ref_01",
+      mode: "textured",
+      idempotency_key: result.job.jobId,
+    });
+    return { generateRef, seenProgressWarnings, outcome: result.outcome };
+  }
+
+  async function generateReference(
+    request: Omit<ReferenceRequest, "referenceImage">,
+    options?: ReferenceOptions,
+  ) {
+    const { generateRef, seenProgressWarnings, outcome } = await runImageTo3d(request, options);
+    expect(generateRef).toHaveBeenCalledTimes(1);
     expect(seenProgressWarnings).toContain(VOXA_3D_PHASE_MESSAGES.generating_reference);
     expect(seenProgressWarnings).toContain(VOXA_3D_REFERENCE_TO_3D_MESSAGE);
-    expect(result.outcome).toMatchObject({
+    expect(outcome).toMatchObject({
       outcome: "completed",
       generationMode: "image_to_3d_via_reference",
       referenceImageSource: "generated",
-      referenceImagePath: "/tmp/ref-kart.png",
+      referenceImagePath: "/tmp/ref.png",
       referenceImageProvider: "openai",
       referenceImageModel: "gpt-image-1.5",
     });
+    const [input] = generateRef.mock.calls[0]!;
+    expect(input.aspectRatio).toBe("1:1");
+    expect(input.prompt).toContain(`Subject: ${request.prompt}.`);
+    expectWhiteStudio(input.prompt);
+    return input;
+  }
+
+  it("generates a concept reference image first and calls Voxa3D upload_image + image_to_3d (never text_to_3d)", async () => {
+    const ref = await generateReference({
+      prompt: "Red toy racing kart with empty open cockpit, no driver",
+      assetProfile: "articulated-vehicle",
+    });
+    expect(ref.category).toBe("vehicle");
+    expect(ref.prompt).toMatch(/four distinct well-separated wheels/i);
+    expect(ref.prompt).toMatch(/unoccupied and empty/i);
   });
 
-  it("skips auto reference generation when caller already provides referenceImage", async () => {
-    const journal = new InMemoryMediaJobJournal();
-    const glb = generateProceduralGlbBuffer({ preset: "crate" }).glbBuffer;
-    const seenTools: string[] = [];
-    const generateRef = vi.fn();
+  it("honors resolved intent when the raw subject would suggest a humanoid", async () => {
+    const prompt = "Armored knight with folded arms";
+    const intent = resolve3dAssetIntent({ prompt, manualOverride: "preserve_shape" });
+    const ref = await generateReference({ prompt, assetProfile: "animated-humanoid" }, { intent });
+    expect(ref.category).toBe("prop");
+    expect(ref.prompt).toMatch(/preserving its described pose/i);
+    expect(ref.prompt).not.toMatch(/T-pose|A-pose|no pedestal/i);
+  });
 
-    const fetchImpl: typeof fetch = vi.fn(async (input, init) => {
-      const url = String(input);
-      if (url === "https://voxa3d.ai/mcp") {
-        const body = JSON.parse(String(init?.body)) as { id: number; params: { name: string } };
-        seenTools.push(body.params.name);
-        if (body.params.name === "upload_image") return mcpJsonResponse(body.id, mcpToolResult({ id: "img_user_01" }));
-        if (body.params.name === "image_to_3d") return mcpJsonResponse(body.id, mcpToolResult({ id: "voxa_user_01", status: "PENDING" }));
-        if (body.params.name === "get_task") {
-          return mcpJsonResponse(
-            body.id,
-            mcpToolResult({ id: "voxa_user_01", mode: "textured", status: "SUCCEEDED", progress: 100, model_urls: { glb: "https://cdn.voxa3d.ai/u.glb" } }),
-          );
-        }
-      }
-      if (url === "https://cdn.voxa3d.ai/u.glb") {
-        return new Response(new Uint8Array(glb), { status: 200, headers: { "Content-Type": "model/gltf-binary" } });
-      }
-      throw new Error(`Unexpected URL: ${url}`);
-    });
+  it("preserves a requested base and pose even when the upstream intent suggests wheels", async () => {
+    const prompt = "Crimson racing kart";
+    const intent = resolve3dAssetIntent({ prompt, slotProfile: "articulated-vehicle" });
+    const ref = await generateReference({ prompt, preserveBaseOrShape: true }, { intent });
+    expect(ref.category).toBe("prop");
+    expect(ref.prompt).toMatch(/preserving its described pose.*base, pedestal, stand, plinth/i);
+    expect(ref.prompt).not.toMatch(/no (?:display base|pedestal|stand|plinth)|four distinct well-separated wheels/i);
+  });
 
-    const result = await generateModel3dWithJournal({
-      projectId: "proj-voxa-user-ref",
-      config: { protocol: "voxa-3d-mcp", providerId: "voxa3d", apiKey: "vx_secret_user_ref", fetchImpl },
-      journal,
-      request: {
-        idempotencyKey: "op-user-ref",
-        providerAccountId: "voxa3d",
-        prompt: "Toy kart",
-        mode: "image-to-3d",
-        referenceImage: { mediaType: "image/png", bytesBase64: makeTinyPngBase64(), role: "concept-mockup" },
-        texture: true,
-        pbr: true,
-        rig: false,
+  it("overrides the upstream four-wheel policy without losing the empty cockpit", async () => {
+    const prompt = "Racing kart with open cockpit";
+    const intent = resolve3dAssetIntent({ prompt, slotProfile: "articulated-vehicle" });
+    expect(intent.wheelPolicy).toBe("four_detached");
+    const ref = await generateReference({ prompt, wheelPolicy: "preserve_wheel_count" }, { intent });
+    expect(ref.category).toBe("vehicle");
+    expect(ref.prompt).toMatch(/preserve the exact described wheel count/i);
+    expect(ref.prompt).not.toMatch(/four distinct well-separated wheels/i);
+    expect(ref.prompt).toMatch(/unoccupied and empty/i);
+  });
+
+  it("excludes display supports by default and respects natural matte finishes", async () => {
+    const ref = await generateReference({ prompt: "Handwoven wool satchel with wooden toggles" });
+    expect(ref.category).toBe("prop");
+    expect(ref.prompt).toMatch(/no display base, no pedestal, no stand, no plinth/i);
+    expect(ref.prompt).toMatch(/matte fabrics, wood, skin, and intentionally matte surfaces/i);
+  });
+
+  it("limits a dark night art bible to the prop's color and finish", async () => {
+    const ref = await generateReference({ prompt: "Carved oak lantern with brass fittings" }, {
+      artDirection: {
+        presetId: "lowpoly-3d",
+        stylePrompt: "dark midnight fantasy",
+        paletteHex: ["#121830", "#785634"],
+        lighting: "moonlit night with cool blue rim light",
+        cameraStyle: "wide landscape shot",
+        avoidList: [],
       },
-      voxaReferenceImage: { available: true, generate: generateRef },
-      skipLocalOptimization: true,
     });
+    expect(ref.category).toBe("prop");
+    expect(ref.prompt).toContain("dark midnight fantasy");
+    expect(ref.prompt).toContain("#121830, #785634");
+    expect(ref.prompt).toContain("moonlit night with cool blue rim light");
+    expect(ref.prompt).toMatch(/only to the subject's color and surface finish/i);
+    expect(ref.prompt).not.toMatch(/wide landscape shot|dark background/i);
+  });
 
+  it.each([
+    ["t-pose", "horizontally at shoulder height", "down"],
+    ["a-pose", "35 degrees below horizontal", "inward"],
+  ] as const)("keeps full-body %s hand and foot placement in the studio", async (posePreset, arms, palms) => {
+    const ref = await generateReference({ prompt: "Space ranger", assetProfile: "animated-humanoid", posePreset });
+    expect(ref.category).toBe("character");
+    expect(ref.prompt.toLowerCase()).toContain(`symmetric frontal ${posePreset}`);
+    expect(ref.prompt).toContain(arms);
+    expect(ref.prompt).toContain(`open empty hands with palms facing ${palms}`);
+    expect(ref.prompt).toContain("feet flat");
+  });
+
+  it("uploads user reference bytes unchanged without generating a studio reference", async () => {
+    const { generateRef, outcome } = await runImageTo3d({
+      prompt: "Toy kart",
+      referenceImage: { mediaType: "image/png", bytesBase64: makeTinyPngBase64(90), role: "concept-mockup" },
+    });
     expect(generateRef).not.toHaveBeenCalled();
-    expect(seenTools).toEqual(["upload_image", "image_to_3d", "get_task"]);
-    expect(result.outcome).toMatchObject({
+    expect(outcome).toMatchObject({
       outcome: "completed",
       generationMode: "image_to_3d_user_reference",
       referenceImageSource: "user",
     });
   });
 
-  it("falls back cleanly to Voxa3D text_to_3d when no image provider is configured", async () => {
+  it.each([
+    { skip: false, generationMode: "text_to_3d_no_image_provider" },
+    { skip: true, generationMode: "text_to_3d_direct" },
+  ])("submits text and records $generationMode when bypassing auto references", async ({ skip, generationMode }) => {
     const journal = new InMemoryMediaJobJournal();
     const glb = generateProceduralGlbBuffer({ preset: "crate" }).glbBuffer;
     const seenTools: string[] = [];
+    const generateRef = vi.fn<Voxa3dReferenceImageGenerator>();
 
     const fetchImpl: typeof fetch = vi.fn(async (input, init) => {
       const url = String(input);
@@ -434,19 +507,19 @@ describe("Voxa3D reference-image-first orchestration in generateModel3dWithJourn
         providerAccountId: "voxa3d",
         prompt: "Stylized lantern",
         mode: "text-to-3d",
+        ...(skip ? { skipReferenceImage: true } : {}),
         texture: true,
         pbr: true,
         rig: false,
       },
-      voxaReferenceImage: { available: false },
+      voxaReferenceImage: skip ? { available: true, generate: generateRef } : { available: false },
       skipLocalOptimization: true,
     });
 
+    expect(generateRef).not.toHaveBeenCalled();
     expect(seenTools).toEqual(["text_to_3d", "get_task"]);
-    expect(result.outcome).toMatchObject({
-      outcome: "completed",
-      generationMode: "text_to_3d_no_image_provider",
-    });
+    expect(result.outcome).toMatchObject({ outcome: "completed", generationMode });
+    expect(JSON.parse(result.job.resultJson!)).toMatchObject({ generationMode });
   });
 
   it("immediately aborts with 0 Voxa3D calls when cancelled during reference image generation", async () => {
@@ -542,6 +615,7 @@ describe("Voxa3D reference-image-first orchestration in generateModel3dWithJourn
     expect(seenTools).toEqual(["text_to_3d", "get_task"]);
     // Humanoid fallback still enforces canonical T-pose clause on text_to_3d
     expect(seenPrompts[0]).toMatch(/symmetric T-pose/i);
+    expect(seenPrompts[0]).not.toContain("#FFFFFF");
     expect(result.outcome).toMatchObject({
       outcome: "completed",
       generationMode: "text_to_3d_reference_fallback",
@@ -549,6 +623,12 @@ describe("Voxa3D reference-image-first orchestration in generateModel3dWithJourn
     if (result.outcome.outcome === "completed") {
       expect(result.outcome.referenceImageWarning).toContain("429 rate limited");
       expect(result.outcome.referenceImageWarning).not.toContain("vx_secret_fallback_key");
+      const receipt = JSON.parse(result.job.resultJson!);
+      expect(receipt).toMatchObject({
+        generationMode: "text_to_3d_reference_fallback",
+        referenceImageWarning: result.outcome.referenceImageWarning,
+      });
+      expect(receipt).not.toHaveProperty("referenceImageSource");
     }
   });
 });

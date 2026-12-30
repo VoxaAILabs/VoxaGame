@@ -4030,6 +4030,9 @@ export async function executeClaimedModel3dSubmission(
             req.posePreset ?? model3dResume.posePreset ?? job.collectionOptions?.posePreset;
           const refPromptResult = buildVoxa3dReferenceImagePrompt({
             prompt: claimed.rawPrompt ?? req.prompt,
+            intent: params.voxaReferenceImage.intent,
+            preserveBaseOrShape: req.preserveBaseOrShape,
+            wheelPolicy: req.wheelPolicy,
             assetProfile: effectiveProfile,
             posePreset: effectivePosePreset,
             rig: req.rig,
