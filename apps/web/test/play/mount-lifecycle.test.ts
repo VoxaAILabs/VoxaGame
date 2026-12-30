@@ -1,10 +1,16 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   failureFixtures,
   lifecycleTrace,
   starterManifests,
 } from "@pressmake/cloud-contract/fixtures/web-studio-fixtures";
-import { PlayFeedController, createMemoryStorageAdapter, loadRecoveryCheckpoint, recoveryStorage } from "../../src/play/index.js";
+import {
+  PlayFeedController,
+  createMemoryStorageAdapter,
+  loadAudioPreference,
+  loadRecoveryCheckpoint,
+  recoveryStorage,
+} from "../../src/play/index.js";
 import {
   FakePlayClock,
   FakePlayFeedClient,
@@ -563,6 +569,163 @@ describe("Single-active mount invariant, generation state machine, and forced te
     expect(controller.getState().opening).toBe(false);
     expect(mountFactory.maxConcurrentLiveMounts).toBe(1);
     controller.destroy();
+  });
+
+  describe.each(["revealed", "paused"] as const)("visible window blur back to %s", phase => {
+    async function setup() {
+      const clock = new FakePlayClock();
+      const storage = createMemoryStorageAdapter();
+      const cards = [makeFixtureCard(0), makeFixtureCard(1)];
+      const client = new FakePlayFeedClient({
+        pages: [{ batchId: "blur", catalogRevision: 1, nextCursor: null, cards }],
+      });
+      const mountFactory = new FakePlayMountFactory(clock, { manualReplies: ["START", "RESUME", "REQUEST_REPLAY"] });
+      const controller = new PlayFeedController({ client, mountFactory, clock, storage });
+      await controller.start();
+      const mount = mountFactory.latestMount!;
+      mount.completeBoot();
+      controller.setAudioPreferredUnmuted(true);
+      expect(controller.enterPlay()).toBe(true);
+      const start = mount.receivedFromHost.at(-1)!;
+      expect(start).toMatchObject({ type: "START", payload: { mode: "title" } });
+      if (phase === "paused") {
+        mount.emitToHost("STARTED", { roundId: "first" }, start.requestId);
+        expect(controller.getState()).toMatchObject({ phase: "playing", audioState: "audible" });
+      }
+      expect(mount.revealHistory.at(-1)?.interactive).toBe(true);
+
+      async function blurAndReturn(expectedPhase: "revealed" | "paused") {
+        const before = mount.receivedFromHost.length;
+        const reveals = mount.revealHistory.length;
+        // Both SET_MUTED and PAUSE can synchronously publish state from inside send().
+        const unsubscribe = controller.subscribe(state => {
+          if (mount.receivedFromHost.length === before) return;
+          expect(state).toMatchObject({
+            phase: expectedPhase, mode: "browse", navigationLocked: false, iframeRevealed: true,
+            networkHealth: { hidden: false }, audioPreferredUnmuted: true, audioState: "muted",
+          });
+          expect(mount.revealHistory.at(-1)).toEqual({ visible: true, interactive: false });
+        });
+        controller.handleWindowBlur();
+        expect(controller.enterPlay()).toBe(false);
+        expect(controller.resumePlay()).toBe(false);
+        expect(await controller.requestReplay()).toBe(false);
+        controller.handleWindowFocus();
+        controller.requestAudioUnlock();
+        unsubscribe();
+        expect(loadAudioPreference(storage)).toBe(true);
+        expect(mount.revealHistory.slice(reveals)).toEqual([{ visible: true, interactive: false }]);
+        expect(mount.receivedFromHost.slice(before)).toMatchObject([
+          { type: "SET_MUTED", payload: { muted: true } }, { type: "PAUSE" },
+        ]);
+      }
+
+      return { clock, controller, mountFactory, mount, start, blurAndReturn };
+    }
+
+    it("keeps sandbox input until the OS switches windows without a second parent blur", async () => {
+      const win = new EventTarget();
+      const hasFocus = vi.fn(() => true);
+      const getAttribute = vi.fn(() => "");
+      vi.stubGlobal("document", { defaultView: win, hasFocus, activeElement: { getAttribute } });
+      try {
+        const { clock, controller, mount, start } = await setup();
+        getAttribute.mockReturnValue(mount.identity.mountId);
+        const before = mount.receivedFromHost.length;
+        win.dispatchEvent(new Event("blur"));
+        clock.advance(300);
+        expect(mount.receivedFromHost).toHaveLength(before);
+        expect(mount.revealHistory.at(-1)?.interactive).toBe(true);
+
+        hasFocus.mockReturnValue(false);
+        if (phase === "revealed") {
+          // The title can reply before the next focus check.
+          mount.emitToHost("STARTED", { roundId: "late" }, start.requestId);
+          expect(controller.getState().mode).toBe("browse");
+        }
+        clock.advance(300);
+        expect(controller.getState()).toMatchObject({ mode: "browse", phase, audioState: "muted" });
+        expect(mount.revealHistory.at(-1)).toEqual({ visible: true, interactive: false });
+        expect(mount.receivedFromHost.slice(before)).toMatchObject([
+          { type: "SET_MUTED", payload: { muted: true } }, { type: "PAUSE" },
+        ]);
+        hasFocus.mockReturnValue(true);
+        controller.handleWindowFocus();
+        expect(controller.resumePlay()).toBe(true);
+        win.dispatchEvent(new Event("blur"));
+        controller.destroy();
+        getAttribute.mockClear();
+        clock.advance(300);
+        expect(getAttribute).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it("allows a swipe without resuming or leaving a second mount alive", async () => {
+      const { clock, controller, mountFactory, mount, blurAndReturn } = await setup();
+      await blurAndReturn(phase);
+      expect(controller.beginDrag()).toBe(true);
+      expect(await controller.endDrag(-300, -700, 800)).toBe(true);
+      await clock.advanceAndFlush(175);
+      expect(mount.closed).toBe(true);
+      const next = mountFactory.latestMount!;
+      next.completeBoot();
+      expect(controller.getState()).toMatchObject({
+        currentIndex: 1, activeMount: next.identity, mode: "browse", phase: "revealed", audioState: "muted",
+      });
+      expect(next.revealHistory.at(-1)).toEqual({ visible: true, interactive: false });
+      expect(mountFactory.maxConcurrentLiveMounts).toBe(1);
+      controller.destroy();
+    });
+
+    it("ignores superseded replies and accepts a fresh user action and replay", async () => {
+      const { controller, mountFactory, mount, start, blurAndReturn } = await setup();
+      await blurAndReturn(phase);
+      let stale = start;
+      if (phase === "paused") {
+        expect(controller.resumePlay()).toBe(true);
+        stale = mount.receivedFromHost.at(-1)!;
+        expect(stale.type).toBe("RESUME");
+        await blurAndReturn("paused");
+      }
+      const delayedReply = () => phase === "revealed"
+        ? mount.emitToHost("STARTED", { roundId: "stale" }, stale.requestId)
+        : mount.emitToHost("RESUMED", {}, stale.requestId);
+      const before = mount.receivedFromHost.length;
+      delayedReply();
+      expect(controller.getState()).toMatchObject({ mode: "browse", phase, audioState: "muted" });
+      expect(mount.revealHistory.at(-1)?.interactive).toBe(false);
+      expect(mount.receivedFromHost).toHaveLength(before);
+
+      expect(phase === "revealed" ? controller.enterPlay() : controller.resumePlay()).toBe(true);
+      const fresh = mount.receivedFromHost.at(-1)!;
+      expect(fresh.type).toBe(stale.type);
+      expect(fresh.requestId).not.toBe(stale.requestId);
+      delayedReply();
+      expect(controller.getState()).toMatchObject({ phase, audioState: "muted" });
+      expect(mount.receivedFromHost).toHaveLength(before + 1);
+      // Only a fresh title Play needs input before the game can acknowledge it.
+      expect(mount.revealHistory.at(-1)?.interactive).toBe(phase === "revealed");
+      if (phase === "revealed") mount.emitToHost("STARTED", { roundId: "fresh" }, fresh.requestId);
+      else mount.emitToHost("RESUMED", {}, fresh.requestId);
+      expect(controller.getState()).toMatchObject({ mode: "play", phase: "playing", audioState: "audible" });
+      expect(mount.revealHistory.at(-1)?.interactive).toBe(true);
+
+      await blurAndReturn("paused");
+      expect(await controller.requestReplay()).toBe(true);
+      const replay = mount.receivedFromHost.at(-1)!;
+      if (replay.type !== "REQUEST_REPLAY") throw new Error("Expected native replay");
+      expect(controller.getState().audioState).toBe("muted");
+      expect(mount.revealHistory.at(-1)?.interactive).toBe(false);
+      mount.emitToHost("REPLAYED", replay.payload, replay.requestId);
+      expect(mount.revealHistory.at(-1)?.interactive).toBe(true);
+      expect(controller.getState()).toMatchObject({
+        phase: "playing", activeRoundId: replay.payload.roundId, activeMount: mount.identity, audioState: "audible",
+      });
+      expect(mountFactory.createdMounts).toHaveLength(1);
+      controller.destroy();
+    });
   });
 
   it.each(["success","ineligible","rejected","superseded"])("refreshes the same eligible release only once on outer failure (%s)", async result => {

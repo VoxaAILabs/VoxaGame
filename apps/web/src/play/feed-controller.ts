@@ -73,6 +73,7 @@ export const DEFAULT_MAX_RETRIES_PER_RELEASE = 2;
 
 const SNAP_DISTANCE_RATIO = 0.22;
 const SNAP_VELOCITY_PX_PER_SEC = 480;
+const SANDBOX_FOCUS_CHECK_MS = 100;
 
 const PLAYBACK_REQUEST = {
   STARTED: "START",
@@ -85,6 +86,16 @@ type StateListener = (state: PlayFeedControllerState) => void;
 
 interface ControllerOptions extends PlayFeedControllerOptions {
   readonly onCopyLink?: (url: string) => Promise<void>;
+}
+
+// Only the current sandbox needs a fallback. The view owns ordinary window
+// focus and visibility changes, including focus moves back to the parent.
+function sandboxWindowFocused(handle: PlayMountHandle): boolean | undefined {
+  const doc = globalThis.document;
+  if (!doc || doc.hidden || doc.activeElement?.getAttribute("data-mount-id") !== handle.identity.mountId) {
+    return undefined;
+  }
+  return doc.hasFocus();
 }
 
 export interface PlayControllerDiagnostics {
@@ -784,7 +795,7 @@ export class PlayFeedController {
   enterPlay(requestedMode: "title" | "instant" = "title"): boolean {
     if (this.destroyed) return false;
     const card = this.cards[this.currentIndex];
-    if (!card || card.kind === "ugc_poster_click" || this.networkHealth.hidden ||
+    if (!card || card.kind === "ugc_poster_click" || this.networkHealth.hidden || !this.windowFocused ||
         this.status !== "ready" || this.activeError || this.mode === "play") return false;
     this.anonymousPoster = false;
     this.silentWarm = false;
@@ -813,6 +824,7 @@ export class PlayFeedController {
     // Stop all competing speculative network fetches immediately when entering Play mode.
     this.refreshPrefetchWindow();
 
+    // A title may need a click inside the game before it can send STARTED.
     this.activeMountHandle.setRevealState(this.iframeRevealed, true);
 
     const manifest = this.prefetch.getManifest(card.releaseId);
@@ -871,7 +883,6 @@ export class PlayFeedController {
     this.telemetry.markFirstInput(card);
     this.mode = "play";
     this.refreshPrefetchWindow();
-    this.activeMountHandle.setRevealState(this.iframeRevealed, true);
 
     this.sendToActiveMount("RESUME", {});
     this.emit();
@@ -879,7 +890,8 @@ export class PlayFeedController {
   }
 
   async requestReplay(): Promise<boolean> {
-    if (this.destroyed || !this.iframeRevealed || this.nextPageStatus === "loading" || this.networkHealth.hidden) return false;
+    if (this.destroyed || !this.iframeRevealed || this.nextPageStatus === "loading" ||
+        this.networkHealth.hidden || !this.windowFocused) return false;
     this.anonymousPoster = this.silentWarm = false;
     const card = this.cards[this.currentIndex];
     if (!card || card.kind === "ugc_poster_click") return false;
@@ -892,7 +904,6 @@ export class PlayFeedController {
       const roundId = createPlayId("round");
       this.mode = "play";
       this.refreshPrefetchWindow();
-      this.activeMountHandle.setRevealState(this.iframeRevealed, true);
       this.sendToActiveMount("REQUEST_REPLAY", { roundId });
       this.emit();
       return true;
@@ -1199,11 +1210,14 @@ export class PlayFeedController {
     this.pendingPlay = null;
     this.windowFocused = false;
     this.telemetry.setForegroundState(false);
-    this.setMountMuted(true);
-    this.sendToActiveMount("PAUSE", {});
+    // Release input before even the mute command can synchronously publish state.
+    this.mode = "browse";
     if (this.phase === "playing") {
       this.phase = "paused";
     }
+    this.activeMountHandle?.setRevealState(this.iframeRevealed, false);
+    this.setMountMuted(true);
+    this.sendToActiveMount("PAUSE", {});
     this.emit();
   }
 
@@ -1213,6 +1227,29 @@ export class PlayFeedController {
     this.telemetry.setForegroundState(!this.networkHealth.hidden);
     this.refreshPrefetchWindow();
     this.emit();
+  }
+
+  private watchSandboxFocus(handle: PlayMountHandle, signal: AbortSignal): void {
+    const win = globalThis.document?.defaultView;
+    if (!win) return;
+    // When focus enters a cross-origin game, Chromium sends the next OS blur
+    // only to that game. Check focus only while this mount owns it.
+    let timer: unknown = null;
+    const stop = () => {
+      if (timer !== null) this.clock.clearInterval(timer);
+      timer = null;
+    };
+    win.addEventListener("blur", () => {
+      if (timer !== null || this.mode !== "play") return;
+      timer = this.clock.setInterval(() => {
+        if (this.activeMountHandle !== handle || this.mode !== "play") return stop();
+        const focused = sandboxWindowFocused(handle);
+        if (focused) return;
+        stop();
+        if (focused === false) this.handleWindowBlur();
+      }, SANDBOX_FOCUS_CHECK_MS);
+    }, { signal });
+    signal.addEventListener("abort", stop, { once: true });
   }
 
   handlePageHide(): void {
@@ -1571,6 +1608,7 @@ export class PlayFeedController {
     }
 
     this.activeMountHandle = handle;
+    this.watchSandboxFocus(handle, mountAbort.signal);
     this.liveMountCount += 1;
     this.maxObservedLiveMounts = Math.max(this.maxObservedLiveMounts, this.liveMountCount);
     this.phase = "handshaking";
@@ -1843,6 +1881,8 @@ export class PlayFeedController {
           this.sendToActiveMount("PAUSE", {});
           return;
         }
+        // The game may acknowledge a request before the next focus check.
+        if (sandboxWindowFocused(this.activeMountHandle) === false) return this.handleWindowBlur();
         if (envelope.type !== "RESUMED") this.activeRoundId = envelope.payload.roundId;
         this.phase = "playing";
         this.refreshPrefetchWindow();
