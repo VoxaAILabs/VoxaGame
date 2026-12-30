@@ -18,8 +18,7 @@ export const catalog = {
 } as const;
 
 export function templateVersion(id: keyof typeof catalog) {
-  if (id === "blank-phaser-2d") return "round-input-v1";
-  if (id === "blank-three-3d") return "7a2fc94a";
+  if (id === "blank-phaser-2d" || id === "blank-three-3d") return "round-input-v1";
   return OFFICIAL_WEB_TEMPLATES.find(t => t.templateId === id)!.templateVersion;
 }
 

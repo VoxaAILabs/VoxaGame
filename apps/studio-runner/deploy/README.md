@@ -8,7 +8,7 @@ Upload the contents of `apps/web/dist` to the operator-only R2 prefix `studio/po
 
 Run `node apps/studio-runner/dist/catalog.js /var/tmp/voxa-catalog` on a clean build host and review the versioned flagships and two blank starters using the [official template runbook](../../../scripts/web-studio/official-templates.md). Keep the existing `7a2fc94a` blank roots unchanged. Upload the resulting `studio/templates/` tree under the same prefix in R2, with root pointers last. Never replace an existing version in place. To explicitly permit an editable snapshot, review its license and content separately, place the license identifier in `studio/approved/<sourceManifestDigest>` and opt in when publishing. No runtime bundle implies permission to access private sources.
 
-Upload and verify `studio/templates/blank-phaser-2d/round-input-v1/` before switching the Worker. Only a missing 2D pointer falls back to `7a2fc94a`. The 3D starter stays on `7a2fc94a`.
+Upload `studio/templates/blank-three-3d/round-input-v1/` and verify it alongside the existing `studio/templates/blank-phaser-2d/round-input-v1/` before switching the Worker. Each engine falls back to its own `7a2fc94a` root only when its new pointer is absent. A corrupt pointer or invalid manifest fails the request.
 
 Configure the portal, sandbox hosts and a dedicated preview domain by default. For the opt-in shared-site setup, follow the [Studio preview configuration](../../pressmake-cloud/src/studio/README.md#worker-integration) and deploy the matching Web bundle and Worker together. Set the Worker secrets and bindings below.
 

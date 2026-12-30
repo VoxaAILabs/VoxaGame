@@ -1,3 +1,6 @@
+import * as THREE from "three";
+import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
+import { bindRoundInput } from "./round-input.js";
 import { mountOriginalThreeGame } from "@pressmake/three-runtime";
 import { createVoxaPlayRuntime, type PlayDeclarations, type VoxaPlayClientRuntime } from "@pressmake/game-sdk/voxa-play";
 import declarations from "./voxa-play.json";
@@ -10,44 +13,133 @@ const root = document.getElementById("three-root");
 if (root) void boot(root);
 
 async function boot(root: HTMLElement) {
-  let actionCount = 0;
+  // Replace this small stage and the four actions below with your own game.
+  const token = new THREE.Mesh(
+    new RoundedBoxGeometry(1.35, 1.35, 1.35, 3, 0.17),
+    new THREE.MeshStandardMaterial({ color: 0x2861df, roughness: 0.35, emissive: 0x68deff }),
+  );
+  token.rotation.y = 0.58;
+  const ground = new THREE.Mesh(
+    new THREE.PlaneGeometry(120, 120),
+    new THREE.MeshStandardMaterial({ color: 0xbccfe2 }),
+  );
+  const grid = new THREE.GridHelper(60, 40, 0x96afc6, 0x96afc6);
+  const shadow = new THREE.Mesh(
+    new THREE.CircleGeometry(0.94, 64),
+    new THREE.MeshBasicMaterial({ color: 0x1e3e64, transparent: true, opacity: 0.2 }),
+  );
+  const ring = new THREE.Mesh(new THREE.RingGeometry(1.06, 1.12, 64), new THREE.MeshBasicMaterial({ color: 0x346be6 }));
+  ground.rotation.x = shadow.rotation.x = ring.rotation.x = -Math.PI / 2;
+  ground.position.y = -0.01;
+  const disposeStage = () => {
+    grid.dispose();
+    for (const mesh of [ground, shadow, ring, token]) {
+      mesh.geometry.dispose();
+      mesh.material.dispose();
+    }
+  };
+
+  let score = 0;
+  let pulse = 0;
+  let xLimit = 0;
+  let controls: ReturnType<typeof bindRoundInput> | undefined;
   let play: VoxaPlayClientRuntime | undefined;
+  let awaitingStart = false;
   const game = await mountOriginalThreeGame({
     container: root,
     title: document.title,
     requestedBackend: "auto",
     selfManagedWorld: true,
-    onBackendRecovered(backend) { root.setAttribute("data-backend", backend.activeBackend); },
+    starterAudio: true,
+    startButtonLabel: "Start",
+    restartButtonLabel: "Restart",
+    controlsHintDesktop: "Move with arrows or WASD. Press Space to confirm.",
+    controlsHintMobile: "Drag to move. Tap to confirm.",
+    onBackendRecovered(backend) {
+      controls?.clear();
+      play?.attachCanvas(backend.canvas);
+      root.setAttribute("data-backend", backend.activeBackend);
+    },
     config,
-    onStart() { play?.notifyStarted(); },
-    onInit(_ctx) {
-      // Add your own scene and camera here. Nothing is lit or styled for you.
+    onInit(ctx) {
+      const light = new THREE.PointLight(0xfff7ed, 120);
+      light.position.set(-2.5, 6, 2);
+      ctx.scene.background = new THREE.Color(0xc5d8e8);
+      ctx.scene.fog = new THREE.Fog(0xc5d8e8, 13, 26);
+      ctx.scene.add(new THREE.HemisphereLight(0xf6faff, 0x99aacc, 1.65), light, ground, grid, shadow, ring, token);
+      ctx.setFocalObject(token);
     },
-    // Replace this input example with the game's actions and observable state.
-    touchActions: [{ id: "action", label: "Action", kind: "button", side: "right" }],
-    onTouchAction(id, active) {
-      if (active && id === "action") act();
+    onReset(ctx) {
+      controls?.clear();
+      score = pulse = 0;
+      token.position.set(0, 0.72, 0);
+      ctx.camera.position.set(0, 10.6, 10);
+      ctx.camera.lookAt(0, 0.6, 0);
+      ctx.camera.fov = 36;
+      ctx.camera.updateProjectionMatrix();
+      ctx.setStatusText("Score 0");
     },
-    onReset() { actionCount = 0; },
-    getState() { return { metrics: { actionCount } }; },
+    onStart() {
+      if (awaitingStart) play?.notifyStarted();
+      awaitingStart = false;
+    },
+    onFixedStep(_ctx, dt) {
+      controls?.step(5 * dt);
+      pulse = Math.max(0, pulse - dt * 3);
+    },
+    onFrame({ camera, reducedMotion }) {
+      const zoom = Math.min(1, camera.aspect / 0.8);
+      if (camera.zoom !== zoom) {
+        camera.zoom = zoom;
+        camera.updateProjectionMatrix();
+      }
+      // Keep the whole token in view at the near edge, including after rotation to portrait.
+      const limit = Math.min(6, 3.8 * camera.aspect / zoom - 1);
+      if (limit !== xLimit) {
+        xLimit = limit;
+        token.position.x = THREE.MathUtils.clamp(token.position.x, -limit, limit);
+      }
+      const { x, z } = token.position;
+      shadow.position.set(x + 0.12, 0.01, z);
+      ring.position.set(x, 0.02, z);
+      ring.scale.setScalar(reducedMotion ? 1 : 1 + 0.55 * pulse);
+      token.material.emissiveIntensity = pulse;
+    },
+    getState() {
+      return {
+        metrics: { score, playerX: token.position.x, playerZ: token.position.z, pulse },
+        objects: [{ objectId: "player", kind: "player", label: "Token", object3d: token }],
+      };
+    },
   }).catch((error: unknown) => {
+    disposeStage();
     root.setAttribute("role", "alert");
     root.textContent = error instanceof Error && error.message.startsWith("No supported 3D backend")
-      ? "当前浏览器无法开启 WebGPU 或 WebGL 2。"
-      : "3D 游戏启动失败。";
+      ? "This browser cannot start WebGPU or WebGL 2."
+      : "Unable to start the 3D game.";
     throw error;
   });
 
-  function act() {
-    if (game.phase === "playing") game.context.setStatusText(String(++actionCount));
-  }
-  const onKeyDown = (event: KeyboardEvent) => {
-    if (event.code !== "Space" || event.repeat || event.defaultPrevented || game.phase !== "playing") return;
-    if (event.target instanceof Element && event.target.closest("button, input, textarea, select, [contenteditable]")) return;
-    event.preventDefault();
-    act();
-  };
-  window.addEventListener("keydown", onKeyDown);
+  const ctx = game.context;
+  root.querySelector("#btn-mute")?.setAttribute("aria-label", "Mute");
+  controls = bindRoundInput(root, {
+    enabled: () => !play || play.inputOwner,
+    playing: () => game.phase === "playing",
+    start: () => game.start(),
+    move(dx, dz, source) {
+      if (source === "grab") ctx.triggerAudioEvent("pickup", { intensity: 0.35 });
+      const unit = source === "keyboard" ? 1 : 9 / (ctx.camera.zoom * Math.max(1, root.clientHeight));
+      token.position.x = THREE.MathUtils.clamp(token.position.x + dx * unit, -xLimit, xLimit);
+      token.position.z = THREE.MathUtils.clamp(token.position.z + dz * unit, -3, 3);
+    },
+    confirm() {
+      pulse = 1;
+      ctx.setStatusText("Score " + ++score);
+      ctx.pushEvent("score");
+    },
+    restart: () => game.restart(),
+    syncMute(event) { void play?.audio.setMuted(game.isMuted(), event); },
+  });
 
   // The mounted handle exposes the actual backend, including fallback.
   root.setAttribute("data-backend", game.activeBackend);
@@ -78,7 +170,8 @@ async function boot(root: HTMLElement) {
   const disposeBridge = stageBridge.mountPreviewBridge();
   const teardown = () => {
     window.removeEventListener("pagehide", onPageHide);
-    window.removeEventListener("keydown", onKeyDown);
+    controls?.dispose();
+    disposeStage();
     disposeBridge();
     game.dispose();
   };
@@ -93,12 +186,22 @@ async function boot(root: HTMLElement) {
     play = createVoxaPlayRuntime({
       declarations: declarations as PlayDeclarations,
       canvas: () => game.renderer.domElement,
-      audio: { hasAudio: true, initialMuted: true, onMuteChange: muted => game.setMuted(muted) },
+      audio: {
+        hasAudio: true,
+        initialMuted: true,
+        onMuteChange: muted => game.setMuted(muted),
+        onUnlockInGesture: () => ctx.unlockAudio()?.state === "running",
+      },
       hooks: {
-        onStart: mode => { if (mode === "instant") game.start(); },
+        onStart: mode => {
+          awaitingStart = mode === "title" && game.phase === "menu";
+          if (mode === "instant") game.start();
+          return { started: game.phase === "playing" };
+        },
+        onClearInputs: () => controls?.clear(),
         onPause: () => game.pause(),
         onResume: () => game.resume(),
-        onReplay: () => { game.restart(); },
+        onReplay: () => { awaitingStart = false; game.restart(); },
         onTeardown: teardown,
       },
     });

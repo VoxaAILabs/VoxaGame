@@ -1,9 +1,11 @@
+import { getEventListeners } from "node:events";
 import * as THREE from "three";
+import type { OriginalThreeGameHandle } from "@pressmake/three-runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GameSnapshotSchema, StableObjectRefSchema } from "@pressmake/protocol";
 
 const runtimeCapture = vi.hoisted(() => ({
-  createdGames: [] as Array<{ dispose(): void }>,
+  createdGames: [] as OriginalThreeGameHandle[],
 }));
 
 function createMockWebGL2Renderer() {
@@ -211,7 +213,8 @@ vi.mock("@pressmake/three-runtime", async (importOriginal) => {
           renderer: createMockWebGL2Renderer(),
         },
       });
-      expect(game.scene.children).toHaveLength(0);
+      expect(game.scene.children.some(node => node instanceof THREE.Mesh)).toBe(true);
+      expect(game.scene.children.some(node => node instanceof THREE.Light)).toBe(true);
       expect(game.artRecipe).toBeNull();
       runtimeCapture.createdGames.push(game);
       return game;
@@ -265,7 +268,10 @@ describe("Three.js 3D blank template __PRESSMAKE__ snapshot compliance", () => {
     expect(parsed.success, JSON.stringify(parsed)).toBe(true);
 
     const objects = snap.objects as Array<Record<string, unknown>>;
-    expect(objects.every(obj => obj.kind === "camera")).toBe(true);
+    expect(snap).toMatchObject({ phase: "menu", tick: 0, seed: 42, metrics: { score: 0, playerX: 0, playerZ: 0 } });
+    expect(objects).toContainEqual(expect.objectContaining({
+      objectId: "player", kind: "player", screenBounds: expect.any(Object),
+    }));
     for (const obj of objects) {
       const objParsed = StableObjectRefSchema.safeParse(obj);
       expect(objParsed.success, JSON.stringify({ obj, objParsed })).toBe(true);
@@ -273,8 +279,41 @@ describe("Three.js 3D blank template __PRESSMAKE__ snapshot compliance", () => {
       expect("props" in obj).toBe(false);
     }
 
+    const game = runtimeCapture.createdGames[0]!;
+    expect(game.getProjectionObjects()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: "camera" }),
+      expect.objectContaining({ objectId: "player", worldPos: expect.objectContaining({ x: 0, z: 0 }) }),
+    ]));
+    game.setTuning({ reducedMotion: true });
+    const camera = game.camera.clone();
+    game.camera.position.set(5, 1, 3);
+    game.camera.lookAt(0, 1, 2);
+    game.camera.fov = 65;
+    game.restart(7);
+    expect(game.camera.position).toEqual(camera.position);
+    expect(game.camera.quaternion.equals(camera.quaternion)).toBe(true);
+    expect(game.camera.fov).toBe(camera.fov);
+    expect(game.context.reducedMotion).toBe(true);
+    expect(fakeWindow.__PRESSMAKE__!.getSnapshot()).toMatchObject({ phase: "playing", seed: 7, tick: 0 });
+
     fakeWindow.__PRESSMAKE__!.reset(42);
     const resetSnap = fakeWindow.__PRESSMAKE__!.getSnapshot();
     expect(GameSnapshotSchema.safeParse(resetSnap).success).toBe(true);
+    expect(resetSnap).toMatchObject({ phase: "menu", seed: 42, tick: 0 });
+
+    const disposals = game.scene.children.flatMap(node => {
+      if (!(node instanceof THREE.Mesh || node instanceof THREE.GridHelper)) return [];
+      return [vi.spyOn(node.geometry, "dispose"), vi.spyOn(node.material, "dispose")];
+    });
+    fakeWindow.dispatchEvent(new Event("pagehide"));
+    expect(fakeWindow.__PRESSMAKE__).toBeUndefined();
+    for (const dispose of disposals) expect(dispose).toHaveBeenCalledTimes(1);
+    for (const type of ["blur", "keydown", "keyup", "pagehide", "resize", "pointerup", "pointercancel"]) {
+      expect(getEventListeners(fakeWindow, type), type).toHaveLength(0);
+    }
+    expect(getEventListeners(doc, "visibilitychange")).toHaveLength(0);
+    for (const type of ["click", "pointerdown", "pointermove", "pointerup", "pointercancel", "lostpointercapture"]) {
+      expect(getEventListeners(doc.root, type), type).toHaveLength(0);
+    }
   });
 });

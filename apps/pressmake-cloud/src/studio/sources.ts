@@ -183,8 +183,7 @@ export async function rootSource(ctx: StudioContext, start: StudioStart): Promis
 }> {
   if (start.kind === "blank") {
     // During rollout only a missing pointer can fall back to the previous immutable root.
-    const versions = start.engine === "phaser-2d" ? ["round-input-v1", "7a2fc94a"] : ["7a2fc94a"];
-    for (const templateVersion of versions) {
+    for (const templateVersion of ["round-input-v1", "7a2fc94a"]) {
       const root = catalogRoot({templateId: "blank-" + start.engine, templateVersion});
       const pointer = await ctx.objects.get(root + "/root");
       if (!pointer) continue;
