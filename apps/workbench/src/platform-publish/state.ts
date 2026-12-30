@@ -20,12 +20,19 @@ function identity(source: Source) {
     source?.artifactDigestHex, source?.abSide]);
 }
 
+// The host excludes the developer ID from the public export plan, but binds it to the receipt.
+function sameSettings(a: PublishSettings, b: PublishSettings) {
+  return a.appId === b.appId && a.devId === b.devId && a.orientation === b.orientation;
+}
+
 export class PublishState {
   target: PublishTarget = "taptap-h5";
   plan: PlatformPlan | undefined;
-  receipt: Extract<PlatformPublishResult, { action: "export" }> | undefined;
+  receipt: (Extract<PlatformPublishResult, { action: "export" }> & { config: PublishSettings }) | undefined;
   capabilities: PublishCapabilities | undefined;
   config: PublishSettings = {};
+  draft: PublishSettings = {};
+  private saveError: PublishFailure | undefined;
   error: PublishFailure | undefined;
   message: "upload" | "preview" | "openTool" | undefined;
   busy: Action | undefined;
@@ -39,10 +46,16 @@ export class PublishState {
     private readonly update: () => void,
   ) {}
 
+  get needsSave() {
+    return !!this.saveError || !sameSettings(this.draft, this.config);
+  }
+
   private reset() {
     this.cancel(false);
     this.plan = this.receipt = this.capabilities = this.error = this.message = undefined;
+    this.saveError = undefined;
     this.config = {};
+    this.draft = {};
   }
 
   close() {
@@ -81,6 +94,7 @@ export class PublishState {
   async run(action: Exclude<Action, "cancel">, config?: PublishSettings, option?: "download" | "pick") {
     this.sync();
     if (this.busy || (this.error === "STALE_TARGET" && action !== "inspect")) return;
+    if (this.needsSave && action !== "saveConfig" && action !== "inspect" && action !== "portal") return;
     const bound = binding(this.source(), this.target);
     if (!bound) {
       this.error = "SEAL_REQUIRED";
@@ -94,7 +108,10 @@ export class PublishState {
         if (this.plan?.readiness !== "exportable" || this.receipt) return;
         request = { ...base, action, planId: this.plan.planId };
         break;
-      case "saveConfig": request = { ...base, action, config: config ?? {} }; break;
+      case "saveConfig":
+        this.draft = config ?? this.draft;
+        request = { ...base, action, config: this.draft };
+        break;
       case "portal": request = { ...base, action, page: option === "download" ? "download" : "developer" }; break;
       case "openTool":
         if (!this.receipt || (!this.capabilities?.openTool && option !== "pick")) return;
@@ -107,7 +124,8 @@ export class PublishState {
     const gen = ++this.generation;
     this.request = request;
     this.busy = action;
-    this.error = this.message = undefined;
+    this.error = action === "portal" ? this.saveError : undefined;
+    this.message = undefined;
     this.update();
     const response = await this.send(request).catch(() => ({ ok: false, code: "TOOL_FAILED" } as const));
     if (gen !== this.generation) return;
@@ -116,6 +134,7 @@ export class PublishState {
     this.request = this.busy = undefined;
     if (!response.ok) {
       if (response.code === "STALE_TARGET") this.reset();
+      else if (action === "saveConfig") this.saveError = response.code;
       if (response.code !== "CANCELLED") this.error = response.code;
     } else if (response.action !== action || ("plan" in response &&
         (Object.keys(bound) as (keyof Binding)[]).some(key => response.plan[key] !== bound[key])) ||
@@ -125,10 +144,15 @@ export class PublishState {
     } else if ("plan" in response) {
       this.plan = response.plan;
       this.capabilities = response.capabilities;
-      if (response.action === "export") this.receipt = response;
+      if (response.action === "export") this.receipt = { ...response, config: { ...this.config } };
       else {
+        this.saveError = undefined;
         this.config = response.config;
-        this.receipt = undefined;
+        this.draft = { ...response.config };
+        if (response.action !== "saveConfig" || response.plan.readiness !== "exportable" ||
+            this.receipt?.plan.planId !== response.plan.planId || !sameSettings(this.receipt.config, response.config)) {
+          this.receipt = undefined;
+        }
       }
     } else if (action === "upload" || action === "preview" || action === "openTool") {
       this.message = action;

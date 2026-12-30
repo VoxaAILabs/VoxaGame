@@ -9,8 +9,9 @@ const dist = createBuiltWorkbenchDistLoader();
 const origin = "https://workbench.fixture";
 const evidence = process.env.VOXA_PLATFORM_EVIDENCE;
 interface Fixture extends Window {
-  __PM_WORKBENCH_TEST__: { waitForInit(): Promise<void>; syncFromHost(): Promise<void> };
-  publishing: { revision: number; calls: string[] };
+  __PM_WORKBENCH_TEST__: { waitForInit(): Promise<void>; syncFromHost(): Promise<void>; mountPreview(info: unknown): Promise<unknown> };
+  pressmakeDesktop: { startPreview(): Promise<unknown> };
+  publishing: { projectId: string; revision: number; calls: string[]; uploads: string[] };
 }
 let browser: Browser;
 beforeAll(async () => {
@@ -68,15 +69,16 @@ for (const locale of ["en-US", "zh-CN"] as const) for (const theme of ["dark", "
         if (window !== window.top) return;
         localStorage.setItem("pressmake.theme", theme);
         localStorage.setItem("pressmake.locale", locale);
-        const publishing = { revision: 7, calls: [] as string[] };
-        const project = { projectId: "sunlit", name: "Sunlit Cove", engineId: "phaser-2d", skeletonId: "sunlit-cove" };
-        const projectSessionId = "session";
+        const publishing: Fixture["publishing"] = { projectId: "sunlit", revision: 7, calls: [], uploads: [] };
+        const project = () => ({ projectId: publishing.projectId, name: "Sunlit Cove", engineId: "phaser-2d", skeletonId: "sunlit-cove" });
+        const session = () => "session-" + publishing.projectId;
+        let appId = "tt1234567890123456";
         const snapshot = () => ({
-          project, projectSessionId, workspaceDir: "/fixture/game",
+          project: project(), projectSessionId: session(), workspaceDir: "/fixture/game",
           pointers: { previewRev: publishing.revision, casVersion: publishing.revision, updatedAt: new Date().toISOString() },
           syncState: { syncedCasVersion: publishing.revision, pendingSyncSourceRev: null },
           bootstrapState: "ready", config: null, assetsManifest: null, constraints: null, preview: null,
-          revisions: [{ projectId: project.projectId, revision: publishing.revision, summary: "Sunlit Cove",
+          revisions: [{ projectId: publishing.projectId, revision: publishing.revision, summary: "Sunlit Cove",
             sourceRev: "c".repeat(64), artifactDigestHex: "a".repeat(64), artifactDigestLabel: "a".repeat(12), evidenceId: "proof", createdAt: new Date().toISOString() }],
           busyByOtherProcess: false, needsRepair: false, activeTurn: null,
           costSummary: { totalInputTokens: 0, totalOutputTokens: 0, imageGenerations: 0, totalCostUsd: 0 },
@@ -89,24 +91,34 @@ for (const locale of ["en-US", "zh-CN"] as const) for (const theme of ["dark", "
             codex: { enabled: false, imageGenerationEnabled: false, projectPermissions: {} }, claudeCode: { enabled: false },
           }),
           getByokPresets: async () => [], listConfiguredProviders: async () => [], listEngineCatalog: async () => [],
-          listManagedProjects: async () => [{ ...project, workspaceDir: "/fixture/game" }],
+          listManagedProjects: async () => [{ ...project(), workspaceDir: "/fixture/game" }],
           getProjectStorageStats: async () => null, listWorkspaceFiles: async () => [], getProjectState: async () => snapshot(),
           getChatHistory: async () => ({ items: [], revision: 1 }),
-          startPreview: async () => ({ projectSessionId, baseUrl: play + "/", origin: play, bridgeNonce: "",
+          startPreview: async () => ({ projectSessionId: session(), baseUrl: play + "/", origin: play, bridgeNonce: "",
             artifactDigestHex: "a".repeat(64), artifactDigestLabel: "a".repeat(12), revision: publishing.revision, seed: 1, sceneId: "main" }),
-          platformPublish: async (req: { action: string; target: string; revision: number }) => {
+          platformPublish: async (req: { action: string; target: string; revision: number; projectId: string;
+            config?: { appId?: string }; receiptId?: string }) => {
             const { action, target } = req;
             publishing.calls.push(action + "/" + target + "/" + req.revision);
+            if (action === "upload") {
+              publishing.uploads.push(req.receiptId!);
+              return { ok: true, action };
+            }
+            if (action === "saveConfig") {
+              if (!req.config?.appId?.match(/^tt\d{16}$/)) return { ok: false, code: "INVALID_REQUEST" };
+              appId = req.config.appId;
+            }
             const over = target === "wechat-minigame";
             const plan = { ...req, planId: "e".repeat(64), readiness: over ? "needs_changes" : "exportable",
               budgets: over ? [{ name: "main", bytes: 5701234, limit: 4194304 }] : [{ name: "zip", bytes: 345678 }],
               issues: over ? [{ code: "OVER_MAIN", fixKey: "platform.reduceBytes", blocks: ["export"] },
                 { code: "LARGE_FILE", relativePath: "assets/background.webp", actual: 3201234, blocks: [] }] : [] };
             const installed = target === "douyin-minigame";
+            const config = installed && req.projectId === "sunlit" ? { appId } : {};
             const capabilities = { folder: true, portal: true, tool: installed ? "available" : "missing",
-              openTool: installed, upload: false, preview: false };
-            return { action, ok: true, plan, capabilities, config: {},
-              ...(action === "export" ? { receiptId: "release", bytes: 867530, fileCount: 12 } : {}) };
+              openTool: installed, upload: !!config.appId, preview: !!config.appId };
+            return { action, ok: true, plan, capabilities, config,
+              ...(action === "export" ? { receiptId: "release-" + config.appId, bytes: 867530, fileCount: 12 } : {}) };
           },
         } });
       }, { theme, locale, play: DESKTOP_PREVIEW_ORIGIN });
@@ -204,6 +216,73 @@ for (const locale of ["en-US", "zh-CN"] as const) for (const theme of ["dark", "
         expect(await action("reveal").count()).toBe(0);
         await capture("stale", "needs");
         expect((await calls()).slice(3)).toEqual(["export/douyin-minigame/7"]);
+        const mountCurrent = () => page.evaluate(async () => {
+          const fixture = window as unknown as Fixture;
+          await fixture.__PM_WORKBENCH_TEST__.mountPreview(await fixture.pressmakeDesktop.startPreview());
+        });
+        await mountCurrent();
+        await action("retry").click();
+        await action("export").click();
+        const settings = panel.locator(".pp-more summary").last();
+        const app = panel.locator(".pp-fields input");
+        const upload = action("upload");
+        await settings.click();
+        expect(await app.inputValue()).toBe("tt1234567890123456");
+        expect(await upload.isEnabled()).toBe(true);
+        await app.evaluate((input: HTMLInputElement) => { input.value = "silent-edit"; });
+        await upload.click();
+        expect(await upload.isDisabled()).toBe(true);
+        await app.fill("bad-id");
+        await action("save").click();
+        await panel.locator(".pp-error").waitFor();
+        expect(await app.inputValue()).toBe("bad-id");
+        for (const name of ["upload", "preview", "open", "reveal"]) {
+          const disabled = await action(name).evaluate((button: HTMLButtonElement) => {
+            button.click();
+            return button.disabled;
+          });
+          expect(disabled, name).toBe(true);
+        }
+        expect((await calls()).slice(4)).toEqual([
+          "inspect/douyin-minigame/8", "export/douyin-minigame/8", "saveConfig/douyin-minigame/8",
+        ]);
+        await capture("invalid-config", "device");
+        await app.fill("tt1234567890123456");
+        expect(await upload.isDisabled()).toBe(true);
+        await action("save").click();
+        expect(await upload.isEnabled()).toBe(true);
+        await panel.locator(".pp-fields select").selectOption("portrait");
+        expect(await upload.isDisabled()).toBe(true);
+        await panel.locator(".pp-fields select").selectOption("auto");
+        expect(await upload.isEnabled()).toBe(true);
+        await app.fill("tt9876543210987654");
+        expect(await upload.isDisabled()).toBe(true);
+        await action("save").click();
+        await action("export").waitFor();
+        expect(await upload.count()).toBe(0);
+        await action("export").click();
+        await upload.click();
+        expect(await page.evaluate(() => (window as unknown as Fixture).publishing.uploads))
+          .toEqual(["release-tt9876543210987654"]);
+
+        await app.fill("bad-id");
+        await action("save").click();
+        await panel.locator(".pp-error").waitFor();
+        await page.evaluate(async () => {
+          const fixture = window as unknown as Fixture;
+          fixture.publishing.projectId = "moonlit";
+          await fixture.__PM_WORKBENCH_TEST__.syncFromHost();
+        });
+        await mountCurrent();
+        await page.locator("#btn-export-zip").click();
+        await page.locator('[data-cloud-mode="self-host"]').click();
+        await title.click();
+        await action("douyin-minigame").click();
+        await settings.click();
+        expect(await app.inputValue()).toBe("");
+        expect(await panel.locator(".pp-error").count()).toBe(0);
+        expect(await panel.locator(".pp-actions button").count()).toBe(1);
+        expect(await action("export").isEnabled()).toBe(true);
         expect(errors).toEqual([]);
         expect(requests.filter(url => ![origin, DESKTOP_PREVIEW_ORIGIN].includes(new URL(url).origin))).toEqual([]);
       } finally {
