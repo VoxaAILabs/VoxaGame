@@ -506,8 +506,28 @@ interface StageVector {
   lerp(other: StageVector, alpha: number): StageVector;
 }
 
+interface StageBox {
+  min: StageVector;
+  max: StageVector;
+  isEmpty(): boolean;
+}
+
+interface StageProjectionNode {
+  parent: StageProjectionNode | null;
+  children: readonly StageProjectionNode[];
+  visible: boolean;
+  userData?: { ignoreBounds?: boolean };
+  matrixWorld: { elements: ArrayLike<number> };
+  geometry?: { boundingBox: StageBox | null; computeBoundingBox(): void };
+  material?: { visible: boolean } | { visible: boolean }[];
+  // Instanced and skinned meshes can supply local bounds beyond their base geometry.
+  boundingBox?: StageBox | null;
+  computeBoundingBox?(): void;
+  updateWorldMatrix(parents: boolean, children: boolean): void;
+}
+
 interface StageProjection3D {
-  object3d: { updateWorldMatrix(parents: boolean, children: boolean): void };
+  object3d: StageProjectionNode;
   camera: {
     near: number;
     far: number;
@@ -515,23 +535,22 @@ interface StageProjection3D {
     projectionMatrix: { elements: ArrayLike<number> };
     updateWorldMatrix(parents: boolean, children: boolean): void;
   };
-  box: {
-    min: StageVector;
-    max: StageVector;
-    setFromObject(root: StageProjection3D["object3d"]): unknown;
-    isEmpty(): boolean;
-  };
+  box: StageBox;
 }
 
 function projectModel({ object3d, camera, box }: StageProjection3D, viewport: StageViewport) {
-  object3d.updateWorldMatrix(true, false);
+  const ignored = (node: StageProjectionNode) => !node.visible || node.userData?.ignoreBounds === true;
+  for (let ancestor = object3d.parent; ancestor; ancestor = ancestor.parent) {
+    if (ignored(ancestor)) return;
+  }
+  object3d.updateWorldMatrix(true, true);
   camera.updateWorldMatrix(true, false);
-  box.setFromObject(object3d);
-  if (box.isEmpty()) return;
-  const { min, max } = box;
-  const corners = Array.from({ length: 8 }, (_, i) => min.clone()
-    .set(i & 1 ? max.x : min.x, i & 2 ? max.y : min.y, i & 4 ? max.z : min.z)
-    .applyMatrix4(camera.matrixWorldInverse));
+
+  // Reuse the same eight view-space points for every mesh. Combining world-axis
+  // boxes first adds empty corners that project far outside an oblique silhouette.
+  const corners = Array.from({ length: 8 }, () => box.min.clone());
+  const scratch = box.max.clone();
+  const planes = [-camera.near, -camera.far];
   let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
   const include = (point: StageVector) => {
     const ndc = point.applyMatrix4(camera.projectionMatrix);
@@ -541,18 +560,43 @@ function projectModel({ object3d, camera, box }: StageProjection3D, viewport: St
     top = Math.min(top, y);
     bottom = Math.max(bottom, y);
   };
-  // Intersect the twelve edges with the depth planes before perspective division.
-  // Projecting points behind the camera would mirror the outline across the screen.
-  corners.forEach((a, i) => {
-    if (-a.z >= camera.near && -a.z <= camera.far) include(a.clone());
-    for (const bit of [1, 2, 4]) {
-      if (i & bit) continue;
-      const b = corners[i | bit]!;
-      for (const z of [-camera.near, -camera.far]) {
-        if ((a.z < z && b.z > z) || (a.z > z && b.z < z)) include(a.clone().lerp(b, (z - a.z) / (b.z - a.z)));
+
+  const projectBox = ({ min, max }: StageBox, matrix: StageProjectionNode["matrixWorld"]) => {
+    let clipped = false;
+    for (let i = 0; i < 8; i++) {
+      const a = corners[i]!.set(i & 1 ? max.x : min.x, i & 2 ? max.y : min.y, i & 4 ? max.z : min.z)
+        .applyMatrix4(matrix).applyMatrix4(camera.matrixWorldInverse);
+      if (-a.z >= camera.near && -a.z <= camera.far) include(scratch.set(a.x, a.y, a.z));
+      else clipped = true;
+    }
+    // Clip the twelve edges before perspective division for close-up models.
+    if (!clipped) return;
+    for (let i = 0; i < 8; i++) {
+      const a = corners[i]!;
+      for (let bit = 1; bit < 8; bit <<= 1) {
+        if (i & bit) continue;
+        const b = corners[i | bit]!;
+        for (const z of planes) {
+          if ((a.z < z && b.z > z) || (a.z > z && b.z < z)) {
+            include(scratch.set(a.x, a.y, a.z).lerp(b, (z - a.z) / (b.z - a.z)));
+          }
+        }
       }
     }
-  });
+  };
+
+  const visit = (node: StageProjectionNode) => {
+    if (ignored(node)) return;
+    const { geometry, material } = node;
+    const draws = Array.isArray(material) ? material.some(m => m.visible) : material?.visible !== false;
+    if (geometry && draws) {
+      const source = node.boundingBox !== undefined ? node : geometry;
+      if (!source.boundingBox) source.computeBoundingBox?.();
+      if (source.boundingBox && !source.boundingBox.isEmpty()) projectBox(source.boundingBox, node.matrixWorld);
+    }
+    for (const child of node.children) visit(child);
+  };
+  visit(object3d);
   if (!(right > 0 && bottom > 0 && left < 1 && top < 1)) return;
   const dx = 10 / viewport.cssWidth, dy = 10 / viewport.cssHeight;
   const x = Math.max(0, left - dx), y = Math.max(0, top - dy);

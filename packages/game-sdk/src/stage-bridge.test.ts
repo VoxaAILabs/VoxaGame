@@ -90,7 +90,7 @@ function createPortPair() {
 }
 
 describe("createStageDirectEditBridge", () => {
-  it("projects every corner of the world box including nested horns, bumper and wheels", () => {
+  it("projects the local corners of visible horns, bumper and wheels without oblique world-box inflation", () => {
     // Resolve the renderer from its consumer. The SDK stays renderer-independent.
     const THREE = createRequire(new URL("../../three-runtime/package.json", import.meta.url))("three");
     const parent = new THREE.Group();
@@ -101,6 +101,7 @@ describe("createStageDirectEditBridge", () => {
     for (const [x, y, z] of [[0, 0, 0], [0.9, 1.7, -0.3], [-1.4, -0.7, 0.3], [0, -0.5, 2.3]]) {
       const mesh = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.5, 0.4));
       mesh.position.set(x, y, z);
+      mesh.rotation.z = 0.29;
       root.add(mesh);
     }
     const camera = new THREE.PerspectiveCamera(55, 1.6, 0.1, 100);
@@ -117,11 +118,14 @@ describe("createStageDirectEditBridge", () => {
     const projection = bridge.buildProjection();
     const bounds = projection.objects[0]!.screenBounds!;
     const xs: number[] = [], ys: number[] = [];
-    const full = new THREE.Box3().setFromObject(root);
-    for (const x of [full.min.x, full.max.x]) for (const y of [full.min.y, full.max.y]) for (const z of [full.min.z, full.max.z]) {
-      const pt = new THREE.Vector3(x, y, z).project(camera);
-      xs.push((1 + pt.x) * 480);
-      ys.push((1 - pt.y) * 300);
+    // Each test mesh is a cuboid. Its actual vertices provide an independent oracle.
+    for (const mesh of root.children) {
+      const positions = mesh.geometry.getAttribute("position");
+      for (let i = 0; i < positions.count; i++) {
+        const pt = new THREE.Vector3().fromBufferAttribute(positions, i).applyMatrix4(mesh.matrixWorld).project(camera);
+        xs.push((1 + pt.x) * 480);
+        ys.push((1 - pt.y) * 300);
+      }
     }
     expect(bounds.x * 960).toBeCloseTo(Math.min(...xs) - 10);
     expect(bounds.y * 600).toBeCloseTo(Math.min(...ys) - 10);
@@ -129,6 +133,20 @@ describe("createStageDirectEditBridge", () => {
     expect((bounds.y + bounds.h) * 600).toBeCloseTo(Math.max(...ys) + 10);
     expect(bridge.pickAt(bounds.x + 0.02, bounds.y + 0.02)?.screenBounds).toEqual(bounds);
     expect(structuredClone(projection)).toEqual(projection);
+    const hidden = new THREE.Group();
+    hidden.visible = false;
+    hidden.add(new THREE.Mesh(new THREE.BoxGeometry(100, 100, 100)));
+    root.add(hidden);
+    expect(bridge.getObjects()[0]!.screenBounds).toEqual(bounds);
+    hidden.visible = true;
+    hidden.children[0].material.visible = false;
+    expect(bridge.getObjects()[0]!.screenBounds).toEqual(bounds);
+    hidden.children[0].material.visible = true;
+    hidden.userData.ignoreBounds = true;
+    expect(bridge.getObjects()[0]!.screenBounds).toEqual(bounds);
+    parent.visible = false;
+    expect(bridge.getObjects()[0]!.screenBounds).toBeUndefined();
+    parent.visible = true;
     parent.position.copy(camera.position);
     expect(bridge.getObjects()[0]!.screenBounds).toEqual({ x: 0, y: 0, w: 1, h: 1 });
     parent.position.z += 40;

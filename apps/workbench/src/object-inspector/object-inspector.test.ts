@@ -4,7 +4,7 @@ import { createWorkbenchI18n } from "../i18n.js";
 import type { ProjectedStageObject, StudioProjectSnapshot } from "../types.js";
 import { applyControl, boundSlot, controlLabel, controlsFor, createPromptSender, tuningSpecs } from "./actions.js";
 import { ObjectInspector } from "./index.js";
-import { placeInspector } from "./placement.js";
+import { placeInspector, reticleInsets } from "./placement.js";
 
 vi.mock("./object-inspector.css", () => ({ default: new Uint8Array() }));
 
@@ -292,6 +292,19 @@ describe("stage inspection", () => {
     expect(tuningSpecs({ ...hero, tuningKeys: ["missing"] }, [speed])).toEqual([]);
     expect(boundSlot(hero, [{ slotId: "fox", kind: "sprite" }] as never)).toBeUndefined();
     inspector.dismiss();
+  });
+
+  it("reserves the rounded canvas edges and applies legacy padding exactly once", () => {
+    const frame = { width: 800, height: 480 };
+    const full = { x: 0, y: 0, w: 1, h: 1 };
+    const center = { x: 0.25, y: 0.25, w: 0.5, h: 0.5 };
+    for (const padded of [true, false]) {
+      expect(reticleInsets(frame, full, padded)).toEqual({ left: 12, right: 12, top: 12, bottom: 12 });
+      expect(reticleInsets({ width: 24, height: 48 }, full, padded)).toBeUndefined();
+    }
+    expect(reticleInsets(frame, center, true)).toEqual({ left: 200, right: 200, top: 120, bottom: 120 });
+    expect(reticleInsets(frame, center, false)).toEqual({ left: 190, right: 190, top: 110, bottom: 110 });
+    expect(reticleInsets(frame, { x: 0.99, y: 0.2, w: 0.01, h: 0.2 }, true)).toBeUndefined();
   });
 
   it.each([[1440, 900], [1100, 680]])("clamps around edge and central selections at %ix%i", (width, height) => {

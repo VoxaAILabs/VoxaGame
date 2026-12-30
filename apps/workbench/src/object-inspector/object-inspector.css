@@ -140,7 +140,7 @@
     opacity: 1;
   }
   & .oi-action:disabled { color: var(--oi-muted); cursor: default; }
-  & .oi-action:hover:enabled { background: var(--oi-well); }
+  & .oi-action:where(:hover:enabled) { background: var(--oi-well); }
   & :is(button, input):focus-visible { outline: 2px solid var(--oi-tint); outline-offset: 1px; }
   & .oi-head button { width: 26px; border-radius: 50%; background: var(--oi-well); }
   & .oi-head button:hover { background: var(--oi-line); }
