@@ -61,14 +61,19 @@ const SLOT_TO_CANONICAL_CLIP: Readonly<Record<string, string>> = {
 };
 
 export interface VoxaResolvedAnimationAction {
+  /** Part of the persisted task and part receipt identity. */
   readonly slot: string;
   readonly clipName: string;
   readonly kind: "preset" | "prompt";
   readonly value: string;
 }
 
+interface VoxaAnimationBinding extends VoxaResolvedAnimationAction {
+  readonly requestedSlot: string;
+}
+
 export interface VoxaResolvedAnimationPlan {
-  readonly entries: readonly VoxaResolvedAnimationAction[];
+  readonly entries: readonly VoxaAnimationBinding[];
   readonly uniqueActions: readonly VoxaResolvedAnimationAction[];
   readonly warning?: string;
 }
@@ -204,7 +209,7 @@ export function resolveVoxaRequestedAnimations(opts?: RigModel3dOptions): {
       if (!promptText || promptText.length > 1024) {
         return { error: `Voxa3D animation prompt for "${clipName}" must be 1..1,024 characters` };
       }
-      rawItems.push({ slot: clipName, clipNameHint: clipName, kind: "prompt", value: promptText });
+      rawItems.push({ slot: item.clipName.trim() || clipName, clipNameHint: clipName, kind: "prompt", value: promptText });
     }
   } else if (opts?.animationActions && Object.keys(opts.animationActions).length > 0) {
     for (const [slot, val] of Object.entries(opts.animationActions)) {
@@ -239,26 +244,23 @@ export function resolveVoxaRequestedAnimations(opts?: RigModel3dOptions): {
     }
   }
 
-  const entries: VoxaResolvedAnimationAction[] = [];
+  const entries: VoxaAnimationBinding[] = [];
   const uniqueActions: VoxaResolvedAnimationAction[] = [];
   const actionToClip = new Map<string, VoxaResolvedAnimationAction>();
   const usedClipNames = new Set<string>();
   const droppedSlots: string[] = [];
 
   for (const item of rawItems) {
+    // Prompt receipts have always used the sanitized hint, before adding any clip suffix.
+    const slot = item.clipNameHint ?? item.slot;
     const actionKey = `${item.kind}:${item.value}`;
     const existing = actionToClip.get(actionKey);
     if (existing) {
-      entries.push({
-        slot: item.slot,
-        clipName: existing.clipName,
-        kind: existing.kind,
-        value: existing.value,
-      });
+      entries.push({ ...existing, slot, requestedSlot: item.slot });
       continue;
     }
     if (uniqueActions.length >= VOXA_MAX_ANIMATION_CLIPS) {
-      droppedSlots.push(item.slot);
+      droppedSlots.push(slot);
       continue;
     }
     const baseClip =
@@ -271,14 +273,14 @@ export function resolveVoxaRequestedAnimations(opts?: RigModel3dOptions): {
     }
     usedClipNames.add(clipName);
     const resolved: VoxaResolvedAnimationAction = {
-      slot: item.slot,
+      slot,
       clipName,
       kind: item.kind,
       value: item.value,
     };
     actionToClip.set(actionKey, resolved);
     uniqueActions.push(resolved);
-    entries.push(resolved);
+    entries.push({ ...resolved, requestedSlot: item.slot });
   }
 
   const warning =
@@ -574,7 +576,24 @@ async function downloadWithVoxaUrlRefresh(
   }
 }
 
-function buildSlotClipMap(
+function buildSlotClipMap(entries: readonly VoxaAnimationBinding[]): Record<string, string> {
+  // Reserve literal labels first so a duplicate "hit" cannot take a later "hit_2".
+  const reserved = new Set(entries.map(entry => entry.requestedSlot));
+  const bindings = new Map<string, string>();
+  for (const { requestedSlot, clipName } of entries) {
+    let slot = requestedSlot;
+    if (bindings.has(slot)) {
+      let suffix = 2;
+      do {
+        slot = `${requestedSlot}_${suffix++}`;
+      } while (reserved.has(slot) || bindings.has(slot));
+    }
+    bindings.set(slot, clipName);
+  }
+  return Object.fromEntries(bindings);
+}
+
+function buildLegacySlotClipMap(
   entries: readonly VoxaResolvedAnimationAction[],
 ): Record<string, string> {
   const out: Record<string, string> = {};
@@ -640,10 +659,12 @@ export async function rigVoxaModel3dTask(
     // Never reinterpret a submitted task as a fresh request, even if the
     // provider handle was lost or a legacy checkpoint is incomplete.
     const stage = opts?.resumeState?.rigStage;
+    const settledHash = opts?.resumeState?.rigSettledResultHash;
     const taskIds = new Set<string>();
     const keys = new Set<string>();
     if ((!rigTaskId && (voxaRiggedModelId || voxaRigVersionId || subtasks.length || opts?.resumeState?.voxaRigArtifact ||
       stage === "rig_submitted" || stage === "rig_completed")) ||
+      (settledHash && (!rigTaskId || subtasks.length !== plan.uniqueActions.length || subtasks.some(sub => !sub.taskId))) ||
       (stage?.startsWith("animation_") && !subtasks.length) ||
       (animationTaskId && !subtasks.some(sub => sub.taskId === animationTaskId)) ||
       (subtasks.length && subtasks.length !== plan.uniqueActions.length)) {
@@ -1117,19 +1138,34 @@ export async function rigVoxaModel3dTask(
     }
 
     // 5. Merge all single-clip animations into the rigged base GLB (zero Blender)
-    const clipMap = buildSlotClipMap(plan.entries);
-    const merged = await mergeGlbAnimations({
-      baseRiggedBytes: baseRiggedArtifact.bytes,
-      donors: animDonors,
-      lockHorizontalRootMotion,
-      cloudRigMetadata: {
-        provider: cfg.providerId ?? "voxa3d",
-        rigTaskId,
-        ...(voxaRigVersionId ? { rigVersionId: voxaRigVersionId } : {}),
-        clipMap,
-      },
-      ...(opts?.signal ? { signal: opts.signal } : {}),
-    });
+    const mergeWithSlots = async (clipMap: Record<string, string>) => {
+      const { bytes } = await mergeGlbAnimations({
+        baseRiggedBytes: baseRiggedArtifact.bytes,
+        donors: animDonors,
+        lockHorizontalRootMotion,
+        cloudRigMetadata: {
+          provider: cfg.providerId ?? "voxa3d",
+          rigTaskId,
+          ...(voxaRigVersionId ? { rigVersionId: voxaRigVersionId } : {}),
+          clipMap,
+        },
+        ...(opts?.signal ? { signal: opts.signal } : {}),
+      });
+      return { bytes, clipMap, contentHash: sha256Hex(bytes) };
+    };
+
+    let merged = await mergeWithSlots(buildSlotClipMap(plan.entries));
+    if (settledHash && merged.contentHash !== settledHash) {
+      // The embedded map is covered by the settled hash. Replay the old layout
+      // only with the same verified donors and require an exact byte match.
+      const legacyMap = buildLegacySlotClipMap(plan.entries);
+      if (JSON.stringify(legacyMap) !== JSON.stringify(merged.clipMap)) {
+        merged = await mergeWithSlots(legacyMap);
+      }
+      if (merged.contentHash !== settledHash) {
+        throw new Error("The merged Voxa3D GLB changed after the rigging artifact was recorded");
+      }
+    }
 
     const mergedBuffer = Buffer.from(merged.bytes.buffer, merged.bytes.byteOffset, merged.bytes.byteLength);
     const inspection = await inspectGlbBufferAsync(mergedBuffer, opts?.signal ? { signal: opts.signal } : {});
@@ -1144,18 +1180,10 @@ export async function rigVoxaModel3dTask(
       throw new Error("Merged Voxa3D rigged GLB failed skinning/animation verification");
     }
 
-    const contentHash = sha256Hex(merged.bytes);
-    if (
-      opts?.resumeState?.rigSettledResultHash &&
-      opts.resumeState.rigSettledResultHash !== contentHash
-    ) {
-      throw new Error("The merged Voxa3D GLB changed after the rigging artifact was recorded");
-    }
-
     const settledArtifact: DownloadedModel3dArtifact = {
       bytes: merged.bytes,
       mediaType: "model/gltf-binary",
-      contentHash,
+      contentHash: merged.contentHash,
     };
 
     emitCheckpoint({
@@ -1163,7 +1191,7 @@ export async function rigVoxaModel3dTask(
       ...(animationTaskId ? { animationTaskId } : {}),
       voxaAnimationSubtasks: subtasks,
       rigStage: "animation_completed",
-      rigSettledResultHash: contentHash,
+      rigSettledResultHash: merged.contentHash,
     });
 
     return {
@@ -1173,7 +1201,7 @@ export async function rigVoxaModel3dTask(
       ...(animationTaskId ? { animationTaskId } : {}),
       ...(remeshTaskId ? { remeshTaskId } : {}),
       ...(voxaModelId ? { voxaModelId } : {}),
-      animationClipMap: clipMap,
+      animationClipMap: merged.clipMap,
       appliedActions: plan.uniqueActions.map((a) => `${a.kind}:${a.value}`),
       animationPresetApplied: `voxa3d:${plan.uniqueActions.map((a) => a.clipName).join(",")}`,
       ...(plan.warning ? { warning: safeErr(plan.warning, secrets) } : {}),
