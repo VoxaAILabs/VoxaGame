@@ -191,6 +191,7 @@ export interface FakeGameMountBehavior {
   readonly autoHandshake?: boolean;
   readonly autoReveal?: boolean;
   readonly autoStartAck?: boolean;
+  readonly manualReplies?: readonly VoxaPlayMessageType[];
   readonly autoDisposeAck?: boolean;
   readonly ignoreTeardown?: boolean;
   readonly rogueAudioOnMute?: boolean;
@@ -247,6 +248,7 @@ export class FakeGameMountHandle implements PlayMountHandle {
   send(message: VoxaPlayEnvelope): boolean {
     if (this._closed) return false;
     this.receivedFromHost.push(message);
+    if (this.behavior.manualReplies?.includes(message.type)) return true;
 
     if (message.type === "SET_MUTED") {
       if (message.payload.muted && this.behavior.rogueAudioOnMute) {
@@ -451,8 +453,8 @@ export class FakePlayFeedClient implements PlayFeedClient {
 
   private readonly pages: readonly PlayFeedPage[];
   private readonly manifests: Readonly<Record<string, PlayManifest>>;
-  private readonly onFetchFeed?: (params: PlayFeedFetchParams) => PlayFeedPage | Promise<PlayFeedPage>;
-  private readonly onPostObservations?: (batch: PlayObservationBatch) => void | Promise<void>;
+  private readonly onFetchFeed: FakeFeedClientOptions["onFetchFeed"];
+  private readonly onPostObservations: FakeFeedClientOptions["onPostObservations"];
   private failObservationsRemaining: number;
   private holdPrewarmUntilAbort: boolean;
   private readonly runtimeBytes: number;
