@@ -62,8 +62,13 @@ for (const engine of ["phaser-2d", "three-3d"] as const) {
       expect(observations).toHaveLength(10);
       const recent = canonicalJson(observations[8]);
       const stale = [0, 1, 2, 3].filter(i => recent.includes(symbol(i))).length;
-      // Measured with the same fixtures and intercepted calls on 8551a2db.
-      const baseline = engine === "phaser-2d" ? 72_922 : 20_102;
+      // Rebuild the unprojected history from each fresh result before the next
+      // edit invalidates it. The original wire carried neither range nor current.
+      const unprojected = observations.slice(1, 9).map(entries => {
+        const { tool, path, result, turn } = entries.at(-1)!;
+        return { tool, path, result, turn };
+      });
+      const baseline = Buffer.byteLength(canonicalJson(unprojected));
       expect(Buffer.byteLength(recent) * 3).toBeLessThanOrEqual(baseline);
       expect(stale).toBe(0);
       expect(recent).toContain(symbol(4));

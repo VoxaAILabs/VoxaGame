@@ -6,6 +6,7 @@ import { LocalCasStore } from "@pressmake/core";
 import { PlaywrightPlaytestRunner } from "@pressmake/playtest";
 import { initLocalProject, openLocalProject, runCliCommand } from "./workspace.js";
 
+// Allow for four real builds and repeated on-disk ledger opens on Windows CI.
 it("checks final admission inside the SQL boundary and keeps status inert after rejection", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "history-admission-"));
   const dir = path.join(root, "game");
@@ -81,4 +82,4 @@ it("checks final admission inside the SQL boundary and keeps status inert after 
     vi.restoreAllMocks();
     await rm(root, { recursive: true, force: true });
   }
-});
+}, process.platform === "win32" ? 60_000 : undefined);
