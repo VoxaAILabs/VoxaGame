@@ -8,6 +8,7 @@ import {
   deriveVersionPillState,
   resolveQuickRollbackTarget,
 } from "./index.js";
+import { filterRevisions } from "./revision-filter.js";
 
 class FakeClassList {
   private readonly tokens = new Set<string>();
@@ -40,6 +41,9 @@ class SafeElement {
   id = "";
   type = "";
   disabled = false;
+  hidden = false;
+  value = "";
+  placeholder = "";
   title = "";
   offsetWidth = 352;
   readonly classList = new FakeClassList();
@@ -110,18 +114,24 @@ class SafeElement {
     list.push(fn);
     this.listeners.set(type, list);
   }
-  removeEventListener(): void {}
+  removeEventListener(type: string, fn: unknown): void {
+    this.listeners.set(type, (this.listeners.get(type) ?? []).filter(listener => listener !== fn));
+  }
   contains(node: unknown): boolean {
     return node === this || this.children.some((child) => child.contains(node));
   }
   click(): void {
     if (this.disabled) return;
-    for (const fn of this.listeners.get("click") ?? []) {
-      fn({ stopPropagation() {}, preventDefault() {} });
-    }
+    this.emit("click");
+  }
+  emit(type: string, props: { key?: string; isComposing?: boolean } = {}) {
+    const event = { ...props, stopPropagation() {}, preventDefault: vi.fn() };
+    for (const fn of this.listeners.get(type) ?? []) fn(event);
+    return event;
   }
   focus(): void {
     this.focused = true;
+    Object.assign(document, { activeElement: this });
   }
   getBoundingClientRect() {
     return this.rect;
@@ -137,6 +147,11 @@ class SafeElement {
       if (match) return this.find((el) => el.dataset.verAction === match[1]) as T | null;
     }
     return null;
+  }
+
+  querySelectorAll(selector: string): SafeElement[] {
+    if (selector !== "button[data-ver-action]:not(:disabled)") throw new Error(selector);
+    return this.findAll(el => el.tagName === "BUTTON" && !!el.dataset.verAction && !el.disabled);
   }
 
   find(pred: (el: SafeElement) => boolean): SafeElement | null {
@@ -201,6 +216,18 @@ function makeSnapshot(opts: {
 }
 
 describe("version-history pure helpers", () => {
+  it("reserves version numbers for exact matches and preserves the order of duplicate titles", () => {
+    const rows = [
+      { revision: 120, displayTitle: "Jump v12" },
+      { revision: 12, displayTitle: "Lift" },
+      { revision: 3, displayTitle: "Jump v12" },
+    ];
+    expect(filterRevisions(rows, "  ")).toBe(rows);
+    for (const number of ["v12", " 12 ", "V12"]) expect(filterRevisions(rows, number)).toEqual([rows[1]]);
+    expect(filterRevisions(rows, "v1")).toEqual([]);
+    expect(filterRevisions(rows, "uMP")).toEqual([rows[0], rows[2]]);
+  });
+
   it("anchors #verPopover directly below #verBtn with 8px viewport clamping", () => {
     const normal = computeVersionPopoverPosition(
       { left: 168, top: 8, right: 238, bottom: 35, width: 70, height: 27 },
@@ -533,11 +560,207 @@ describe("createVersionHistoryController DOM behavior (zero innerHTML)", () => {
     divider.id = "ver-pop-divider";
     const listLabel = new SafeElement("div");
     listLabel.id = "ver-pop-list-label";
+    const searchBar = new SafeElement("label");
+    searchBar.id = "ver-search";
+    searchBar.hidden = true;
+    const search = new SafeElement("input");
+    search.id = "ver-search-input";
+    searchBar.append(search);
     const verList = new SafeElement("div");
     verList.id = "ver-list";
-    verPopover.append(statusTitle, statusSub, rollbackLatencyBadge, quickActions, divider, listLabel, verList);
-    return { verBtn, verBtnDot, verBtnLabel, verPopover, verList, rollbackLatencyBadge, statusTitle, statusSub, quickActions };
+    verPopover.append(statusTitle, statusSub, rollbackLatencyBadge, quickActions, divider, searchBar, listLabel, verList);
+    return { verBtn, verBtnDot, verBtnLabel, verPopover, verList, rollbackLatencyBadge, statusTitle, statusSub, quickActions,
+      searchBar, search, listLabel };
   }
+
+  const jump = "\u8df3\u8dc3";
+
+  function searchHarness(count = 30, initialLocale: "en-US" | "zh-CN" = "en-US") {
+    const h = createHarness();
+    const i18n = createWorkbenchI18n({ initialLocale, storage: null });
+    const revisions = Array.from({ length: count }, (_, i) => ({
+      revision: i + 1, parentRevision: i || null, summary: "Edit " + (i + 1),
+    }));
+    let snap = makeSnapshot({ revisions, previewRev: Math.min(count, 24) });
+    for (const rev of snap.revisions) {
+      rev.projectId = snap.project.projectId;
+      if ([12, 27].includes(rev.revision)) rev.summary = "Long Jump " + jump + " boost";
+      if (rev.revision === 6) rev.summary = "Open /Users/private-folder/game/main.ts";
+      if (rev.revision === 7) Object.assign(rev, { commandId: "studio-tune-7", summary: "Hidden tuning request" });
+    }
+    const storage = { getItem: vi.fn(), setItem: vi.fn(), removeItem: vi.fn() };
+    const ipc = vi.fn();
+    Object.assign(window, { localStorage: storage, pressmakeDesktop: new Proxy({}, { get: () => ipc }) });
+    const actions = {
+      refreshVersions: vi.fn(), onDiscardUnsavedDraft: vi.fn(), onRollbackToRevision: vi.fn(),
+      onMountRevision: vi.fn(), onStartAbCompare: vi.fn(), onSaveTemplateAsV1: vi.fn(),
+    };
+    const changes = { blockedReason: () => null, restore: vi.fn(), getRevisionSummary: vi.fn() };
+    const controller = createVersionHistoryController({
+      verBtn: h.verBtn as unknown as HTMLButtonElement, verBtnDot: h.verBtnDot as unknown as HTMLElement,
+      verBtnLabel: h.verBtnLabel as unknown as HTMLElement, verPopover: h.verPopover as unknown as HTMLElement,
+      verList: h.verList as unknown as HTMLElement, rollbackLatencyBadge: h.rollbackLatencyBadge as unknown as HTMLElement,
+      getSnapshot: () => snap, getMountedRevision: () => Math.min(count, 12),
+      hasUnsavedDraft: () => false, isBlankPreV1: () => false, isSyncPending: () => false, isWriteRunning: () => false,
+      isProjectSwitching: () => false, isInAbCompare: () => false, canSaveTemplateV1: () => false,
+      getLastRollbackBadge: () => "", getLocale: i18n.getLocale, t: i18n.t, showToast: vi.fn(), changes, ...actions,
+    });
+    h.verBtn.focus();
+    controller.openPopover();
+    storage.getItem.mockClear();
+    const type = (value: string, isComposing = false) => {
+      h.search.value = value;
+      h.search.emit("input", { isComposing });
+    };
+    const visible = () => h.verList.children.filter(row => row.dataset.revision).map(row => Number(row.dataset.revision));
+    const action = (name: string) => h.verPopover.querySelector('[data-ver-action="' + name + '"]');
+    return {
+      ...h, controller, snap, i18n, type, visible, action, actions,
+      calls: [...Object.values(storage), ...Object.values(actions), changes.restore, changes.getRevisionSummary, ipc],
+      switchProject: () => { snap = { ...snap, projectSessionId: "another" }; controller.syncPill(); },
+    };
+  }
+
+  it.each([3, 7, 8, 30])("shows a search field only from eight saved versions (%i)", count => {
+    const h = searchHarness(count);
+    expect(h.searchBar.hidden).toBe(count < 8);
+    expect(h.listLabel.classList.contains("hidden")).toBe(count >= 8);
+    expect(h.visible()).toEqual(Array.from({ length: count }, (_, i) => count - i));
+    if (count >= 8) {
+      expect(document.activeElement).toBe(h.search);
+      expect(h.search.getAttribute("aria-label")).toBe(h.i18n.t("ver.pop.searchPlaceholder"));
+    }
+    h.controller.dispose();
+  });
+
+  it("matches only displayed titles and numbers, clears an empty result, and never calls the host or storage", () => {
+    const h = searchHarness();
+    h.type("jUmP");
+    expect(h.visible()).toEqual([27, 12]);
+    h.type(" 12 ");
+    expect(h.visible()).toEqual([12]);
+    h.type("GAMEPLAY TUNING");
+    expect(h.visible()).toEqual([7]);
+    for (const term of ["Hidden tuning request", "private-folder", "studio-tune-7", "digest-v", "v99"]) {
+      h.type(term);
+      expect(h.visible()).toEqual([]);
+      expect(document.activeElement).toBe(h.search);
+    }
+    expect(h.verList.textContent).toContain(h.i18n.t("ver.pop.searchEmpty"));
+    const clear = h.action("clear-search")!;
+    expect(clear.textContent).toBe(h.i18n.t("ver.pop.searchClear"));
+    h.verPopover.emit("keydown", { key: "ArrowDown" });
+    expect(document.activeElement).toBe(clear);
+    clear.click();
+    expect(h.search.value).toBe("");
+    expect(document.activeElement).toBe(h.search);
+    expect(h.visible()).toHaveLength(30);
+    h.verPopover.emit("keydown", { key: "Enter" });
+    for (const call of h.calls) expect(call).not.toHaveBeenCalled();
+    h.controller.dispose();
+  });
+
+  it("preserves the input and arrow keys during Chinese composition, including a live refresh", () => {
+    const h = searchHarness(30, "zh-CN");
+    h.search.emit("compositionstart");
+    h.type("tiaoyue", true);
+    expect(h.visible()).toHaveLength(30);
+    expect(h.verPopover.emit("keydown", { key: "ArrowDown" }).preventDefault).not.toHaveBeenCalled();
+    h.controller.renderPopover();
+    expect(h.search.value).toBe("tiaoyue");
+    expect(document.activeElement).toBe(h.search);
+    h.type(jump, true);
+    expect(h.visible()).toHaveLength(30);
+    h.search.emit("compositionend");
+    expect(h.visible()).toEqual([27, 12]);
+    expect(document.activeElement).toBe(h.search);
+    h.type("Gameplay tuning");
+    expect(h.visible()).toEqual([]);
+    h.i18n.setLocale("en-US", null);
+    h.controller.renderPopover();
+    expect(h.visible()).toEqual([7]);
+    h.controller.dispose();
+  });
+
+  it("cycles through visible actions only and compares the real playing revision against the editing pointer", () => {
+    const h = searchHarness();
+    const stale = h.action("rollback-row")!;
+    h.type("jump");
+    stale.click();
+    expect(h.actions.onRollbackToRevision).not.toHaveBeenCalled();
+    for (const rev of [27, 27, 27, 12, 12, 12, 27]) {
+      h.verPopover.emit("keydown", { key: "ArrowDown" });
+      expect((document.activeElement as HTMLElement).dataset.targetRev).toBe(String(rev));
+    }
+    h.verPopover.emit("keydown", { key: "ArrowUp" });
+    expect(document.activeElement).toBe(h.verList.children[1]!.querySelector('[data-ver-action="rollback-row"]'));
+    h.search.focus();
+    h.type("v24");
+    expect(h.verList.textContent).not.toContain("Playing");
+    expect(h.action("ab-compare")).toBeNull();
+    h.type("v12");
+    expect(h.visible()).toEqual([12]);
+    expect(h.verList.textContent).toContain("Playing");
+    expect(h.action("quick-rollback")!.dataset.targetRev).toBe("23");
+    h.action("ab-compare")!.click();
+    expect(h.actions.onStartAbCompare).toHaveBeenCalledExactlyOnceWith(12, 24);
+    expect(h.search.value).toBe("");
+    h.controller.dispose();
+  });
+
+  it("hides search during a change review and restores the filtered list on return", () => {
+    const h = searchHarness();
+    h.type("v12");
+    h.action("changes")!.click();
+    expect(h.searchBar.hidden).toBe(true);
+    expect(h.visible()).toEqual([]);
+    h.action("history")!.click();
+    expect(h.searchBar.hidden).toBe(false);
+    expect(h.search.value).toBe("v12");
+    expect(h.visible()).toEqual([12]);
+    h.controller.dispose();
+  });
+
+  it("keeps rollback recovery read-only even across new queries and a clear", () => {
+    const h = searchHarness();
+    h.type("v12");
+    const rollback = h.action("rollback-row")!;
+    expect(h.controller.rollbackConflictHandler(h.snap)()).toBe(true);
+    expect(h.visible()).toEqual([12]);
+    h.search.focus();
+    h.type("v99");
+    h.action("clear-search")!.click();
+    expect(h.visible()).toHaveLength(30);
+    expect(h.action("refresh-versions")).not.toBeNull();
+    expect(h.action("quick-rollback")).toBeNull();
+    expect(h.verList.find(el => !!el.dataset.verAction)).toBeNull();
+    rollback.click();
+    expect(h.actions.onRollbackToRevision).not.toHaveBeenCalled();
+    expect(h.actions.refreshVersions).not.toHaveBeenCalled();
+    h.controller.dispose();
+  });
+
+  it("resets search on dismissal, session change or a drop below the threshold", () => {
+    const h = searchHarness();
+    h.type("v12");
+    h.controller.closePopover();
+    h.controller.openPopover();
+    expect(h.search.value).toBe("");
+    expect(h.visible()).toHaveLength(30);
+    h.type("jump");
+    h.switchProject();
+    expect(h.controller.isOpen()).toBe(false);
+    h.controller.openPopover();
+    expect(h.search.value).toBe("");
+    expect(h.visible()).toHaveLength(30);
+    h.type("v12");
+    h.snap.revisions.splice(7);
+    h.controller.syncPill();
+    expect(h.search.value).toBe("");
+    expect(h.searchBar.hidden).toBe(true);
+    expect(h.visible()).toHaveLength(7);
+    h.controller.dispose();
+  });
 
   it("distinguishes checks from the mounted and editing pointers, including after rollback", () => {
     const h = createHarness();
