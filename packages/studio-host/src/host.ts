@@ -2851,7 +2851,8 @@ export class StudioHost {
         });
         await applyVerifiedAssets?.(workspace);
       } }),
-      onPublish: () => { void this.closeActivePreview(); },
+      // Draft publication is synchronous. Queue shutdown before the next formal start can rebind.
+      onPublish: () => { void this.withPreviewLock(() => this.closeActivePreview()); },
       ...(req.seed !== undefined ? { seed: req.seed } : {}),
       ...(req.sceneId ? { sceneId: req.sceneId } : {}),
       ...(req.edits ? { edits: req.edits } : {}),
