@@ -284,6 +284,57 @@ function makeSolidColorPng(r: number, g: number, b: number, a = 255): Buffer {
 }
 
 describe("Live HUD text ranges and landscape insets", () => {
+  it("checks visible display text against other labels, clipping ancestors and safe edges", async () => {
+    const { executablePath } = await resolveChromiumBinary();
+    const browser = await chromium.launch({ headless: true, chromiumSandbox: true, ...(executablePath ? { executablePath } : {}) });
+    try {
+      const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+      await page.setContent(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
+        <style>
+          #hud { position:absolute; left:0; top:0; width:360px; height:180px; overflow:hidden; pointer-events:none }
+          #hud > * { position:absolute; top:60px; margin:0; font:italic 40px/54px monospace; overflow:visible }
+          #title { left:-30px; width:450px; text-align:center }
+          #badge { left:260px }
+        </style>
+        <div id="hud"><h1 id="title" data-pm-hud="title">GO</h1><span id="badge">+1</span></div>`);
+      const script = buildInPageUiLayoutAuditScript(UI_LAYOUT_AUDIT_DEFAULTS.iphonePortraitSafeAreaInsets);
+      const audit = async () => evaluateUiLayoutAudit(await page.evaluate(script), { viewport: "mobile" });
+      const clearance = await page.evaluate(() => {
+        const range = document.createRange();
+        const title = document.getElementById("title")!, badge = document.getElementById("badge")!;
+        range.selectNodeContents(title);
+        const right = range.getClientRects()[0]!.right;
+        range.selectNodeContents(badge);
+        return { gap: range.getClientRects()[0]!.left - right, boxRight: title.getBoundingClientRect().right };
+      });
+      expect(clearance.boxRight).toBe(420);
+      expect(clearance.gap).toBeGreaterThanOrEqual(12);
+      expect(await audit()).toMatchObject({ passed: true, findings: [], dimensions: { safeArea: "passed" } });
+      const badge = page.locator("#badge"), title = page.locator("#title");
+      await badge.evaluate(el => { el.style.left = "186px"; });
+      expect(await audit()).toMatchObject({ passed: false, findings: [
+        { code: "TEXT_OVERFLOW_CLIPPED", target: "title", blocker: "badge", severity: "blocking" },
+      ] });
+      await badge.evaluate(el => { el.style.left = "260px"; });
+      await title.evaluate(el => { el.style.top = "20px"; });
+      expect(await audit()).toMatchObject({ passed: false, findings: [
+        { code: "SAFE_AREA_VIOLATION", target: "title", severity: "blocking" },
+      ] });
+      await title.evaluate(el => { el.style.top = "60px"; el.style.left = "123px"; });
+      expect(await audit()).toMatchObject({ passed: false, findings: [
+        { code: "TEXT_OVERFLOW_CLIPPED", target: "title", severity: "blocking" },
+      ] });
+      await title.evaluate(el => { el.style.left = "150px"; });
+      expect(await audit()).toMatchObject({ passed: false, findings: [
+        { code: "HUD_OFFSCREEN_CLIPPED", target: "title", severity: "blocking" },
+      ] });
+      await title.evaluate(el => { el.style.left = "-30px"; el.style.background = "black"; });
+      expect((await audit())?.findings).toContainEqual(expect.objectContaining({ code: "HUD_OFFSCREEN_CLIPPED", target: "title" }));
+      await title.evaluate(el => { el.style.background = "transparent"; document.createRange = () => { throw new Error("unavailable"); }; });
+      expect((await audit())?.findings).toContainEqual(expect.objectContaining({ code: "HUD_OFFSCREEN_CLIPPED", target: "title" }));
+    } finally { await browser.close(); }
+  });
+
   it("confirms a dynamic combo collision across paints, excluding containers, decoration and transient text", async () => {
     const { executablePath } = await resolveChromiumBinary();
     const browser = await chromium.launch({ headless: true, chromiumSandbox: true, ...(executablePath ? { executablePath } : {}) });
@@ -570,6 +621,40 @@ describe("Batch 2B Item 62 — Dual-viewport UI layout, touch safe-area & pure c
   });
 
   describe("Positive fixtures (MUST PASS without false positives)", () => {
+    it("recognizes a split five-button arc without relaxing profile, center, spacing or safe-area checks", () => {
+      const injectedSafeAreaInsets = UI_LAYOUT_AUDIT_DEFAULTS.iphonePortraitSafeAreaInsets;
+      const arc = [[14, 675], [70, 675], [247, 667], [282, 609], [328, 671]] as const;
+      const raw = (positions: readonly (readonly [number, number])[], size = 44) => runMockDomAudit({
+        width: 390, height: 844, injectedSafeAreaInsets,
+        elements: positions.map(([left, top], i) => ({
+          tagName: "BUTTON", id: "input-" + i, attrs: { "data-pm-control": "action-" + i },
+          rect: { left, top, width: size, height: size },
+        })),
+      });
+      const options = { viewport: "mobile", injectedSafeAreaInsets } as const;
+      const strict = { ...options, mobileControlProfile: { paradigm: "steer-zones" } } as const;
+      for (const policy of [options, strict, { ...options, enforceMobileErgonomics: true }]) {
+        expect(evaluateUiLayoutAudit(raw(arc), policy)).toMatchObject({
+          passed: true, findings: [], dimensions: { safeArea: "passed", touchErgonomics: "passed", hitOcclusion: "passed" },
+        });
+      }
+
+      const codes = (snapshot: unknown, policy: Parameters<typeof evaluateUiLayoutAudit>[1] = strict) =>
+        evaluateUiLayoutAudit(snapshot, policy)?.findings?.map(f => f.code);
+      expect(codes(raw(arc), { ...strict, mobileControlProfile: { paradigm: "steer-zones", maxConcurrentButtonsPortrait: 2 } }))
+        .toContain("MOBILE_BUTTON_CAP_EXCEEDED");
+      expect(codes(raw(arc), { ...options, uiCraftProfile: "fighting-ui-v1" }))
+        .toEqual(expect.arrayContaining(["MOBILE_DUAL_PADS_IN_PORTRAIT", "MOBILE_BUTTON_CAP_EXCEEDED"]));
+      const row = raw(arc.map((_, i) => [40 + 66 * i, 675]));
+      expect(codes(row, options)).toContain("MOBILE_BUTTON_CAP_EXCEEDED");
+      expect(evaluateUiLayoutAudit(row, strict)?.passed).toBe(false);
+      const shifted = (x: number, y: number) => raw([arc[0], arc[1], [x, y], arc[3], arc[4]]);
+      expect(codes(shifted(174, 667))).toContain("MOBILE_BUTTON_CAP_EXCEEDED");
+      expect(codes(shifted(320, 667))).toEqual(expect.arrayContaining(["TOUCH_CONTROL_OCCLUDED", "TOUCH_TARGET_SPACING_TOO_TIGHT"]));
+      expect(codes(shifted(247, 778))).toContain("SAFE_AREA_VIOLATION");
+      expect(codes(raw(arc, 43))).toContain("TOUCH_TARGET_TOO_SMALL");
+    });
+
     it("passes clean desktop 1280x720 and clean mobile 390x844 with 48x48 touch controls inside safe-area insets", () => {
       const desktopRaw = runMockDomAudit({
         width: 1280,
@@ -1189,6 +1274,30 @@ describe("Batch 2B Item 62 — Dual-viewport UI layout, touch safe-area & pure c
   });
 
   describe("Dual-viewport aggregation & backward compatibility", () => {
+    it("surfaces frame advisories without changing any gate outcome or rejection reason", () => {
+      const input = {
+        artifactDigestHex: DIGEST, suiteVersion: "2", archetypeId: "custom-2d-runtime", requireAudioResponse: false,
+        frames: {
+          playingViewport: "desktop", actionViewport: "desktop", playingTick: 1, actionTick: 20, inputExercised: true,
+          playingPng: encodeSyntheticPng(96, 54, (x, y) => [y * 4, x * 2, (x + y) % 140]),
+          actionPng: encodeSyntheticPng(96, 54, (x, y) => y >= 30 && y < 45 && x > 35 && x < 70
+            ? [255, 255, 255] : [x * 2, y * 4, (x + y) % 140]),
+        },
+        runtime: { rendererBackend: "canvas2d", degraded: false },
+      } as const;
+      const baseline = evaluateDeliverableQuality({ ...input, visualProbeOptions: false });
+      const result = evaluateDeliverableQuality(input);
+      expect(baseline.score0to10).toBe(10);
+      const detail = result.checks.find(c => c.id === "visual_non_graybox_variance")!.detail;
+      expect(detail).toContain("visualDiagnostics (advisory) action clipped_white_blowout=");
+      expect(result).toMatchObject({
+        score0to10: baseline.score0to10, tier: baseline.tier, rejectionReasons: baseline.rejectionReasons,
+        checks: baseline.checks.map(({ id, required, passed, score }) => ({ id, required, passed, score })),
+      });
+      const snow = evaluateDeliverableQuality({ ...input, visualProbeOptions: { allowBrightPlayfield: true } });
+      expect(snow.checks).toEqual(baseline.checks);
+    });
+
     it("aggregates desktop + mobile uiLayoutFixHints in assessViewportQuality, emits ui_layout_audit assertion on failure, and keeps legacy saved evidence valid", () => {
       const profile: PlaytestProfile = {
         engineId: "phaser-2d",
