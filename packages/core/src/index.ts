@@ -10,6 +10,7 @@ export * from "./recovery-files.js";
 export * from "./recovery-links.js";
 export * from "./ledger.js";
 export * from "./assets.js";
+export * from "./asset-orientation.js";
 export * from "./glb.js";
 export * from "./local-3d-mesh.js";
 export * from "./glb-animation-merge.js";

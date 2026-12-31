@@ -22,6 +22,7 @@ import {
   type BlenderSpawnSpec,
 } from "./blender-tools.js";
 import { findModel3dSlotsAtPath } from "./glb-generator.js";
+import { resolveDataTextureMode, type DataTextureMode } from "./glb-pbr-webp.js";
 import {
   collectGltfSceneNodes,
   DEFAULT_MAX_GLB_FILE_BYTES, inspectGlbBufferAsync, inspectGlbTextures,
@@ -870,6 +871,8 @@ export interface ProcessActorGlbOptions {
   maxTextureDimension?: number;
   /** Default `"preserve"` keeps compliant embedded textures byte-identical; `"webp"` forces WebP encoding. */
   textureEncoding?: "webp" | "preserve";
+  /** Controls data maps when the WASM path encodes WebP. Defaults to lossless. */
+  dataTextureMode?: DataTextureMode;
   /** Skip automatic role-based geometry/texture reduction when explicitly keeping source detail. */
   preserveOriginalGeometry?: boolean;
   autoRig?: boolean;
@@ -1221,6 +1224,7 @@ export async function processActorGlbInWorkspace(options: ProcessActorGlbOptions
   // Default `textureEncoding: "preserve"` keeps compliant embedded textures byte-identical;
   // only explicit `webp`, texture resize, or legacy material conversion transcodes textures.
   const textureEncoding: "webp" | "preserve" = options.textureEncoding ?? "preserve";
+  const dataTextureMode = resolveDataTextureMode(options.dataTextureMode);
   const needsMaterialUpgrade = inspection.extensionsUsed?.includes("KHR_materials_pbrSpecularGlossiness") === true;
   if (needsMaterialUpgrade && outputPath === inputPath) {
     throw new Error(`Converting legacy specular-glossiness materials requires a separate output path. ${separateOutputHint}`);
@@ -1332,6 +1336,7 @@ export async function processActorGlbInWorkspace(options: ProcessActorGlbOptions
       requireDraco,
       ...(needsBoundsNormalization ? { targetHeightMeters: targetHeight, groundAndCenter: true } : {}),
       textureEncoding: effectiveTextureEncoding,
+      dataTextureMode,
       convertResizedToWebp,
       skipSimplify: !needsSimplify,
       forceSimplify: needsSimplify,
@@ -1438,6 +1443,7 @@ export async function processActorGlbInWorkspace(options: ProcessActorGlbOptions
               maxTextureDimension: textureLimit ?? 4096,
               draco: options.draco ?? (defaultBudget ? derivedBytes.length > defaultBudget.maxBytes : false),
               textureEncoding,
+              dataTextureMode,
               convertResizedToWebp: textureEncoding === "preserve" && needsTextureResize && options.textureEncoding !== "preserve",
               skipSimplify: true,
               preserveDeformationGeometry: true,
