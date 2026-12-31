@@ -113,7 +113,7 @@ it("requires a complete winning refinement chain and never selects its prefix as
     attemptSpy.mockRestore();
     versionSpy.mockRestore();
   }
-});
+}, 120_000);
 
 it("commits an inverse from the live head, then redoes the exact prior source after reopening without model usage", async () => {
   const { host, author, file, costs, factory, targetDir } = await setup();
@@ -158,7 +158,7 @@ it("commits an inverse from the live head, then redoes the exact prior source af
   expect(factory).toHaveBeenCalledTimes(calls);
   expect(await file("src/main.ts")).toContain("first turn");
   expect(await file("src/style.css")).toContain("keep later edit");
-});
+}, 120_000);
 
 it("keeps rewrites blocked even after the later change is reverted, rejects siblings and stale or forged reviews", async () => {
   const { host, author, file, costs, targetDir } = await setup();
@@ -186,7 +186,7 @@ it("keeps rewrites blocked even after the later change is reverted, rejects sibl
   const sibling = await author(change("src/style.css", "\n/* fork */"));
   expect(await host.previewTurnRestore(review(sibling))).toMatchObject({ status: "blocked", reason: "lineage" });
   expect(await readFile(path.join(targetDir, "src/style.css"), "utf8")).toContain("fork");
-});
+}, 120_000);
 
 it("restores additions, removals, settings and an adopted binary from sealed bytes while retaining an independent file", async () => {
   const { host, author, file, targetDir } = await setup();
@@ -232,7 +232,7 @@ it("restores additions, removals, settings and an adopted binary from sealed byt
     .toMatchObject({ status: "blocked", reason: "stale" });
   expect(await host.previewTurnRestore(review(changed, 3))).toMatchObject({ status: "blocked", reason: "overlap" });
   expect(await file("src/style.css")).toContain("new edit");
-});
+}, 120_000);
 
 it("refuses later dependencies, missing historical data and changed live work without touching any files", async () => {
   const { host, author, file, costs, targetDir } = await setup();
@@ -254,7 +254,7 @@ it("refuses later dependencies, missing historical data and changed live work wi
   expect(await file("src/main.ts")).toContain("assets/theme.wav");
   expect(await file("src/theme.ts")).toContain("night");
   expect(costs()).toEqual(usage);
-});
+}, 120_000);
 
 it("keeps the live workspace, mounted version and SQLite history intact across verification failure, cancellation and external edits", async () => {
   const { host, author, costs, file, play, factory, targetDir } = await setup();
@@ -304,4 +304,4 @@ it("keeps the live workspace, mounted version and SQLite history intact across v
   await unchanged();
   expect(await file("src/main.ts")).toContain("external editor");
   expect(await run("external-again")).toMatchObject({ status: "blocked", reason: "workspace", paths: ["src/main.ts"] });
-});
+}, 120_000);

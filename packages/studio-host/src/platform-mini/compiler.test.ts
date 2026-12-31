@@ -57,6 +57,8 @@ it.each([
   ["js/start.js", "navigator.gpu.requestAdapter()", "WEBGPU"],
   ["js/start.js", "new THREE.WebGPURenderer()", "WEBGPU"],
   ["js/start.js", 'import "acorn"', "UNSEALED_MODULE"],
+  ["js/start.js", 'import "phaser3spectorjs"', "UNSEALED_MODULE"],
+  ["js/start.js", 'import "D:\\\\node_modules\\\\phaser\\\\src\\\\renderer\\\\webgl\\\\WebGLRenderer.js"', "UNSEALED_MODULE"],
   ["js/start.js", 'import "file:///outside.js"', "UNSEALED_MODULE"],
   ["js/start.js", 'import "/outside.js"', "UNSEALED_MODULE"],
   ["js/start.js", 'import "../../outside.js"', "UNSEALED_MODULE"],
