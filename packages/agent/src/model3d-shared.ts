@@ -1,3 +1,4 @@
+import type { LocalProviderBridge } from "./local-provider-bridge.js";
 import type { MediaJobCheckpoint, Model3dAdapterProtocol, Model3dAnimationPromptItem, VoxaAnimationSubtaskCheckpoint } from "@pressmake/protocol";
 import { redactMediaProviderText } from "./media-network.js";
 import type { VoxaPartStore } from "./voxa-part-store.js";
@@ -57,6 +58,7 @@ export class Model3dProviderError extends Error {
 }
 
 export interface Model3dProviderConfig {
+  localProviderBridge?: LocalProviderBridge | null;
   protocol: Model3dAdapterProtocol;
   providerId?: string;
   baseUrl?: string;

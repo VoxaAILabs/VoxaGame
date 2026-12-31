@@ -1,3 +1,4 @@
+import type { LocalProviderBridge } from "./local-provider-bridge.js";
 import { synthesizeProceduralWavBuffer } from "@pressmake/core";
 import {
   AUDIO_PRESETS,
@@ -103,6 +104,7 @@ export interface ElevenLabsMusicRequest {
 }
 
 export interface ProtocolSfxDispatchRequest {
+  localProviderBridge?: LocalProviderBridge | null;
   protocol: SfxAdapterProtocol;
   providerId: string;
   baseUrl?: string;
@@ -123,6 +125,7 @@ export interface ProtocolSfxDispatchRequest {
 }
 
 export interface ProtocolMusicDispatchRequest {
+  localProviderBridge?: LocalProviderBridge | null;
   protocol: MusicAdapterProtocol;
   providerId: string;
   baseUrl?: string;
@@ -942,6 +945,11 @@ function inferProceduralMusicPreset(prompt: string, explicit?: AudioPresetId): A
 export async function generateSfxViaProtocol(
   req: ProtocolSfxDispatchRequest,
 ): Promise<SfxGenerationResult> {
+  if (req.localProviderBridge) {
+    return req.localProviderBridge.execute(req.providerId, "sfx", {
+      prompt: req.prompt, model: req.model, durationSec: req.durationSec, promptInfluence: req.promptInfluence, loop: req.loop,
+    }, req.signal);
+  }
   switch (req.protocol) {
     case "elevenlabs-sfx":
       return generateSfxWithElevenLabs({
@@ -1026,6 +1034,11 @@ export async function generateSfxViaProtocol(
 export async function generateMusicViaProtocol(
   req: ProtocolMusicDispatchRequest,
 ): Promise<MusicGenerationResult> {
+  if (req.localProviderBridge) {
+    return req.localProviderBridge.execute(req.providerId, "music", {
+      prompt: req.prompt, model: req.model, durationSec: req.durationSec, instrumental: req.instrumental, loop: req.loop,
+    }, req.signal);
+  }
   switch (req.protocol) {
     case "elevenlabs-music":
       return generateMusicWithElevenLabs({

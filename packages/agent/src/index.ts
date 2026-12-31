@@ -1,3 +1,5 @@
+export * from "./local-provider-bridge.js";
+export * from "./provider-bridge-network.js";
 export * from "./byok-presets.js";
 export * from "./audio-intent-policy.js";
 export * from "./ui-image-models.js";
