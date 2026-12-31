@@ -1073,3 +1073,28 @@ export {
   type DetachableDebrisOptions,
   type DetachableDebrisSystem,
 } from "./high-craft-stage.js";
+
+export type { AssetForwardAxis, PbrRoughnessFloorOptions } from "./glb-craft.js";
+export type { HostSafePostFxOptions, HostSafePostFxPass } from "./safe-postfx.js";
+export type {
+  CollisionXZ, ObbBody, ObbContact, ObbResult, PackContact, ObstaclePrimitive,
+  ObstacleContact, BreakableProp, PropImpact,
+} from "./pack-collision.js";
+
+/**
+ * Load once at setup with the game's existing `import * as THREE from "three"`.
+ * Keep the opt-in modules out of the static graph of already sealed artifacts.
+ * All returned operations are synchronous.
+ */
+export async function loadThreeRuntimeCraft(three: typeof import("three")) {
+  const [glb, postFx, collision] = await Promise.all([
+    import("./glb-craft.js"), import("./safe-postfx.js"), import("./pack-collision.js"),
+  ]);
+  return {
+    applyPbrRoughnessFloor: glb.applyPbrRoughnessFloor,
+    wrapAssetFacingMinusZ: glb.wrapAssetFacingMinusZ.bind(null, three.Group),
+    verifyForwardMotionAlignment: glb.verifyForwardMotionAlignment,
+    ...postFx.createPostFxTools(three),
+    ...collision,
+  };
+}
