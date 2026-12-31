@@ -25,12 +25,12 @@ const previousCreateHosts = (["cloud-compact-v3", "cloud-compact-v2"] as const)
 const compactCreateHost = [host, playDirectionGuidance("cloud", "cloud-compact-v1")].join("\n");
 const editHost = [host, "Preserve unrelated playDirection choices. If needed, write_file on design-constraints.json can merge just changed coreLoop or playDirection fields as JSON text."].join("\n");
 const previousVersions = ["cloud-play-direction", "cloud-v0.3.5", "cloud-v0.3.4"] as const;
-const previousSkillVersions = ["cloud-v0.3.13", "cloud-v0.3.12"] as const;
+const previousSkillVersions = ["cloud-v0.3.13-driving", "cloud-v0.3.13", "cloud-v0.3.12"] as const;
 
 export function defaultComposeContext(input: Parameters<ComposeContext>[0], pinned?: string) {
   const current = compose(input);
   if (pinned && pinned !== current.policyDigest) {
-    // Both used the current host. Only v0.3.12 also needs the older skill bodies.
+    // The same host issued leases on both sides of the driving reference update.
     for (const version of previousSkillVersions) {
       const previous = compose(input, version);
       if (previous.policyDigest === pinned) return previous;

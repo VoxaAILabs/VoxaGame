@@ -5,6 +5,7 @@ import {
   normalizeSceneAuditArtStyle,
   normalizeSceneAuditViewportReport,
   type EvaluateSceneAuditOptions,
+  type GameSnapshot,
   type LookPresetId,
   type SceneAuditPolicy,
   type SceneAuditCameraContext,
@@ -1931,6 +1932,165 @@ export const IN_PAGE_RUN_SCENE_AUDIT_FN = String.raw`(() => {
     defects: [],
   };
 })()`;
+
+export interface MountedWheelSample {
+  id: string;
+  hero: boolean;
+  articulated: boolean;
+  x: number;
+  z: number;
+  spin: number[];
+}
+
+// Called in the existing quality window. Read the mounted pivots, never the
+// controller's desired angles. Do not traverse the scene or trigger a draw.
+export const IN_PAGE_READ_MOUNTED_WHEELS = String.raw`() => {
+  const rigs = globalThis.__PRESSMAKE_VEHICLE_WHEEL_RIGS__;
+  if (!Array.isArray(rigs) || !rigs.length) return;
+  ${RESOLVE_SCENE_PROBE}
+  const entry = resolveProbe();
+  const hero = entry?.getHeroObject?.() ?? entry?.heroObject;
+  const samples = [];
+  for (const rig of rigs.slice(0, 16)) {
+    const group = rig?.wheelGroundGroup;
+    if (!group || group.userData?.pressmakeWheelRig !== rig || !Array.isArray(rig.wheels) ||
+        typeof rig.id !== "string" || !group.matrixWorld?.elements) continue;
+    let parent = group;
+    let onHero = false;
+    for (let depth = 0; parent && depth < 64; depth++, parent = parent.parent) {
+      if (parent.visible === false) break;
+      if (parent === hero) onHero = true;
+      if (parent.isScene) break;
+    }
+    if (!parent?.isScene || parent.visible === false || (entry && parent !== entry.scene)) continue;
+    // The body and wheel group can be siblings.
+    let model = rig.modelRoot;
+    for (let depth = 0; hero && model && depth < 64; depth++, model = model.parent) {
+      if (model === hero) { onHero = true; break; }
+    }
+    const m = group.matrixWorld.elements;
+    const spin = rig.wheels.slice(0, 12)
+      .filter(w => w?.steerPivot?.parent === group && w.spinPivot?.parent === w.steerPivot &&
+        w.steerPivot.visible !== false && w.spinPivot.visible !== false)
+      .map(w => w.spinPivot.rotation?.x);
+    if (![m[12], m[14], ...spin].every(Number.isFinite)) continue;
+    samples.push({
+      id: rig.id.slice(0, 80), hero: onHero || (!hero && rigs.length === 1),
+      articulated: rig.articulated === true && rig.mode !== "rim-accent-only" && rig.rigStatus !== "fused-single-mesh",
+      x: m[12], z: m[14], spin,
+    });
+  }
+  return samples;
+}`;
+
+export type VehicleWheelFrame = Pick<GameSnapshot, "phase" | "tick" | "seed" | "sceneId" | "metrics" | "elapsedSec"> & {
+  frameMs?: number;
+  mountedWheels?: MountedWheelSample[];
+};
+
+export interface VehicleWheelDiagnostic {
+  code: "vehicle_wheels_static_or_unsplit" | "vehicle_wheels_not_spinning";
+  message: string;
+}
+
+// A generic vehicle, a fused mesh or a speed reading can also describe a
+// watercraft, aircraft or character. Use explicit wheel or rig declarations.
+function declaresWheeledVehicle(metrics: GameSnapshot["metrics"]) {
+  if (typeof metrics.wheeledVehicle === "boolean") return metrics.wheeledVehicle;
+  const kind = metrics.vehicleKind ?? metrics.vehicleType;
+  if (metrics.assetKind === "character" || metrics.assetKind === "prop") return false;
+  if (metrics.rigStatus === "articulated-wheels") return true;
+  if (typeof kind === "string" && /^(wheeled|car|kart|truck|motorcycle|buggy|van|rover|tractor)$/i.test(kind)) return true;
+  if (kind !== undefined && !metrics.wheelCount) return false;
+  return typeof metrics.wheelCount === "number" && (typeof metrics.articulated === "boolean" ||
+    typeof metrics.wheelSpin === "number" || (metrics.assetKind === "vehicle" && typeof metrics.articulatedWheels === "boolean"));
+}
+
+interface WheelReading {
+  spin: number[];
+  moving: boolean;
+  rig?: MountedWheelSample;
+  missingRig?: boolean;
+}
+
+/** Advisory only. The independent four-wheel transform and steering proof remains authoritative. */
+export function diagnoseVehicleWheels(frames: readonly VehicleWheelFrame[]): VehicleWheelDiagnostic[] {
+  const baseline = frames[0];
+  if (!baseline) return [];
+  const moving = (speed: unknown) => typeof speed === "number" && Number.isFinite(speed) && Math.abs(speed) > 2;
+  const deltas = new Map<string, number[]>();
+  let unsplit = false;
+  let missingSpin = false;
+  let previous = new Map<string, WheelReading>();
+  let last: VehicleWheelFrame | undefined;
+  for (const frame of frames) {
+    if (frame.phase !== "playing" || frame.sceneId !== baseline.sceneId || frame.seed !== baseline.seed ||
+        !Number.isSafeInteger(frame.tick) || (last && frame.tick < last.tick)) break;
+    if (frame.tick === last?.tick && !frame.mountedWheels?.length) continue;
+    const current = new Map<string, WheelReading>();
+    const metrics = frame.metrics;
+    const speed = metrics.speedMps ?? metrics.speed;
+    const rigs = Array.isArray(frame.mountedWheels) ? frame.mountedWheels : [];
+    for (const rig of rigs) {
+      if (!rig || typeof rig.id !== "string" || !Array.isArray(rig.spin)) continue;
+      if (!rig.articulated || rig.spin.length < 2) unsplit = true;
+      else current.set("rig:" + rig.id, { rig, spin: rig.spin, moving: rig.hero && moving(speed) });
+    }
+
+    if (!rigs.some(rig => rig?.hero) && declaresWheeledVehicle(metrics)) {
+      const articulated = metrics.articulated ?? metrics.articulatedWheels;
+      if (articulated === false || metrics.rigStatus === "fused-single-mesh" ||
+          (typeof metrics.wheelCount === "number" && metrics.wheelCount < 2)) {
+        unsplit = true;
+      } else {
+        const spin = metrics.wheelSpin ?? metrics.spinAngleRad;
+        current.set("vehicle:" + (metrics.vehicleId ?? ""), {
+          moving: moving(speed), spin: typeof spin === "number" ? [spin] : [],
+          missingRig: articulated !== true && metrics.rigStatus !== "articulated-wheels" && typeof metrics.wheelCount !== "number",
+        });
+      }
+    }
+
+    for (const [id, now] of current) {
+      const prev = previous.get(id);
+      if (!prev || !last || frame.tick === last.tick) continue;
+      let travelled = prev.moving && now.moving;
+      if (now.rig && prev.rig) {
+        const dt = frame.elapsedSec !== undefined && last.elapsedSec !== undefined
+          ? frame.elapsedSec - last.elapsedSec : (Number(frame.frameMs) - Number(last.frameMs)) / 1000;
+        const meters = Math.hypot(now.rig.x - prev.rig.x, now.rig.z - prev.rig.z);
+        travelled ||= dt > 0 && moving(meters / dt);
+      }
+      if (!travelled) continue;
+      if (now.missingRig && prev.missingRig) {
+        unsplit = true;
+        continue;
+      }
+      if (!now.spin.length && !prev.spin.length) missingSpin = true;
+      if (!now.spin.length || now.spin.length !== prev.spin.length ||
+          !now.spin.every(Number.isFinite) || !prev.spin.every(Number.isFinite)) continue;
+      const total = deltas.get(id) ?? now.spin.map(() => 0);
+      now.spin.forEach((angle, i) => { total[i] = (total[i] ?? 0) + Math.abs(angle - prev.spin[i]!); });
+      deltas.set(id, total);
+    }
+    previous = current;
+    last = frame;
+  }
+  const results: VehicleWheelDiagnostic[] = [];
+  if (unsplit) results.push({
+    code: "vehicle_wheels_static_or_unsplit",
+    message: "Could not identify at least two articulated wheels. Process the vehicle GLB with processActorGlbInWorkspace. " +
+      "Verify separate wheel nodes or wheelFit and mount the rig with createHeroPresentation or mountVehicleWheelRig.",
+  });
+  const frozen = [...deltas.values()].some(angles => angles.some(delta => delta < 1e-3));
+  if (frozen || missingSpin) results.push({
+    code: "vehicle_wheels_not_spinning",
+    message: (frozen ? "Wheel spin changed by less than 0.001 rad" : "No wheelSpin was reported") +
+      " during travel above 2 m/s. Call setMotion or step each frame with signed speed, dt and front steering. " +
+      "Check the visible spin pivots and report their angles.",
+  });
+  return results;
+}
 
 export type WheelRoleId = "fl" | "fr" | "rl" | "rr";
 

@@ -141,7 +141,8 @@ describe("@pressmake/engine-three-3d — Flagship 3D scaffold, constrained Three
       projectId: "vehicles", name: "Vehicles", engineId: "three-3d", skeletonId: "blank",
       archetypeId: "custom-3d-runtime", servingProfile: "standard-static" as const, createdAt: "2026-12-01T00:00:00Z",
     };
-    for (const genre of ["kart", "racing", "chase", "driving", "flight", "vehicle", "vehicular action"]) {
+    for (const genre of ["kart", "racing", "chase", "driving", "flight", "vehicle", "vehicular action",
+      "offroad", "delivery truck", "stunt buggy", "wheeled rover"]) {
       const prompt = `Build a 3D ${genre} game`;
       const { block, promptMeta } = resolveInvokedSkills(prompt, skills, project, { turnKind: "create" });
       expect(promptMeta.attachedReferences, prompt).toMatchObject([
@@ -152,6 +153,7 @@ describe("@pressmake/engine-three-3d — Flagship 3D scaffold, constrained Three
       expect(Buffer.byteLength(system), prompt).toBeLessThan(18_000);
       expect(system, prompt).toContain("three-3d-creator/references/driving-presets.md");
       expect(system, prompt).toMatch(/Summary: .*PBR.*-Z.*forward-only boost.*AI rivals.*HUD.*lighting/i);
+      expect(system, prompt).toMatch(/Wheeled GLBs require actor processing.*spinning wheels.*front steering.*normalScale >= 0.9/);
     }
   });
 
@@ -170,6 +172,12 @@ describe("@pressmake/engine-three-3d — Flagship 3D scaffold, constrained Three
     expect(checks).toMatch(/distinct AI rivals.*lines.*temperaments.*live pack ranking.*separate/i);
     expect(checks).toMatch(/screen center.*road apex.*opaque HUD/);
     expect(checks).toMatch(/skybox.*directional rim.*contact shadows.*distance fog.*wet.*specular.*pure white/i);
+    expect(checks).toMatch(/processActorGlbInWorkspace.*vehicle-wheel-separation.*Wheel_FL.*Wheel_FR.*Wheel_RL.*Wheel_RR.*wheelFit/);
+    expect(checks).toMatch(/Never bypass actor processing.*optimizeGlbZeroBlender.*loadConfiguredGlb/);
+    expect(checks).toMatch(/createHeroPresentation.*mountVehicleWheelRig.*wheel-less chassis.*pbr-replacement/);
+    expect(checks).toMatch(/setMotion.*every frame.*wheelSpin \+= speed \* dt \/ radius.*front-only yaw/);
+    expect(checks).toMatch(/normalScale >= 0.9.*applyPbrRoughnessFloor.*includeNames.*clearcoat\/envMap/);
+    expect(doc).toContain("rival.setMotion(");
   });
 
   it("typechecks the first-playable reference snippets and drives both controllers without project node_modules", async () => {
@@ -182,6 +190,7 @@ describe("@pressmake/engine-three-3d — Flagship 3D scaffold, constrained Three
       ["three-runtime-api", "Spline clearance", "street"],
       ["combat-and-telemetry", "AI rivals and pack pressure", "contest"],
       ["driving-presets", "First playable driving", "drivers"],
+      ["driving-presets", "B. Cartoon Kart Circuit", "kart"],
     ] as const) {
       const doc = await readFile(path.join(refs, file + ".md"), "utf8");
       const code = doc.split(heading)[1]?.match(/\x60\x60\x60ts\n([\s\S]*?)\x60\x60\x60/)?.[1];
@@ -194,6 +203,7 @@ describe("@pressmake/engine-three-3d — Flagship 3D scaffold, constrained Three
       'import { contest } from "./contest";',
       'import { planStreet } from "./street";',
       'export { mountRain } from "./rain";',
+      'export { mountCartoonKartCircuit } from "./kart";',
       'const camera = new PerspectiveCamera(), d = driving(camera), a = arcade(camera, d.track);',
       'const input = { steer: 0, throttle: 1, brake: 0, drift: false, nitro: false };',
       'export const proof = [d.step(input, 1/120).speed, a.step(input, 1/120).speed, planStreet(d.track).roadStrips.length];',

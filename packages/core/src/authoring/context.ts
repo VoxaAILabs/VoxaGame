@@ -138,7 +138,7 @@ function policyFingerprint(text: string) {
 }
 
 export function composeAuthorContext(input: AuthorContextInput, surface: HostSurface,
-  recovery?: "cloud-v0.3.4" | "cloud-v0.3.5" | "cloud-play-direction" | "cloud-v0.3.12" | "cloud-v0.3.13") {
+  recovery?: "cloud-v0.3.4" | "cloud-v0.3.5" | "cloud-play-direction" | "cloud-v0.3.12" | "cloud-v0.3.13" | "cloud-v0.3.13-driving") {
   // The old cloud system, context, budget and policy fingerprint must all
   // come from the same projection when resuming a sealed checkpoint.
   const cloudRecovery = surface === "cloud" ? recovery : undefined;
@@ -163,7 +163,8 @@ export function composeAuthorContext(input: AuthorContextInput, surface: HostSur
   media = restrictCreationMediaPolicy(media);
   const selection = selectAuthoringSkills({
     prompt, engineId, hasDesignFile: hasDesign, skeletonId: input.skeleton ?? "blank", skills: input.skills ?? [], turn, media,
-    skillVersion: !cloudRecovery ? "current" : cloudRecovery === "cloud-v0.3.13" ? "v0.3.13" : "v0.3.12",
+    skillVersion: !cloudRecovery ? "current" : cloudRecovery === "cloud-v0.3.13-driving" ? "v0.3.13-driving"
+      : cloudRecovery === "cloud-v0.3.13" ? "v0.3.13" : "v0.3.12",
     artDirectionHint: input.artDirection?.stylePrompt,
     ...(input.archetype ? { archetypeId: input.archetype } : {}),
   });

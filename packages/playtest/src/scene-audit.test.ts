@@ -37,10 +37,13 @@ import {
 import { replayControlDuration, replayExperience } from "./experience-replay.js";
 import {
   IN_PAGE_RUN_SCENE_AUDIT_FN,
+  IN_PAGE_READ_MOUNTED_WHEELS,
   IN_PAGE_SAMPLE_WHEEL_RIG_FN,
+  diagnoseVehicleWheels,
   evaluateWheelRotationSamples,
   parseSceneAuditViewportReport,
   type SampledWheelRigSnapshot,
+  type VehicleWheelFrame,
 } from "./scene-audit.js";
 
 function crc32(buf: Buffer): number {
@@ -326,6 +329,7 @@ const BASE_COMPLIANT_RUNTIME = {
 
 async function runFinalizedFixture(params: {
   profile: PlaytestProfile;
+  vehicleWheelDiagnostics?: ViewportQuality["runtime"]["vehicleWheelDiagnostics"];
   sceneAudit?: SceneAuditViewportReport;
   missingAuditViewport?: "desktop" | "mobile";
   playingPng?: Buffer;
@@ -352,6 +356,7 @@ async function runFinalizedFixture(params: {
       },
       runtime: {
         ...BASE_COMPLIANT_RUNTIME,
+        ...(id === "desktop" && params.vehicleWheelDiagnostics ? { vehicleWheelDiagnostics: params.vehicleWheelDiagnostics } : {}),
         ...(params.profile.lookPreset ? { lookPreset: params.profile.lookPreset } : {}),
         renderCapabilityTier: id === "desktop" ? "high-desktop" : "mobile-portrait",
         ...(params.sceneAudit && params.missingAuditViewport !== id ? {
@@ -391,6 +396,119 @@ async function runFinalizedFixture(params: {
     await rm(root, { recursive: true, force: true });
   }
 }
+
+describe("Wheeled vehicle scene diagnostics", () => {
+  const frame = (tick: number, metrics: GameSnapshot["metrics"]): VehicleWheelFrame => ({
+    tick, phase: "playing", sceneId: "main", seed: 42, metrics,
+  });
+  const drive = { wheeledVehicle: true, speedMps: 8 };
+  const rig = { ...drive, articulated: true, wheelCount: 2, wheelSpin: 1 };
+  const unsplit = "vehicle_wheels_static_or_unsplit";
+  const staticSpin = "vehicle_wheels_not_spinning";
+
+  it.each([
+    { ...rig, speedMps: 0, articulated: false },
+    { ...rig, wheelCount: 1 },
+    { ...rig, rigStatus: "fused-single-mesh" },
+    { assetKind: "vehicle", wheelCount: 0, articulatedWheels: false, rigStatus: "fused-single-mesh" },
+    { wheelCount: 0, articulated: false, speed: 6 },
+  ])("rejects an explicitly unusable wheel rig even at rest (%j)", metrics => {
+    expect(diagnoseVehicleWheels([frame(1, metrics)])).toEqual([
+      { code: unsplit, message: expect.stringMatching(/processActorGlbInWorkspace.*wheelFit.*mountVehicleWheelRig/) },
+    ]);
+  });
+
+  it("distinguishes a missing rig, missing spin and negligible spin on advancing ticks", () => {
+    expect(diagnoseVehicleWheels([frame(1, drive), frame(2, drive)])).toMatchObject([{ code: unsplit }]);
+    const wheeled = { vehicleKind: "wheeled", speed: 7 };
+    expect(diagnoseVehicleWheels([frame(1, wheeled), frame(2, wheeled)])).toMatchObject([{ code: unsplit }]);
+    const raw = { vehicleType: "car", speed: 7 };
+    expect(diagnoseVehicleWheels([frame(1, raw), frame(2, raw)])).toMatchObject([{ code: unsplit }]);
+    const noAngle = { ...drive, articulated: true, wheelCount: 6 };
+    expect(diagnoseVehicleWheels([frame(1, noAngle), frame(2, noAngle)])).toEqual([
+      { code: staticSpin, message: expect.stringMatching(/No wheelSpin.*setMotion/) },
+    ]);
+    const steerOnly = [0, 1, 2].map(tick => frame(tick, { ...rig, wheelSpin: 1 + tick * 1e-6, steer: tick / 4 }));
+    expect(diagnoseVehicleWheels(steerOnly)).toEqual([
+      { code: staticSpin, message: expect.stringMatching(/0.001 rad.*2 m\/s.*front steering/) },
+    ]);
+  });
+
+  it("counts piecewise rolling, including reverse travel, two-wheel rigs and equal endpoints", () => {
+    for (const wheelCount of [2, 3, 4, 6, 8]) {
+      const frames = [1, -2, 1].map((wheelSpin, tick) => frame(tick, { ...rig, wheelCount, wheelSpin, speedMps: -7 }));
+      expect(diagnoseVehicleWheels(frames)).toEqual([]);
+    }
+    expect(diagnoseVehicleWheels([frame(1, rig), frame(2, { ...rig, speedMps: -7 })])).toMatchObject([{ code: staticSpin }]);
+    const custom = { vehicleKind: "custom", wheelCount: 6, articulated: true, speed: 3 };
+    expect(diagnoseVehicleWheels([0, 1].map(tick => frame(tick, { ...custom, spinAngleRad: tick })))).toEqual([]);
+    expect(diagnoseVehicleWheels([0, 1].map(tick => frame(tick, { ...custom, spinAngleRad: 0 })))).toMatchObject([{ code: staticSpin }]);
+  });
+
+  it("does not bridge stops, a changed vehicle, a duplicate tick or independent simulations", () => {
+    const start = frame(5, rig);
+    for (const next of [
+      start, frame(4, rig), frame(6, { ...rig, speedMps: 2 }), frame(6, { ...rig, speedMps: NaN }),
+      frame(6, { ...rig, vehicleId: "other" }), { ...frame(6, rig), seed: 7 },
+      { ...frame(6, rig), sceneId: "next" }, { ...frame(6, rig), phase: "paused" as const },
+    ]) expect(diagnoseVehicleWheels([start, next])).toEqual([]);
+    expect(diagnoseVehicleWheels([start, frame(6, { ...rig, speedMps: 0 }), frame(7, rig)])).toEqual([]);
+    expect(diagnoseVehicleWheels([start])).toEqual([]);
+  });
+
+  it.each([
+    { vehicleKind: "boat", wheelCount: 0, articulated: false },
+    { vehicleType: "aircraft", rigStatus: "fused-single-mesh", wheelCount: 0 },
+    { assetKind: "character", rigStatus: "fused-single-mesh", articulatedWheels: false, wheelCount: 0 },
+    { wheelSpinRpm: 90, wheelCount: 1 }, { puzzle: true }, { assetKind: "vehicle" },
+    { wheeledVehicle: false, wheelCount: 0, articulated: false },
+  ])("ignores non-wheel motion and ambiguous telemetry (%j)", metrics => {
+    const samples = [1, 2, 3].map(tick => frame(tick, { ...metrics, steer: 0.2, speed: 12 }));
+    expect(diagnoseVehicleWheels(samples)).toEqual([]);
+  });
+
+  it("checks every mounted rig and each pivot independently, without borrowing player speed for a parked rig", () => {
+    const fleet = [0, 1, 2].map(tick => ({
+      ...frame(tick, { ...rig, wheelSpin: tick }), elapsedSec: tick / 10,
+      mountedWheels: [
+        { id: "player", hero: true, articulated: true, x: tick, z: 0, spin: [tick, tick] },
+        { id: "other", hero: false, articulated: true, x: 0, z: 0, spin: [0, tick] },
+      ],
+    }));
+    expect(diagnoseVehicleWheels(fleet)).toEqual([]);
+    for (const sample of fleet) sample.mountedWheels[1]!.z = -sample.tick;
+    expect(diagnoseVehicleWheels(fleet)).toMatchObject([{ code: staticSpin }]);
+    for (const sample of fleet) sample.mountedWheels[0]!.articulated = false;
+    expect(diagnoseVehicleWheels(fleet).map(d => d.code)).toEqual([unsplit, staticSpin]);
+  });
+
+  it("collects a moving unsplit vehicle through the shared recorder and retains a non-blocking assertion", async () => {
+    let tick = 1;
+    let paint: (() => void) | undefined;
+    const context = createContext({
+      __PRESSMAKE__: {
+        getSnapshot: () => ({ ...frame(tick, drive), schemaVersion: 1, recentEvents: [], objects: [] }),
+        step: (ticks: number) => { tick += ticks; },
+      },
+      requestAnimationFrame: (fn: () => void) => { paint = fn; return 1; },
+      cancelAnimationFrame: () => { paint = undefined; },
+      setTimeout: (finish: () => void) => { paint?.(); finish(); },
+    });
+    context.window = context;
+    const run = await collectViewportQuality({
+      viewport: "desktop", profile: PROFILE_CEL, seed: 42,
+      evaluate: async script => runInContext(script, context),
+      capture: async label => makeRichScenePng(label === "playing" ? 0 : 10),
+    });
+    expect(run.runtime.vehicleWheelDiagnostics).toMatchObject([{ code: unsplit }]);
+    const evidence = await runFinalizedFixture({ profile: PROFILE_CEL, vehicleWheelDiagnostics: run.runtime.vehicleWheelDiagnostics });
+    expect(evidence.assertions.filter(a => a.id === unsplit)).toMatchObject([
+      { viewportId: "desktop", mandatory: false, passed: false, message: expect.stringContaining("wheelFit") },
+    ]);
+    expect(evidence.promotable).toBe(true);
+    expect(evidence.wheelRotationEvidence).toBeUndefined();
+  });
+});
 
 describe("Visual Craft Audit V2 — Scene-Graph & Pixel Anti-Slop Gate", () => {
   it("REGRESSION: Sunset Coast Drift 3.6/10 fixture (shadowless + unlit MeshBasicMaterial terrain + 505 icosahedron bushes + zero textures) FAILS V2", async () => {
@@ -1195,6 +1313,36 @@ describe("Three.js r174 scene audit in Chromium WebGL2", () => {
     expect(report).toBeDefined();
     return report!;
   }
+
+  it("reads live PBR pivots over ground travel even when a physics counter advances independently", async () => {
+    await page.evaluate(`(async () => {
+      const { createVehicleWheelRigController } = await import("/runtime/capabilities/action-driving/vehicle-materials.js");
+      const { hero, renderer, scene, camera } = window.fixture;
+      const rig = createVehicleWheelRigController({ modelRoot: hero, wheelMode: "pbr-replacement" });
+      window.sampleDrive = (tick, roll) => {
+        hero.position.z = -tick * 0.5;
+        rig.step({ speed: roll ? 5 : 0, dt: 0.1, steerAngle: 0.1 * tick });
+        renderer.render(scene, camera);
+        return (${IN_PAGE_READ_MOUNTED_WHEELS})();
+      };
+      window.disposeRig = () => rig.dispose();
+    })()`);
+    const sample = async (tick: number, roll: boolean): Promise<VehicleWheelFrame> => ({
+      phase: "playing", tick, elapsedSec: tick / 10, seed: 42, sceneId: "main",
+      metrics: { wheeledVehicle: true, articulated: true, wheelCount: 4, wheelSpin: tick },
+      mountedWheels: await page.evaluate("window.sampleDrive(" + tick + ", " + roll + ")"),
+    });
+    const start = await sample(0, false);
+    expect(start.mountedWheels).toMatchObject([{ hero: true, articulated: true }]);
+    expect(start.mountedWheels![0]!.spin.map(Math.abs)).toEqual([0, 0, 0, 0]);
+    const slide = await sample(1, false);
+    expect(diagnoseVehicleWheels([start, slide])).toMatchObject([{ code: "vehicle_wheels_not_spinning" }]);
+    const drive = await sample(2, true);
+    expect(drive.mountedWheels![0]!.spin.every(angle => Math.abs(angle) > 1)).toBe(true);
+    expect(diagnoseVehicleWheels([slide, drive])).toEqual([]);
+    await page.evaluate("window.disposeRig()");
+    expect(await page.evaluate(`(${IN_PAGE_READ_MOUNTED_WHEELS})()`)).toBeUndefined();
+  });
 
   it.each(["pbr", "shader", "baked", "flat shader", "unlit", "stylized", "canvas"])(
     "samples submitted shading without guessing from declarations (%s)", async mode => {

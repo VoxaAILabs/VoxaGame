@@ -33,12 +33,16 @@ import {
 } from "./representative-audio.js";
 import {
   IN_PAGE_RUN_SCENE_AUDIT_FN,
+  IN_PAGE_READ_MOUNTED_WHEELS,
   IN_PAGE_SAMPLE_WHEEL_RIG_FN,
   createEmptySceneAuditReport,
+  diagnoseVehicleWheels,
   evaluateWheelRotationSamples,
   parseSceneAuditViewportReport,
   parseRenderObservation,
   type SampledWheelRigSnapshot,
+  type VehicleWheelFrame,
+  type VehicleWheelDiagnostic,
 } from "./scene-audit.js";
 import {
   IN_PAGE_RUN_UI_LAYOUT_AUDIT_FN,
@@ -157,6 +161,7 @@ export interface RuntimeQualitySignal {
   readonly heroAssetKind?: string;
   readonly renderCapabilityTier?: string;
   readonly sceneAudit?: RuntimeSceneAuditReport;
+  readonly vehicleWheelDiagnostics?: readonly VehicleWheelDiagnostic[];
   readonly renderObservation?: ReturnType<typeof parseRenderObservation>;
   readonly hostAudio?: HostAudioObservation;
   readonly postResetHostAudio?: HostAudioObservation;
@@ -1745,20 +1750,31 @@ function runControlTrial(trial: Trial) {
   return state.metrics[trial.metric];
 }
 
-type QualitySample = Pick<GameSnapshot, "phase" | "tick" | "seed" | "sceneId" | "metrics">;
+type QualitySample = VehicleWheelFrame;
 
 // Audio peaks can change between simulation ticks and while the compositor captures a screenshot.
-function recordQualityWindow() {
+function recordQualityWindow(readWheels?: () => VehicleWheelFrame["mountedWheels"]) {
   const page = globalThis as unknown as {
     __PRESSMAKE__?: { getSnapshot?: () => GameSnapshot };
     __pmStopQualityWindow?: () => QualitySample[];
   };
   const samples: QualitySample[] = [];
-  const sample = () => {
+  const sample = (frameMs: number) => {
     const state = page.__PRESSMAKE__?.getSnapshot?.();
     if (state?.phase === "playing" && samples.length < 240) {
       const { phase, tick, seed, sceneId, metrics } = state;
-      samples.push({ phase, tick, seed, sceneId, metrics: { ...metrics } });
+      const point: QualitySample = { phase, tick, seed, sceneId, metrics: { ...metrics } };
+      if (readWheels) {
+        try {
+          const rigs = readWheels();
+          if (rigs?.length) {
+            point.mountedWheels = rigs;
+            point.frameMs = frameMs;
+            if (state.elapsedSec !== undefined) point.elapsedSec = state.elapsedSec;
+          }
+        } catch { /* Optional rig inspection must not interrupt the quality recorder. */ }
+      }
+      samples.push(point);
     }
     request = requestAnimationFrame(sample);
   };
@@ -2234,7 +2250,8 @@ export async function collectViewportQuality(options: {
     const qualityAudioStart = profile.experienceProbe?.metric && profile.requireAudioResponse !== false
       ? (await readHostAudio() ?? null)
       : undefined;
-    await evaluate("(" + recordQualityWindow.toString() + ")()");
+    const readWheels = profile.engineId === "three-3d" ? IN_PAGE_READ_MOUNTED_WHEELS : "";
+    await evaluate("(" + recordQualityWindow.toString() + ")(" + readWheels + ")");
     try {
       if (representative && probe) {
         try {
@@ -2308,6 +2325,13 @@ export async function collectViewportQuality(options: {
     } finally {
       const observations = await evaluate("window.__pmStopQualityWindow?.() ?? []");
       await sampleCards();
+      if (readWheels) {
+        // RAF observations and explicit step reads are separate timelines. Never
+        // compare the last step to the first frame or cross a restart boundary.
+        const recorded = Array.isArray(observations) && observations.length ? observations as QualitySample[] : samples;
+        const diagnostics = diagnoseVehicleWheels([baseline, ...recorded, lastPlaying]);
+        if (diagnostics.length) runtime.vehicleWheelDiagnostics = diagnostics;
+      }
       if (Array.isArray(observations)) samples.push(...observations as QualitySample[]);
       Object.assign(runtime, summarizeQualityWindow(baseline, lastPlaying, samples, profile.lookPreset));
       // Repeating the gesture for a new screenshot may unlock a reset context.
