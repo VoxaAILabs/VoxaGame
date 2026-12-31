@@ -661,6 +661,9 @@ export async function callVoxaMcpTool(
   args: Record<string, unknown>,
   signal?: AbortSignal,
 ): Promise<Record<string, unknown>> {
+  if (cfg.localProviderBridge) {
+    return cfg.localProviderBridge.execute(cfg.providerId ?? "voxa3d", "mcp.call", { name: toolName, arguments: args }, signal);
+  }
   const result = await callVoxaMcpRpc(
     cfg,
     "tools/call",
@@ -748,6 +751,9 @@ export async function listVoxaMcpToolCapabilities(
   cfg: Model3dProviderConfig,
   signal?: AbortSignal,
 ): Promise<VoxaMcpToolCapabilities | null> {
+  if (cfg.localProviderBridge) {
+    return cfg.localProviderBridge.execute(cfg.providerId ?? "voxa3d", "mcp.list", {}, signal);
+  }
   try {
     const listRes = await callVoxaMcpRpc(cfg, "tools/list", {}, "tools/list", signal);
     const rawTools = Array.isArray(listRes.tools) ? listRes.tools : [];
@@ -802,6 +808,9 @@ export async function fetchVoxaRestTaskWithBeta(
   const secrets = allSecrets(cfg);
   const cleanId = safeVoxaId(taskId, secrets);
   if (!cleanId) return undefined;
+  if (cfg.localProviderBridge) {
+    return await cfg.localProviderBridge.execute(cfg.providerId ?? "voxa3d", "model3d.betaTask", { taskId: cleanId }, signal) ?? undefined;
+  }
   const endpointUrl = normalizeVoxaEndpoint(cfg.baseUrl);
   const authHeaders = resolveVoxaAuthHeader(endpointUrl, cfg.apiKey);
   const restUrl = resolveVoxaRestTaskUrl(cfg.baseUrl, cleanId);
@@ -848,14 +857,7 @@ export async function testVoxaMcpConnection(
   const started = Date.now();
   const endpointUrl = normalizeVoxaEndpoint(cfg.baseUrl);
   try {
-    const listRes = await callVoxaMcpRpc(cfg, "tools/list", {}, "tools/list", signal);
-    const rawTools = Array.isArray(listRes.tools) ? listRes.tools : [];
-    const tools = rawTools
-      .map((item) => {
-        const rec = asRecord(item);
-        return typeof rec?.name === "string" ? rec.name : "";
-      })
-      .filter(Boolean);
+    const tools = await listVoxaMcpTools(cfg, signal) ?? [];
     if (!tools.includes("text_to_3d") || !tools.includes("get_task")) {
       return {
         ok: false,

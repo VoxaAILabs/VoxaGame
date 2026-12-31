@@ -1058,6 +1058,11 @@ export async function submitMeshyRefineTask(
       ...(cfg.apiKey !== undefined ? { apiKey: cfg.apiKey } : {}),
     });
   }
+  if (cfg.localProviderBridge) {
+    return cfg.localProviderBridge.execute(cfg.providerId ?? "meshy", "model3d.refine", {
+      previewTaskId, enablePbr: params.enablePbr, ...(cfg.model ? { model: cfg.model } : {}),
+    }, signal);
+  }
   const baseUrl = normalizeBaseUrl(cfg.baseUrl ?? DEFAULT_MESHY_BASE_URL);
   const v2Base = resolveMeshyV2Base(baseUrl);
   const model = cfg.model ?? DEFAULT_MESHY_MODEL;
@@ -2370,6 +2375,13 @@ export async function submitModel3dJob(
   if (cfg.protocol === "voxa-3d-mcp") {
     return submitVoxaMcpModel3dJob(cfg, request, signal);
   }
+  if (cfg.localProviderBridge) {
+    const { providerId, ...input } = Model3dGenerationRequestSchema.parse(request);
+    const id = cfg.providerId ?? providerId ?? (cfg.protocol === "tripo-3d" ? "tripo" : "meshy");
+    return cfg.localProviderBridge.execute(id, "model3d.submit", {
+      ...input, ...(!input.modelId && cfg.model ? { modelId: cfg.model } : {}),
+    }, signal);
+  }
   if (cfg.protocol === "tripo-3d") {
     return submitTripoModel3dJob(cfg, request, signal);
   }
@@ -2418,6 +2430,13 @@ export async function pollModel3dJob(
       ...(opts?.sleepImpl !== undefined ? { sleepImpl: opts.sleepImpl } : {}),
       ...(opts?.signal !== undefined ? { signal: opts.signal } : {}),
     });
+  }
+  if (cfg.localProviderBridge) {
+    const id = cfg.providerId ?? (cfg.protocol === "tripo-3d" ? "tripo" : "meshy");
+    return cfg.localProviderBridge.execute(id, "model3d.poll", {
+      jobId: providerJobId, ...(opts?.mode ? { mode: opts.mode } : {}),
+      ...(opts?.model ? { model: opts.model } : {}),
+    }, opts?.signal);
   }
   if (cfg.protocol === "tripo-3d") {
     return pollTripoModel3dJob(cfg, providerJobId, opts?.signal);

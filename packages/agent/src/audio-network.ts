@@ -120,7 +120,7 @@ type ProviderHttpInit = {
   method: "GET" | "POST";
   signal: AbortSignal;
   headers?: Record<string, string>;
-  body?: string;
+  body?: string | Uint8Array<ArrayBuffer>;
 };
 
 type ProviderHttpOptions = {

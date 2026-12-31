@@ -1,3 +1,4 @@
+import type { LocalProviderBridge } from "./local-provider-bridge.js";
 import {
   cancelAudioBody,
   classifyAudioRequestFailure,
@@ -116,6 +117,7 @@ export interface OpenAiCompatSpeechRequest {
 }
 
 export interface ProtocolImageDispatchRequest {
+  localProviderBridge?: LocalProviderBridge | null;
   protocol: ImageAdapterProtocol;
   providerId: string;
   baseUrl?: string;
@@ -133,6 +135,7 @@ export interface ProtocolImageDispatchRequest {
 }
 
 export interface ProtocolSpeechDispatchRequest {
+  localProviderBridge?: LocalProviderBridge | null;
   protocol: SpeechAdapterProtocol;
   providerId: string;
   baseUrl?: string;
@@ -1153,6 +1156,13 @@ async function generateSpeechWithGeminiCompat(
 export async function generateImageViaProtocol(
   req: ProtocolImageDispatchRequest,
 ): Promise<MediaImageGenerateResult> {
+  if (req.localProviderBridge) {
+    const image = await req.localProviderBridge.execute(req.providerId, "image", {
+      prompt: req.prompt, model: req.model, aspectRatio: req.aspectRatio,
+      transparentBackground: req.transparentBackground, referenceImages: req.referenceImages,
+    }, req.signal);
+    return { ...image, bytes: Buffer.from(image.bytesBase64, "base64") };
+  }
   switch (req.protocol) {
     case "openai-images":
       return generateImageWithOpenAiCompat({
@@ -1241,6 +1251,11 @@ export async function generateImageViaProtocol(
 export async function generateSpeechViaProtocol(
   req: ProtocolSpeechDispatchRequest,
 ): Promise<TtsGenerationResult> {
+  if (req.localProviderBridge) {
+    return req.localProviderBridge.execute(req.providerId, "speech", {
+      text: req.text, model: req.model, voice: req.voice, stylePrompt: req.stylePrompt, speakers: req.speakers,
+    }, req.signal);
+  }
   switch (req.protocol) {
     case "openai-speech":
       return generateSpeechWithOpenAiCompat({

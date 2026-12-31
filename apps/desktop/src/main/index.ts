@@ -31,6 +31,7 @@ import { GameServicesBroker } from "./game-services.js";
 import { DesktopGodotService } from "./godot-service.js";
 import { registerDesktopIpc, type DesktopIpcController } from "./ipc.js";
 import { CLOUD_SESSION_STORAGE_FILENAME } from "./cloud-auth-manager.js";
+import { startLocalProviderBridge } from "./provider-bridge/server.js";
 import { createElectronSecretStore } from "./secrets.js";
 import { WorkbenchWindowLifecycle } from "./window-lifecycle.js";
 import { watchWorkbenchDevReload } from "./workbench-dev-reload.js";
@@ -746,6 +747,13 @@ async function bootstrapDesktopApp(): Promise<void> {
   windows = lifecycle;
   await lifecycle.start();
   if (IS_INTERACTIVE) {
+    if (!quittingAppConfirmed && !quittingAppInProgress && process.env.PRESSMAKE_LOCAL_PROVIDER_BRIDGE === "1") {
+      const bridge = await startLocalProviderBridge({
+        userData: app.getPath("userData"), secretStore, getSettings: () => aiRuntime.getSettings(),
+      }).catch(() => undefined);
+      if (shutdown) bridge?.close();
+      else providerBridge = bridge;
+    }
     if (!quittingAppConfirmed && !quittingAppInProgress) void autoUpdater.start().catch(() => {});
     return;
   }
@@ -818,10 +826,12 @@ app.on("second-instance", () => windows?.activate());
 let quittingAppConfirmed = false;
 let quittingAppInProgress = false;
 let shutdown: Promise<void> | undefined;
+let providerBridge: Awaited<ReturnType<typeof startLocalProviderBridge>> | undefined;
 
 // Both app.quit() and the updater can re-enter before-quit after cleanup.
 function stopDesktopServices(workerDeadlineMs?: number): Promise<void> {
   return shutdown ??= (async () => {
+    providerBridge?.close();
     windows?.dispose();
     const workers = Promise.allSettled([workerBridge?.stop(), stopGameServicesBroker()]);
     let deadline: NodeJS.Timeout | undefined;
