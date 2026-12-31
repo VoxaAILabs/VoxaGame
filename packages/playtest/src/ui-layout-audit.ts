@@ -251,7 +251,7 @@ export interface UiLayoutAuditPolicyOptions {
   readonly hasTouch?: boolean;
   /** Enforce zero visible virtual touch buttons/joysticks on non-touch desktop viewports (enabled for Three.js delivery profiles). */
   readonly enforceDesktopNoTouchControls?: boolean;
-  /** Enforces hard mobile ergonomics caps (portrait <=2 buttons, fighting <=1, landscape <=3, ban dual portrait pads, <=15% chrome, >=8px gaps, 65-90% thumb reach). */
+  /** Enforce mobile caps, chrome budget, spacing and reach. Split action clusters still respect explicit profile limits. */
   readonly enforceMobileErgonomics?: boolean;
   /** Optional mobile control profile for paradigm-aware ergonomics validation. */
   readonly mobileControlProfile?: MobileControlProfile;
@@ -472,6 +472,38 @@ export function computeRectUnionArea(rects: readonly CssRectTuple[]): number {
     area += (x1 - x0) * mergedY;
   }
   return area;
+}
+
+function controlGap([ax, ay, aw, ah]: CssRectTuple, [bx, by, bw, bh]: CssRectTuple): number {
+  return Math.hypot(Math.max(0, bx - ax - aw, ax - bx - bw), Math.max(0, by - ay - ah, ay - by - bh));
+}
+
+/** Infer an action arc from geometry, never from author-supplied action names. */
+function hasSplitActionCluster(
+  controls: readonly RawAuditElementSummary[], [left, top, width, height]: CssRectTuple,
+  profile: MobileControlProfile | undefined,
+): boolean {
+  if (controls.length < 2 || controls.length > 5 || width <= 0 || height <= 0) return false;
+  const declaredSplit = profile?.paradigm === "steer-zones" || profile?.paradigm === "floating-stick-minimal-arc";
+  if (profile && !declaredSplit) return false;
+  const leftCenters: number[] = [], rightCenters: number[] = [];
+  for (const [i, control] of controls.entries()) {
+    const [x, y, w, h] = control.rectCss;
+    const centerY = y + h / 2;
+    if (w < 44 || h < 44 || x < left || x + w > left + width || y < top || y + h > top + height ||
+        centerY < top + height * 0.6) return false;
+    // Keep the middle fifth open across the full hit boxes, including wide controls.
+    if (x + w <= left + width * 0.4) leftCenters.push(centerY);
+    else if (x >= left + width * 0.6) rightCenters.push(centerY);
+    else return false;
+    for (let j = 0; j < i; j++) {
+      if (controlGap(control.rectCss, controls[j]!.rectCss) < UI_LAYOUT_AUDIT_DEFAULTS.mobileMinAdjacentGapPx) return false;
+    }
+  }
+  const sides = [leftCenters, rightCenters];
+  // Preserve the dual-pad warning for ambiguous, untagged flat rows.
+  return sides.every(side => side.length > 0 && side.length <= 3) &&
+    (declaredSplit || sides.some(side => Math.max(...side) - Math.min(...side) >= 22));
 }
 
 function resolveViewportId(
@@ -1346,7 +1378,11 @@ export function evaluateUiLayoutAudit(
       options.uiCraftProfile === "fighting-ui-v1",
     );
 
-    const policyCap = isPortrait ? (strictErgonomics ? (isFighting ? 1 : 2) : 4)
+    const splitCluster = !isFighting && layoutStable && Math.abs(vv.scale - 1) <= 0.01 &&
+      !parsedRaw.overlappingControls.length && !parsedRaw.undersizedTouchButtons.length &&
+      !parsedRaw.sub44TouchButtons?.length && !safeAreaViolations.length &&
+      hasSplitActionCluster(gameplayTouchControls, safeRectCss, profile);
+    const policyCap = splitCluster ? 5 : isPortrait ? (strictErgonomics ? (isFighting ? 1 : 2) : 4)
       : (strictErgonomics ? (isFighting ? 2 : 3) : 5);
     const profileCap = isPortrait ? profile?.maxConcurrentButtonsPortrait : profile?.maxConcurrentButtonsLandscape;
     const maxButtons = Math.min(policyCap, profile?.paradigm === "direct-manipulation" ? 0 : profileCap ?? policyCap);
@@ -1367,7 +1403,7 @@ export function evaluateUiLayoutAudit(
     }
 
     // Ban dual persistent gameplay pads in Portrait (blocking for modern/strict profiles; advisory warning for untagged legacy templates)
-    if (isPortrait && gameplayTouchControls.length >= 2 && safeRectCss[2] > 0) {
+    if (!splitCluster && isPortrait && gameplayTouchControls.length >= 2 && safeRectCss[2] > 0) {
       const midX = safeRectCss[0] + safeRectCss[2] * 0.5;
       const leftPad = gameplayTouchControls.filter((c) => c.rectCss[0] + c.rectCss[2] * 0.5 < midX - 24);
       const rightPad = gameplayTouchControls.filter((c) => c.rectCss[0] + c.rectCss[2] * 0.5 > midX + 24);
@@ -1418,13 +1454,9 @@ export function evaluateUiLayoutAudit(
       // Check >= 8px gap between separately tappable adjacent gameplay buttons
       for (let i = 0; i < gameplayTouchControls.length; i++) {
         const a = gameplayTouchControls[i]!;
-        const [ax, ay, aw, ah] = a.rectCss;
         for (let j = i + 1; j < gameplayTouchControls.length; j++) {
           const b = gameplayTouchControls[j]!;
-          const [bx, by, bw, bh] = b.rectCss;
-          const dxGap = Math.max(bx - (ax + aw), ax - (bx + bw));
-          const dyGap = Math.max(by - (ay + ah), ay - (by + bh));
-          const separation = Math.hypot(Math.max(0, dxGap), Math.max(0, dyGap));
+          const separation = controlGap(a.rectCss, b.rectCss);
           if (separation < UI_LAYOUT_AUDIT_DEFAULTS.mobileMinAdjacentGapPx - 0.01) {
             findings.push({
               ...baseIssueFields,
@@ -2389,10 +2421,7 @@ export const IN_PAGE_COLLECT_UI_LAYOUT_FN = String.raw`(function collectLayout(t
     };
     const hasOwnText = el => Array.from(el.childNodes || []).some(n =>
       n?.nodeType === 3 && String(n.textContent || "").trim());
-    const isTransparentWrapper = (el, st) => {
-      if (!st || !/^(?:DIV|SPAN|SECTION|ASIDE|MAIN|HEADER|FOOTER)$/i.test(el.tagName || "") ||
-          hasAttr(el, "role") || hasAttr(el, "tabindex") || hasAttr(el, "data-pm-control") ||
-          el.onclick || el.shadowRoot || hasOwnText(el)) return false;
+    const hasUnpaintedBox = (el, st) => {
       const noBg = isTransparentColor(st.backgroundColor) && (!st.backgroundImage || st.backgroundImage === "none");
       if (!noBg || (st.boxShadow && st.boxShadow !== "none") || (st.backdropFilter && st.backdropFilter !== "none") ||
           (st.outlineStyle && st.outlineStyle !== "none" && Number.parseFloat(st.outlineWidth) > 0) ||
@@ -2401,6 +2430,12 @@ export const IN_PAGE_COLLECT_UI_LAYOUT_FN = String.raw`(function collectLayout(t
         const content = styleOf?.(el, pseudo)?.content;
         return !content || content === "none" || content === "normal";
       });
+    };
+    const isTransparentWrapper = (el, st) => {
+      if (!st || !/^(?:DIV|SPAN|SECTION|ASIDE|MAIN|HEADER|FOOTER)$/i.test(el.tagName || "") ||
+          hasAttr(el, "role") || hasAttr(el, "tabindex") || hasAttr(el, "data-pm-control") ||
+          el.onclick || el.shadowRoot || hasOwnText(el)) return false;
+      return hasUnpaintedBox(el, st);
     };
 
     const closestModal = (el) => {
@@ -2550,13 +2585,37 @@ export const IN_PAGE_COLLECT_UI_LAYOUT_FN = String.raw`(function collectLayout(t
     const hudRects = [];
     const declaredGestureRegions = [];
     const textRuns = [];
+    // Keep the original ranges for viewport, ancestor and safe-area checks.
+    // Only the overlap test below should intersect them with the visible area.
+    const textRects = (el) => {
+      if (typeof doc.createRange !== "function") return [];
+      try {
+        const range = doc.createRange();
+        const rects = [];
+        for (const node of el.childNodes) {
+          if (node.nodeType !== 3 || !node.data.trim()) continue;
+          range.setStart(node, node.data.length - node.data.trimStart().length);
+          range.setEnd(node, node.data.trimEnd().length);
+          for (const rect of range.getClientRects()) {
+            if (rects.length >= 128) return [];
+            if (rect.right > rect.left && rect.bottom > rect.top) rects.push(rect);
+          }
+        }
+        return rects;
+      } catch { return []; }
+    };
+    const textBounds = rects => {
+      const left = Math.min(...rects.map(r => r.left)), top = Math.min(...rects.map(r => r.top));
+      const right = Math.max(...rects.map(r => r.right)), bottom = Math.max(...rects.map(r => r.bottom));
+      return { left, top, right, bottom, width: right - left, height: bottom - top };
+    };
     // Only the standalone audit can wait for confirmation. The synchronous
     // play-session snapshot collector must stay on its original simulation tick.
     const checkText = priorPairs !== undefined && fontsReady && typeof doc.createRange === "function";
     const hudText = "[data-pm-hud],[data-pm-counter],[data-pm-badge],[role=status],#hud,.hud," +
       "[class*='-hud'],[class*='hud-'],[id^='hud-'],[class*='-badge'],[class*='-counter']," +
-      ".counter,.badge,.combo,.score,#score,#combo,#counter,#badge";
-    const collectText = (el, target, st) => {
+      ".counter,.badge,.combo,.score,#score,#combo,#counter,#badge,h1,h2,[role=heading],.title,#title";
+    const collectText = (el, target, st, measured) => {
       if (textRuns.length >= 128 || !el.closest(hudText) || !isElementVisible(el) ||
           el.closest("button,[role=button],[data-pm-control],[data-pm-allow-overlap],[data-pm-transition],[data-pm-shadow],[data-pm-stroke]") ||
           isTransparentColor(st.webkitTextFillColor || st.color)) return;
@@ -2573,16 +2632,10 @@ export const IN_PAGE_COLLECT_UI_LAYOUT_FN = String.raw`(function collectLayout(t
       }
       // Select direct text only. Padding, empty space on wrapped lines, CSS
       // shadows and the bounds of nested containers are not painted labels.
-      const range = doc.createRange();
-      for (const node of el.childNodes) {
-        if (node.nodeType !== 3 || !node.data.trim()) continue;
-        range.setStart(node, node.data.length - node.data.trimStart().length);
-        range.setEnd(node, node.data.trimEnd().length);
-        for (const rect of range.getClientRects()) {
-          if (textRuns.length >= 128) return;
-          textRuns.push({ el, target, left: Math.max(left, rect.left), right: Math.min(right, rect.right),
-            top: Math.max(top, rect.top), bottom: Math.min(bottom, rect.bottom) });
-        }
+      for (const rect of measured ?? textRects(el)) {
+        if (textRuns.length >= 128) return;
+        textRuns.push({ el, target, left: Math.max(left, rect.left), right: Math.min(right, rect.right),
+          top: Math.max(top, rect.top), bottom: Math.min(bottom, rect.bottom) });
       }
     };
     let hasExplicitAuditMarkers = false;
@@ -2609,10 +2662,10 @@ export const IN_PAGE_COLLECT_UI_LAYOUT_FN = String.raw`(function collectLayout(t
       const inheritsHud = transparentHudWrappers.size > 0 && insideTransparentHud(el);
       if (!inheritsHud && (tag === "CANVAS" || tag === "SVG" || tag === "HR")) continue;
       if (!isElementVisible(el, inheritsHud)) continue;
-      const rect = el.getBoundingClientRect();
-      if (!rect || !(rect.width >= 1) || !(rect.height >= 1)) continue;
+      const box = el.getBoundingClientRect();
+      if (!box || !(box.width >= 1) || !(box.height >= 1)) continue;
       const st = computed(el);
-      if (isSrOnly(rect, st)) continue;
+      if (isSrOnly(box, st)) continue;
 
       // data-pm-action predates the required-control audit. Keep its legacy touch floor.
       const explicitControl = hasAttr(el, "data-pm-control");
@@ -2627,7 +2680,6 @@ export const IN_PAGE_COLLECT_UI_LAYOUT_FN = String.raw`(function collectLayout(t
       const label = labelOf(el);
       const target = targetKeyOf(el);
       const group = groupOf(el);
-      const rectCss = toRectCss(rect);
       if (isDecorative(el)) continue;
       const active = !el.disabled && getAttr(el, "aria-disabled") !== "true" && !pointerEventsNone;
       const shellChrome = isShellChromeControl(el);
@@ -2636,6 +2688,18 @@ export const IN_PAGE_COLLECT_UI_LAYOUT_FN = String.raw`(function collectLayout(t
       const isButtonLike = tag === "BUTTON" || (tag === "A" && hasAttr(el, "href")) ||
         ["INPUT", "SELECT", "TEXTAREA"].includes(tag) || String(getAttr(el, "role") || "").toLowerCase() === "button";
       const isControl = active && (touch || isButtonLike || explicitControl);
+      const hasDirectText = hasOwnText(el);
+      // Display type can overhang its line box in either direction. Never shrink
+      // an interactive surface, painted panel or box containing other content.
+      const measureDisplay = fontsReady && hasDirectText && !isControl && !isButtonLike && !explicitControl &&
+        !el.shadowRoot && !el.onclick && !hasAttr(el, "tabindex") &&
+        !hasAttr(el, "data-pm-gesture-zone") && !hasAttr(el, "data-pm-gesture-surface") &&
+        st?.overflowX === "visible" && st.overflowY === "visible" &&
+        (/^(italic|oblique)/.test(st.fontStyle) || Number.parseFloat(st.fontSize) >= 24) &&
+        Array.from(el.children || []).every(child => child.tagName === "BR") && hasUnpaintedBox(el, st);
+      const measured = measureDisplay ? textRects(el) : undefined;
+      const rect = measured?.length ? textBounds(measured) : box;
+      const rectCss = toRectCss(rect);
 
       if (hasAttr(el, "data-pm-gesture-zone") || hasAttr(el, "data-pm-gesture-surface")) {
         hasExplicitAuditMarkers = true;
@@ -2673,10 +2737,9 @@ export const IN_PAGE_COLLECT_UI_LAYOUT_FN = String.raw`(function collectLayout(t
         controlRects.push({ el, rect, rectCss, label, target, group, isTouch: false, isVirtualTouchControl: virtualTouch, isControl: true, explicitControl, explicitHud, isShellChrome: shellChrome });
       }
 
-      const hasDirectText = hasOwnText(el);
       const isTextLeaf = (!el.children || el.children.length === 0) && String(el.textContent || "").trim().length > 0;
       const hasText = hasDirectText || isTextLeaf;
-      if (checkText && hasDirectText && !isControl) collectText(el, target, st);
+      if (checkText && hasDirectText && !isControl) collectText(el, target, st, measured);
       const isHudCandidate = explicitHud || (hasText && rect.width >= 2 && rect.height >= 2);
       const isFullScreenBox = vpWidth > 0 && vpHeight > 0 && rect.width >= vpWidth * 0.9 && rect.height >= vpHeight * 0.9;
       // The DOM scan includes descendants in document order. Keep the original wrapper

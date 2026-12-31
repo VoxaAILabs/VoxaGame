@@ -22,6 +22,7 @@ import {
 } from "@pressmake/protocol";
 import type { InputDeliveryBoundary } from "./assertion-primitives.js";
 import { decodeStandardPngRgba } from "./png.js";
+import { analyzeFrameVisualProbes, type FrameVisualProbeOptions } from "./visual-frame-probes.js";
 import { readWithin, waitForReplayCondition } from "./replay-condition.js";
 import {
   HOST_AUDIO_SILENCE_PEAK,
@@ -194,6 +195,8 @@ interface GameplayFrames {
 }
 
 export interface QualityGateInput extends SceneAuditCameraContext {
+  /** Advisory only. Set false to omit pixel diagnostics from frame telemetry. */
+  readonly visualProbeOptions?: Omit<FrameVisualProbeOptions, "channels"> | false;
   readonly artifactDigestHex: string;
   readonly suiteVersion: string;
   readonly archetypeId: string;
@@ -230,18 +233,27 @@ export interface QualityGateInput extends SceneAuditCameraContext {
   readonly runtime: RuntimeQualitySignal;
 }
 
-interface DecodedFrame {
-  readonly width: number;
-  readonly height: number;
-  readonly channels: number;
-  readonly pixels: ArrayLike<number>;
-}
+type DecodedFrame = ReturnType<typeof decodeStandardPngRgba>;
 
 // Keep native pixels local to one synchronous evaluation. Captures may reuse
 // the same Buffer with different contents on the next call.
 function decodeFramePair(playing: Buffer, action: Buffer): readonly [DecodedFrame, DecodedFrame] {
   const before = decodeStandardPngRgba(playing);
   return [before, playing === action ? before : decodeStandardPngRgba(action)];
+}
+
+function frameAdvisories(before: DecodedFrame, after: DecodedFrame, options: QualityGateInput["visualProbeOptions"]) {
+  if (options === false) return "";
+  try {
+    const notes = [before, after].flatMap(({ pixels, width, height, channels }, i) => {
+      const { diagnostics } = analyzeFrameVisualProbes(pixels, width, height, { ...options, channels: channels === 3 ? 3 : 4 });
+      return diagnostics.map(d => `${i ? "action" : "playing"} ${d.code}=${(100 * d.metric).toFixed(2)}%`);
+    });
+    return notes.length ? ", visualDiagnostics (advisory) " + notes.join(", ") : "";
+  } catch {
+    // Optional probe settings must never invalidate decoded gameplay evidence.
+    return ", visualDiagnostics unavailable";
+  }
 }
 
 /**
@@ -848,6 +860,7 @@ function evaluateQuality(input: QualityGateInput, requirements: ReturnType<typeo
 
   let visual = false, hardFrameAlive = false, frameEvidence = false;
   let visualDetail = "Two playing frames from the same viewport at distinct ticks are required";
+  let visualDiagnostics = "";
   let hardFrameFailureDetail: string | undefined;
   if ((isCustom3D || isVisualReviewV2 || frames.inputExercised === false) && !frames.inputExercised) {
     visualDetail = "A gameplay input window is required";
@@ -900,6 +913,7 @@ function evaluateQuality(input: QualityGateInput, requirements: ReturnType<typeo
         ", rgb spread=" + metrics.map(m => m.rgbStdDev).join("/") +
         ", luma range=" + metrics.map(m => m.lumaDynamicRange).join("/") +
         ", nonblack=" + metrics.map(m => m.nonBlackRatio).join("/");
+      visualDiagnostics = frameAdvisories(before, after, input.visualProbeOptions);
     } catch (err) {
       visualDetail = String(err);
       if (isVisualReviewV2) {
@@ -1126,7 +1140,10 @@ function evaluateQuality(input: QualityGateInput, requirements: ReturnType<typeo
   else tier = "deliverable";
   return QualityAssessmentSchema.parse({ schemaVersion: 1, archetypeId: requirements.archetypeId,
     artifactDigestHex: input.artifactDigestHex, suiteVersion: input.suiteVersion, renderBackend: backend,
-    tier, score0to10: Math.min(score0to10, floor?.ceiling ?? 10), checks, rejectionReasons: reasons,
+    tier, score0to10: Math.min(score0to10, floor?.ceiling ?? 10), rejectionReasons: reasons,
+    // Attach only after scoring and rejection reasons have been finalized.
+    checks: checks.map(c => c.id === "visual_non_graybox_variance" && visualDiagnostics
+      ? { ...c, detail: c.detail + visualDiagnostics } : c),
     ...(uiLayoutFixHints.length > 0 ? { uiLayoutFixHints, uiLayoutRepairGuidance: UI_LAYOUT_REPAIR_GUARDRAIL } : {}),
     createdAt: new Date().toISOString() });
 }
