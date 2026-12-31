@@ -5,6 +5,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  MAX_SKILL_FILE_BYTES,
   sanitizeVfxRecipe as sanitizeProtocolVfxRecipe,
 } from "@pressmake/protocol";
 import {
@@ -113,6 +114,21 @@ describe("@pressmake/engine-three-3d — Flagship 3D scaffold, constrained Three
     expect(proof).toEqual({ edit: true, remaining: 0, bookmark: "initial", tick: 1 });
   });
 
+  it("keeps vehicle, rival and scene checks in the combat reference within the staging limit", async () => {
+    const dir = path.join(new Three3DEngineAdapter().skillsDir(), "three-3d-creator");
+    const reference = "references/combat-and-telemetry.md";
+    const doc = await readFile(path.join(dir, reference), "utf8");
+    expect(Buffer.byteLength(doc)).toBeLessThanOrEqual(MAX_SKILL_FILE_BYTES);
+    const checks = doc.split("## A. Character animation stack")[0]!;
+    expect(checks).toMatch(/voxa3d.*never ship primitive.*hero vehicles, rivals or key landmarks/i);
+    expect(checks).toMatch(/shadowless PBR.*#FFFFFF.*image_to_3d.*100K.*2K.*Draco.*player hero.*50K.*2K.*Draco.*rivals and landmarks/);
+    expect(checks).toMatch(/front, side and rear.*yaw.*`-Z`/);
+    expect(checks).toMatch(/dot\(velocityDelta, forward\) > 0.*Never.*away-from-hazard.*wind and suction immunity/);
+    expect(checks).toMatch(/Chase, racing and survival contests.*distinct AI rivals.*temperament.*live ranking.*side shoves/);
+    expect(checks).toMatch(/Never place opaque HUD.*screen center, tornado, boss or corner apex/);
+    expect(checks).toMatch(/skybox.*low-angle directional.*rim.*contact shadows.*wet specular.*height fog/);
+  });
+
   it("typechecks the first-playable reference snippets and drives both controllers without project node_modules", async () => {
     const engine = new Three3DEngineAdapter();
     const refs = path.join(engine.skillsDir(), "three-3d-creator/references");
@@ -121,6 +137,7 @@ describe("@pressmake/engine-three-3d — Flagship 3D scaffold, constrained Three
     for (const [file, heading, name] of [
       ["three-runtime-api", "WebGPU, single sky and wet reflection", "rain"],
       ["three-runtime-api", "Spline clearance", "street"],
+      ["combat-and-telemetry", "AI rivals and pack pressure", "contest"],
       ["driving-presets", "First playable driving", "drivers"],
     ] as const) {
       const doc = await readFile(path.join(refs, file + ".md"), "utf8");
@@ -131,11 +148,15 @@ describe("@pressmake/engine-three-3d — Flagship 3D scaffold, constrained Three
     await writeFile(path.join(ws, "src/main.ts"), [
       'import { PerspectiveCamera } from "three";',
       'import { driving, arcade } from "./drivers";',
+      'import { contest } from "./contest";',
       'import { planStreet } from "./street";',
       'export { mountRain } from "./rain";',
       'const camera = new PerspectiveCamera(), d = driving(camera), a = arcade(camera, d.track);',
       'const input = { steer: 0, throttle: 1, brake: 0, drift: false, nitro: false };',
       'export const proof = [d.step(input, 1/120).speed, a.step(input, 1/120).speed, planStreet(d.track).roadStrips.length];',
+      'const rival = arcade(camera, d.track);',
+      'contest(a.car, rival.car, true, 1);',
+      'export const combat = [a.step(input, 1/120).speed, rival.step(input, 1/120).lateralOffset, rival.car.looseSecondsRemaining];',
     ].join("\n"));
     const validation = await engine.validate(ws, { timeoutMs: 30_000 });
     expect(validation.ok, JSON.stringify(validation.issues)).toBe(true);
@@ -143,9 +164,12 @@ describe("@pressmake/engine-three-3d — Flagship 3D scaffold, constrained Three
     await engine.build(ws, out, { timeoutMs: 30_000 });
     const modulePath = path.join(out, "driving.mjs");
     await writeFile(modulePath, await readFile(path.join(out, "assets/main.js")));
-    const { proof } = await import(pathToFileURL(modulePath).href);
+    const { proof, combat } = await import(pathToFileURL(modulePath).href);
     expect(proof).toHaveLength(3);
     for (const value of proof) expect(value).toBeGreaterThan(0);
+    expect(combat[0]).toBeGreaterThan(16);
+    expect(combat[1]).toBeGreaterThan(0);
+    expect(combat[2]).toBeCloseTo(0.3 - 1 / 120, 12);
   });
 
   it("resolves reactive water through the sealed adapter with only packaged runtime files", async () => {
