@@ -444,6 +444,26 @@ export interface ArcadeCarWorldImpulse {
   readonly airborneSeconds?: number;
 }
 
+export interface ArcadeCarForwardBoost {
+  /** Minimum forward speed gain in m/s on the next step, independent of the nitro meter. */
+  readonly deltaSpeed: number;
+  /** Suppress wind, suction and new radial lifts for 0–2 s. Default 0. */
+  readonly immunitySeconds?: number;
+  /** Delay the normal speed cap for 0–2 s while drag and braking still apply. Default 0.4. */
+  readonly headroomSeconds?: number;
+}
+
+export interface ArcadeCarSideSlam {
+  /** Direction to push in the recipient's frame, -1 left or +1 right. */
+  readonly side: -1 | 1;
+  /** Positive lateral speed gain in m/s. */
+  readonly deltaSpeed: number;
+  /** Reduce lateral tire grip for up to one second. Default 0.3. */
+  readonly looseSeconds?: number;
+  /** Multiply exposed wind and radial acceleration while loose. Default 1. */
+  readonly hazardMultiplier?: number;
+}
+
 export interface ArcadeCarState {
   tick: number;
   time: number;
@@ -485,9 +505,64 @@ function remainingSeconds(seconds: number, dt: number): number {
   return seconds - dt < 1e-10 ? 0 : seconds - dt;
 }
 
+/** Per-car transients. Only allocated on an explicit boost or slam. */
+class ArcadeCarCombat {
+  forward = 0;
+  lateral = 0;
+  windImmunity = 0;
+  headroom = 0;
+  loose = 0;
+  private hazardMultiplier = 1;
+
+  boost({ deltaSpeed, immunitySeconds = 0, headroomSeconds = 0.4 }: ArcadeCarForwardBoost): void {
+    if (![deltaSpeed, immunitySeconds, headroomSeconds].every(Number.isFinite) || deltaSpeed <= 0 ||
+        immunitySeconds < 0 || immunitySeconds > 2 || headroomSeconds < 0 || headroomSeconds > 2) {
+      throw new RangeError("Expected positive boost speed and windows within 0–2 seconds");
+    }
+    this.forward = Math.max(this.forward, deltaSpeed);
+    this.windImmunity = Math.max(this.windImmunity, immunitySeconds);
+    this.headroom = Math.max(this.headroom, headroomSeconds);
+  }
+
+  slam({ side, deltaSpeed, looseSeconds = 0.3, hazardMultiplier = 1 }: ArcadeCarSideSlam): void {
+    if ((side !== -1 && side !== 1) || ![deltaSpeed, looseSeconds, hazardMultiplier].every(Number.isFinite) ||
+        deltaSpeed <= 0 || looseSeconds <= 0 || looseSeconds > 1 || hazardMultiplier < 1) {
+      throw new RangeError("Expected a side, positive slam speed, up to 1 second loose and multiplier >= 1");
+    }
+    this.lateral += side * deltaSpeed;
+    this.loose = looseSeconds;
+    this.hazardMultiplier = hazardMultiplier;
+  }
+
+  /** Only the exposed part of the loose interval amplifies acceleration, never lift duration. */
+  exposure(dt: number, shield: number): number {
+    return remainingSeconds(dt, shield) + remainingSeconds(Math.min(dt, this.loose), shield) * (this.hazardMultiplier - 1);
+  }
+
+  apply(s: ArcadeCarState, forwardX: number, forwardZ: number, before: number, dt: number): void {
+    if (this.forward) {
+      // Cancel reverse motion or a cap loss along the steered axis only. Keep all sideways momentum.
+      const after = s.vx * forwardX + s.vz * forwardZ;
+      const kick = this.forward + Math.max(0, Math.max(0, before) - after);
+      s.vx += forwardX * kick;
+      s.vz += forwardZ * kick;
+      this.forward = 0;
+    }
+    if (this.lateral) {
+      s.vx -= forwardZ * this.lateral;
+      s.vz += forwardX * this.lateral;
+      this.lateral = 0;
+    }
+    this.windImmunity = remainingSeconds(this.windImmunity, dt);
+    this.headroom = remainingSeconds(this.headroom, dt);
+    this.loose = remainingSeconds(this.loose, dt);
+  }
+}
+
 /** Allocated only for cars that opt into external motion. */
 class ExternalMotion {
   forces: ArcadeCarExternalForces | undefined;
+  combat: ArcadeCarCombat | undefined;
   private inLiftZone = false;
   readonly impulses: Array<{ dvx: number; dvz: number; duration: number; remaining: number }> = [];
   immunity = 0;
@@ -504,10 +579,12 @@ class ExternalMotion {
   /** Accumulate velocity deltas and return the part of this step without tire contact. */
   sample(s: ArcadeCarState, dt: number): number {
     let flightDt = dt;
-    this.dvx = (this.forces?.fx ?? 0) * dt;
-    this.dvz = (this.forces?.fz ?? 0) * dt;
+    const windDt = this.combat?.exposure(dt, this.combat.windImmunity) ?? dt;
+    this.dvx = (this.forces?.fx ?? 0) * windDt;
+    this.dvz = (this.forces?.fz ?? 0) * windDt;
     const radial = this.forces?.radial;
     const exposed = remainingSeconds(dt, this.immunity);
+    const pullDt = this.combat?.exposure(dt, this.immunity) ?? exposed;
     this.immunity = remainingSeconds(this.immunity, dt);
     let inside = false;
     if (radial && exposed > 0) {
@@ -515,7 +592,7 @@ class ExternalMotion {
       const dz = radial.z - s.z;
       const distance = Math.hypot(dx, dz);
       if (distance > 0 && distance < radial.radius) {
-        const pull = radial.acceleration * (1 - distance / radial.radius) * exposed;
+        const pull = radial.acceleration * (1 - distance / radial.radius) * pullDt;
         this.dvx += dx / distance * pull;
         this.dvz += dz / distance * pull;
       }
@@ -699,6 +776,30 @@ export class ArcadeCarController {
     return this.motion?.airRemaining ?? 0;
   }
 
+  /** Queue once per activation. The strongest boost this tick fires along the steered heading before collisions. */
+  applyForwardBoost(options: ArcadeCarForwardBoost): void {
+    const combat = this.motion?.combat ?? new ArcadeCarCombat();
+    combat.boost(options);
+    const motion = this.motion ??= new ExternalMotion();
+    motion.combat = combat;
+    motion.immunity = Math.max(motion.immunity, combat.windImmunity);
+  }
+
+  /** Call on the struck car at contact onset. Kicks add, the latest hit replaces the loose window. */
+  applySideSlam(options: ArcadeCarSideSlam): void {
+    const combat = this.motion?.combat ?? new ArcadeCarCombat();
+    combat.slam(options);
+    (this.motion ??= new ExternalMotion()).combat = combat;
+  }
+
+  get windImmunitySecondsRemaining(): number {
+    return this.motion?.combat?.windImmunity ?? 0;
+  }
+
+  get looseSecondsRemaining(): number {
+    return this.motion?.combat?.loose ?? 0;
+  }
+
   reset(opts?: { spawnS?: number; spawnLateral?: number }): void {
     if (opts?.spawnS !== undefined) this.spawnS = opts.spawnS;
     if (opts?.spawnLateral !== undefined) this.spawnLateral = opts.spawnLateral;
@@ -752,6 +853,7 @@ export class ArcadeCarController {
     if (s.wallHitCooldown > 0) s.wallHitCooldown = Math.max(0, s.wallHitCooldown - dt);
 
     const motion = this.motion;
+    const combat = motion?.combat;
     const airDt = motion?.sample(s, dt) ?? 0;
     const tireDt = airDt > 0 ? remainingSeconds(dt, airDt) : dt;
 
@@ -764,7 +866,7 @@ export class ArcadeCarController {
     else if (s.nitro >= 0.2 || !input.nitro) this.nitroLocked = false;
 
     const canNitro = input.nitro && !this.nitroLocked && s.nitro > 0.02;
-    s.boosting = canNitro;
+    s.boosting = canNitro || !!combat?.forward;
 
     // Arcade drift initiates cleanly at speed when holding drift + steering, or strong cornering
     const speedFactor = clamp(s.speed / 28, 0, 1.3);
@@ -791,7 +893,9 @@ export class ArcadeCarController {
 
     const baseMaxSpeed = 48 * t.topSpeed;
     const nitroMaxSpeed = 66 * t.topSpeed * (0.85 + 0.15 * t.nitroThrust);
-    const activeMaxSpeed = canNitro ? nitroMaxSpeed : baseMaxSpeed;
+    const speedLimit = canNitro ? nitroMaxSpeed : baseMaxSpeed;
+    const before = combat ? s.vx * fwdX + s.vz * fwdZ : 0;
+    const activeMaxSpeed = combat?.headroom ? Math.max(speedLimit, before) : speedLimit;
 
     let accel = (22 * throttle + 6.5) * t.accelRate * t.topSpeed;
     if (airDt > 0) accel *= tireDt / dt;
@@ -831,7 +935,8 @@ export class ArcadeCarController {
     if (tireDt > 0) {
       const vFwd = s.vx * fwdX + s.vz * fwdZ;
       const latDampRate = (s.drifting ? 2.15 : 7.8) * t.driftGrip;
-      const nextLat = vLat * Math.exp(-latDampRate * tireDt);
+      const looseDt = combat?.loose ? remainingSeconds(Math.min(dt, combat.loose), airDt) : 0;
+      const nextLat = vLat * Math.exp(-latDampRate * (tireDt - 0.65 * looseDt));
       const dragRate = 0.24 + brake * 3.4 + (s.drifting ? 0.22 : 0);
       const nextFwd = clamp(vFwd * Math.exp(-dragRate * tireDt), -10, activeMaxSpeed);
 
@@ -842,6 +947,10 @@ export class ArcadeCarController {
     if (motion) {
       s.vx += motion.dvx;
       s.vz += motion.dvz;
+      if (combat) {
+        combat.apply(s, fwdX, fwdZ, before, dt);
+        if (!combat.windImmunity && !combat.headroom && !combat.loose) motion.combat = undefined;
+      }
     }
 
     // Drift earns Nitro & drift points!
@@ -961,7 +1070,7 @@ export class ArcadeCarController {
     s.wheelSpin += (s.speed / 0.36) * dt;
     if (motion && airDt > 0) motion.updateFlight(s, airDt, this.bus);
     else s.grounded = true;
-    if (motion && !motion.forces && !motion.airRemaining && !motion.immunity && !motion.impulses.length) {
+    if (motion && !motion.combat && !motion.forces && !motion.airRemaining && !motion.immunity && !motion.impulses.length) {
       this.motion = undefined;
     }
 

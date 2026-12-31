@@ -1,10 +1,42 @@
 ---
 name: combat-and-telemetry
-description: Optional combat and locomotion helpers for clips, contact, pose and readable feedback.
+description: Competitive action and driving checks for hero assets, forward-only boost, AI rivals and clear framing, plus combat and locomotion helpers for clips, contact and pose.
 triggers: [combat, fight, fighting, fighter, fighters, brawl, brawler, sword, swords, duel, melee, attack, attacks, enemy, enemies, boss, bosses, shooter, shoot, shooting, parry, hit-stop, hit stop, hitbox, hurtbox, flinch, knockback, humanoid, locomotion, character animation, walk cycle, run cycle, jumping, platformer, action rpg, soulslike, 战斗, 格斗, 打击, 敌人, 首领, 角色动画, 射击]
 ---
 
 # three-3d-creator reference — Combat and character examples
+
+## Hero assets, competitive driving and world lighting
+
+### Check the final model before wiring gameplay
+
+When `voxa3d` is available and authorized, never ship primitive or box-car stand-ins for hero vehicles, rivals or key landmarks. First generate shadowless PBR studio reference art against pure white (`#FFFFFF`), then use the Voxa3D `image_to_3d` workflow. Target 100K triangles / 2K textures / Draco for the player hero and 50K triangles / 2K textures / Draco for rivals and landmarks. Verify the exported GLB and report any unavailable settings.
+
+Inspect a three-angle render of the loaded model from front, side and rear. Identify the nose by headlights and grille, confirm the tail lights, then lock the visual root's yaw offset so forward is local `-Z`. At zero heading check that the nose, steering and collider agree on the first moving frame. Never compensate for a reversed mesh by flipping physics.
+
+### Forward-only Boost and Nitro
+
+Always propel along the current heading. After steering, forward is `(-sin(heading), -cos(heading))` in XZ. Require `dot(velocityDelta, forward) > 0` with no lateral boost component. Never replace it with an away-from-hazard vector or turn the car away from the objective. Test facing a vortex at 15, 40, 75 and 120 m. Pair the kick with bounded wind and suction immunity and speed headroom so the driver can still steer.
+
+### AI rivals and pack pressure
+
+Chase, racing and survival contests require distinct AI rivals competing for the same changing rewards and hazards. A solo score grind fails this check. Give each rival a temperament that changes decisions. A gambler dives for a pickup inside the storm, a blocker defends the exit and a cautious rival takes the outside line. Show live ranking changes after overtakes. Make side shoves move the pack and leave time to countersteer.
+
+With `ArcadeCarController`, queue these actions before the next fixed step. Trigger boost once per accepted press and slam once on contact onset. Choose the side that separates the struck car in its own frame. The kick is independent of metered `input.nitro`. Wind and suction return after immunity, and grip recovers when `looseSecondsRemaining` reaches zero.
+
+```ts
+import type { ArcadeCarController } from "@pressmake/three-runtime";
+
+export function contest(player: ArcadeCarController, rival: ArcadeCarController,
+  boostPressed: boolean, shoveSide: -1 | 0 | 1) {
+  if (boostPressed) player.applyForwardBoost({ deltaSpeed: 16, immunitySeconds: 0.4, headroomSeconds: 0.5 });
+  if (shoveSide) rival.applySideSlam({ side: shoveSide, deltaSpeed: 8, looseSeconds: 0.3, hazardMultiplier: 1.5 });
+}
+```
+
+### Keep the center clear
+
+Never place opaque HUD pills or status banners over the screen center, tornado, boss or corner apex. Anchor rank and warnings at safe edges. Check the moving focal point in portrait and landscape. Match the storm skybox to a low-angle directional key and rim, real contact shadows, wet specular ground reflections and height fog. Reject flat matte grey-brown ground under a dramatic sky.
 
 ## A. Character animation stack (bottom → top)
 1. **Clips**: load GLBs through `loadActorWithContract` / `createHeroPresentation`; the loader keeps `gltf.animations` (`LoadedGlbAsset.animations`). Clone multi-instance skinned templates with `cloneCharacterVisual(template)` (`SkeletonUtils`) so each combatant owns an independent skeleton and `AnimationMixer`.
