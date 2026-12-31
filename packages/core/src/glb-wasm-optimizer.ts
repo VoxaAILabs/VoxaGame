@@ -9,12 +9,10 @@ import {
   Logger,
   NodeIO,
   PropertyType,
-  type Material,
   type Mesh,
   type Node as GltfNode,
   type Primitive,
   type Scene,
-  type Texture,
   type GLTF,
   type ReaderContext,
 } from "@gltf-transform/core";
@@ -44,8 +42,10 @@ import { decodeDracoPrimitive, DRACO_EXTENSION, getDracoDecoderModule, getDracoE
 import { MESHOPT_EXTENSIONS } from "./gltf-accessors.js";
 import { isIndexAccessor, normalizationBounds, referencedVertexMask } from "./glb-indexed-bounds.js";
 import { MAX_IMAGE_PIXELS, probeImageBytes } from "./image-probe.js";
+import { compactPbrWebp, resolveDataTextureMode, textureUsage, type DataTextureMode, type SharpFactoryLike } from "./glb-pbr-webp.js";
 import { validatePrimitiveSkinning, verifyAnimatedGlbReadback, type RiggedGlbEquivalenceResult } from "./glb-deformation-equivalence.js";
 
+export type { DataTextureMode } from "./glb-pbr-webp.js";
 export { verifyRiggedGlbEquivalence, type RiggedGlbEquivalenceOptions, type RiggedGlbEquivalenceResult } from "./glb-deformation-equivalence.js";
 
 const MAX_EXPANDED_GLTF_BYTES = 128 * 1024 * 1024;
@@ -174,38 +174,6 @@ export function resolveModel3dTargetPolycount(ctx: Model3dPolycountResolutionCon
   return classifyModel3dAssetTier(ctx) === "hero"
     ? MODEL3D_HERO_POLYCOUNT
     : MODEL3D_STANDARD_POLYCOUNT;
-}
-
-interface SharpPipelineLike {
-  metadata(): Promise<{ width?: number; height?: number; format?: string }>;
-  resize(opts: {
-    width: number;
-    height: number;
-    fit: "inside";
-    withoutEnlargement: boolean;
-    kernel?: string;
-  }): SharpPipelineLike;
-  ensureAlpha(): SharpPipelineLike;
-  raw(): SharpPipelineLike;
-  webp(opts: { quality: number; effort?: number; lossless?: boolean; exact?: boolean }): SharpPipelineLike;
-  png(opts?: { compressionLevel?: number }): SharpPipelineLike;
-  jpeg(opts?: { quality?: number }): SharpPipelineLike;
-  toBuffer(): Promise<Buffer>;
-  toBuffer(opts: { resolveWithObject: true }): Promise<{
-    data: Buffer;
-    info: { width: number; height: number; channels: number };
-  }>;
-}
-
-interface SharpFactoryLike {
-  (
-    input: Buffer | Uint8Array,
-    opts?: {
-      limitInputPixels?: number;
-      raw?: { width: number; height: number; channels: number };
-    },
-  ): SharpPipelineLike;
-  kernel?: { lanczos3?: string };
 }
 
 const optimizerRequire = createRequire(import.meta.url);
@@ -919,59 +887,6 @@ function applySceneNormalization(doc: Document, transform: NormalizationTransfor
   }
 }
 
-function listDataTextures(doc: Document): Set<Texture> {
-  const dataOrNormalTextures = new Set<Texture>();
-
-  const markData = (tex: Texture | null | undefined) => {
-    if (tex) dataOrNormalTextures.add(tex);
-  };
-  for (const mat of doc.getRoot().listMaterials() as Material[]) {
-    markData(mat.getNormalTexture());
-    markData(mat.getMetallicRoughnessTexture());
-    markData(mat.getOcclusionTexture());
-
-    // Preserve high precision for extension normal/roughness/transmission textures too.
-    for (const ext of mat.listExtensions()) {
-      const rec = ext as unknown as Record<string, unknown>;
-      for (const methodName of [
-        "getClearcoatNormalTexture",
-        "getClearcoatRoughnessTexture",
-        "getClearcoatTexture",
-        "getTransmissionTexture",
-        "getThicknessTexture",
-        "getSpecularTexture",
-        "getAnisotropyTexture",
-        "getIridescenceTexture",
-        "getIridescenceThicknessTexture",
-        "getSheenRoughnessTexture",
-        "getDiffuseTransmissionTexture",
-      ]) {
-        const fn = rec[methodName];
-        if (typeof fn === "function") {
-          markData((fn as () => Texture | null).call(ext));
-        }
-      }
-    }
-  }
-  return dataOrNormalTextures;
-}
-
-function listNormalTextures(doc: Document): Set<Texture> {
-  const normals = new Set<Texture>();
-  const mark = (tex: Texture | null | undefined) => {
-    if (tex) normals.add(tex);
-  };
-  for (const mat of doc.getRoot().listMaterials() as Material[]) {
-    mark(mat.getNormalTexture());
-    for (const ext of mat.listExtensions()) {
-      const rec = ext as unknown as Record<string, unknown>;
-      const fn = rec.getClearcoatNormalTexture;
-      if (typeof fn === "function") mark((fn as () => Texture | null).call(ext));
-    }
-  }
-  return normals;
-}
-
 export interface GlbDracoCoverageReport {
   readonly totalPrimitives: number;
   readonly compressedPrimitives: number;
@@ -1217,6 +1132,8 @@ export interface OptimizeGlbZeroBlenderOptions {
   /** Retains existing topology when only normalizing dimensions or processing textures. */
   skipSimplify?: boolean | undefined;
   textureEncoding?: "webp" | "preserve" | undefined;
+  /** Defaults to lossless. Opt into high-quality for smaller, precision-checked PBR WebP maps. */
+  dataTextureMode?: DataTextureMode | undefined;
   /** When `textureEncoding === "preserve"`, still convert textures that actually get resized to purpose-aware WebP. */
   convertResizedToWebp?: boolean | undefined;
   simplifyError?: number | undefined;
@@ -1249,7 +1166,7 @@ export interface OptimizeGlbZeroBlenderResult {
 /**
  * Pure JS/WASM zero-Blender GLB optimization pipeline:
  *   NodeIO read -> weld + meshoptimizer seam-preserving simplify -> pure-JS scale/ground/center
- *   -> sharp 2K Lanczos3 + WebP (Color q85, Normal/ORM lossless) -> prune + Draco.
+ *   -> sharp 2K Lanczos3 + WebP (color q90, data lossless by default) -> prune + Draco.
  */
 export async function optimizeGlbZeroBlender(
   inputBytes: Uint8Array,
@@ -1275,6 +1192,7 @@ export async function optimizeGlbZeroBlender(
   );
   const wantDraco = options.draco ?? MODEL3D_DRACO_DEFAULT;
   const textureEncoding = options.textureEncoding ?? "webp";
+  const dataTextureMode = resolveDataTextureMode(options.dataTextureMode);
   const simplifyError = options.simplifyError ?? 0.001;
   if (!Number.isFinite(simplifyError) || simplifyError < 0 || simplifyError > 1) throw new Error("Invalid mesh simplification error");
   const preserveDeformation = options.preserveDeformationGeometry !== false;
@@ -1392,8 +1310,6 @@ export async function optimizeGlbZeroBlender(
   // Probe bytes before native decoding. The optimizer only transcodes still raster textures.
   const sharpFn = options._sharpOverride !== undefined ? options._sharpOverride : loadSharpModule();
   const textures = doc.getRoot().listTextures();
-  const dataTextures = listDataTextures(doc);
-  const normalTextures = listNormalTextures(doc);
   let texturesResized = 0;
   let texturesEncodedWebp = 0;
   let observedMaxTextureDim = 0;
@@ -1436,10 +1352,9 @@ export async function optimizeGlbZeroBlender(
         });
       }
       const mime = wantsWebp ? "image/webp" : probe.mediaType;
-      const isDataTexture = dataTextures.has(tex);
-      const isNormalTexture = normalTextures.has(tex);
+      const usage = textureUsage(tex);
       // Renormalize resized normal-only maps so Lanczos filtering does not shrink tangent-space unit vectors.
-      if (needsResize && isNormalTexture && typeof pipeline.ensureAlpha === "function" && typeof pipeline.raw === "function") {
+      if (needsResize && usage.normal && typeof pipeline.ensureAlpha === "function" && typeof pipeline.raw === "function") {
         const rawDecoded = await pipeline.ensureAlpha().raw().toBuffer({ resolveWithObject: true });
         const px = new Uint8Array(rawDecoded.data.buffer, rawDecoded.data.byteOffset, rawDecoded.data.byteLength);
         for (let o = 0; o < px.length; o += 4) {
@@ -1457,7 +1372,15 @@ export async function optimizeGlbZeroBlender(
       }
       let outBuf: Buffer;
       if (mime === "image/webp") {
-        outBuf = await pipeline.webp({ quality: 90, effort: 4, lossless: isDataTexture, exact: isDataTexture }).toBuffer();
+        outBuf = await pipeline.webp({ quality: 90, effort: 4, lossless: usage.data, exact: usage.data }).toBuffer();
+        if (dataTextureMode === "high-quality" && usage.pbr) {
+          try {
+            outBuf = await compactPbrWebp(sharpFn, outBuf, usage.pbr, options.signal);
+          } catch (err) {
+            options.signal?.throwIfAborted();
+            warnings.push(`Kept lossless ${usage.pbr} WebP: ${err instanceof Error ? err.message : String(err)}`);
+          }
+        }
       } else if (mime === "image/jpeg") {
         outBuf = await pipeline.jpeg({ quality: 90 }).toBuffer();
       } else {
@@ -1693,6 +1616,7 @@ export interface MultiLodGlbTierResult {
 }
 
 export interface BuildMultiLodGlbSetOptions {
+  dataTextureMode?: DataTextureMode | undefined;
   previewOnly?: boolean;
   lodTargets?: Partial<BlenderLodTargets> | undefined;
   preserveNodes?: readonly string[] | undefined;
@@ -1729,7 +1653,7 @@ function areBoundsFinite(bounds: { min: readonly number[]; max: readonly number[
 /**
  * Generates a verified multi-tier LOD GLB set (`LOD0` / `LOD1` / `LOD2`) from a raw GLB using
  * attribute-aware mesh simplification, Draco P16/N12/UV16 quantization, and purpose-aware texture
- * compression (lossless normal/ORM maps), then decodes every output with `@gltf-transform` `NodeIO`
+ * compression (lossless data maps by default), then decodes every output with `@gltf-transform` `NodeIO`
  * to verify `preserveNodes`, finite world bounds, and Draco coverage.
  */
 export async function buildMultiLodGlbSet(
@@ -1788,6 +1712,7 @@ export async function buildMultiLodGlbSet(
     const optimized = await optimizeGlbZeroBlender(rawGlbBytes, {
       targetPolycount: spec.maxTriangles,
       maxTextureDimension: spec.maxTextureDimension,
+      dataTextureMode: options.dataTextureMode,
       draco: wantDraco,
       requireDraco,
       forceSimplify: needsForceSimplify,
