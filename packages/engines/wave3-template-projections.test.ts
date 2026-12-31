@@ -173,10 +173,12 @@ it.for(recordingCases)("recording audio in the built $engine $template preview",
       let port: MessagePort;
       const result = {
         ready: null as null | { recordingAudio?: typeof binding },
-        recentTake: 0, retried: false,
+        recentTake: 0, retried: false, gameplayAdvanced: false,
         statuses: [] as string[], packets: 0, invalid: 0, peak: 0, late: 0, tornDown: false, quiet: false,
       };
-      let projection: { recentTake: number; sceneId: string; seed: number; appliedRevision: number };
+      let projection: {
+        recentTake: number; sceneId: string; seed: number; appliedRevision: number; phase: string; tick: number;
+      };
       let measuring = false;
       let lastTimestamp = -1;
       let heartbeat: number | undefined;
@@ -189,6 +191,8 @@ it.for(recordingCases)("recording audio in the built $engine $template preview",
             clearInterval(retry);
             result.ready = data;
           } else if (data.type === "pm:bridge:projection") {
+            result.gameplayAdvanced ||= data.phase === "playing" && projection?.phase === "playing" &&
+              projection.tick > 0 && data.tick > projection.tick;
             projection = data;
             result.recentTake = data.recentTake ?? 0;
           } else if (data.type === "pm:bridge:recent_retried") {
@@ -273,8 +277,14 @@ it.for(recordingCases)("recording audio in the built $engine $template preview",
     expect(contextChanges).toEqual(beforeRecording);
 
     for (const control of unlock) await act(control);
+    // The menu is bridge-ready before SwiftShader draws the first gameplay frames.
+    // Wait for two advancing play projections before starting the three-second audio lease.
+    if (adapter === three) {
+      await frame.waitForFunction(p => p.result.gameplayAdvanced, probe, { timeout: 45_000 });
+    }
     await probe.evaluate(p => p.start(2));
-    await frame.waitForFunction(p => p.result.statuses.length > 1, probe);
+    // Status and PCM arrive over MessagePort independently of animation frames.
+    await frame.waitForFunction(p => p.result.statuses.length > 1, probe, { polling: 50 });
     expect(await probe.evaluate(p => p.result.statuses)).toEqual([locked, "started"]);
     if (template === "blank") {
       await frame.waitForFunction(p => p.result.quiet, probe, { timeout: 5000 });
@@ -284,7 +294,7 @@ it.for(recordingCases)("recording audio in the built $engine $template preview",
     await probe.evaluate(p => p.measureNextInput());
     if (cue.startsWith("#")) await act(cue);
     else await page.keyboard.down(cue);
-    await frame.waitForFunction(p => p.result.peak > 0, probe);
+    await frame.waitForFunction(p => p.result.peak > 0, probe, { polling: 50 });
     if (!cue.startsWith("#")) await page.keyboard.up(cue);
 
     // These two games extend the same authenticated port with recent-play retries.

@@ -92,6 +92,15 @@ function frame() {
 frame();
 `;
 
+const phaserSource = /[\\/]phaser[\\/]src[\\/].*\.js$/;
+
+it("matches Phaser renderer sources on both Windows and POSIX before esbuild resolves phaser3spectorjs", () => {
+  const renderer = "node_modules/phaser/src/renderer/webgl/WebGLRenderer.js";
+  expect("D:\\" + renderer.replaceAll("/", "\\")).toMatch(phaserSource);
+  expect("/workspace/" + renderer).toMatch(phaserSource);
+  expect("/workspace/node_modules/phaser/dist/phaser.js").not.toMatch(phaserSource);
+});
+
 async function sample(engineId: "phaser-2d" | "three-3d", game: string) {
   const resolveDir = fileURLToPath(new URL("../../../engines/" + engineId, import.meta.url));
   const bundle = await build({
@@ -108,7 +117,7 @@ async function sample(engineId: "phaser-2d" | "three-3d", game: string) {
       {
         name: "phaser-feature-switches",
         setup(builder) {
-          builder.onLoad({ filter: /\/phaser\/src\/.*\.js$/ }, async (args) => ({
+          builder.onLoad({ filter: phaserSource }, async (args) => ({
             contents: (await readFile(args.path, "utf8"))
               .replace(/\btypeof CANVAS_RENDERER\b/g, "true")
               .replace(
