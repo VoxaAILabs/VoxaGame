@@ -39,11 +39,16 @@ const skills = [...studio, ...Object.keys(engines)].map(slug => {
     // These two skill bodies changed after v0.3.12 (6cd6dd47).
     v0312: slug === "three-3d-creator" || slug === "3d-asset-pipeline"
       ? read("core/scripts/authoring-v0.3.12/" + slug + ".md", slug, parseSkillMarkdown) : null,
+    // Both 0.3.13 policies used this asset guide. #352 changed the driving reference only.
+    v0313: slug === "3d-asset-pipeline"
+      ? read("core/scripts/authoring-v0.3.13/3d-asset-pipeline.json", slug, parseSkillMarkdown) : null,
     scope: engine ? "engine" : "studio",
     references: (references[slug] ?? []).map(ref => ({
       ...read(dir + "references/" + ref + ".md", ref, parseReferenceMarkdown),
       v0313: slug === "three-3d-creator" && ref === "driving-presets"
         ? read("core/scripts/authoring-v0.3.13/driving-presets.json", ref, parseReferenceMarkdown) : null,
+      v0313Driving: slug === "three-3d-creator" && ref === "driving-presets"
+        ? read("core/scripts/authoring-v0.3.13/driving-presets-352.json", ref, parseReferenceMarkdown) : null,
     })),
   };
 });

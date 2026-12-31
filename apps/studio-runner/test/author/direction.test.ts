@@ -156,17 +156,50 @@ it.each([
     initial: "6b850209295a409b8db72abaaa2b6d80ce6affb0e17b2f96a937b0ed7e6a2250",
     repair: "7b655a1bd74bf1e2cae60a1f991a2fcae5f747a63f695b4f375cb420ffb1f120",
   },
+  // Captured on a24cfa8c, after #352 and before the wheel and asset guidance.
+  {
+    brief: "Race a 3D kart with articulated wheels on a moonlit circuit.", edit: null,
+    pinned: "4c7aab541a473b749c0b3d1084feb79774f927d37cf56fbb2fb9ccb613f45fe4",
+    initial: "9f96ee43ee02fe03c868394e9ed5a3318181b9386348728dd4bfd48c6dc6435a",
+    repair: "ef6540813d47caf9bf52352f71e0941f07c4063d9debcbeb2c99263c45c8efd5",
+  },
+  {
+    brief: "Build a 3D flight game.", edit: "Tune the vehicle steering.",
+    pinned: "f0a90745116ccf28826466e2861219dd9f08e54f8e1a6f87f5423dfb998b904a",
+    initial: "0d78f096bcad7b3a762cc87406eba594055b80577d7555e072f2eb02a48271bf",
+    repair: "877569974aa14c6a6b00c67fb577c2091eaff9b8907664d92c8188c1810f2da8",
+  },
 ])("recovers the original driving reference selection and bytes for $brief", ({ brief, edit, pinned, initial, repair }) => {
   for (const phase of [edit === null ? "create" : "edit", "repair"] as const) {
     const input = { brief, edit, phase, engine: "three-3d" as const, hasDesignFile: true,
       locks: [], capabilities: ["deepseek" as const], mediaPolicy: {} };
     const current = defaultComposeContext(input);
     expect(current.system).toContain("dot(velocityDelta, forward) > 0");
+    for (const check of ["vehicle-wheel-separation", "wheelFit", "pbr-replacement", "wheelSpin +=", "normalScale >= 0.9"]) {
+      expect(current.system).toContain(check);
+    }
     expect(current.policyDigest).not.toBe(pinned);
     const previous = defaultComposeContext(input, pinned);
     expect(previous.policyDigest).toBe(pinned);
     expect(sha256Hex(Buffer.from(previous.system))).toBe(phase === "repair" ? repair : initial);
     expect(defaultComposeContext({ ...input, locks: ["Keep the controls"] }, pinned).policyDigest).not.toBe(pinned);
+  }
+});
+
+it("recovers the previous asset guide even when a 3D brief never selected driving", () => {
+  // Captured on a24cfa8c.
+  const pinned = "d3f43b0dd9e981890233619719c6cd51cbf7eb5ef3a77e07a660911c8329bda4";
+  for (const phase of ["create", "repair"] as const) {
+    const input = { brief: "Build a 3D garden.", edit: null, phase, engine: "three-3d" as const, hasDesignFile: true,
+      locks: [], capabilities: ["deepseek" as const], mediaPolicy: {} };
+    const previous = defaultComposeContext(input, pinned);
+    expect(previous.policyDigest).toBe(pinned);
+    expect(sha256Hex(Buffer.from(previous.system))).toBe(phase === "create"
+      ? "779b349725b90dfe0e549c8ebd12f0fa0ac50089eafac89dc8ba8024bc8709b7"
+      : "7b655a1bd74bf1e2cae60a1f991a2fcae5f747a63f695b4f375cb420ffb1f120");
+    const current = defaultComposeContext(input);
+    expect(current.policyDigest).not.toBe(pinned);
+    expect(current.system).not.toContain("## three-3d-creator/driving-presets");
   }
 });
 

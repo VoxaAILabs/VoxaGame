@@ -22,4 +22,6 @@ Probe `pressmake_context` (action `blender_capabilities`). Use listed `pressmake
 
 ## Check
 
+Wheeled GLBs require actor processing (`vehicle_prop`, new output) with separate wheels or `wheelFit`. Optimization alone cannot rig wheels. See `three-3d-creator/references/driving-presets.md` for spin, steering and PBR.
+
 Verify offline LODs, pivots, materials, slot provenance and motion at the closest gameplay camera. For stage selection return `{object3d, camera, box}` from `getObject3D` with a reusable THREE.Box3. Declare inspector.material (procedural or procedural-pbr), inspector.proceduralAudio (declared, active or muted) and inspector.tuningLabels[key] with labelZh and labelEn.

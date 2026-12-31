@@ -1,11 +1,12 @@
 ---
 name: driving-presets
-description: Check PBR vehicles and landmarks, three-angle alignment to -Z, forward-only boost and nitro, AI rivals and live ranking in contests, a clear HUD center and unified lighting.
+description: PBR, -Z, forward-only boost, AI rivals, HUD, lighting. Wheeled GLBs require actor processing, spinning wheels, front steering and normalScale >= 0.9.
 triggers: [
   drive, driving, drift, racing, racer, race, kart, car, road, street, circuit, rally, nitro, highway, coastal, neon,
   "\u8d5b\u8f66", "\u6f02\u79fb", "\u5361\u4e01\u8f66", "\u98d9\u8f66", "\u516c\u8def", "\u9a7e\u9a76",
   street-racer-3d, ocean-skiff-3d, unbound-neon, vehicle, vehicles, vehicular, chase, pursuit, karting, karts, cars,
-  motorcycle, truck, boat, speedboat, flight, aircraft, airplane, jet, helicopter, spaceship
+  motorcycle, truck, boat, speedboat, flight, aircraft, airplane, jet, helicopter, spaceship,
+  wheeled, buggy, van, trucks, motorcycles, rover, tractor, roadster, stunt driving, offroad, delivery truck
 ]
 ---
 
@@ -22,9 +23,19 @@ For vehicle briefs only.
 - **Competition.** Races, chases and vehicular contests require distinct AI rivals. Vary lines and temperaments (cut inside or play safe outside). Update live pack ranking on overtakes and separate colliding vehicles promptly.
 - **Framing and light.** Keep the screen center, flight path and road apex clear of opaque HUD pills. Match the skybox to directional rim light, contact shadows and distance fog. Clamp wet-surface specular highlights so the road never blows out to pure white.
 
+**Required for wheeled vehicles, including rivals**
+
+- Every GLB must pass `processActorGlbInWorkspace` (`vehicle_prop`, new output) for `vehicle-wheel-separation`. Verify independent nodes (e.g. `Wheel_FL`, `Wheel_FR`, `Wheel_RL`, `Wheel_RR`) or actor-local `wheelFit`.
+  Never bypass actor processing with `optimizeGlbZeroBlender` alone or drive a raw `loadConfiguredGlb` mesh.
+- Mount via `createHeroPresentation` or `mountVehicleWheelRig`. AI-fused arches require a clean wheel-less chassis. Reprocess it, verify the fit and use `createVehicleWheelRigController` with `wheelMode: "pbr-replacement"`. Fused contracts reject replacements.
+  For layouts beyond the four-wheel mount, bind each processed hub to its own spin pivot and verify articulation.
+- Call `hero.setMotion({ speed, steer, dt })` or `rig.step({ speed, steerAngle: steer, dt })` every frame. Use signed ground speed (m/s) for `wheelSpin += speed * dt / radius` and front-only yaw (rad). Check each axle through turns. Never ship static wheels.
+- Report `wheeledVehicle: true`, `speedMps`, `articulated`, `wheelCount` and actual pivot `wheelSpin` in `getSnapshot().metrics`.
+- Keep normal maps and `normalScale >= 0.9` in magnitude per axis. Only on rippling decimated panels, use `applyPbrRoughnessFloor` from `await loadThreeRuntimeCraft(THREE)` with targeted `includeNames` and subtle clearcoat/envMap contrast.
+
 ## First playable driving
 
-Use these signatures directly. The host resolves public packages. See `three-runtime-api.md` for the WebGPU shell, the single rain sky, wet surfaces and the spline-to-clearance adapter.
+See `three-runtime-api.md` for WebGPU, wet surfaces and spline clearance.
 
 ```ts
 import type { PerspectiveCamera } from "three";
@@ -35,7 +46,6 @@ import { DEFAULT_CIRCUIT_CONTROL_POINTS, createDrivingPhysicsCapability,
   type DrivingPhysicsState } from "@pressmake/three-runtime/capabilities/action-driving";
 
 export function driving(camera: PerspectiveCamera) {
-  // RoadControlPoint = { readonly x: number; readonly y: number; readonly z: number; readonly bank?: number }
   const track = new SplineRoadTrack({ points: DEFAULT_CIRCUIT_CONTROL_POINTS,
     closed: true, roadHalfWidth: 7, samplesPerSegment: 32 });
   const bus = new ContactBus();
@@ -62,9 +72,8 @@ export function arcade(camera: PerspectiveCamera, track: SplineRoadTrack) {
 }
 ```
 
-- `ArcadeCarInput` requires numeric `steer` (−1…1), `throttle`, `brake` (0…1) and boolean `drift`, `nitro`. Call one controller per fixed step. For the capability path call `session.present(ctx.interpolationAlpha)` once per frame and `session.restart()` on reset. For direct steering call `chase.update(car.state, dt)` each frame and `car.reset()`, `chase.reset(car.state)` on reset.
-- `track.sampleAtS(rawS: number, lateral?: number): RoadSample` gives `centerX/Y/Z`, `tangentX/Z`, `roadHeight`, `heading`, `bank`. Use `track.projectPoint(x: number, z: number, hintS?: number, y?: number): RoadSample` for world coordinates.
-- The physics capability exposes `track`, `contactBus` and `getControllerState(state): Readonly<KartDriftState>`. The camera capability exposes `getRigHandle(): FollowCamera3C | null`. Drift feedback is itself a module.
+- `ArcadeCarInput` takes `steer` (−1…1), `throttle`, `brake` (0…1) and boolean `drift`, `nitro`. Step once per fixed tick. Present via `session.present(ctx.interpolationAlpha)` each frame and reset via `session.restart()`. Direct path uses `chase.update(car.state, dt)`, `car.reset()` and `chase.reset(car.state)`.
+- Read `RoadSample` via `track.sampleAtS(rawS, lateral?)` or `track.projectPoint(x, z, hintS?, y?)`. Use `physics.getControllerState(state)` and `chase.getRigHandle()` for capability access.
 
 The scene recipes below use standalone presentation. Inside `mountOriginalThreeGame` reuse the shell world and only load assets present in the project.
 
@@ -144,7 +153,7 @@ export function mountCoastalDrive(
 
 ## B. Cartoon Kart Circuit (`theme="cartoon-circuit"`)
 
-The fixed-line clone illustrates presentation only. Give competitors independent decisions.
+The fixed line illustrates presentation only. Give competitors independent decisions.
 
 Align grid and finish with travel. Reach the first bend and replay the core action within the input budget. Drive a full lap through every checkpoint and restart from results.
 
@@ -156,10 +165,7 @@ import { createTerrainSurface } from "@pressmake/three-runtime/terrain-surface";
 import { createPathSurface } from "@pressmake/three-runtime/path-surface";
 import { createKitbashDressing } from "@pressmake/three-runtime/scene-dressing";
 import { KartDriftController, createKartInputState, type KartDriftInput } from "@pressmake/three-runtime/kart-drift-physics";
-import {
-  cloneHeroAssetForOpponent, createHeroPresentation, createSignatureEffects,
-  disposeClonedOpponent, mountSeatedDriver,
-} from "@pressmake/three-runtime/hero-presentation";
+import { createHeroPresentation, createSignatureEffects, mountSeatedDriver } from "@pressmake/three-runtime/hero-presentation";
 import { createFollowCamera3C } from "@pressmake/three-runtime/camera";
 import { createLayeredAudioEngine } from "@pressmake/three-runtime/vfx-audio";
 
@@ -187,25 +193,14 @@ export function mountCartoonKartCircuit(
     track, sampleHeight: (x, z) => terrain.sampleHeight(x, z), seed, lighting: world.lighting,
   });
   const controller = new KartDriftController({ track, bus, objectId: "player-kart", boostPads: road.boostPads });
-  const hero = createHeroPresentation(scene, {
+  const kartAsset = {
     glbUrl: "./assets/models/hero-kart.glb", contractUrl: "./assets/models/hero-kart.actor.json",
-    look: "stylized-cel", lighting: world.lighting, objectId: "player-kart", driver: true,
-  });
+    look: "stylized-cel", lighting: world.lighting, driver: true,
+  } as const;
+  const hero = createHeroPresentation(scene, { ...kartAsset, objectId: "player-kart" });
+  const rival = createHeroPresentation(scene, { ...kartAsset, objectId: "rival-1", accentColor: 0x2563eb });
+  let rivalS = 10;
   world.setHeroObject(hero.root);
-  let disposed = false;
-  const rivals: Array<{ mesh: THREE.Group; s: number; lateral: number; speed: number }> = [];
-  void hero.ready.then(() => {
-    if (disposed) return;
-    const rivalMesh = cloneHeroAssetForOpponent(hero.root, {
-      number: 2, accentColor: 0x2563eb, helmetColor: 0x38bdf8,
-      objectId: "rival-1", look: "stylized-cel", lighting: world.lighting, scene,
-    });
-    const r0 = track.sampleAtS(10, 2.4);
-    rivalMesh.position.set(r0.centerX + r0.rightX * 2.4, r0.roadHeight, r0.centerZ + r0.rightZ * 2.4);
-    rivalMesh.rotation.y = r0.heading;
-    scene.add(rivalMesh);
-    rivals.push({ mesh: rivalMesh, s: 10, lateral: 2.4, speed: 24 });
-  });
   const fx = createSignatureEffects(scene, bus, { look: "stylized-cel", objectId: "player-kart", heroMount: hero.body, track });
   const follow = createFollowCamera3C(camera, terrainSampler, bus, { framing: "low-three-quarter-drift" });
   const audio = createLayeredAudioEngine(bus, { objectId: "player-kart" });
@@ -219,12 +214,11 @@ export function mountCartoonKartCircuit(
       hero.root.position.set(kart.x, kart.y, kart.z);
       hero.root.rotation.y = kart.heading;
       hero.setMotion({ speed: kart.speed, steer: kart.steerAngle, slip: kart.slipAngle, brake: input.brake, boost: kart.boost, groundNormal: kart.normal, dt });
-      for (const r of rivals) {
-        r.s = (r.s + r.speed * dt) % track.totalLength;
-        const rs = track.sampleAtS(r.s, r.lateral);
-        r.mesh.position.set(rs.centerX + rs.rightX * r.lateral, rs.roadHeight, rs.centerZ + rs.rightZ * r.lateral);
-        r.mesh.rotation.y = rs.heading;
-      }
+      rivalS = (rivalS + 24 * dt) % track.totalLength;
+      const rs = track.sampleAtS(rivalS, 2.4);
+      rival.root.position.set(rs.centerX + rs.rightX * 2.4, rs.roadHeight, rs.centerZ + rs.rightZ * 2.4);
+      rival.root.rotation.y = rs.heading;
+      rival.setMotion({ speed: 24, steer: Math.atan(1.6 * rs.curvature), dt });
       road.update(kart.time);
       follow.update({ x: kart.x, y: kart.y, z: kart.z, heading: kart.heading, speed: kart.speed, carveAngle: kart.carveAngle, slip, boosting: kart.boosting }, dt);
       fx.update(dt, { position: hero.root.position, heading: kart.heading, speed: kart.speed, slip, drifting: kart.drifting, boost: kart.boost, trackS: kart.trackS });
@@ -234,9 +228,7 @@ export function mountCartoonKartCircuit(
       return kart;
     },
     dispose() {
-      disposed = true;
-      for (const r of rivals) disposeClonedOpponent(r.mesh);
-      rivals.length = 0;
+      rival.dispose();
       audio.dispose(); follow.dispose(); fx.dispose(); hero.dispose();
       dressing.dispose(); road.dispose(); terrain.dispose(); world.dispose();
     },
@@ -288,6 +280,4 @@ export async function mountNightStreet(
 
 ## Check the chosen interaction
 
-Verify handling, route clearance, collision and restart with actual controls. Reset camera and interpolation history with the simulation. Tune distance and tracking to the intended view. Check legibility on both viewports. Use real slip, contact or other gameplay signals for requested feedback. See `three-runtime-api.md` for observation.
-
-For a wet path, update the effect once per frame and check that the material follows the same banks and crests as the mesh. Inspect the actual loaded detail at the camera distances that matter.
+Test handling, clearance, collisions and restart on both viewports. Reset camera and interpolation with simulation. Drive feedback from real slip and contact. Update wet effects each frame and check banks, crests and loaded detail at gameplay distance.

@@ -1335,6 +1335,12 @@ export function finalizeGatedEvidence(params: {
     }
   }
   for (const run of qualityRuns) {
+    for (const diagnostic of run.runtime.vehicleWheelDiagnostics ?? []) {
+      assertions.push({
+        id: diagnostic.code, viewportId: run.viewport, name: "Vehicle wheel articulation and rolling",
+        mandatory: false, passed: false, message: diagnostic.message,
+      });
+    }
     const failure = run.runtime.replayFailure;
     if (failure) assertions.push({
       id: "quality_action_replayed", viewportId: run.viewport, name: failure.action,
