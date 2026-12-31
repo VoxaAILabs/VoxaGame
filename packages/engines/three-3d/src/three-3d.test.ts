@@ -15,6 +15,8 @@ import {
   sanitizeVfxRecipe as sanitizeRuntimeVfxRecipe,
 } from "@pressmake/three-runtime/vfx-presets";
 import { computeTrackedSourceDigest, sha256FileStreaming } from "@pressmake/protocol/node";
+import { buildSystemPrompt } from "../../../core/src/prompt-budget.js";
+import { listAvailableSkills, resolveInvokedSkills } from "../../../core/src/skills.js";
 import { Three3DEngineAdapter } from "./index.js";
 import { createFixedStepPresentation, lerpPresentationAngle, lerpPresentationValue } from "@pressmake/game-sdk";
 import * as THREE from "three";
@@ -127,6 +129,47 @@ describe("@pressmake/engine-three-3d — Flagship 3D scaffold, constrained Three
     expect(checks).toMatch(/Chase, racing and survival contests.*distinct AI rivals.*temperament.*live ranking.*side shoves/);
     expect(checks).toMatch(/Never place opaque HUD.*screen center, tornado, boss or corner apex/);
     expect(checks).toMatch(/skybox.*low-angle directional.*rim.*contact shadows.*wet specular.*height fog/);
+  });
+
+  it("indexes vehicle checks for plain 3D briefs without requiring combat triggers", async () => {
+    const skills = await listAvailableSkills({
+      studioSkillsDir: fileURLToPath(new URL("../../../agent/skills/", import.meta.url)),
+      engineSkillsDir: new Three3DEngineAdapter().skillsDir(),
+      engineId: "three-3d",
+    });
+    const project = {
+      projectId: "vehicles", name: "Vehicles", engineId: "three-3d", skeletonId: "blank",
+      archetypeId: "custom-3d-runtime", servingProfile: "standard-static" as const, createdAt: "2026-12-01T00:00:00Z",
+    };
+    for (const genre of ["kart", "racing", "chase", "driving", "flight", "vehicle", "vehicular action"]) {
+      const prompt = `Build a 3D ${genre} game`;
+      const { block, promptMeta } = resolveInvokedSkills(prompt, skills, project, { turnKind: "create" });
+      expect(promptMeta.attachedReferences, prompt).toMatchObject([
+        { skillSlug: "three-3d-creator", refSlug: "driving-presets", mode: "indexed", truncated: false },
+      ]);
+      expect(promptMeta.truncated, prompt).toBe(false);
+      const system = buildSystemPrompt(project, "", [block], { turnKind: "create" });
+      expect(Buffer.byteLength(system), prompt).toBeLessThan(18_000);
+      expect(system, prompt).toContain("three-3d-creator/references/driving-presets.md");
+      expect(system, prompt).toMatch(/Summary: .*PBR.*-Z.*forward-only boost.*AI rivals.*HUD.*lighting/i);
+    }
+  });
+
+  it("keeps the staged driving checks general and within the skill file budget", async () => {
+    const dir = new Three3DEngineAdapter().skillsDir();
+    const doc = await readFile(path.join(dir, "three-3d-creator/references/driving-presets.md"), "utf8");
+    expect(Buffer.byteLength(doc)).toBeLessThanOrEqual(MAX_SKILL_FILE_BYTES);
+    expect(doc).not.toMatch(/tornado|vortex[\s_-]*chase|too[\s_-]*close/i);
+    const checks = doc.split("## First playable driving")[0]!;
+    expect(checks).toMatch(/voxa3d.*available and authorized.*shadowless.*#FFFFFF.*image_to_3d/);
+    expect(checks).toMatch(/100K.*2K.*Draco.*player.*50K.*2K.*Draco.*rivals and landmarks/);
+    expect(checks).toMatch(/front, side and rear.*nose.*tail.*visual parent.*yaw.*`-Z`/);
+    expect(checks).toMatch(/steered heading.*dot\(velocityDelta, forward\) > 0.*zero lateral kick/);
+    expect(checks).toMatch(/Never steer away from a hazard or objective/);
+    expect(checks).toMatch(/ArcadeCarController\.applyForwardBoost.*bounded hazard immunity.*immunitySeconds/);
+    expect(checks).toMatch(/distinct AI rivals.*lines.*temperaments.*live pack ranking.*separate/i);
+    expect(checks).toMatch(/screen center.*road apex.*opaque HUD/);
+    expect(checks).toMatch(/skybox.*directional rim.*contact shadows.*distance fog.*wet.*specular.*pure white/i);
   });
 
   it("typechecks the first-playable reference snippets and drives both controllers without project node_modules", async () => {

@@ -1,12 +1,26 @@
 ---
 name: driving-presets
-description: Full typed recipes for coastal drive (stylized-cel), cartoon kart circuit (KartDriftController) and wet-night street (unbound-neon) worlds built on @pressmake/three-runtime.
-triggers: [drive, driving, drift, racing, racer, race, kart, car, road, street, circuit, rally, nitro, highway, coastal, neon, 赛车, 漂移, 卡丁车, 飙车, 公路, 驾驶, street-racer-3d, ocean-skiff-3d, unbound-neon]
+description: Check PBR vehicles and landmarks, three-angle alignment to -Z, forward-only boost and nitro, AI rivals and live ranking in contests, a clear HUD center and unified lighting.
+triggers: [
+  drive, driving, drift, racing, racer, race, kart, car, road, street, circuit, rally, nitro, highway, coastal, neon,
+  "\u8d5b\u8f66", "\u6f02\u79fb", "\u5361\u4e01\u8f66", "\u98d9\u8f66", "\u516c\u8def", "\u9a7e\u9a76",
+  street-racer-3d, ocean-skiff-3d, unbound-neon, vehicle, vehicles, vehicular, chase, pursuit, karting, karts, cars,
+  motorcycle, truck, boat, speedboat, flight, aircraft, airplane, jet, helicopter, spaceship
+]
 ---
 
 # three-3d-creator reference — Driving presets
 
-Use only when the brief is actually about vehicles. These are NOT defaults for non-driving games.
+## Vehicle checks for driving and flight
+
+For vehicle briefs only.
+
+- **Assets.** Prefer real PBR vehicles and landmarks over primitive box cars.
+  When `voxa3d` is available and authorized, generate shadowless studio references on pure white (`#FFFFFF`), then use `image_to_3d`. Target 100K triangles / 2K textures / Draco for the player hero and 50K triangles / 2K textures / Draco for rivals and landmarks.
+  Render each vehicle GLB from front, side and rear. Verify nose and tail, then lock one visual parent's yaw offset so the nose points along local `-Z`. Keep physics unchanged.
+- **Boost and nitro.** Add speed along the current steered heading only. Check the boost impulse before collisions for `dot(velocityDelta, forward) > 0` and zero lateral kick. Never steer away from a hazard or objective for the player. Queue `ArcadeCarController.applyForwardBoost` once per surge with optional bounded hazard immunity (`immunitySeconds`, 0–2 s).
+- **Competition.** Races, chases and vehicular contests require distinct AI rivals. Vary lines and temperaments (cut inside or play safe outside). Update live pack ranking on overtakes and separate colliding vehicles promptly.
+- **Framing and light.** Keep the screen center, flight path and road apex clear of opaque HUD pills. Match the skybox to directional rim light, contact shadows and distance fog. Clamp wet-surface specular highlights so the road never blows out to pure white.
 
 ## First playable driving
 
@@ -50,22 +64,7 @@ export function arcade(camera: PerspectiveCamera, track: SplineRoadTrack) {
 
 - `ArcadeCarInput` requires numeric `steer` (−1…1), `throttle`, `brake` (0…1) and boolean `drift`, `nitro`. Call one controller per fixed step. For the capability path call `session.present(ctx.interpolationAlpha)` once per frame and `session.restart()` on reset. For direct steering call `chase.update(car.state, dt)` each frame and `car.reset()`, `chase.reset(car.state)` on reset.
 - `track.sampleAtS(rawS: number, lateral?: number): RoadSample` gives `centerX/Y/Z`, `tangentX/Z`, `roadHeight`, `heading`, `bank`. Use `track.projectPoint(x: number, z: number, hintS?: number, y?: number): RoadSample` for world coordinates.
-
-```ts
-declare function createDrivingPhysicsCapability(options?: DrivingPhysicsCapabilityOptions): {
-  readonly module: RuntimeBehaviorModule<DrivingPhysicsState>;
-  readonly track: SplineRoadTrack;
-  readonly contactBus: ContactBus;
-  readonly getControllerState: (state: Readonly<DrivingPhysicsState>) => Readonly<KartDriftState>;
-};
-declare function createFollowCamera3CCapability(options: FollowCamera3CCapabilityOptions): {
-  readonly module: RuntimeBehaviorModule<FollowCamera3CCapabilityState>;
-  readonly getRigHandle: () => FollowCamera3C | null;
-};
-declare function createDriftFeedbackCapability(options: DriftFeedbackCapabilityOptions): RuntimeBehaviorModule<DriftFeedbackState>;
-declare function createFollowCamera3C(camera: THREE.PerspectiveCamera, terrain: TerrainSampler,
-  bus: ContactBus, opts?: FollowCameraOptions): FollowCamera3C;
-```
+- The physics capability exposes `track`, `contactBus` and `getControllerState(state): Readonly<KartDriftState>`. The camera capability exposes `getRigHandle(): FollowCamera3C | null`. Drift feedback is itself a module.
 
 The scene recipes below use standalone presentation. Inside `mountOriginalThreeGame` reuse the shell world and only load assets present in the project.
 
@@ -145,9 +144,9 @@ export function mountCoastalDrive(
 
 ## B. Cartoon Kart Circuit (`theme="cartoon-circuit"`)
 
-This example combines a controller, track and presentation. Use only the parts that suit the brief. Choose opponents independently or share assets where appropriate. The standalone world is unnecessary inside a presentation kit.
+The fixed-line clone illustrates presentation only. Give competitors independent decisions.
 
-Check that the start grid and finish seam share the direction of travel, and that the car actually reaches the first bend from the grid. Keep the countdown and approach short enough to replay the core action within the native input budget. Validate a real lap through every checkpoint and a restart from the result screen.
+Align grid and finish with travel. Reach the first bend and replay the core action within the input budget. Drive a full lap through every checkpoint and restart from results.
 
 ```ts
 import type * as THREE from "three";

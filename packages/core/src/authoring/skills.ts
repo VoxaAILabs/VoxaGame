@@ -30,7 +30,7 @@ export function selectAuthoringSkills(input: {
   engineId: StudioEngineId;
   skeletonId: string;
   hasDesignFile?: boolean;
-  recoverV0312Skills?: boolean;
+  skillVersion: "current" | "v0.3.13" | "v0.3.12";
   archetypeId?: string;
   skills: readonly string[];
   turn: "create" | "edit" | "repair";
@@ -50,8 +50,11 @@ export function selectAuthoringSkills(input: {
   const selected = skillSlugs.flatMap(id => {
     const entry = byId.get(id);
     if (!entry || (entry.scope === "engine" && id !== ENGINE_CORE_SKILL[input.engineId])) return [];
-    const skill = input.recoverV0312Skills && entry.v0312 ? { ...entry, ...entry.v0312 } : entry;
-    return !skill.disableModelInvocation || explicit.includes(id) ? [skill] : [];
+    const skill = input.skillVersion === "v0.3.12" && entry.v0312 ? { ...entry, ...entry.v0312 } : entry;
+    if (skill.disableModelInvocation && !explicit.includes(id)) return [];
+    // Recover before matching so a new trigger cannot attach a reference to an old job.
+    const references = skill.references.map(ref => input.skillVersion !== "current" && ref.v0313 ? ref.v0313 : ref);
+    return [{ ...skill, references }];
   });
   const summaries = automaticBriefs(selected, explicit, input.turn, new Set());
   if (input.hasDesignFile === false && summaries.has("game-studio")) {

@@ -21,7 +21,11 @@ const references = {
 function read(relative, slug, parse) {
   const path = fileURLToPath(new URL("../../" + relative, import.meta.url));
   if (realpathSync(path) !== path) throw new Error("Unexpected link in reviewed skill: " + relative);
-  const bytes = readFileSync(path);
+  // A frozen line array preserves the original Markdown bytes across checkouts,
+  // including the final newline. Hash the reconstructed source, not its container.
+  const bytes = relative.endsWith(".json")
+    ? Buffer.from(JSON.parse(readFileSync(path, "utf8")).join("\n"))
+    : readFileSync(path);
   const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   return { slug, ...parse(text, slug), sha256Hex: createHash("sha256").update(bytes).digest("hex") };
 }
@@ -32,11 +36,15 @@ const skills = [...studio, ...Object.keys(engines)].map(slug => {
   return {
     ...read(dir + "SKILL.md", slug, parseSkillMarkdown),
     // Sealed cloud jobs bind both the Markdown hash and its rendered text.
-    // Only these two skills changed since v0.3.12 (6cd6dd47).
+    // These two skill bodies changed after v0.3.12 (6cd6dd47).
     v0312: slug === "three-3d-creator" || slug === "3d-asset-pipeline"
       ? read("core/scripts/authoring-v0.3.12/" + slug + ".md", slug, parseSkillMarkdown) : null,
     scope: engine ? "engine" : "studio",
-    references: (references[slug] ?? []).map(ref => read(dir + "references/" + ref + ".md", ref, parseReferenceMarkdown)),
+    references: (references[slug] ?? []).map(ref => ({
+      ...read(dir + "references/" + ref + ".md", ref, parseReferenceMarkdown),
+      v0313: slug === "three-3d-creator" && ref === "driving-presets"
+        ? read("core/scripts/authoring-v0.3.13/driving-presets.json", ref, parseReferenceMarkdown) : null,
+    })),
   };
 });
 
