@@ -25,13 +25,16 @@ const previousCreateHosts = (["cloud-compact-v3", "cloud-compact-v2"] as const)
 const compactCreateHost = [host, playDirectionGuidance("cloud", "cloud-compact-v1")].join("\n");
 const editHost = [host, "Preserve unrelated playDirection choices. If needed, write_file on design-constraints.json can merge just changed coreLoop or playDirection fields as JSON text."].join("\n");
 const previousVersions = ["cloud-play-direction", "cloud-v0.3.5", "cloud-v0.3.4"] as const;
+const previousSkillVersions = ["cloud-v0.3.13", "cloud-v0.3.12"] as const;
 
 export function defaultComposeContext(input: Parameters<ComposeContext>[0], pinned?: string) {
   const current = compose(input);
   if (pinned && pinned !== current.policyDigest) {
-    // v0.3.12 used the current host with the same 3D skills as the older hosts.
-    const priorSkills = compose(input, "cloud-v0.3.12");
-    if (priorSkills.policyDigest === pinned) return priorSkills;
+    // Both used the current host. Only v0.3.12 also needs the older skill bodies.
+    for (const version of previousSkillVersions) {
+      const previous = compose(input, version);
+      if (previous.policyDigest === pinned) return previous;
+    }
     if (input.edit === null && input.hasDesignFile !== false) {
       for (const previousHost of previousCreateHosts) {
         const previous = compose(input, "cloud-v0.3.12", previousHost);
@@ -55,8 +58,9 @@ export function defaultComposeContext(input: Parameters<ComposeContext>[0], pinn
   return current;
 }
 
-function compose(input: Parameters<ComposeContext>[0], recovery?: typeof previousVersions[number] | "cloud-v0.3.12", initialCreate = createHost) {
-  const version = recovery === "cloud-v0.3.12" ? undefined : recovery;
+function compose(input: Parameters<ComposeContext>[0],
+  recovery?: typeof previousVersions[number] | typeof previousSkillVersions[number], initialCreate = createHost) {
+  const version = previousVersions.find(version => version === recovery);
   const oldHost = version === "cloud-play-direction" ? previousWithDirection : version ? previousHost : undefined;
   const sourceOnly = !version && input.hasDesignFile === false;
   const fresh = input.edit === null && !input.remix && (!input.skeleton || input.skeleton === "blank");

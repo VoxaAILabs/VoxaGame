@@ -142,6 +142,34 @@ it("keeps the muted action example through automatic VFX summarization and prese
   }
 });
 
+// Captured on e79c185b. A kart already matched the reference, while flight did not.
+it.each([
+  {
+    brief: "Race a 3D kart with articulated wheels on a moonlit circuit.", edit: null,
+    pinned: "11044371ea79d21d51ee16369f5147328e55ca24bc610e9a3fc11be05eb8c590",
+    initial: "6585e099228cc4b94513ca765c8792eb8c09d7d66c5890202099574ee53f2d69",
+    repair: "178eecff2d334c0fcf69325d83393e5e3eaaa59b602e6232518abf24333f9f67",
+  },
+  {
+    brief: "Build a 3D flight game.", edit: "Tune the vehicle steering.",
+    pinned: "b8d9065f488fcac0d7020681c1dabaecb3e6cce2867a83a134279939dd91edec",
+    initial: "6b850209295a409b8db72abaaa2b6d80ce6affb0e17b2f96a937b0ed7e6a2250",
+    repair: "7b655a1bd74bf1e2cae60a1f991a2fcae5f747a63f695b4f375cb420ffb1f120",
+  },
+])("recovers the original driving reference selection and bytes for $brief", ({ brief, edit, pinned, initial, repair }) => {
+  for (const phase of [edit === null ? "create" : "edit", "repair"] as const) {
+    const input = { brief, edit, phase, engine: "three-3d" as const, hasDesignFile: true,
+      locks: [], capabilities: ["deepseek" as const], mediaPolicy: {} };
+    const current = defaultComposeContext(input);
+    expect(current.system).toContain("dot(velocityDelta, forward) > 0");
+    expect(current.policyDigest).not.toBe(pinned);
+    const previous = defaultComposeContext(input, pinned);
+    expect(previous.policyDigest).toBe(pinned);
+    expect(sha256Hex(Buffer.from(previous.system))).toBe(phase === "repair" ? repair : initial);
+    expect(defaultComposeContext({ ...input, locks: ["Keep the controls"] }, pinned).policyDigest).not.toBe(pinned);
+  }
+});
+
 it("recovers both phases of a compact lease issued before the simulation guidance", () => {
   const pinned = "8de7651a386ff662150e7442e1d04ba0dc308b8b9ff87fb4c81c5e1cb3da4031";
   for (const phase of ["create", "repair"] as const) {
